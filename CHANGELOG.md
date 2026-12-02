@@ -2,6 +2,10 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.11 - 2026-12-02
+
+- Usage collection: Antigravity background polling runs hourly (`usage_core.ANTIGRAVITY_REFRESH_SECONDS = 3600`) regardless of session activity, because each read runs a full `agy -p /usage` CLI session. Cached Antigravity readings stay current for that hour, and retries of an unchanged reading after a window reset follow the same hourly cadence. Manual refresh (`force=True`) still reads immediately; other providers keep their existing cadence.
+
 ## v0.7.10 - 2026-11-26
 
 - Antigravity through Paseo (`antigravity-resilient`) launches on the bare model id with a separate `thinkingOptionId` (matching plugin v0.3.0), each model at the options it lists itself (`thinkingOptionIds`); models that take no thinking options (`gemini-pro-orchestrator`, `gpt-oss-120b-medium`) omit `thinkingOptionId`. Direct `agy` CLI callers (`roll` without Paseo, native `invoke_subagent`, Orca, T3) keep naming models `<model>-<effort>` (`account_fleet.agy_cli_model`).
