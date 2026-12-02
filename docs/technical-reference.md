@@ -240,7 +240,7 @@ Quota windows are collected by [`usage_collector.py`](../skills/agent-compass/sc
 
 - **Multi-account discovery**: Detects primary and additional Claude/Codex homes (`~/.claude`, `~/.claude-*`, `~/.codex`, `~/.codex-*`), named Paseo accounts with configured homes, and remote Magpie gateways (`magpie_usage.py`).
 - **Window ids**: a window is named by how long it is, whichever reader read it. The ChatGPT usage endpoint, read for Codex and for Pi, gives `five_hour`, `usage` (7 days) or `usage-<minutes>m` from each slot's own length (`usage_core.rate_limit_windows`), never the slot's name, so a configured window that a fresh reading reports is observed.
-- **Polling cadence**: Active accounts poll roughly every 5 minutes, idle accounts every 30 minutes, and accounts with unknown/stale activity every 15 minutes. Failed probes follow the same cadence and per-credential `429` backoff.
+- **Polling cadence**: Active accounts poll roughly every 5 minutes, idle accounts every 30 minutes, and accounts with unknown/stale activity every 15 minutes. Antigravity, whose reading runs `agy -p /usage`, polls every hour whatever its activity; a manual refresh reads it at once. Failed probes follow the same cadence and per-credential `429` backoff.
 - **Read-only credential handling**: The collector never rotates or overwrites CLI OAuth tokens. Token refresh is left to the owning CLI (`claude`, `codex`, `agy`). Snapshots are bound to a one-way SHA-256 fingerprint of their credential source and updated via cross-process file locks and atomic file replacement.
 
 ### Adding an isolated Claude account

@@ -220,9 +220,32 @@ class UsageSafetyTests(unittest.TestCase):
             self.assertEqual(usage.provider_poll_seconds('claude-2'), 300)
             self.assertEqual(usage.provider_poll_seconds('claude'), 1800)
 
-    def reset_item(self, read_age, reset_age):
+    def test_antigravity_reads_hourly_whatever_the_activity_and_manual_refresh_is_immediate(self):
+        # Rule: usage_core.ANTIGRAVITY_REFRESH_SECONDS; a reading inside it is current, force reads at once.
+        self.activity({'antigravity': 1})
+        self.assertEqual(usage.provider_poll_seconds('antigravity'), usage.ANTIGRAVITY_REFRESH_SECONDS)
+        usage.cache_put_provider(self.good('antigravity', age=1900))
+        with patch.object(usage, 'fetch_antigravity_usage', return_value=self.good('antigravity')) as agy:
+            [cached] = usage.collect_local_usage(['antigravity'])
+            agy.assert_not_called()
+            self.assertFalse(cached.stale)
+            usage.collect_local_usage(['antigravity'], force=True)
+        agy.assert_called_once()
+
+    def test_antigravity_retries_an_unchanged_reading_after_a_reset_at_its_own_cadence(self):
+        item = lambda: self.reset_item(read_age=900, reset_age=600, pid='antigravity')
+        usage.cache_put_provider(item())
+        with patch.object(usage, 'fetch_antigravity_usage', side_effect=lambda: item()) as agy:
+            usage.collect_local_usage(['antigravity'])
+            usage.record_usage_attempt('antigravity', usage.provider_credential_key('antigravity'))
+            usage.update_usage_cache(lambda c: c['attempts']['antigravity'].update(
+                {'at': c['attempts']['antigravity']['at'] - usage.REFRESH_SECONDS - 1}))
+            usage.collect_local_usage(['antigravity'])   # past the short cadence, inside the hour
+        agy.assert_called_once()
+
+    def reset_item(self, read_age, reset_age, pid='claude'):
         now = datetime.now(timezone.utc)
-        return usage.ProviderUsage(provider_id='claude', display_name='claude',
+        return usage.ProviderUsage(provider_id=pid, display_name=pid,
             windows=[usage.UsageWindow('five_hour', '5h', 100,
                                        (now - timedelta(seconds=reset_age)).isoformat())],
             fetched_at=(now - timedelta(seconds=read_age)).isoformat())
