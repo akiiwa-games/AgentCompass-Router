@@ -823,7 +823,7 @@ class QuotaPage:
                     bar.configure(style=f"{colour}.Horizontal.TProgressbar", value=share or 0)
                 continue
             w_name.configure(text=card_window_name(card, window))
-            # A pool counts down to its next partial refill; each account's own reset is on the hover.
+            # A pool counts down to its soonest counted member's reset; each account's own reset is on the hover.
             w_detail.configure(text=window_countdown(window))
             # remaining_pct is in percent of one account (a fresh pool of two reads 200%); the bar and colour
             # describe the whole pool.

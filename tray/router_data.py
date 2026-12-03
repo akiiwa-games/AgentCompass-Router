@@ -728,10 +728,6 @@ def _iso_datetime(value) -> datetime | None:
     return parsed if parsed.tzinfo else None
 
 
-# An account this little spent gives nothing back when it resets, so its reset is not the pool's next refill.
-POOL_REFILL_MIN_USED_PCT = 5.0
-
-
 def pool_member_rows(members, now: datetime) -> list[dict]:
     """A Magpie pool's accounts as the hover reads them: per window what is left and when it resets.
 
@@ -757,10 +753,9 @@ def pool_member_rows(members, now: datetime) -> list[dict]:
 
 
 def pool_next_refill_seconds(rows: list[dict], wid: str) -> float | None:
-    """Seconds until a pool window next gets quota back: the soonest reset of a counted account that spent some."""
+    """Seconds until a pool window's soonest counted member resets, regardless of how much it spent."""
     counted = [w for r in rows if r["counted"] and isinstance(w := r["windows"].get(wid), dict)]
-    pending = [w["reset_seconds"] for w in counted
-               if w["reset_seconds"] is not None and w["used_pct"] >= POOL_REFILL_MIN_USED_PCT]
+    pending = [w["reset_seconds"] for w in counted if w["reset_seconds"] is not None]
     return min(pending) if len(counted) > 1 and pending else None
 
 
@@ -892,7 +887,7 @@ def account_cards() -> list[dict]:
             acct_obs = observed.get(name) or {}
             rates = acct_obs.get(wid) or acct_obs.get(c_wid) or {}
             res = reservations.get((name, wid)) or reservations.get((name, c_wid)) or {}
-            # A pool counts down to its next partial refill; each account's own reset is on the hover.
+            # A pool counts down to its soonest counted member's reset; each account's own reset is on the hover.
             refill = None if reset_passed else pool_next_refill_seconds(member_rows, wid)
             windows.append({
                 "id": wid, "hours": None if metered_usd else hours, "remaining_pct": remaining,

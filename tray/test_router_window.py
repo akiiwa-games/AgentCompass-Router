@@ -1,3 +1,4 @@
+import contextlib
 import json
 import math
 import shutil
@@ -460,18 +461,41 @@ class DecisionBindingTests(unittest.TestCase):
 
 
 class AccountCardTests(unittest.TestCase):
-    def cards(self, window):
+    def cards(self, window, *, pool_members=None, now=None):
         fake = mock.Mock()
-        fake.load_accounts.return_value = {"accounts": {"claude-lab": {"windows": {"five_hour": {"hours": 5}}}}}
+        fake.load_accounts.return_value = {"accounts": {"claude-lab": {"windows": {
+            "five_hour": {"hours": 5}, "seven_day": {"hours": 168}}}}}
         fake.canonical_window_id.side_effect = lambda spec, wid: wid
         fake.capacity_usd.return_value = None
         fake.host_policy.load_policy.return_value = None
-        usage = {"accounts": {"claude-lab": {"status": "fresh", "windows": [window]}}}
+        account_usage = {"status": "fresh", "windows": [window]}
+        if pool_members is not None:
+            account_usage["pool_members"] = pool_members
+        usage = {"accounts": {"claude-lab": account_usage}}
         inventory = mock.Mock()
         inventory.current.return_value = {"accounts": {}}
         inventory.quota_sources.return_value = {}
-        with tempfile.TemporaryDirectory() as directory,                 mock.patch.object(router_data, "modules", return_value=(fake, mock.Mock())),                 mock.patch.object(usage_reading, "usage_snapshot", return_value=usage),                 mock.patch.object(account_fleet, "load_accounts", fake.load_accounts),                 mock.patch.object(axis_scores, "five_axis_overlay", fake.five_axis_overlay),                 mock.patch.object(host_policy, "load_policy", fake.host_policy.load_policy),                 mock.patch.object(host_policy, "account_allowed", fake.host_policy.account_allowed),                 mock.patch.object(quota_pools, "canonical_window_id", fake.canonical_window_id),                 mock.patch.object(quota_economy, "capacity_usd", fake.capacity_usd),                 mock.patch.dict(sys.modules, {"provider_inventory": inventory}),                 mock.patch.object(router_data, "STATE_DIR", Path(directory)),                 mock.patch.object(router_data.plugins, "load", return_value={}),                 mock.patch.object(router_data, "account_badge", return_value=("", "")):
-            return router_data.account_cards()[0]["windows"][0]
+        patches = [
+            mock.patch.object(router_data, "modules", return_value=(fake, mock.Mock())),
+            mock.patch.object(usage_reading, "usage_snapshot", return_value=usage),
+            mock.patch.object(account_fleet, "load_accounts", fake.load_accounts),
+            mock.patch.object(axis_scores, "five_axis_overlay", fake.five_axis_overlay),
+            mock.patch.object(host_policy, "load_policy", fake.host_policy.load_policy),
+            mock.patch.object(host_policy, "account_allowed", fake.host_policy.account_allowed),
+            mock.patch.object(quota_pools, "canonical_window_id", fake.canonical_window_id),
+            mock.patch.object(quota_economy, "capacity_usd", fake.capacity_usd),
+            mock.patch.dict(sys.modules, {"provider_inventory": inventory}),
+            mock.patch.object(router_data.plugins, "load", return_value={}),
+            mock.patch.object(router_data, "account_badge", return_value=("", "")),
+        ]
+        if now is not None:
+            patches.append(mock.patch.object(router_data, "now_utc", return_value=now))
+        with tempfile.TemporaryDirectory() as directory:
+            patches.append(mock.patch.object(router_data, "STATE_DIR", Path(directory)))
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                return router_data.account_cards()[0]["windows"][0]
 
     def test_a_window_past_its_reset_waits_for_a_new_reading(self):
         window = self.cards({"id": "five_hour", "used_pct": 100, "reset_time_passed": True,
@@ -486,6 +510,27 @@ class AccountCardTests(unittest.TestCase):
         self.assertEqual(window["remaining_pct"], 10)
         self.assertFalse(window["stale"])
         self.assertNotEqual(window["reset_in"], "已重置")
+
+    def test_pool_card_shows_soonest_counted_member_reset_regardless_of_spend(self):
+        now = router_data.datetime(2026, 12, 3, 8, 0, tzinfo=router_data.timezone.utc)
+        at = lambda hours: (now + timedelta(hours=hours)).isoformat()
+        # Even when the high-spend member resets later (routing's pooled_reading reports 72h),
+        # the tray card displays the earliest counted member's reset (24h).
+        window = self.cards(
+            {"id": "seven_day", "used_pct": 40.0, "accounts": 2, "reset_time_passed": False,
+             "seconds_until_reset": 72 * 3600, "observed_remaining_pct": 120.0,
+             "remaining_pct_before_reset": 120.0},
+            pool_members=[
+                {"label": "a***@proton.me", "read_at": at(-0.1), "windows": {
+                    "seven_day": {"used_pct": 0.0, "resets_at": at(24)}}},
+                {"label": "k***@gmail.com", "read_at": at(-0.1), "windows": {
+                    "seven_day": {"used_pct": 80.0, "resets_at": at(72)}}},
+                {"label": "c***@qq.com", "read_at": at(-0.1), "counted": False, "windows": {
+                    "seven_day": {"used_pct": 90.0, "resets_at": at(2)}}},
+            ],
+            now=now,
+        )
+        self.assertEqual(window["reset_in"], router_data.countdown(24 * 3600))
 
 
 class SettingsTests(unittest.TestCase):
@@ -1059,7 +1104,7 @@ class WindowHelperTests(unittest.TestCase):
         pool.update(kind="warn", badge="额度紧张")
         self.assertEqual(panel_quota.quota_tooltip_text(pool).splitlines()[3:], ["[额度紧张]", "7d×2 在途 12%"])
 
-        # A pool counts down to its next partial refill; the hover table gives each account's own reset.
+        # A pool counts down to its soonest counted member's reset; the hover table gives each account's own reset.
         now = router_data.datetime(2026, 11, 6, 12, 0, tzinfo=router_data.timezone.utc)
         at = lambda hours: (now + timedelta(hours=hours)).isoformat()
         rows = router_data.pool_member_rows([
@@ -1071,12 +1116,47 @@ class WindowHelperTests(unittest.TestCase):
                 "seven_day": {"used_pct": 90, "resets_at": at(0.5)}}}], now)
         self.assertEqual(rows[0]["windows"]["five_hour"], {"used_pct": 0.0, "refilled": True, "reset_seconds": None})
         self.assertEqual(router_data.pool_next_refill_seconds(rows, "seven_day"), 7200)
-        self.assertIsNone(router_data.pool_next_refill_seconds(rows, "five_hour"))  # nothing spent enough to refill
+        self.assertEqual(router_data.pool_next_refill_seconds(rows, "five_hour"), 3600)
         self.assertEqual(panel_quota.pool_member_lines(rows), [  # same initials: the domains tell them apart
             "                7d        5h",
             "k***@gmail.com  20% 2h    100%",
             "k***@pm.me      70% 4d4h  98% 1h 3小时前读",
             "a***@qq.com     10% 30m (不计入)"])
+
+    def test_pool_next_refill_seconds_picks_soonest_counted_member_across_spend_and_missing_resets(self):
+        import router_data
+
+        now = router_data.datetime(2026, 12, 3, 8, 0, tzinfo=router_data.timezone.utc)
+        at = lambda hours: (now + timedelta(hours=hours)).isoformat()
+        cases = [
+            ("all_zero", [
+                {"label": "a", "read_at": at(-0.1), "windows": {"seven_day": {"used_pct": 0.0, "resets_at": at(99)}}},
+                {"label": "b", "read_at": at(-0.1), "windows": {"seven_day": {"used_pct": 0.0, "resets_at": at(151)}}},
+            ], 99 * 3600),
+            ("two_pct_vs_zero_pct", [
+                {"label": "a", "read_at": at(-0.1), "windows": {"seven_day": {"used_pct": 2.0, "resets_at": at(99)}}},
+                {"label": "b", "read_at": at(-0.1), "windows": {"seven_day": {"used_pct": 0.0, "resets_at": at(151)}}},
+            ], 99 * 3600),
+            ("high_spend_resets_later_than_zero_pct", [
+                {"label": "a", "read_at": at(-0.1), "windows": {"seven_day": {"used_pct": 0.0, "resets_at": at(24)}}},
+                {"label": "b", "read_at": at(-0.1), "windows": {"seven_day": {"used_pct": 80.0, "resets_at": at(120)}}},
+            ], 24 * 3600),
+            ("uncounted_and_invalid_resets_ignored", [
+                {"label": "a", "read_at": at(-0.1), "counted": False, "windows": {"seven_day": {"used_pct": 50.0, "resets_at": at(1)}}},
+                {"label": "b", "read_at": at(-0.1), "windows": {"seven_day": {"used_pct": 0.0, "resets_at": None}}},
+                {"label": "c", "read_at": at(-0.1), "windows": {"seven_day": {"used_pct": 0.0, "resets_at": "not-a-date"}}},
+                {"label": "d", "read_at": at(-2), "windows": {"seven_day": {"used_pct": 20.0, "resets_at": at(-1)}}},
+                {"label": "e", "read_at": at(-0.1), "windows": {"seven_day": {"used_pct": 1.0, "resets_at": at(36)}}},
+            ], 36 * 3600),
+            ("no_future_resets", [
+                {"label": "a", "read_at": at(-0.1), "windows": {"seven_day": {"used_pct": 0.0, "resets_at": None}}},
+                {"label": "b", "read_at": at(-2), "windows": {"seven_day": {"used_pct": 10.0, "resets_at": at(-1)}}},
+            ], None),
+        ]
+        for label, members, expected in cases:
+            with self.subTest(case=label):
+                rows = router_data.pool_member_rows(members, now)
+                self.assertEqual(router_data.pool_next_refill_seconds(rows, "seven_day"), expected)
 
 
     @pytest.mark.slow
