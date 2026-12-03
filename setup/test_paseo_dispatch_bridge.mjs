@@ -9,7 +9,7 @@ import net from 'node:net';
 import {randomUUID, createHash} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
 import {execute, project, normalizeProviderModels, notificationStep, notificationEvents, ensureNotification, notificationReceipt,
-  creationFailureClass, creationFailureCode, parentRefusal, creationRecord, resolvePaseoPlacement, subscriptionLapsed, providerRetry, retryStreak, retryIsStuck,
+  creationFailureClass, creationFailureCode, parentRefusal, creationRecord, creationFailureText, resolvePaseoPlacement, providerRetry, retryStreak, retryIsStuck,
   workedBeforeRetrying, endedOnReply, turnFailure, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
   attemptsNote, notificationFile, agentResumed, settleArgv, settleBeforeExit, enterRecovery, leaveRecovery, reviveRetryWatch,
   finalReplyText, reportSection, composeNotice, notifyEnd, hostFailure, hostFailureClass, CONDITIONS, RECORDED_ENDS,
@@ -466,7 +466,9 @@ test('a failed create tells the parent the brief can be rolled again', async () 
   assert.equal(await notificationStep(f.client, f.record, f.persist, 10), true);
   assert.match(f.calls[0][1], /safe to roll this brief again/);
   assert(!f.calls[0][1].includes('get_agent_activity'));
-  assert(!JSON.stringify(f.record).includes('canary'));
+  // The receipt carries the cut text where a failed turn's is kept, for the router; the notice does not.
+  assert.equal(f.record.terminal.provider_message, 'secret-sdk-canary');
+  assert(!f.calls[0][1].includes('canary'));
 });
 
 test('the creation record is read through a schema-valid one-shot request, keeping only fixed fields', async () => {
@@ -478,7 +480,8 @@ test('the creation record is read through a schema-valid one-shot request, keepi
   }};
   assert.equal(await creationRecord(client, 'd'), null);
   const failed = await creationRecord(client, 'd');
-  assert.deepEqual(failed, {phase: 'failed', outcome_unknown: false, agent_id: 'd', agent_created: false, failure_class: 'provider_refresh_timeout'});
+  assert.deepEqual(failed, {phase: 'failed', outcome_unknown: false, agent_id: 'd', agent_created: false, failure_class: 'unknown',
+    provider_message: 'Timed out refreshing x secret-canary'});
   assert.equal(seen[0].message.subscribe, false);
   await assert.rejects(creationRecord({sendCorrelatedSessionRequest: async () => ({snapshot: null, error: 'boom'})}, 'd'), /creation_unobservable/);
 });
@@ -1061,26 +1064,33 @@ test('an archived parent is refused before anything is sent, on create and on re
   assert.equal(parentRefusal({cwd: '/fixture'}), null);
 });
 
-test('a lapsed subscription gets its own class: structured fields decide, a model refusal does not lapse the account', () => {
-  assert.equal(creationFailureClass({error: 'Your subscription has expired'}), 'subscription_inactive');
+test('a lapsed subscription is read from structured fields only, never from the words of the error', () => {
+  // Rule: only errorCode / statusCode decide (audit F3). Text is the classifier's, in the router.
   assert.equal(creationFailureClass({error: 'whatever', errorCode: 'payment_required'}), 'subscription_inactive');
   assert.equal(creationFailureClass({error: 'whatever', statusCode: 402}), 'subscription_inactive');
-  assert.notEqual(creationFailureClass({error: 'Your subscription has expired', errorCode: 'quota_exceeded'}), 'subscription_inactive');
-  assert.notEqual(creationFailureClass({error: 'Your plan does not include this model'}), 'subscription_inactive');
-  assert.equal(subscriptionLapsed(undefined, undefined, 'The model is not available on your plan'), false);
-  const projected = project({id: 'x', lastError: 'Your subscription has expired'});
+  assert.equal(creationFailureClass({error: 'Your subscription has expired'}), 'unknown');
+  const projected = project({id: 'x', lastError: 'Your subscription has expired', lastErrorCode: 'subscription_expired'});
   assert.equal(projected.lastErrorClass, 'subscription_inactive');
   assert.equal(JSON.stringify(projected).includes('expired'), false);
-  assert.equal(project({id: 'x', lastError: 'Your plan does not include this model'}).lastErrorClass, undefined);
+  // A tool error that mentions a lapsed subscription is not a lapse (audit F3 sample).
+  assert.equal(project({id: 'x', status: 'error',
+    lastError: 'Request rejected: the subscription_expired webhook test in billing_test.py failed'}).lastErrorClass, undefined);
 });
 
-test('a definitive create failure carries a fixed failure class, never the SDK text', () => {
-  assert.equal(creationFailureClass({error: 'Timed out refreshing Claude 2 after 120000ms; pending: models'}),
-    'provider_refresh_timeout');
-  assert.equal(creationFailureClass({error: "Agent x references unavailable provider 'antigravity-resilient'"}),
-    'provider_unavailable');
-  assert.equal(creationFailureClass({error: 'Unknown model gpt-x'}), 'model_unavailable');
-  assert.equal(creationFailureClass({error: 'something with secret-prompt-canary'}), 'unknown');
+test('a create failure no field names is unknown and hands its cut text to the router, whatever its words', () => {
+  // Rule (audit F1): no word of the text decides a class; these were misread as model, quota or provider failures.
+  for (const error of ['Failed to start agent: unknown error (model gpt-5.5)',
+    'Invalid request: initialPrompt is too long for model claude-opus-5-5',
+    'Invalid thinkingOptionId "xhigh" for model gpt-5.5', 'Directory D:/work/quota-report not found',
+    'Timed out refreshing Claude 2 after 120000ms; pending: models']) {
+    const creation = {phase: 'failed', errorCode: 'unknown', error};
+    assert.equal(creationFailureClass(creation), 'unknown', error);
+    assert.deepEqual(creationFailureText(creation), {provider_message: error});
+  }
+  // A structured code still classifies, and then no text is handed over.
+  assert.equal(creationFailureClass({errorCode: 'quota_exceeded', error: 'secret-canary'}), 'quota');
+  assert.deepEqual(creationFailureText({errorCode: 'quota_exceeded', error: 'secret-canary'}), {});
+  assert.equal(creationFailureText({error: 'x'.repeat(5000)}).provider_message.length, 2000);
   assert.equal(creationFailureClass(undefined), 'unknown');
 });
 
@@ -1694,7 +1704,6 @@ test('creationFailureCode strips generic unknown wire code and creationFailureCl
   // Paseo workspace/request refusals map to request_invalid, never candidate failure classes.
   assert.equal(creationFailureClass({failedStage: 'workspace', errorCode: 'unknown', error: 'secret path canary'}), 'request_invalid');
   assert.equal(creationFailureClass({errorCode: 'branch_already_checked_out', error: 'secret branch canary'}), 'request_invalid');
-  assert.equal(creationFailureClass({errorCode: 'unknown', error: 'Workspace D:/work/games/space_trader not found'}), 'request_invalid');
   const snap = creationRecord;
   assert.equal(typeof snap, 'function');
   // Structured candidate codes map to candidate classes; unclassified errors stay unknown.

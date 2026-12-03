@@ -1,8 +1,9 @@
 """Durable confirmed quota failures, independent of optimistic usage caches.
 
-Contract: an explicit quota-exhausted response latches the quota windows the failing
-model draws (the whole account when they are unknown); other windows stay usable.
-Network errors and generic 429s do not qualify. A latched window is released by a
+Contract: a response the classifier read as a used-up quota (provider_retry: an `account`
+answer with `quota_exhausted`; no word of the text is read here for that) latches the quota
+windows the failing model draws (the whole account when they are unknown); other windows
+stay usable. A latched window is released by a
 successful reading newer than the latch that shows it under 100% used, by that
 reading's reset time passing, or by an explicit clear; an account-wide latch narrows
 to the windows such a reading shows exhausted. No latch waits for a person (owner,
@@ -48,20 +49,6 @@ def _time(value):
         return result if result.tzinfo else result.replace(tzinfo=timezone.utc)
     except (ValueError, TypeError, AttributeError):
         return None
-
-
-_CONFIRMED = re.compile(
-    r'individual quota reached|quota[_ ](?:exceeded|exhausted)|insufficient_quota|'
-    r'(?:usage|credit|spending|weekly|monthly) limit (?:reached|exceeded)|'
-    r'usage_limit_reached|insufficient credits|额度(?:已)?(?:耗尽|用尽)|'
-    # A free allowance used up (OpenCode's hosted free tier, anomalyco/opencode#59387, 2026-10-26: "Free usage exceeded,
-    # subscribe to Go", "You've used today's free messages. They reset at ...").
-    r"free usage exceeded|used today['’]s free messages", re.I)
-
-
-def confirmed(error):
-    """True when a provider's error text explicitly says a quota is used up (network errors and generic 429s are not)."""
-    return isinstance(error, str) and bool(_CONFIRMED.search(error))
 
 
 # The reset a limit error states, in the forms the vendor's own sentences use (anomalyco/opencode#59387 and the issues
@@ -216,12 +203,10 @@ def _bounded(moment, at):
 
 
 def record(account, error, *, windows=None, at=None, source=None, path=None, resets_at=None):
-    """Latch the quota windows `windows` (the whole account when None) for an error that `confirmed` reads as a used-up
-    quota, with its reset: `resets_at`, a time the vendor gave as data (a retry-after field, read by the caller), beats
-    the reset the sentence states (`stated_reset`); both are held to the bounds of `stated_reset`. The error text is not
-    stored."""
-    if not confirmed(error):
-        return False
+    """Latch the quota windows `windows` (the whole account when None) for an error the caller's classifier read as a
+    used-up quota (provider_retry.record), with its reset: `resets_at`, a time the vendor gave as data (a retry-after
+    field, read by the caller), beats the reset the sentence states (`stated_reset`); both are held to the bounds of
+    `stated_reset`. The error text is not stored."""
     path = path or store_path()
     at = at or datetime.now(timezone.utc).isoformat()
     given = _time(resets_at) if isinstance(resets_at, str) else resets_at
@@ -378,13 +363,3 @@ def clear(account, *, path=None, expected_observed_at=None):
         row.update(blocked=False, observed_at=datetime.now(timezone.utc).isoformat())
         override_store.write(path, doc)
         return True
-
-
-if __name__ == '__main__':
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--clear', metavar='ACCOUNT', help='Explicitly clear one confirmed quota failure')
-    args = parser.parse_args()
-    if args.clear:
-        clear(args.clear)
-    print(json.dumps(_read(store_path()), ensure_ascii=False, indent=2))

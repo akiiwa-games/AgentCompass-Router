@@ -4,10 +4,12 @@ Contract: a definitive create failure (`host_creation_failed`) cools down a cand
 positive structured evidence that the failure belongs to the candidate (provider, account or model). A failure
 class that means the provider itself never came up (`provider_refresh_timeout`, `provider_unavailable`) cools
 the whole account; a candidate model/quota/subscription failure cools that account's model. Request-scoped or
-unclassified (`unknown`) refusals never record a cooldown. The first failure cools for COOLDOWN_MINUTES; each
-consecutive failure doubles it up to MAX_COOLDOWN_MINUTES. A worker that later starts on the account clears its
-entries. Uncertain outcomes (timeouts, lost replies) never record here: the worker may exist. No remote error
-text is stored.
+unclassified (`unknown`) refusals never record a cooldown. A class comes from the bridge's structured fields, or for a
+failure no field names from the classifier's reading of its text (provider_retry.CREATION_SCOPE_CLASSES: an `account`
+answer cools the account, a `model` or `transient` one only that model); never from words. The first failure cools for
+COOLDOWN_MINUTES; each consecutive failure doubles it up to MAX_COOLDOWN_MINUTES. A worker that later starts on the
+account clears its entries. Uncertain outcomes (timeouts, lost replies) never record here: the worker may exist. No
+remote error text is stored.
 """
 import os
 from datetime import datetime, timedelta, timezone
@@ -32,7 +34,7 @@ def candidate_failure_class(failure_class, failure_code=None):
         import model_latch
         if model_latch.means_unavailable(failure_code):
             return 'model_unavailable'
-        if account_state.error_means_inactive(None, failure_code):
+        if account_state.error_means_inactive(failure_code):
             return 'subscription_inactive'
     return None
 

@@ -903,7 +903,8 @@ export async function notificationStep(client, record, persist, now = Date.now()
         attentionReason: agent?.attentionReason ?? null, at: new Date(now).toISOString(),
         ...(event.reason === CREATE_FAILED && creation?.phase === 'failed' && !creation.outcome_unknown
           ? {failure_class: creation.failure_class,
-             ...(creation.failure_code ? {failure_code: creation.failure_code} : {})} : {}),
+             ...(creation.failure_code ? {failure_code: creation.failure_code} : {}),
+             ...(creation.provider_message ? {provider_message: creation.provider_message} : {})} : {}),
         ...(event.reason === 'error' ? turnFailure(agent, record) : {}),
         ...(event.reason === 'error' && agent?.providerUnavailable ? {provider_unavailable: true} : {}),
         ...(event.reason === 'finished' ? {replied: await turnReplied(client, agentId)} : {})};
@@ -1256,12 +1257,12 @@ async function watch(dispatchId, parentId, agentId, createDeadline) {
   }
 }
 
-// A fixed vocabulary for a definitive create failure. The SDK error text stays private; the class tells the
-// router whether the whole account (its provider never came up) or only this model failed.
-// A provider's own fields decide; the text is only for a report without them. Text never leaves the bridge.
+// A fixed vocabulary for a definitive create failure: the class tells the router whether the whole account (its provider
+// never came up), only this model, or the request itself failed. Only a provider's or the daemon's own fields decide
+// here; no word of the text is read. A failure no field names is `unknown`, and its text goes to the router as
+// `provider_message` (creationFailureText), whose System-One classifier reads it (provider_retry.classify_scope).
 const INACTIVE_CODES = new Set(['subscription_inactive', 'subscription_expired', 'subscription_canceled',
   'subscription_cancelled', 'plan_expired', 'plan_inactive', 'payment_required', 'payment_failed']);
-const INACTIVE_TEXT = /subscription(?:_| (?:has |is |was )?)(?:expired|cancel+ed|inactive|lapsed)|plan (?:has |is )?(?:expired|cancel+ed|inactive)|payment[_ ](?:required|failed)|past[_ ]due|订阅(?:已)?(?:过期|到期|失效|取消)/i;
 const REQUEST_FAILURE_CODES = new Set([
   'directory_not_found', 'source_required', 'unknown_project', 'archived_project',
   'branch_already_checked_out', 'missing_checkout_target', 'unknown_branch',
@@ -1306,9 +1307,8 @@ function isStrictAncestorPath(ancestor, child) {
   return kid.startsWith(prefix);
 }
 
-export function subscriptionLapsed(code, status, text) {
-  if (code || status) return status === 402 || INACTIVE_CODES.has(String(code ?? '').trim().toLowerCase());
-  return typeof text === 'string' && INACTIVE_TEXT.test(text);
+export function subscriptionLapsed(code, status) {
+  return status === 402 || INACTIVE_CODES.has(String(code ?? '').trim().toLowerCase());
 }
 
 // Why this session is no worker's parent, from the agent record alone; null when it can be one. The daemon resolves a
@@ -1326,20 +1326,21 @@ export function creationFailureClass(creation) {
   // Paseo's toWorktreeWireError converts any Error without a worktree code (including "Workspace ... not found")
   // into errorCode: "unknown"; that sentinel is not a provider error code.
   const code = rawCode === 'unknown' ? '' : rawCode;
-  const text = typeof creation?.error === 'string' ? creation.error : '';
   if (creation?.failedStage === 'workspace' || (code && REQUEST_FAILURE_CODES.has(code))) return 'request_invalid';
-  if (subscriptionLapsed(code || undefined, creation?.statusCode, text)) return 'subscription_inactive';
+  if (subscriptionLapsed(code, creation?.statusCode)) return 'subscription_inactive';
   if (code && PROVIDER_TIMEOUT_CODES.has(code)) return 'provider_refresh_timeout';
   if (code && PROVIDER_UNAVAILABLE_CODES.has(code)) return 'provider_unavailable';
   if (code && QUOTA_CODES.has(code)) return 'quota';
   if (code && MODEL_UNAVAILABLE_CODES.has(code)) return 'model_unavailable';
-  if (/^workspace\s+\S+\s+not found$/i.test(text.trim())
-      || /^working directory\b.*(?:not found|does not exist)/i.test(text.trim())) return 'request_invalid';
-  if (/timed out refreshing|refresh(?:ing)? timed out/i.test(text)) return 'provider_refresh_timeout';
-  if (/unavailable provider|provider (?:is )?unavailable|not (?:installed|signed in)|sign in/i.test(text)) return 'provider_unavailable';
-  if (/quota|usage limit|rate.?limit/i.test(text)) return 'quota';
-  if (/model/i.test(text) && /unknown|not found|unsupported|invalid/i.test(text)) return 'model_unavailable';
   return 'unknown';
+}
+
+// The text of a create failure no field names (`unknown`), cut like a failed turn's (turnFailure): the router's
+// classifier reads it and the caller's answer quotes it. Nothing for a failure a field names.
+export function creationFailureText(creation) {
+  if (creationFailureClass(creation) !== 'unknown') return {};
+  const text = typeof creation?.error === 'string' ? creation.error.trim() : '';
+  return text ? {provider_message: text.slice(0, RETRY_MESSAGE_LIMIT)} : {};
 }
 
 // The provider's own error code as the daemon recorded it (a plugin's ProviderActionError code, e.g. INVALID_MODEL).
@@ -1363,7 +1364,8 @@ export async function creationRecord(client, key) {
   if (!snapshot) return null;
   return {phase: snapshot.phase, outcome_unknown: Boolean(snapshot.outcomeUnknown), agent_id: snapshot.agentId ?? null,
     agent_created: Boolean(snapshot.agent),
-    ...(snapshot.phase === 'failed' ? {failure_class: creationFailureClass(snapshot), ...creationFailureCode(snapshot)} : {})};
+    ...(snapshot.phase === 'failed' ? {failure_class: creationFailureClass(snapshot), ...creationFailureCode(snapshot),
+      ...creationFailureText(snapshot)} : {})};
 }
 
 function workspaceDirOf(workspace) {
@@ -1498,7 +1500,7 @@ export function project(agent) {
     'currentModeId', 'thinkingOptionId', 'effectiveThinkingOptionId', 'labels']
     .filter(k => agent[k] !== undefined).map(k => [k, agent[k]]));
   if (Array.isArray(agent.pendingPermissions)) result.pendingPermissionCount = agent.pendingPermissions.length;
-  if (subscriptionLapsed(agent.lastErrorCode, agent.lastErrorStatus, agent.lastError)) result.lastErrorClass = 'subscription_inactive';
+  if (subscriptionLapsed(agent.lastErrorCode, agent.lastErrorStatus)) result.lastErrorClass = 'subscription_inactive';
   return result;
 }
 
@@ -1573,11 +1575,12 @@ export async function execute(client, input, notify = ensureNotification) {
     } catch {
       if (creation?.kind === 'agent' && creation.idempotencyKey === input.dispatch_id
           && creation.phase === 'failed' && creation.outcomeUnknown === false) {
-        // Keep arbitrary SDK error text private; only structured, definitive
-        // failure authorizes reservation release. Timeouts remain ambiguous.
+        // Only a definitive failure authorizes reservation release. Timeouts remain ambiguous. The thrown error's own
+        // text is not forwarded: the creation record's is.
         stopWatcher(input, 'host_creation_failed');
         return {ok: false, sent: false, error: 'host_creation_failed', failure_class: creationFailureClass(creation),
-          ...creationFailureCode(creation), completion_notification: {...completion_notification, status: 'creation_failed'}};
+          ...creationFailureCode(creation), ...creationFailureText(creation),
+          completion_notification: {...completion_notification, status: 'creation_failed'}};
       }
       // A timeout can follow successful creation; never report definite failure here.
       return {ok: false, sent: true, error: 'create_outcome_uncertain_reconcile_by_label', completion_notification};

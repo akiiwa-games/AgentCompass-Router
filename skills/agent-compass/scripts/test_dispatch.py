@@ -3200,6 +3200,101 @@ class CreateLifecycleTests(unittest.TestCase):
             launch_failures.clear('claude-lab')
             self.assertEqual(self.prepare(self.issue())['state'], 'prepared')
 
+    def settle_text_failure(self, message, answer):
+        """A definitive create failure no field names, with Paseo's message, read by a faked classifier answer."""
+        import provider_retry
+        store = self.root / 'launch-failures.json'
+        asked = []
+
+        def classify(account, provider, model, text, failure):
+            asked.append((text, failure))
+            return answer
+        with patch.dict(os.environ, {'ROUTER_LAUNCH_FAILURES': str(store)}),                 patch.object(provider_retry, 'classify_scope', side_effect=classify):
+            row = self.claimed()
+            creation = {'phase': 'failed', 'outcome_unknown': False, 'agent_created': False, 'failure_class': 'unknown',
+                        'provider_message': message}
+            settled = flow.reconcile(row['dispatch_id'], self.observe_only(creation), now=self.now)[0]
+        return settled, registry.inspect(row['dispatch_id']), store, asked
+
+    def test_a_create_failure_no_field_names_is_classified_from_its_text_and_a_request_refusal_cools_nothing(self):
+        """Rule (audit F1): the classifier, not a word of the text, attributes a create failure; a refusal it reads as
+        the request's own (`none`) cools nothing, switches nothing, and the caller's answer quotes Paseo's message. The
+        message stays out of event reasons, the cause and the ledger."""
+        message = 'Invalid thinkingOptionId "xhigh" for model gpt-5.5 secret-canary'
+        settled, row, store, asked = self.settle_text_failure(message, ('none', {'source': 'system_one'}))
+        self.assertEqual(asked, [(message, 'host_creation_failed')])
+        self.assertEqual((row['state'], row['failure_class']), ('create_failed', 'request_invalid'))
+        self.assertFalse(store.exists())
+        self.assertIs(settled['create_failure_attributed'], False)
+        self.assertTrue(settled['next_action'].startswith(flow.REQUEST_CREATE_FAILED_NEXT))
+        self.assertIn(message, settled['next_action'])
+        self.assertFalse(any('canary' in str(e.get('reason')) for e in row['events']))
+        self.assertNotIn('canary', flow.failure_cause(row))
+        ledger = self.root / 'ledger.jsonl'
+        self.assertNotIn('canary', ledger.read_text(encoding='utf-8') if ledger.exists() else '')
+
+    def test_a_create_failure_the_classifier_reads_as_the_models_cools_that_model(self):
+        """Rule (provider_retry.CREATION_SCOPE_CLASSES): a `model` answer is the candidate's failure: cooled, switched."""
+        settled, row, store, _ = self.settle_text_failure('Unknown model gpt-x', ('model', {'source': 'system_one'}))
+        self.assertEqual(row['failure_class'], 'model_unavailable')
+        self.assertTrue(json.loads(store.read_text(encoding='utf-8'))['entries'])
+        self.assertIs(settled['create_failure_attributed'], True)
+        self.assertEqual(settled['next_action'], flow.CREATE_FAILED_NEXT)
+
+    def test_a_create_failure_the_classifier_reads_as_transient_cools_only_that_model(self):
+        """Rule (provider_retry.CREATION_SCOPE_CLASSES): a `transient` answer holds only the model, as it does for a
+        failed turn; the account's other models stay eligible."""
+        import launch_failures
+        _, row, store, _ = self.settle_text_failure('upstream connect error', ('transient', {'source': 'system_one'}))
+        bundle = row['bundle']
+        with patch.dict(os.environ, {'ROUTER_LAUNCH_FAILURES': str(store)}):
+            entries = launch_failures.active(now=self.now)
+        self.assertIsNotNone(launch_failures.reason(bundle, entries, now=self.now))
+        other = dict(bundle, model=f"{bundle['model']}-other")
+        self.assertIsNone(launch_failures.reason(other, entries, now=self.now))
+
+    def test_a_create_failure_the_classifier_cannot_answer_stays_unknown_and_quotes_the_host(self):
+        """Degrade (audit F1): no answer is `unknown`: no cooldown, no switch, Paseo's message in next_action."""
+        message = 'Failed to start agent: unknown error (model gpt-5.5)'
+        settled, row, store, _ = self.settle_text_failure(message, ('unknown', {'source': 'scorer_unavailable'}))
+        self.assertEqual(row['failure_class'], 'unknown')
+        self.assertFalse(store.exists())
+        self.assertIs(settled['create_failure_attributed'], False)
+        self.assertTrue(settled['next_action'].endswith(flow.HOST_ERROR_TEXT.format(error=message)))
+
+    def test_a_flag_on_a_create_failure_has_the_consequence_it_has_on_a_failed_turn(self):
+        """Rule (provider_retry.flagged, latch_quota): a flag counts only on an `account` answer, on a create failure as
+        on a failed turn. A `model` answer with any flag latches nothing on the account; `account` with
+        `quota_exhausted` latches the windows the bundle draws; `account` with `subscription_inactive` latches the plan."""
+        import account_state
+        import quota_exhaustion
+        state = self.root / 'state'
+        state.mkdir()
+        with patch.dict(os.environ, {'ROUTER_STATE_DIR': str(state)}), \
+                patch.object(account_fleet, 'load_accounts', return_value=self.accounts):
+            both = {'source': 'system_one', 'quota_exhausted': True, 'subscription_inactive': True}
+            _, row, store, _ = self.settle_text_failure('Your plan is no longer active', ('model', both))
+            account = row['bundle']['account']
+            self.assertEqual(row['failure_class'], 'model_unavailable')
+            self.assertEqual(account_state.latched(), {})
+            self.assertIsNone(quota_exhaustion.ends(account))
+            store.unlink()
+
+            _, row, store, _ = self.settle_text_failure("You've hit your usage limit.",
+                                                        ('account', {'source': 'system_one', 'quota_exhausted': True}))
+            drawn = registry.quota_latch(row['bundle'], self.accounts)
+            self.assertEqual(drawn[0], True)
+            latch = quota_exhaustion._read(quota_exhaustion.store_path())['accounts'][account]
+            self.assertEqual(latch.get('windows'), sorted(drawn[1]) if drawn[1] else None)
+            self.assertEqual(account_state.latched(), {})
+            quota_exhaustion.clear(account)
+            store.unlink(missing_ok=True)
+
+            _, row, _, _ = self.settle_text_failure('Your plan is no longer active',
+                                                    ('account', {'source': 'system_one', 'subscription_inactive': True}))
+            self.assertIn(account, account_state.latched())
+            self.assertIsNone(quota_exhaustion.ends(account))
+
     def test_a_request_never_admitted_fails_only_after_its_provider_deadline(self):
         for provider, seconds in (('claude-lab', registry.CREATE_DEADLINE),
                                   ('antigravity-resilient', registry.CREATE_DEADLINES['antigravity-resilient'])):
@@ -3275,7 +3370,8 @@ class CreateLifecycleTests(unittest.TestCase):
         creation = {'phase': 'failed', 'outcome_unknown': True, 'agent_id': row['dispatch_id'], 'agent_created': False, 'failure_class': 'unknown'}
         settled = flow.reconcile(row['dispatch_id'], self.observe_only(creation), now=self.now)
         self.assertEqual(settled[0]['state'], 'create_failed')
-        self.assertEqual(settled[0]['next_action'], flow.REQUEST_CREATE_FAILED_NEXT)
+        self.assertTrue(settled[0]['next_action'].startswith(flow.REQUEST_CREATE_FAILED_NEXT))
+        self.assertIs(settled[0]['create_failure_attributed'], False)
         cand_row = self.claim_row(self.prepare(self.issue(dict(self.task, task_id='cand-fail', expected_hours=0.001)),
                                                dict(self.task, task_id='cand-fail', expected_hours=0.001)))
         cand_settled = flow.reconcile(cand_row['dispatch_id'],
@@ -3354,14 +3450,6 @@ class CreateLifecycleTests(unittest.TestCase):
         with patch.object(launch_failures, 'clear', side_effect=PermissionError(5, 'denied')):
             observed = registry.observe(row['dispatch_id'], self.snapshot(row), now=self.now + timedelta(seconds=11))
         self.assertEqual(observed['state'], 'started')
-
-    def test_a_quota_store_that_cannot_be_written_does_not_lose_the_observation(self):
-        row = self.claimed()
-        import quota_exhaustion
-        with patch.object(quota_exhaustion, 'record', side_effect=PermissionError(5, 'denied')):
-            observed = registry.observe(row['dispatch_id'], self.snapshot(row, status='error', lastError='quota exceeded'),
-                                        now=self.now + timedelta(seconds=11))
-        self.assertEqual(observed['state'], 'failed')
 
     def test_a_quota_store_read_denied_for_a_moment_is_retried(self):
         import override_store
@@ -4492,7 +4580,7 @@ class ModelLatchTests(unittest.TestCase):
                 self.creates.append(request['request']['provider'])
                 return {'ok': True, 'sent': True, 'agent': None}
             row = registry.inspect(request['dispatch_id'])
-            return {'ok': True, 'agent': started(row, 'error', lastError='invalid model selection')}
+            return {'ok': True, 'agent': started(row, 'error')}     # the bridge's snapshot carries no error text
         result, code = self.roll(host)
         self.assertEqual((result['status'], code), ('blocked', 2))
         self.assertEqual(result['cause'], 'no_candidate_left')
@@ -4579,7 +4667,9 @@ class ProviderRetryTests(unittest.TestCase):
 
         def classify(account, provider, model, message, failure):
             self.asked.append((account, provider, model, message, failure))
-            return (self.scopes.pop(0) if self.scopes else 'unknown'), {'source': 'system_one', 'scorer_type': 'fake'}
+            answer = self.scopes.pop(0) if self.scopes else 'unknown'     # a scope, or (scope, {flag: True})
+            scope, flags = answer if isinstance(answer, tuple) else (answer, {})
+            return scope, {'source': 'system_one', 'scorer_type': 'fake', **flags}
         classifier = patch.object(provider_retry, 'classify_scope', side_effect=classify)
         classifier.start()
         self.addCleanup(classifier.stop)
@@ -4658,13 +4748,13 @@ class ProviderRetryTests(unittest.TestCase):
         self.assertTrue(any('provider turn failed' in e and self.V2_MESSAGE in e for e in excluded), excluded)
 
     def test_a_turn_that_failed_on_a_used_up_quota_latches_the_windows_it_draws_and_holds_nothing(self):
-        """A confirmed used-up quota (quota_exhaustion.confirmed) is the exhaustion of the windows the model draws, recorded
-        where exhausted windows are (quota_exhaustion), not a provider hold; with no reset in the sentence it is due at the
-        latches' re-probe period (account_state.LATCH_RETRY_HOURS) from the observation."""
+        """A used-up quota (the classifier's `account` answer with `quota_exhausted`) is the exhaustion of the windows the
+        model draws, recorded where exhausted windows are (quota_exhaustion), not a provider hold; with no reset in the
+        sentence it is due at the latches' re-probe period (account_state.LATCH_RETRY_HOURS) from the observation."""
         import account_state
         import provider_retry
         import quota_exhaustion
-        self.scopes = ['account']
+        self.scopes = [('account', {'quota_exhausted': True})]
         row = self.launched()
         registry.observe(row['dispatch_id'], self.snapshot(row), now=self.now)
         at = self.now + timedelta(seconds=15)
@@ -4682,20 +4772,57 @@ class ProviderRetryTests(unittest.TestCase):
         self.assertEqual(quota_exhaustion.exhausted_windows(account, now=due + timedelta(minutes=1), read_only=True), set())
 
     def test_a_used_up_quota_the_classifier_scoped_to_the_model_is_held_as_answered_and_latches_nothing(self):
-        """Classifier authority (provider_retry docstring): the quota pattern decides only for an `account` answer or
-        none; a `model` answer holds the model, on the watcher's path and on the observation's own reading alike."""
+        """Classifier authority (provider_retry docstring): the quota flag latches only on an `account` answer; a `model`
+        answer holds the model, whatever its flags."""
         import provider_retry
         import quota_exhaustion
-        self.scopes = ['model']
+        self.scopes = [('model', {'quota_exhausted': True})]
         row = self.launched()
         registry.observe(row['dispatch_id'], self.snapshot(row), now=self.now)
         at = self.now + timedelta(seconds=15)
-        registry.observe(row['dispatch_id'], self.snapshot(row, status='error', lastError=self.FREE_LIMIT,
-                                                          updatedAt=at.isoformat()),
-                         now=self.now + timedelta(seconds=20))
+        terminal = {'reason': 'error', 'status': 'error', 'attentionReason': 'error', 'at': at.isoformat(),
+                    'failure_code': 'provider_turn_failed', 'provider_message': self.FREE_LIMIT}
+        registry.observe(row['dispatch_id'], self.snapshot(row, status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=20), terminal=terminal)
         self.assertEqual(self.asked[0][3], self.FREE_LIMIT)
         self.assertEqual(quota_exhaustion.exhausted_windows(self.bundle['account'], now=at, read_only=True), set())
         self.assertEqual(set(provider_retry.active(now=at)), {f"{self.bundle['account']}/{self.bundle['model']}"})
+
+    def test_a_lapsed_subscription_the_classifier_scoped_to_the_account_latches_the_plan_not_a_hold(self):
+        """Rule (provider_retry.record, audit F3): an `account` answer with `subscription_inactive` latches the account's
+        plan (account_state) instead of a hold; the same flag on a `model` answer latches nothing."""
+        import account_state
+        import provider_retry
+        terminal = {'failure_code': 'provider_turn_failed', 'provider_message': 'Your plan is no longer active',
+                    'at': self.now.isoformat()}
+        self.scopes = [('model', {'subscription_inactive': True}), ('account', {'subscription_inactive': True})]
+        provider_retry.record(self.bundle, terminal, dispatch_id='d-model')
+        self.assertEqual(account_state.latched(), {})
+        self.assertIsNone(provider_retry.record(self.bundle, terminal, dispatch_id='d-lapse'))
+        self.assertIn(self.bundle['account'], account_state.latched())
+        self.assertNotIn(self.bundle['account'], provider_retry.active(now=self.now))
+
+    def test_hold_clear_of_an_account_ends_its_holds_and_its_quota_and_plan_latches(self):
+        """Rule (provider_retry.clear_command, audit F6): `agentcompass hold --clear ACCOUNT` is the one manual clear of
+        all three: provider holds, the confirmed quota latch and the plan-inactive latch; every text names it."""
+        import contextlib
+        import io
+        import account_state
+        import provider_retry
+        import quota_exhaustion
+        account = self.bundle['account']
+        self.scopes = ['model']
+        provider_retry.record(self.bundle, {'failure_code': 'provider_turn_failed', 'provider_message': 'overloaded',
+                                            'at': self.now.isoformat()}, dispatch_id='d-hold')
+        quota_exhaustion.record(account, 'used up', at=self.now.isoformat())
+        account_state.record_launch_error(account, code='subscription_inactive', at=self.now.isoformat())
+        self.assertTrue(provider_retry.active(now=self.now) and quota_exhaustion.ends(account) and account_state.latched())
+        with contextlib.redirect_stdout(io.StringIO()):
+            provider_retry.main(['--clear', account])
+        self.assertEqual(provider_retry.active(now=self.now), {})
+        self.assertIsNone(quota_exhaustion.ends(account))
+        self.assertEqual(account_state.latched(), {})
+        self.assertIn(f'`{provider_retry.CLEAR_COMMAND} <account>`', account_state.latch_reason({'observed_at': self.now.isoformat()}))
 
     def test_an_error_the_classifier_reads_as_not_the_provider_holds_nothing(self):
         import provider_retry
@@ -4889,19 +5016,26 @@ class ProviderRetryTests(unittest.TestCase):
 
         def run(scorer_type, instructions, text, schema, timeout, config, account=None):
             asked.append(text)
-            return {'scope': 'account', 'reason': 'a free-usage quota shared by the free models'}, 'claude', 'haiku'
+            return {'scope': 'account', 'reason': 'a free-usage quota shared by the free models',
+                    'quota_exhausted': True, 'subscription_inactive': False}, 'claude', 'haiku'
         with patch.object(scorer_client, 'scorer_accounts', return_value=['claude']), \
                 patch.object(scorer_client, 'load_scorer_config', return_value={'scorer_type': 'claude_haiku_low'}), \
                 patch.object(scorer_client, 'run_structured', side_effect=run):
             scope, meta = self.real_classify('opencode', 'opencode', 'glm-5.3-flash-free', self.V2_MESSAGE,
                                              'provider_turn_failed')
-        self.assertEqual((scope, meta['source']), ('account', 'system_one'))
+        self.assertEqual((scope, meta['source'], meta['quota_exhausted']), ('account', 'system_one', True))
+        self.assertNotIn('subscription_inactive', meta)
         self.assertIn(self.V2_MESSAGE, asked[0])
         self.assertIn('provider_turn_failed', asked[0])
         with patch.object(scorer_client, 'scorer_accounts', return_value=['claude']), \
                 patch.object(scorer_client, 'load_scorer_config', return_value={'scorer_type': 'claude_haiku_low'}), \
                 patch.object(scorer_client, 'run_structured', return_value=({'scope': 'quota'}, 'claude', 'haiku')):
             self.assertEqual(self.real_classify('opencode', 'opencode', 'm', self.MESSAGE)[0], 'unknown')
+        # An answer without its flags is no answer: unknown, with no flag (the degrade of every text question).
+        with patch.object(scorer_client, 'scorer_accounts', return_value=['claude']),                 patch.object(scorer_client, 'load_scorer_config', return_value={'scorer_type': 'claude_haiku_low'}),                 patch.object(scorer_client, 'run_structured', return_value=({'scope': 'account', 'reason': 'r'}, 'claude', 'haiku')):
+            scope, meta = self.real_classify('opencode', 'opencode', 'm', self.MESSAGE)
+        self.assertEqual(scope, 'unknown')
+        self.assertFalse(any(meta.get(flag) for flag in ('quota_exhausted', 'subscription_inactive')))
         self.assertEqual(self.real_classify('opencode', 'opencode', 'm', None)[0], 'unknown')
 
 

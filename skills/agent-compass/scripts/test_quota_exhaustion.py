@@ -6,13 +6,12 @@ RECENT = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
 BEFORE = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
 
 
-def test_only_confirmed_quota_errors_latch_and_persist(tmp_path):
+def test_a_quota_the_caller_classified_latches_and_its_text_is_not_kept(tmp_path):
+    # The classifier decided it is a used-up quota (provider_retry.record); no word of the text is read here for that.
     path = tmp_path / 'quota.json'
-    assert not q.record('account', 'HTTP 429: temporary rate limit', path=path)
-    assert not q.record('account', 'Network timeout', path=path)
-    assert q.record('account', 'Individual quota reached', at=RECENT, path=path)
+    assert q.record('account', 'secret-canary: whatever the words', at=RECENT, path=path)
     assert q.stopping('account', path=path) == {q.ALL}    # no window known: the whole account
-    assert 'Individual quota' not in path.read_text()
+    assert 'canary' not in path.read_text()
     assert q.stopping('another', path=path) == set()
 
 

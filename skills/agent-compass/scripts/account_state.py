@@ -40,17 +40,12 @@ PLAN_VENDOR_WORDS = frozenset(('antigravity', 'chatgpt', 'claude', 'google', 'ai
 # Families whose account is a paid subscription: a free plan there is a lapse. OpenCode's free models are its product.
 SUBSCRIPTION_FAMILIES = ('claude', 'codex', 'antigravity', 'pi', 'omp')
 LATCH_FILE = 'plan-inactive.json'
-# What the Paseo bridge reports (lastErrorClass, failure_class) or a provider's own error code. Structured fields decide
-# when present; the text pattern is only for a report with none. A model-level refusal ("your plan does not include this
-# model") never matches: the account still runs its other models.
+# What the Paseo bridge reports (lastErrorClass, failure_class) or a provider's own error code. Only these structured
+# fields decide; a text with none is read by the classifier (provider_retry: an `account` answer with
+# `subscription_inactive`), never here.
 INACTIVE_ERROR_CODES = frozenset(('subscription_inactive', 'subscription_expired', 'subscription_canceled',
                                   'subscription_cancelled', 'plan_expired', 'plan_inactive', 'payment_required',
                                   'payment_failed'))
-_LAUNCH_ERROR = re.compile(
-    r'subscription(?:_| (?:has |is |was )?)(?:expired|cancel+ed|inactive|lapsed)|'
-    r'plan (?:has |is )?(?:expired|cancel+ed|inactive)|'
-    r'payment[_ ](?:required|failed)|past[_ ]due|'
-    r'订阅(?:已)?(?:过期|到期|失效|取消)', re.I)
 
 
 ONLINE_PLAN_SOURCES = ('usage_api', 'usage_api_shared', 'profile_api', 'account-tier', 'settings_api', 'user_api')
@@ -258,15 +253,13 @@ def _read_latches(path):
     return document if isinstance(document, dict) and isinstance(document.get('accounts'), dict) else {'accounts': {}}
 
 
-def error_means_inactive(error=None, code=None, status=None):
-    if code or status:
-        return status == 402 or str(code or '').strip().lower() in INACTIVE_ERROR_CODES
-    return isinstance(error, str) and bool(_LAUNCH_ERROR.search(error))
+def error_means_inactive(code=None, status=None):
+    return status == 402 or str(code or '').strip().lower() in INACTIVE_ERROR_CODES
 
 
 def usage_refused_plan(row):
     """The usage API's own status or error code says the subscription has lapsed. Its text is not consulted."""
-    return error_means_inactive(None, row.get('error_code'), row.get('error_status'))
+    return error_means_inactive(row.get('error_code'), row.get('error_status'))
 
 
 def usage_refused_credentials(row, collector_words=()):
@@ -310,10 +303,11 @@ def _latch_context(account, state_dir=None):
     return found_key, found_plan
 
 
-def record_launch_error(account, error=None, *, code=None, status=None, at=None, source=None, state_dir=None,
+def record_launch_error(account, *, code=None, status=None, at=None, source=None, state_dir=None,
                         credential_key=None, online_plan=None):
-    """Latch `plan_inactive` when a launch reports the subscription has lapsed. Returns True when it did."""
-    if not error_means_inactive(error, code, status):
+    """Latch `plan_inactive` when a launch's structured code or status says the subscription has lapsed (a classifier's
+    answer passes `code='subscription_inactive'`). Returns True when it did."""
+    if not error_means_inactive(code, status):
         return False
     import override_store
     path = latch_path(state_dir)
@@ -428,9 +422,10 @@ def latch_retry_at(latch):
 
 
 def latch_reason(latch):
+    import provider_retry
     retry_at = latch_retry_at(latch) or f'after {LATCH_RETRY_HOURS:g}h'
     return (f'a launch reported the subscription inactive (auto-retry at {retry_at}, '
-            'or clear with `account_state.py --clear <account>`)')
+            f'or clear with `{provider_retry.CLEAR_COMMAND} <account>`)')
 
 
 def latch_outlived(latch, last_good, row=None, now=None):
@@ -456,13 +451,3 @@ def latch_outlived(latch, last_good, row=None, now=None):
     return bool(row.get('plan_source') in ONLINE_PLAN_SOURCES and plan
                 and not plan_is_inactive(family, plan) and plan_read and plan_read > observed
                 and (not prior_plan or plan_without_vendor(plan) != plan_without_vendor(prior_plan)))
-
-
-if __name__ == '__main__':
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--clear', metavar='ACCOUNT', help='Clear one latched launch failure by hand')
-    args = parser.parse_args()
-    if args.clear:
-        clear_latch(args.clear)
-    print(json.dumps(latched(), ensure_ascii=False, indent=2))

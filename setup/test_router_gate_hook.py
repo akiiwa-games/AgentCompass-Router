@@ -159,8 +159,7 @@ class RouterGateHookTests(unittest.TestCase):
             missing = Path(directory) / 'missing.json'
             exhaustion.record('lab-acct', 'Individual quota reached', windows=['five_hour', 'weekly'])
             text = gate.check_account_quota_exhausted('lab-acct', missing, T0, windows=['weekly', 'monthly'])
-            script = Path(exhaustion.__file__).resolve().as_posix()
-            clear = f'python -X utf8 "{script}" --clear lab-acct'
+            clear = f"{gate.router_module('provider_retry').CLEAR_COMMAND} lab-acct"    # the one clear of every lock
             self.assertIn(clear, text)
             said = text.replace(clear, '')    # the account and windows are named by the refusal itself, not only by the command
             self.assertIn('lab-acct', said)
@@ -183,9 +182,6 @@ class RouterGateHookTests(unittest.TestCase):
             exhaustion.record('lab-acct', 'Individual quota reached')
             text = gate.check_account_quota_exhausted('lab-acct', missing, T0, windows=['weekly'])
             self.assertIn('every window of lab-acct', text)
-            with mock.patch.object(gate.sys, 'frozen', True, create=True):
-                self.assertIn(f'agentcompass -X utf8 "{script}" --clear lab-acct',
-                              gate.check_account_quota_exhausted('lab-acct', missing, T0, windows=['weekly']))
 
     def run_main(self, raw):
         out, err = io.StringIO(), io.StringIO()

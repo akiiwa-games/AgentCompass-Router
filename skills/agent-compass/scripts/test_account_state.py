@@ -645,29 +645,22 @@ class StateTests(Machine):
 
 
 class LaunchLatchTests(Machine):
-    def test_only_a_subscription_failure_latches_and_structured_fields_decide(self):
-        for error, code, status, expected in (
-                ('Your subscription has expired', None, None, True),
-                ('payment required', None, None, True),
-                ('订阅已过期', None, None, True),
-                ('whatever the words', 'subscription_inactive', None, True),
-                ('whatever the words', None, 402, True),
-                ('Your subscription has expired', 'quota', None, False),
-                ('Your plan does not include this model', None, None, False),
-                ('The model is not available on your plan', None, None, False),
-                ('rate limit exceeded', None, None, False),
-                (None, None, None, False)):
-            with self.subTest(error=error, code=code, status=status):
-                self.assertEqual(account_state.error_means_inactive(error, code, status), expected)
+    def test_only_a_structured_code_or_status_says_a_subscription_lapsed(self):
+        """Rule (audit F3): the code or the status decides; the error's words are the classifier's (provider_retry)."""
+        for code, status, expected in (('subscription_inactive', None, True), ('PAYMENT_REQUIRED', None, True),
+                                       (None, 402, True), ('quota', None, False), ('model_not_found', None, False),
+                                       (None, 429, False), (None, None, False)):
+            with self.subTest(code=code, status=status):
+                self.assertEqual(account_state.error_means_inactive(code, status), expected)
 
     def test_a_launch_failure_excludes_until_a_newer_good_reading(self):
         self.codex_login('plus')
         self.cache(age_hours=1, codex={'plan_label': 'plus'})
-        self.assertTrue(account_state.record_launch_error('codex', 'Your subscription has expired',
+        self.assertTrue(account_state.record_launch_error('codex', code='subscription_inactive',
                                                           at=self.now.isoformat()))
         self.assertEqual(self.row()['status'], account_state.PLAN_INACTIVE)
         self.assertExcluded('codex', 'plan inactive')
-        self.assertFalse(account_state.record_launch_error('codex', 'Your plan does not include this model'))
+        self.assertFalse(account_state.record_launch_error('codex', code='model_not_found'))
         # A routine reading with no plan change or the same online plan ('plus') must not unlock the latch.
         self.cache(age_hours=-0.1, codex={'plan_label': 'plus'})
         self.assertEqual(self.row()['status'], account_state.PLAN_INACTIVE)
@@ -680,7 +673,7 @@ class LaunchLatchTests(Machine):
     def test_launch_latch_unlocks_on_credential_rotation_or_worker_start(self):
         self.claude_login()
         self.cache(age_hours=0.1, claude={'windows': self.windows(window='seven_day')})
-        self.assertTrue(account_state.record_launch_error('claude', 'Your subscription has expired',
+        self.assertTrue(account_state.record_launch_error('claude', code='subscription_inactive',
                                                           at=self.now.isoformat()))
         self.assertEqual(self.row('claude')['status'], account_state.PLAN_INACTIVE)
         # Routine 5-minute poll on the same credential (Claude usage API has no plan_type) keeps the latch.
@@ -694,7 +687,7 @@ class LaunchLatchTests(Machine):
         self.assertEqual(self.row('claude')['status'], account_state.READY)
         self.assertEqual(account_state.latched(), {})
         # Re-latch and verify that an observed started worker clears the latch.
-        self.assertTrue(account_state.record_launch_error('claude', 'Your subscription has expired',
+        self.assertTrue(account_state.record_launch_error('claude', code='subscription_inactive',
                                                           at=(self.now + timedelta(minutes=20)).isoformat()))
         self.assertIn('claude', account_state.latched())
         import dispatch_registry
@@ -735,7 +728,7 @@ class LaunchLatchTests(Machine):
         inv0 = inventory.discover(now=self.now)['accounts']
         for acct in ('codex', 'claude', 'claude-magpie'):
             account_state.record_launch_error(
-                acct, 'Your subscription has expired', at=self.now.isoformat(),
+                acct, code='subscription_inactive', at=self.now.isoformat(),
                 credential_key=inv0[acct]['credential_key'],
             )
 
