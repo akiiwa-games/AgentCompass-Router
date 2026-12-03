@@ -685,6 +685,56 @@ class NativeExpressibilityContractTests(unittest.TestCase):
                 self.assertEqual((code_b, res_b['status']), (2, 'blocked'), res_b)
                 self.assertEqual((res_b['worker']['model'], res_b['worker']['account']), (expected_model, expected_account))
 
+    def test_non_paseo_caller_skips_paseo_preflight_and_paseo_fallback_supersedes_unsent_row(self):
+        sonnet = dict(self.account_fleet.bundles(self.accounts)['sonnet55_high'], bundle_id='sonnet55_high', account='claude')
+        sol = dict(self.account_fleet.bundles(self.accounts)['sol_high'], bundle_id='sol_high', account='codex')
+        # 1. Orca caller without native handover goes straight to CLI even when Paseo is reachable: no failed Paseo row.
+        res_orca, code_orca = self._run_roll(
+            ['--new-worker', '--task-id', 'orca-direct-cli'],
+            env={'ORCA_AGENT_SESSION_ID': 'orca-sess-direct'}, selected_bundle=sonnet,
+            cli_ok=True, paseo_ok=True, host_error='parent_agent_not_found',
+        )
+        self.assertEqual((code_orca, res_orca['status']), (0, 'launched'), res_orca)
+        orca_rows = [r for r in self.registry.read_dispatches(self.db_path) if r.get('task_id') == 'orca-direct-cli']
+        self.assertEqual(len(orca_rows), 1, orca_rows)
+        self.assertEqual(orca_rows[0].get('dispatch_mode'), 'cli')
+        self.assertEqual([r for r in orca_rows if r.get('state') == 'failed'], [])
+
+        # 2. A paseo-host caller (without PASEO_AGENT_ID) whose --parent-id is rejected with parent_agent_not_found
+        #    falls back to CLI and supersedes the unsent Paseo preflight row so it neither fails nor double-counts cadence.
+        res_fb, code_fb = self._run_roll(
+            ['--parent-id', 'stale-paseo-parent', '--new-worker', '--task-id', 'paseo-pnf-fallback'],
+            env={}, selected_bundle=sol, cli_ok=True, paseo_ok=True, host_error='parent_agent_not_found',
+        )
+        self.assertEqual((code_fb, res_fb['status']), (0, 'launched'), res_fb)
+        fb_rows = [r for r in self.registry.read_dispatches(self.db_path) if r.get('task_id') == 'paseo-pnf-fallback']
+        paseo_rows = [r for r in fb_rows if r.get('dispatch_mode', 'paseo') == 'paseo']
+        cli_rows = [r for r in fb_rows if r.get('dispatch_mode') == 'cli']
+        self.assertEqual((len(paseo_rows), len(cli_rows)), (1, 1), fb_rows)
+        self.assertEqual(paseo_rows[0]['state'], 'canceled')
+        self.assertIsNone(paseo_rows[0].get('launched_at'))
+        self.assertEqual(paseo_rows[0].get('replaced_by'), cli_rows[0]['dispatch_id'])
+
+        # 3. supersede_preflight guards: refuses non-failed/in-flight rows, but cancels unsent failed resume rows.
+        with self.registry.transaction(self.db_path, upkeep=True) as conn:
+            self.registry.save(conn, {
+                'dispatch_id': 'd-launching', 'decision_id': 'dec-launching', 'state': 'launching',
+                'launched_at': self.registry.stamp(self.registry.utcnow()), 'events': [],
+            })
+            self.registry.save(conn, {
+                'dispatch_id': 'd-resume-pnf', 'decision_id': 'dec-resume-pnf', 'state': 'failed',
+                'operation': 'resume', 'agent_id': 'worker-prev',
+                'launched_at': self.registry.stamp(self.registry.utcnow()),
+                'events': [{'state': 'failed', 'reason': 'host_rejected_before_create:parent_agent_not_found'}],
+            })
+        kept = self.registry.supersede_preflight('d-launching', 'fallback_to_cli', path=self.db_path)
+        self.assertEqual(kept['state'], 'launching')
+        self.assertIsNotNone(kept.get('launched_at'))
+        superseded = self.registry.supersede_preflight('d-resume-pnf', 'fallback_to_cli', replaced_by='d-cli-2', path=self.db_path)
+        self.assertEqual(superseded['state'], 'canceled')
+        self.assertIsNone(superseded.get('launched_at'))
+        self.assertEqual(superseded.get('replaced_by'), 'd-cli-2')
+
 
 if __name__ == '__main__':
     unittest.main()

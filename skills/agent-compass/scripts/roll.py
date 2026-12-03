@@ -1076,6 +1076,10 @@ def paseo(args, out, decision, task, text, parent, usage, judge=None):
         )
         res, code = cli(args, cli_out, decision['selected_bundle'], cli_text)
         settle_claim(claim_row, res, 'cli_not_launched', new_worker=bool(getattr(args, 'new_worker', False)))
+        if res.get('launched') is not False:
+            registry.supersede_preflight(
+                row['dispatch_id'], 'fallback_to_cli:parent_agent_not_found', replaced_by=claim_row['dispatch_id'],
+            )
         return res, code
     failed = receipt.get('state') in ('failed', 'create_failed')
     # launched_at records the single-use claim, before create is sent. Only a
@@ -2008,15 +2012,19 @@ def _run(args, judge):
         if parent_host in NATIVE_HOSTS
         else host_placement.native_handover_spec('native', bundle, fleet, parent_model=parent_model)
     )
+    non_paseo_native = parent_host in NATIVE_HOSTS and native_spec is None
     effective_host = parent_host
-    if parent_host in NATIVE_HOSTS and native_spec is None:
+    if non_paseo_native:
         out = dict(out, warnings=[
             *out.get('warnings', []),
             f'Native hand-over was not used ({why_not_native}); AgentCompass is launching the routed worker directly.',
         ])
-        effective_host = 'paseo'
-    paseo_args = argparse.Namespace(**{**vars(args), 'parent_id': args.parent_id or parent}) if effective_host != parent_host else args
-    use_paseo, no_paseo_because = paseo_choice(provider, effective_host, paseo_args)
+        effective_host = 'cli'
+    use_paseo, no_paseo_because = (
+        (False, f'the parent runs on {parent_host}, not on Paseo')
+        if non_paseo_native
+        else paseo_choice(provider, effective_host, args)
+    )
     # Watched only when a watcher will run after this command: otherwise the worker reports to the parent itself.
     text, prompt_file = prepare_worker_prompt(text, parent, parent_host, parent_address,
                                               watched=bool(use_paseo) and dispatch_flow.watcher_outlives_command())

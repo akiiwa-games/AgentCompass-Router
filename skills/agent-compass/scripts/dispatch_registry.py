@@ -348,6 +348,25 @@ def db_path():
     return Path(os.environ.get('ROUTER_DISPATCH_DB') or Path.home() / '.agent-compass/dispatch.sqlite3')
 
 
+_DISPATCH_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_agent_id ON dispatches(json_extract(data, '$.agent_id'))",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_parent_id ON dispatches(json_extract(data, '$.parent_id'))",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_state_hard ON dispatches(json_extract(data, '$.state'), json_extract(data, '$.hard_until'))",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_launched_at ON dispatches(json_extract(data, '$.launched_at'))",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_created_at ON dispatches(json_extract(data, '$.created_at'))",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_pending_gt ON dispatches(id) WHERE json_extract(data, '$.ground_truth_pending') IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_side_fx ON dispatches(id) WHERE json_extract(data, '$.side_effects_due') IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_fallback ON dispatches(id) WHERE json_extract(data, '$.fallback') IS NOT NULL",
+)
+
+
+def _ensure_schema(connection):
+    connection.execute('CREATE TABLE IF NOT EXISTS decisions (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
+    connection.execute('CREATE TABLE IF NOT EXISTS dispatches (id TEXT PRIMARY KEY, decision_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)')
+    for sql in _DISPATCH_INDEXES:
+        connection.execute(sql)
+
+
 @contextmanager
 def transaction(path=None, upkeep=False, *, timeout=10):
     """One immediate transaction. A committed change is an effect of this call (public_data.effect: a reservation, a
@@ -360,8 +379,7 @@ def transaction(path=None, upkeep=False, *, timeout=10):
     try:
         connection.execute('PRAGMA synchronous=FULL')
         connection.execute('BEGIN IMMEDIATE')
-        connection.execute('CREATE TABLE IF NOT EXISTS decisions (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
-        connection.execute('CREATE TABLE IF NOT EXISTS dispatches (id TEXT PRIMARY KEY, decision_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)')
+        _ensure_schema(connection)
         yield connection
         changed = connection.total_changes
         connection.commit()
@@ -376,6 +394,90 @@ def transaction(path=None, upkeep=False, *, timeout=10):
 
 def rows(connection, table):
     return [json.loads(r[0]) for r in connection.execute('SELECT data FROM ' + table)]
+
+
+def _rows_where(connection, where, params=()):
+    return [json.loads(r[0]) for r in connection.execute('SELECT data FROM dispatches WHERE ' + where, params)]
+
+
+def _rows_union(connection, branches, params=()):
+    sql = ' UNION '.join('SELECT id, data FROM dispatches WHERE ' + branch for branch in branches)
+    return [json.loads(r[1]) for r in connection.execute(sql, params)]
+
+
+def _active_rows(connection):
+    return _rows_where(connection, "json_extract(data, '$.state') IN ('prepared','launching','launched','started')")
+
+
+def _agent_rows(connection, agent_id):
+    return _rows_where(connection, "json_extract(data, '$.agent_id') = ?", (agent_id,))
+
+
+def _parent_rows(connection, parent_id):
+    return _rows_where(connection, "json_extract(data, '$.parent_id') = ?", (parent_id,))
+
+
+def _disk_settle_rows(connection, *, include_side_effects=True):
+    branches = [
+        "json_extract(data, '$.state') IN ('prepared','launching','launched','started')",
+        "json_extract(data, '$.state') = 'expired' "
+        "AND json_extract(data, '$.launched_at') IS NOT NULL "
+        "AND json_extract(data, '$.launched_at') != ''",
+    ]
+    if include_side_effects:
+        branches.append("json_extract(data, '$.side_effects_due') IS NOT NULL")
+    return _rows_union(connection, branches)
+
+
+def _live_round_candidates(connection, now):
+    floor = stamp(now - timedelta(hours=24))
+    return _rows_where(
+        connection,
+        "json_extract(data, '$.state') = 'completed' "
+        "AND COALESCE(json_extract(data, '$.dispatch_mode'), 'paseo') = 'paseo' "
+        "AND json_extract(data, '$.hard_until') > ?",
+        (floor,),
+    )
+
+
+def _unresolved_candidate_rows(connection, now):
+    floor = stamp(now - timedelta(hours=24))
+    return _rows_union(
+        connection,
+        (
+            "json_extract(data, '$.state') IN ('prepared','launching','launched','started')",
+            "json_extract(data, '$.state') = 'expired' AND json_extract(data, '$.hard_until') > ?",
+            "json_extract(data, '$.fallback') IS NOT NULL",
+        ),
+        (floor,),
+    )
+
+
+def _cadence_candidate_rows(connection, since):
+    floor = stamp(since - timedelta(hours=24))
+    return _rows_union(
+        connection,
+        (
+            "json_extract(data, '$.launched_at') >= ?",
+            "json_extract(data, '$.launched_at') IS NOT NULL AND json_extract(data, '$.launched_at') < '1970'",
+            "json_extract(data, '$.launched_at') IS NULL AND json_extract(data, '$.created_at') >= ?",
+            "json_extract(data, '$.launched_at') IS NULL AND json_extract(data, '$.created_at') < '1970'",
+            "json_extract(data, '$.launched_at') IS NULL AND json_extract(data, '$.created_at') IS NULL",
+        ),
+        (floor, floor),
+    )
+
+
+def _pending_side_effect_rows(connection):
+    return _rows_where(connection, "json_extract(data, '$.side_effects_due') IS NOT NULL")
+
+
+def _pending_ground_truth_rows(connection):
+    return _rows_where(
+        connection,
+        "json_extract(data, '$.ground_truth_pending') IS NOT NULL "
+        "AND json_extract(data, '$.state') = 'completed'",
+    )
 
 
 def get(connection, table, key):
@@ -408,7 +510,7 @@ def expire(connection, now):
     # A question that already went idle is reopened here when the host has started the parent's reply.
     settle_ended_workers(connection, now)
     refresh_live_rounds(connection, now)
-    for row in rows(connection, 'dispatches'):
+    for row in _active_rows(connection):
         if row['state'] in ACTIVE and parse(row['lease_until']) <= now:
             event(row, 'expired', now, 'lease_elapsed_without_fresh_host_observation')
             save(connection, row)
@@ -639,7 +741,7 @@ def held_records(stored, now):
 
 
 def active_records(connection, now):
-    return held_records(rows(connection, 'dispatches'), now)
+    return held_records(_active_rows(connection), now)
 
 
 def _read_only(path, timeout=5.0):
@@ -670,17 +772,13 @@ def reservations(now=None, path=None, read_only=False, *, timeout=5.0):
         return []
     now = now or utcnow()
     if read_only:
-        ended, pending = _reservation_maintenance(target, now, timeout=timeout)
+        ended, pending, active = _reservation_maintenance(target, now, timeout=timeout)
         if not ended:
             # A dry read stays byte-identical unless a local agent record shows a worker already ended.
             if pending:
                 _finish_pending_side_effects(path, now)
                 _record_pending_ground_truth(path, now)
-            connection = _read_only(target, timeout)
-            try:
-                return active_records(connection, now)
-            finally:
-                connection.close()
+            return active
     with transaction(path, upkeep=True, timeout=timeout) as connection:
         if read_only:
             settle_ended_workers(connection, now)
@@ -748,18 +846,21 @@ def launch_records(accounts, now=None, path=None):
     """launches() of the registry, read without writing or creating the file."""
     import quota_pools
     target = Path(path or db_path())
-    if quota_pools.cadence_horizon(accounts) is None or not target.exists():
+    horizon = quota_pools.cadence_horizon(accounts)
+    if horizon is None or not target.exists():
         return []
+    now = now or utcnow()
+    since = now - timedelta(seconds=horizon)
     connection = _read_only(target)
     try:
-        stored = rows(connection, 'dispatches')
+        stored = _cadence_candidate_rows(connection, since)
     except sqlite3.OperationalError as exc:
         if 'no such table' in str(exc):
             return []
         raise
     finally:
         connection.close()
-    return launches(stored, accounts, now or utcnow())
+    return launches(stored, accounts, now)
 
 
 def paseo_agent_record(agent_id, paseo_home=None):
@@ -930,7 +1031,7 @@ def _later_dispatch_ids(connection, row):
         return []
     ref = row.get('launched_at') or row.get('created_at')
     found = []
-    for other in rows(connection, 'dispatches'):
+    for other in _agent_rows(connection, agent_id):
         if other['dispatch_id'] == row['dispatch_id'] or other.get('agent_id') != agent_id:
             continue
         other_stamp = other.get('launched_at') or other.get('created_at')
@@ -1507,7 +1608,7 @@ def authorized_followup(row, doc, later_ids):
 
 def refresh_live_rounds(connection, now):
     """Re-count a round the host has been allowed to continue. Does not invent a new dispatch."""
-    for row in rows(connection, 'dispatches'):
+    for row in _live_round_candidates(connection, now):
         if row.get('dispatch_mode', 'paseo') != 'paseo' or row['state'] != 'completed':
             continue
         try:
@@ -1516,6 +1617,10 @@ def refresh_live_rounds(connection, now):
         except (TypeError, ValueError):
             continue
         doc = _agent_doc_for(row)
+        if not isinstance(doc, dict) or doc.get('archivedAt') or doc.get('providerUnavailable'):
+            continue
+        if doc.get('status') not in ('running', 'initializing') or not _message_after(doc, row.get('released_at')):
+            continue
         later_ids = _later_dispatch_ids(connection, row)
         if not authorized_followup(row, doc, later_ids):
             continue
@@ -1537,36 +1642,62 @@ def _round_needs_write(row, doc, later_ids, now):
 
 def settle_ended_workers(connection, now):
     """Finish open paseo rows from the watcher receipt, or else from a current agent JSON. Does not resurrect."""
-    for row in rows(connection, 'dispatches'):
+    for row in _disk_settle_rows(connection, include_side_effects=True):
         if _open_for_disk_settle(row) or row.get('side_effects_due'):
             apply_ending(connection, row, now)
 
 
 def _reservation_maintenance(path, now, *, timeout=5.0):
-    """Whether a read must write: an ending to record, a follow-up to count again, or effects still owed."""
+    """Whether a read must write: an ending to record, a follow-up to count again, or effects still owed.
+    Also returns active records from the same read-only connection when no write is needed."""
     connection = _read_only(path, timeout)
     try:
-        ended = pending = False
-        stored = rows(connection, 'dispatches')
-        for row in stored:
-            if row.get('ground_truth_pending') or row.get('side_effects_due'):
-                pending = True
-            if ended:
+        pending = bool(
+            connection.execute(
+                "SELECT 1 FROM dispatches WHERE json_extract(data, '$.ground_truth_pending') IS NOT NULL LIMIT 1"
+            ).fetchone()
+            or connection.execute(
+                "SELECT 1 FROM dispatches WHERE json_extract(data, '$.side_effects_due') IS NOT NULL LIMIT 1"
+            ).fetchone()
+        )
+        ended = False
+        for row in _disk_settle_rows(connection, include_side_effects=False):
+            if not _open_for_disk_settle(row):
                 continue
+            receipt_state, _reason = state_from_receipt(row, watcher_receipt(row['dispatch_id']))
+            if receipt_state and receipt_state != row['state']:
+                ended = True
+                break
             later_ids = _later_dispatch_ids(connection, row)
             doc = _agent_doc_for(row)
-            if _open_for_disk_settle(row):
-                receipt_state, _reason = state_from_receipt(row, watcher_receipt(row['dispatch_id']))
-                if receipt_state and receipt_state != row['state']:
-                    ended = True
-                    continue
-                target, _reason = terminal_from_agent_doc(row, doc, later_ids)
-                if target and target != row['state']:
-                    ended = True
-                    continue
-            if _round_needs_write(row, doc, later_ids, now):
+            target, _reason = terminal_from_agent_doc(row, doc, later_ids)
+            if target and target != row['state']:
                 ended = True
-        return ended, pending
+                break
+        if not ended:
+            for row in _live_round_candidates(connection, now):
+                if row.get('dispatch_mode', 'paseo') != 'paseo' or row.get('state') != 'completed':
+                    continue
+                try:
+                    if now >= parse(row['hard_until']):
+                        continue
+                except (TypeError, ValueError):
+                    continue
+                doc = _agent_doc_for(row)
+                if not isinstance(doc, dict) or doc.get('archivedAt') or doc.get('providerUnavailable'):
+                    continue
+                if doc.get('status') not in ('running', 'initializing') or not _message_after(doc, row.get('released_at')):
+                    continue
+                later_ids = _later_dispatch_ids(connection, row)
+                if _round_needs_write(row, doc, later_ids, now):
+                    ended = True
+                    break
+        active = None if ended else held_records(_active_rows(connection), now)
+        return ended, pending, active
+    except sqlite3.OperationalError as exc:
+        if 'no such table' in str(exc):
+            return False, False, []
+        raise
     finally:
         connection.close()
 
@@ -1578,7 +1709,11 @@ def _finish_pending_side_effects(path, now):
         return
     connection = _read_only(target)
     try:
-        pending = [row for row in rows(connection, 'dispatches') if row.get('side_effects_due')]
+        pending = [row for row in _pending_side_effect_rows(connection) if row.get('side_effects_due')]
+    except sqlite3.OperationalError as exc:
+        if 'no such table' in str(exc):
+            return
+        raise
     finally:
         connection.close()
     if not pending:
@@ -1686,8 +1821,12 @@ def _record_pending_ground_truth(path, now):
         return
     connection = _read_only(target)
     try:
-        pending = [row for row in rows(connection, 'dispatches')
+        pending = [row for row in _pending_ground_truth_rows(connection)
                    if row.get('ground_truth_pending') and row.get('state') == 'completed' and _retry_due(row, now)]
+    except sqlite3.OperationalError as exc:
+        if 'no such table' in str(exc):
+            return
+        raise
     finally:
         connection.close()
     if not pending:
@@ -1716,7 +1855,7 @@ def _parent_histories(parent_id, now, path):
     """Every worker a dispatch of `parent_id` names, with its dispatches oldest first."""
     with transaction(path, upkeep=True) as connection:
         expire(connection, now)
-        all_rows = rows(connection, 'dispatches')
+        all_rows = _parent_rows(connection, parent_id)
     by_agent = {}
     for row in all_rows:
         if row.get('parent_id') != parent_id or unbound_ended_resume(row):
@@ -1973,7 +2112,7 @@ def writers_in(connection, directory, now, caller=None, exempt_chain=None):
     place = canonical_dir(directory)
     if not place:
         return []
-    return [holder(r) for r in rows(connection, 'dispatches')
+    return [holder(r) for r in _unresolved_candidate_rows(connection, now)
             if place in row_directories(r) and is_writer(r, now, caller, exempt_chain)]
 
 
@@ -2059,7 +2198,7 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
             if holders:
                 raise WorkspaceBusy(canon_ws, holders)
         busy_agents = set()
-        for old in rows(connection, 'dispatches'):
+        for old in _unresolved_candidate_rows(connection, now):
             if not unresolved(old, now, exempt):
                 continue
             if not new_worker and (old['parent_id'], old['task_id']) == (decision['parent_id'], decision['task_id']):
@@ -2120,8 +2259,10 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
             route['pinned_bundle'] = bundle['bundle_id']
         # The records the plan read (route_judge.plan_stage): the ledger when a cadence or a chain needs it, without this
         # decision's own row, which is the launch being prepared and not one before it.
-        records = active_records(connection, now) + launches(rows(connection, 'dispatches'), accounts, now)
-        if quota_pools.cadence_horizon(accounts) is not None or (alloc_task.get('chain') or {}).get('id'):
+        horizon = quota_pools.cadence_horizon(accounts)
+        cadence_rows = _cadence_candidate_rows(connection, now - timedelta(seconds=horizon)) if horizon is not None else ()
+        records = active_records(connection, now) + launches(cadence_rows, accounts, now)
+        if horizon is not None or (alloc_task.get('chain') or {}).get('id'):
             import decision_ledger
             records += [r for r in decision_ledger.read_ledger() if r.get('decision_id') != decision_id]
         candidate = plan_row(alloc_task, bundle, usage, now, accounts, records, route, named)
@@ -2853,7 +2994,7 @@ def observe(dispatch_id, snapshot, now=None, path=None, terminal=None):
         later_dispatch_ids = set()
         if target == 'completed' and agent_id:
             ref_stamp = row.get('launched_at') or row.get('created_at')
-            for other in rows(connection, 'dispatches'):
+            for other in _agent_rows(connection, agent_id):
                 if other['dispatch_id'] != dispatch_id and other.get('agent_id') == agent_id:
                     other_stamp = other.get('launched_at') or other.get('created_at')
                     if ref_stamp and later(other_stamp, ref_stamp):
@@ -2968,10 +3109,11 @@ def finalize_dispatch(dispatch_id, now=None, path=None, receipt_only=False):
 def pending(path=None):
     if not Path(path or db_path()).exists():
         return []
+    now = utcnow()
     with transaction(path, upkeep=True) as connection:
         # Include expired started/uncertain Paseo launches so a later observation can repair them.
-        return [r for r in rows(connection, 'dispatches')
-                if r.get('dispatch_mode', 'paseo') == 'paseo' and unresolved(r, utcnow())]
+        return [r for r in _unresolved_candidate_rows(connection, now)
+                if r.get('dispatch_mode', 'paseo') == 'paseo' and unresolved(r, now)]
 
 
 def open_host_claims(now=None, path=None):
@@ -2980,7 +3122,7 @@ def open_host_claims(now=None, path=None):
         return []
     now = now or utcnow()
     with transaction(path, upkeep=True) as connection:
-        return [r for r in rows(connection, 'dispatches')
+        return [r for r in _active_rows(connection)
                 if r.get('dispatch_mode', 'paseo') != 'paseo' and unresolved(r, now)]
 
 
@@ -2988,7 +3130,7 @@ def _supersede_native_handovers(connection, parent_id, task_id, now):
     """Cancel earlier unconsumed native hand-overs of `(parent_id, task_id)` when the same task is rolled again."""
     if not parent_id or not task_id:
         return
-    for old in rows(connection, 'dispatches'):
+    for old in _rows_where(connection, "json_extract(data, '$.native_handover') = 1 AND json_extract(data, '$.launched_at') IS NULL"):
         if (old.get('native_handover') is True
                 and not old.get('launched_at')
                 and (old.get('state') not in TERMINAL or old.get('state') == 'expired')
@@ -3249,6 +3391,34 @@ def settle_host_claim(dispatch_id, target_state='canceled', note=None, *, now=No
         if row['state'] not in TERMINAL:
             event(row, target_state, now, note)
             save(connection, row)
+        return row
+
+
+def supersede_preflight(dispatch_id, note, *, replaced_by=None, now=None, path=None):
+    """Cancel a `failed`, unsent Paseo preflight row that never reached a worker after another launch surface took
+    over, clearing its single-use `launched_at` claim so it neither counts as a model failure nor double-counts
+    cadence."""
+    if not dispatch_id or not Path(path or db_path()).exists():
+        return None
+    now = now or utcnow()
+    with transaction(path, upkeep=True) as connection:
+        found = connection.execute('SELECT data FROM dispatches WHERE id=?', (dispatch_id,)).fetchone()
+        if not found:
+            return None
+        row = json.loads(found[0])
+        if row.get('state') != 'failed' or row.get('observed_at'):
+            return row
+        if row.get('agent_id') and row.get('operation') != 'resume':
+            return row
+        events = row.get('events') or []
+        last_reason = events[-1].get('reason') if events and isinstance(events[-1], dict) else ''
+        if not isinstance(last_reason, str) or not last_reason.startswith('host_rejected_before_create'):
+            return row
+        row.pop('launched_at', None)
+        if replaced_by:
+            row['replaced_by'] = replaced_by
+        event(row, 'canceled', now, note)
+        save(connection, row)
         return row
 
 

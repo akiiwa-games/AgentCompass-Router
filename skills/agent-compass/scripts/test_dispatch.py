@@ -5884,6 +5884,74 @@ class ContinuationRollTests(unittest.TestCase):
             self.assertEqual((code2, res2['status'], res2['cause']), (2, 'blocked', 'workspace_has_active_writer'))
             self.assertIn('--resume agent-ws1', res2['next_action'])
 
+    def test_indexed_registry_skips_historical_full_scans_and_preserves_cadence_equivalence(self):
+        from copy import deepcopy
+        from datetime import timezone
+        accounts_with_cadence = deepcopy(self.accounts)
+        accounts_with_cadence['accounts']['codex'].setdefault('windows', {})['daily'] = {
+            'window_seconds': 86400, 'cadence_launches': 50,
+        }
+        old_time = self.now - timedelta(days=10)
+        recent_time = self.now - timedelta(hours=2)
+        offset_tz = timezone(timedelta(hours=8))
+        recent_offset = (self.now - timedelta(hours=1)).astimezone(offset_tz).isoformat()
+        with registry.transaction(upkeep=True) as conn:
+            idx_names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            self.assertTrue({'idx_dispatches_state_hard', 'idx_dispatches_agent_id', 'idx_dispatches_launched_at',
+                             'idx_dispatches_created_at', 'idx_dispatches_pending_gt',
+                             'idx_dispatches_side_fx', 'idx_dispatches_fallback'}.issubset(idx_names), idx_names)
+            for row in (
+                {'dispatch_id': 'd-old-completed', 'decision_id': 'dec-old', 'state': 'completed',
+                 'agent_id': 'a-old', 'created_at': registry.stamp(old_time), 'launched_at': registry.stamp(old_time),
+                 'hard_until': registry.stamp(old_time + timedelta(hours=24)),
+                 'bundle': {'account': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}},
+                {'dispatch_id': 'd-recent', 'decision_id': 'dec-rec', 'state': 'completed',
+                 'agent_id': 'a-rec', 'created_at': registry.stamp(recent_time), 'launched_at': registry.stamp(recent_time),
+                 'hard_until': registry.stamp(recent_time + timedelta(hours=24)),
+                 'bundle': {'account': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}},
+                {'dispatch_id': 'd-offset', 'decision_id': 'dec-off', 'state': 'completed',
+                 'agent_id': 'a-off', 'created_at': recent_offset, 'launched_at': recent_offset,
+                 'hard_until': registry.stamp(recent_time + timedelta(hours=24)),
+                 'bundle': {'account': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}},
+                {'dispatch_id': 'd-notime', 'decision_id': 'dec-nt', 'state': 'completed',
+                 'bundle': {'account': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}},
+            ):
+                registry.save(conn, row)
+            # Every hot-path SQL helper uses indexes rather than a full table scan (`SCAN dispatches` without USING INDEX).
+            floor = registry.stamp(self.now - timedelta(hours=24))
+            hot_queries = (
+                ("SELECT data FROM dispatches WHERE json_extract(data, '$.state') IN ('prepared','launching','launched','started')", ()),
+                ("SELECT 1 FROM dispatches WHERE json_extract(data, '$.ground_truth_pending') IS NOT NULL LIMIT 1", ()),
+                ("SELECT 1 FROM dispatches WHERE json_extract(data, '$.side_effects_due') IS NOT NULL LIMIT 1", ()),
+                ("SELECT id, data FROM dispatches WHERE json_extract(data, '$.state') IN ('prepared','launching','launched','started') "
+                 "UNION SELECT id, data FROM dispatches WHERE json_extract(data, '$.state') = 'expired' AND json_extract(data, '$.hard_until') > ? "
+                 "UNION SELECT id, data FROM dispatches WHERE json_extract(data, '$.fallback') IS NOT NULL", (floor,)),
+                ("SELECT id, data FROM dispatches WHERE json_extract(data, '$.launched_at') >= ? "
+                 "UNION SELECT id, data FROM dispatches WHERE json_extract(data, '$.launched_at') IS NOT NULL AND json_extract(data, '$.launched_at') < '1970' "
+                 "UNION SELECT id, data FROM dispatches WHERE json_extract(data, '$.launched_at') IS NULL AND json_extract(data, '$.created_at') >= ? "
+                 "UNION SELECT id, data FROM dispatches WHERE json_extract(data, '$.launched_at') IS NULL AND json_extract(data, '$.created_at') < '1970' "
+                 "UNION SELECT id, data FROM dispatches WHERE json_extract(data, '$.launched_at') IS NULL AND json_extract(data, '$.created_at') IS NULL",
+                 (floor, floor)),
+            )
+            for sql, params in hot_queries:
+                plan = [r[3] for r in conn.execute('EXPLAIN QUERY PLAN ' + sql, params)]
+                bare_scans = [line for line in plan if 'SCAN dispatches' in line and 'USING' not in line]
+                self.assertEqual(bare_scans, [], (sql, plan))
+        # Read-only inspection leaves zero sidecar files behind (no -wal/-shm creation on dry reads).
+        db_dir = registry.db_path().parent
+        before_files = {p.name for p in db_dir.iterdir()}
+        expected = registry.launches(registry.read_dispatches(), accounts_with_cadence, self.now)
+        actual = registry.launch_records(accounts_with_cadence, now=self.now)
+        self.assertEqual(
+            sorted(actual, key=lambda r: r['dispatch_id']),
+            sorted(expected, key=lambda r: r['dispatch_id']),
+        )
+        self.assertEqual({r['dispatch_id'] for r in actual}, {'d-recent', 'd-offset', 'd-notime'})
+        with patch.object(registry, '_later_dispatch_ids', wraps=registry._later_dispatch_ids) as spy:
+            self.assertEqual(registry.reservations(now=self.now, read_only=True), [])
+            spy.assert_not_called()
+        self.assertEqual({p.name for p in db_dir.iterdir()}, before_files)
+
 
 if __name__ == '__main__':
     unittest.main()
