@@ -767,17 +767,29 @@ SCORER_UNAVAILABLE_NEXT = (
 )
 
 
+# The classifier was not asked at all (--no-score, or a dry run without --score) and the caller gave no profile: the way
+# out is the caller's own arguments, not waiting for a classifier.
+NO_PROFILE_NEXT = (
+    'This run did not call the classifier (--no-score, or a dry run without --score) and its input has no complete '
+    'task.profile, so nothing was routed or launched. Roll again without --no-score so the classifier profiles the brief '
+    '(add --score to a dry run), or pass the complete task.profile.'
+)
+
+
 def scorer_unavailable_result(task, scorer, started):
-    """When all System-One classifiers fail or time out, do not guess mechanically: nothing is routed without a profile."""
+    """No task profile, so nothing is routed: every System-One classifier failed or timed out (never guess mechanically),
+    or this run did not ask one (`fallback_reason` `no_score_without_profile`) and the caller supplied none."""
     why = (scorer or {}).get('fallback_detail') or (scorer or {}).get('fallback_reason') or 'scorer_unavailable'
-    reason = f'System-One classifier unavailable ({why}); nothing is routed without a task profile.'
+    not_asked = (scorer or {}).get('fallback_reason') == 'no_score_without_profile'
+    reason = (f'No task profile ({why}); nothing is routed without one.' if not_asked else
+              f'System-One classifier unavailable ({why}); nothing is routed without a task profile.')
     objective = task.get('objective')
     result = {
         'stage': 'plan', 'status': 'blocked', 'choice': 'none', 'error': 'scorer_unavailable',
         'caller_action': 'execute_self_or_roll_later',
         'scorer': scorer, 'task_profile': None, 'reason': reason,
         'decision': {'action': 'none', 'reason': reason},
-        'next': SCORER_UNAVAILABLE_NEXT,
+        'next': NO_PROFILE_NEXT if not_asked else SCORER_UNAVAILABLE_NEXT,
     }
     decision_ledger.append_ledger({
         'v': 1, 'at': datetime.now(timezone.utc).isoformat(), 'stage': 'plan', 'choice': 'none',

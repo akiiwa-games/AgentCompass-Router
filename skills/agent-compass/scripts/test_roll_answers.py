@@ -147,9 +147,9 @@ class BlockedHandBuilt(HandBuilt):
 
     def test_defer_names_the_window_that_sets_the_wait_and_only_the_ways_out_that_work(self):
         """Rule (`roll.defer_next`): a deferral launches nothing and names the window and the wait; rolling again without
-        `--can-wait-hours` is offered only when the plan found a candidate that can start now (`decision.starts_now`); when a
-        model or route was already named, `next_action` omits telling the caller to name a route with `--provider --account
-        --model --basis` and tells it not to substitute another model."""
+        `--can-wait-hours` is offered only when the plan found a candidate that can start now (`decision.starts_now`). It never
+        offers a route of the session's own naming (`--basis` is the user's words: dispatch-rules.md section 2); when a model or
+        route was already named it tells the caller not to substitute another model."""
         waiting = {'action': 'defer', 'start_after_hours': 2.5, 'wait_for': {'bundle': 'lab_sonnet55_high', 'account': 'claude-lab',
                                                                               'window': 'five_hour', 'hours': 2.5}}
         for label, plan in (('something starts now', dict(waiting, starts_now='lab_other')), ('nothing starts now', waiting)):
@@ -157,8 +157,9 @@ class BlockedHandBuilt(HandBuilt):
                 decision = dict(stage='plan', choice='lab_sonnet55_high', selected_bundle=self.bundle, decision=plan)
                 (res, code), _ = HandBuilt.roll(self, decision, task='x')
                 self.assertEqual((code, res['status']), (2, 'blocked'))
-                for fact in ("claude-lab's five_hour window", '2.5h', '--basis', 'yourself'):
+                for fact in ("claude-lab's five_hour window", '2.5h', 'yourself'):
                     self.assertIn(fact, res['next_action'])
+                self.assertNotIn('--basis', res['next_action'])
                 self.assertEqual('without --can-wait-hours' in res['next_action'], 'starts_now' in plan)
                 self.assertEqual('lab_other' in res['next_action'], 'starts_now' in plan)
                 self.setUp()
@@ -174,6 +175,22 @@ class BlockedHandBuilt(HandBuilt):
                 self.assertEqual('without --can-wait-hours' in res['next_action'], 'starts_now' in plan)
                 self.assertEqual('lab_other' in res['next_action'], 'starts_now' in plan)
                 self.setUp()
+
+
+class WorkspaceHolderNamedByWhatRuns(unittest.TestCase):
+    """Rule (`dispatch_flow.workspace_holders`, `roll.workspace_blocked`): a worker sent a follow-up after its dispatch ended
+    holds the workspace by what Paseo shows now, so the answer names the running agent and not a `completed dispatch` to
+    wait for (2026-12-02: a roll was told to wait for a dispatch that had completed 90 minutes earlier)."""
+
+    def test_a_running_agent_whose_dispatch_ended_is_named_as_running(self):
+        import roll
+        res, code = roll.workspace_blocked({}, 'd:/work/repo', [
+            {'dispatch_id': 'd-1', 'state': 'completed', 'agent_id': 'a-1', 'agent_status': 'running'},
+            {'dispatch_id': 'd-2', 'state': 'started', 'agent_id': 'a-2'}])
+        self.assertEqual((code, res['error']), (2, 'workspace_has_active_writer'))
+        self.assertIn('agent a-1 is running there now', res['next'])
+        self.assertNotIn('completed dispatch', res['next'])
+        self.assertIn('started dispatch d-2 (agent a-2)', res['next'])
 
 
 class FlagsAreNeverDropped(Plain):
@@ -327,11 +344,12 @@ class PaseoReplacedByCli(Plain):
 class LaunchRefusedBeforeAnyWorker(Plain):
     """Finding 2: no worker exists, so nothing is collected; each failure says what failed and what to do."""
     CODES = ('sdk_setup_failed', 'host_connection_failed', 'bridge_unavailable', 'create_send_window_elapsed',
-             'parent_agent_not_found')
+             'parent_agent_not_found', 'parent_agent_archived')
     STEPS = {   # a step the caller can take for that failure (commands and variables that exist)
         'sdk_setup_failed': ('agentcompass setup',), 'host_connection_failed': ('paseo ls',),
         'bridge_unavailable': ('agentcompass setup', 'Node.js'), 'create_send_window_elapsed': ('Roll the brief again',),
-        'parent_agent_not_found': ('PASEO_AGENT_ID', '--parent-id')}
+        'parent_agent_not_found': ('PASEO_AGENT_ID', '--parent-id'),
+        'parent_agent_archived': ('unarchive that session',)}
 
     def host_answering(self, response):
         def host(request):
