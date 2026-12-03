@@ -2294,6 +2294,11 @@ class RollTests(unittest.TestCase):
         self.assertEqual(Path(result['worker']['output']).read_text(encoding='utf-8').strip(), 'grok reply')
         # The worker still holds its output file until it exits; tearing the temp root down first raced it (WinError 32).
         self.assertTrue(wait_for_exit(result['worker']['pid'], 10.0), result['worker']['pid'])
+        # roll named the worker's process on its claim, so the registry settles the claim once that process has exited.
+        claim = next(r for r in registry.read_dispatches() if r.get('dispatch_mode') == 'cli')
+        self.assertEqual(claim['worker_process'], {'pid': result['worker']['pid'], 'started': result['worker']['started']})
+        registry.reservations()
+        self.assertEqual(registry.inspect(claim['dispatch_id'])['state'], 'completed')
 
     def test_grok_launch_failure_blocks_when_inexpressible_and_hands_over_inside_orca_without_a_second_start(self):
         import roll as roll_module
@@ -3915,6 +3920,63 @@ class WorkspaceWriterTests(unittest.TestCase):
                 except registry.WorkspaceBusy:
                     return 'busy'
             self.assertEqual(sorted(pool.map(attempt, decisions)), ['busy', 'prepared'])
+
+    def cli_claim(self, workspace, task_id, *, worker=None):
+        """A launched `cli` writer claim on `workspace`, naming `worker`'s process as roll.settle_claim does."""
+        claim = registry.record_host_claim('cli', {'decision_id': 'decision-' + task_id},
+                                           dict(self.task, task_id=task_id), {'bundle_id': 'fixture'},
+                                           workspace=workspace, now=self.now)
+        process = {'pid': worker.pid, 'started': registry.process_started(worker.pid)} if worker else None
+        return registry.host_claim_launched(claim['dispatch_id'], process=process, now=self.now)
+
+    def cli_worker(self):
+        """A real child process standing in for a CLI worker; it is ended here whatever the test did with it."""
+        worker = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(120)'])
+
+        def end():
+            worker.kill()
+            worker.wait()
+        self.addCleanup(end)
+        return worker
+
+    def test_a_cli_claim_ends_completed_and_frees_the_workspace_when_its_process_has_exited(self):
+        # Rule: a CLI worker's claim is decided by its process, so its exit releases the workspace inside the lease.
+        ws, worker = self.ws_dir('W'), self.cli_worker()
+        claim = self.cli_claim(ws, 'cli-writer', worker=worker)
+        self.assertEqual(claim['worker_process']['pid'], worker.pid)
+        worker.kill()
+        worker.wait()
+        soon = self.now + timedelta(seconds=1)
+        self.assertEqual(registry.writers_at(ws, now=soon), [])
+        settled = registry.inspect(claim['dispatch_id'])
+        self.assertEqual((settled['state'], settled['events'][-1].get('reason')), ('completed', 'cli_process_exited'))
+        self.assertEqual(self.cli_claim(ws, 'next-writer')['state'], 'launched')
+
+    def test_a_cli_claim_holds_the_workspace_past_its_lease_while_its_process_runs(self):
+        # Rule: a running CLI worker keeps its claim when the lease lapses (renewed, never past hard_until).
+        ws, worker = self.ws_dir('W'), self.cli_worker()
+        claim = self.cli_claim(ws, 'cli-writer', worker=worker)
+        late = self.now + timedelta(seconds=registry.RUN_LEASE + 1)
+        self.assertEqual([h['dispatch_id'] for h in registry.writers_at(ws, now=late)], [claim['dispatch_id']])
+        held = registry.inspect(claim['dispatch_id'])
+        self.assertEqual(held['state'], 'launched')
+        self.assertGreater(registry.parse(held['lease_until']), late)
+        self.assertLessEqual(registry.parse(held['lease_until']), registry.parse(held['hard_until']))
+        with self.assertRaises(registry.WorkspaceBusy):
+            self.cli_claim(ws, 'second-writer')
+
+    def test_a_cli_claim_naming_no_process_still_ends_with_its_lease(self):
+        # Degrade: with no process fact the lease decides, as before the claim named one.
+        ws = self.ws_dir('W')
+        claim = self.cli_claim(ws, 'cli-writer')
+        self.assertNotIn('worker_process', claim)
+        inside = self.now + timedelta(seconds=registry.RUN_LEASE - 1)
+        self.assertEqual([h['dispatch_id'] for h in registry.writers_at(ws, now=inside)], [claim['dispatch_id']])
+        late = self.now + timedelta(seconds=registry.RUN_LEASE + 1)
+        self.assertEqual(registry.writers_at(ws, now=late), [])
+        lapsed = registry.inspect(claim['dispatch_id'])
+        self.assertEqual((lapsed['state'], lapsed['events'][-1].get('reason')),
+                         ('expired', 'lease_elapsed_without_fresh_host_observation'))
 
 
 class RollLifecycleTests(unittest.TestCase):

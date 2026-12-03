@@ -511,8 +511,17 @@ def expire(connection, now):
     settle_ended_workers(connection, now)
     refresh_live_rounds(connection, now)
     for row in _active_rows(connection):
-        if row['state'] in ACTIVE and parse(row['lease_until']) <= now:
-            event(row, 'expired', now, 'lease_elapsed_without_fresh_host_observation')
+        # A CLI worker is observed by its own process (cli_worker_runs): its exit ends the claim, with no exit code to
+        # tell success from failure; while it runs, a lapsed lease is renewed up to hard_until instead of expiring.
+        runs = cli_worker_runs(row)
+        if runs is False:
+            event(row, 'completed', now, CLI_PROCESS_EXITED)
+            save(connection, row)
+        elif row['state'] in ACTIVE and parse(row['lease_until']) <= now:
+            if runs and now < parse(row['hard_until']):
+                row['lease_until'] = stamp(min(now + timedelta(seconds=RUN_LEASE), parse(row['hard_until'])))
+            else:
+                event(row, 'expired', now, 'lease_elapsed_without_fresh_host_observation')
             save(connection, row)
 
 
@@ -2082,9 +2091,13 @@ def fallback_guard(row, now):
 def unresolved(row, now, exempt_chain=None):
     """A launch whose worker may be alive or may still appear; an expired Paseo lease stays open until a later
     observation. For non-Paseo host claims (`orca`, `t3`, `native`, `herdr`, `cli`) where roll has no daemon
-    reconcile channel, the claim holds while its lease is live. A brief AgentCompass is relaunching is open too,
-    except to that relaunch itself (`exempt_chain`, its first dispatch)."""
+    reconcile channel, the claim holds while its lease is live; a `cli` claim naming its worker's process holds while
+    that process runs and no longer (cli_worker_runs), within `hard_until`. A brief AgentCompass is relaunching is open
+    too, except to that relaunch itself (`exempt_chain`, its first dispatch)."""
     if row.get('dispatch_mode', 'paseo') != 'paseo':
+        runs = cli_worker_runs(row)
+        if runs is not None:
+            return runs and parse(row['hard_until']) > now
         return row['state'] in ACTIVE and parse(row['lease_until']) > now
     return row['state'] in ACTIVE or (row['state'] == 'expired' and bool(row.get('launched_at')) and parse(row['hard_until']) > now) \
         or (fallback_guard(row, now) and chain_root(row) != exempt_chain)
@@ -3365,14 +3378,33 @@ def roll_decision_ids(path=None, *, timeout=0.5):
     return owned
 
 
-def host_claim_launched(dispatch_id, *, now=None, path=None):
-    """Stamp a host claim (record_host_claim) launched once its worker started: its launch time, and the run lease."""
+CLI_PROCESS_EXITED = 'cli_process_exited'
+
+
+def cli_worker_runs(row):
+    """Whether the process `roll.cli` started for this launched `cli` claim still runs: a process of this user under the
+    recorded pid with the recorded start time (process_started), so a pid the OS gave to another process is not it. None
+    when the row names no process (a claim recorded before launches named one, or a launch whose process could not be
+    read): its lease decides, as for the other host claims."""
+    process = row.get('worker_process')
+    if row.get('dispatch_mode') != 'cli' or row.get('state') != 'launched' or not isinstance(process, dict):
+        return None
+    started = process_started(process.get('pid'))
+    return started is not None and started == process.get('started')
+
+
+def host_claim_launched(dispatch_id, *, process=None, now=None, path=None):
+    """Stamp a host claim (record_host_claim) launched once its worker started: its launch time, and the run lease.
+    `process` names the worker's own process (`pid`, and `started` as process_started read it) where roll started one
+    (`roll.cli`); one whose start time could not be read is not recorded (cli_worker_runs)."""
     now = now or utcnow()
     with transaction(path) as connection:
         row = get(connection, 'dispatches', dispatch_id)
         if row['state'] in ('prepared', 'expired'):
             row.update(launched_at=stamp(now),
                        lease_until=stamp(min(now + timedelta(seconds=RUN_LEASE), parse(row['hard_until']))))
+            if isinstance(process, dict) and process.get('started') is not None:
+                row['worker_process'] = {'pid': process['pid'], 'started': process['started']}
             event(row, 'launched', now)
             save(connection, row)
         return row
