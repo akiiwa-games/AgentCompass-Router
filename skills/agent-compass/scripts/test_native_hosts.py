@@ -726,6 +726,7 @@ class NativeExpressibilityContractTests(unittest.TestCase):
                 'operation': 'resume', 'agent_id': 'worker-prev',
                 'launched_at': self.registry.stamp(self.registry.utcnow()),
                 'events': [{'state': 'failed', 'reason': 'host_rejected_before_create:parent_agent_not_found'}],
+                'not_sent': 'parent_agent_not_found',
             })
         kept = self.registry.supersede_preflight('d-launching', 'fallback_to_cli', path=self.db_path)
         self.assertEqual(kept['state'], 'launching')

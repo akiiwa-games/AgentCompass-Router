@@ -38,7 +38,7 @@ def test_dead_end_and_broken_promise_are_read_from_the_chain():
 
 
 def test_a_deferral_the_run_did_not_wait_out_is_not_a_dead_end_when_its_next_action_says_what_to_do():
-    """A deferral longer than the run waits (experience_run.WAIT_LIMIT_HOURS) tells the session to wait, name a route or
+    """A deferral longer than the run waits (experience_run.WAIT_LIMIT_HOURS) tells the session to wait or
     do the task itself: the session can act on it, so it is counted apart, with the hours it was told."""
     told = "Defer sol62_medium for 66.0h until codex's usage window resets; do not launch now. Roll again then."
     scenario = {"answers": [answer("0", status="blocked", caller_action="wait_for_reset", start_after_hours=66.0, next_action=told),

@@ -1086,6 +1086,20 @@ class ResumeRefusals(Plain):
     def resume(self, name, **over):
         return self.run_roll(self.brief_file(f'{name}.md'), resume='agent-' + name, task_id='t-' + name, **over)
 
+    def test_an_automatic_resume_refused_for_the_parent_is_not_a_worker_failure(self):
+        """Rule (`dispatch_flow.PARENT_SIDE_REFUSALS`): a turn the host refused because of the parent was never sent, so it
+        says nothing about the worker or its model: the answer is the refusal itself, and the brief is not relaunched on
+        another candidate with a `worker_error` against the model."""
+        for code, fact in (('parent_agent_archived', 'archived'), ('parent_agent_not_found', 'PASEO_AGENT_ID')):
+            with self.subTest(code):
+                row = self.make_worker('agent-auto-' + code)
+                host = LaunchRefusedBeforeAnyWorker.host_answering(self, bridge_answer(code))
+                res, _ = self.run_roll(self.brief_file(code + '.md'), host=host, task_id=row['task_id'])
+                self.assertEqual((res['status'], res['cause']), ('error', code), res)
+                self.assertIn(fact, res['next_action'])
+                self.assertNotIn('worker_error', json.dumps(res))
+                self.setUp()
+
     def test_the_way_out_follows_the_reason(self):
         # Rule (dispatch_registry.WORKER_STATES): the text carries the state's own fix, and offers a fresh worker only for
         # a state where one helps.

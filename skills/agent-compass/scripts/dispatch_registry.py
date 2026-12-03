@@ -3072,10 +3072,12 @@ def observe(dispatch_id, snapshot, now=None, path=None, terminal=None):
     return row
 
 
-def release(dispatch_id, parent_id, reason, now=None, path=None, failed=False):
+def release(dispatch_id, parent_id, reason, now=None, path=None, failed=False, not_sent=None):
     """Explicit cancellation/known pre-send failure, not an invented terminal host receipt. The parent's cancellation
     (not `failed`) of a brief AgentCompass is waiting to retry also cancels that retry, in the same transaction
-    (retire_scheduled); the returned row then carries `canceled_retry`, the failed attempt whose watcher to stop."""
+    (retire_scheduled); the returned row then carries `canceled_retry`, the failed attempt whose watcher to stop.
+    `not_sent` is the host's code for a launch it refused before sending anything: the row keeps it as `not_sent`, the
+    fact supersede_preflight reads."""
     now = now or utcnow()
     with transaction(path) as connection:
         row = get(connection, 'dispatches', dispatch_id)
@@ -3100,6 +3102,8 @@ def release(dispatch_id, parent_id, reason, now=None, path=None, failed=False):
                     row = root
         if row['state'] not in TERMINAL or row['state'] == 'expired':
             event(row, 'failed' if failed else 'canceled', now, reason)
+            if not_sent:
+                row['not_sent'] = not_sent
             save(connection, row)
         return dict(row, canceled_retry=canceled) if canceled else row
 
@@ -3493,9 +3497,7 @@ def supersede_preflight(dispatch_id, note, *, replaced_by=None, now=None, path=N
             return row
         if row.get('agent_id') and row.get('operation') != 'resume':
             return row
-        events = row.get('events') or []
-        last_reason = events[-1].get('reason') if events and isinstance(events[-1], dict) else ''
-        if not isinstance(last_reason, str) or not last_reason.startswith('host_rejected_before_create'):
+        if not row.get('not_sent'):
             return row
         row.pop('launched_at', None)
         if replaced_by:

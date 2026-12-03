@@ -1060,6 +1060,7 @@ def paseo(args, out, decision, task, text, parent, usage, judge=None):
             'no other worker was started in its place. '
             + (receipt.get('next_action') or dispatch_flow.resume_refusal_next(cause, condition)))
     if (receipt.get('state') == 'create_failed' or (receipt.get('state') == 'failed' and receipt.get('agent_id'))) \
+            and receipt.get('error') not in dispatch_flow.PARENT_SIDE_REFUSALS \
             and dispatch_fallback.enabled() and judge is not None:
         # Paseo confirms no worker runs this brief any more (none was created, or it ended in error while roll watched):
         # AgentCompass retries or relaunches it on the next candidate instead of asking the parent. The bridge's watcher

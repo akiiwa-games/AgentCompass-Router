@@ -767,12 +767,13 @@ SCORER_UNAVAILABLE_NEXT = (
 )
 
 
-# The classifier was not asked at all (--no-score, or a dry run without --score) and the caller gave no profile: the way
-# out is the caller's own arguments, not waiting for a classifier.
+# The classifier was not asked at all (--no-score, a dry run without --score, or a task with no objective to read) and
+# the caller gave no profile: the way out is the caller's own input, not waiting for a classifier.
 NO_PROFILE_NEXT = (
-    'This run did not call the classifier (--no-score, or a dry run without --score) and its input has no complete '
-    'task.profile, so nothing was routed or launched. Roll again without --no-score so the classifier profiles the brief '
-    '(add --score to a dry run), or pass the complete task.profile.'
+    'This run did not call the classifier (--no-score, a dry run without --score, or a task with no objective to '
+    'classify) and its input has no complete task.profile, so nothing was routed or launched. Give the task its '
+    'objective and run without --no-score so the classifier profiles it (add --score to a dry run), or pass the complete '
+    'task.profile.'
 )
 
 
@@ -989,8 +990,8 @@ def plan_task(task, args, unavailable=None):
         return scorer_unavailable_result(
             task,
             {'source': 'scorer_unavailable', 'model': None, 'fallback_reason': 'no_score_without_profile',
-             'fallback_detail': 'This run does not call the classifier (--no-score, or a dry run without --score), so it '
-                                'requires a complete caller-supplied task.profile.'},
+             'fallback_detail': 'This run does not call the classifier (--no-score, a dry run without --score, or a task '
+                                'with no objective), so it requires a complete caller-supplied task.profile.'},
             started,
         ), 2
     if fatal_gap and not isinstance(task.get('profile'), dict):
@@ -1156,8 +1157,10 @@ def score_stage(args):
     policy = loaded['scoring']
     profile, scorer = scorer_client.score_task(task, capabilities, args.score_timeout, use_model=not args.dry_run)
     if profile is None:
+        # `score --dry-run` asks no model: with no cached answer there is no profile, and no classifier failed.
         result = {'stage': 'score', 'status': 'blocked', 'source': scorer['source'], 'task_profile': None,
-                  'scorer': scorer, 'error': 'scorer_unavailable', 'next': SCORER_UNAVAILABLE_NEXT}
+                  'scorer': scorer, 'error': 'scorer_unavailable',
+                  'next': NO_PROFILE_NEXT if args.dry_run else SCORER_UNAVAILABLE_NEXT}
         return result, 2
     derived = task_intake.profile_difficulty(profile, policy)
     result = {'stage': 'score', 'source': scorer['source'], 'task_profile': profile, 'scorer': scorer,

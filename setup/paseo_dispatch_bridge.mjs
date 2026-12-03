@@ -1311,10 +1311,11 @@ export function subscriptionLapsed(code, status, text) {
   return typeof text === 'string' && INACTIVE_TEXT.test(text);
 }
 
-// Why Paseo cannot take this session as a worker's parent, from the agent record alone; null when it can. The daemon
-// resolves a creation's caller among its loaded agents and its stored ones that are not archived (server 0.18
-// `resolveCreationCaller`), so an archived parent is refused there with a message of no code. Read here, the caller
-// learns which of the two it is and nothing is sent.
+// Why this session is no worker's parent, from the agent record alone; null when it can be one. The daemon resolves a
+// creation's caller among its loaded agents and its stored ones that are not archived (server 0.18
+// `resolveCreationCaller`), so an archived parent that is not loaded is refused there with a message of no code; one
+// that happens to be loaded is accepted, but an archived session runs no turn until it is unarchived, so a worker's
+// notice would wake nobody. Read here, the caller learns which of the two it is and nothing is sent.
 export function parentRefusal(agent) {
   if (!agent) return 'parent_agent_not_found';
   return agent.archivedAt ? 'parent_agent_archived' : null;
