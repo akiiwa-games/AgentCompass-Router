@@ -311,7 +311,7 @@ python -X utf8 scripts/route_simulation.py replay [--last N] [--json out.json]
 
 **Settings hold state only; never write a reason.** Users choose settings themselves in the UI. Store `disabled` only as `true` or `false`; never attach justification, notes or dated user instructions to a setting. Router decision explanations belong in plan output and ledgers, not settings.
 
-**Questions to the main session are real messages.** A worker asks its parent through the messaging channel the [communication contract](worker-communication.md) appended by `roll` names, and the gate refuses UI question tools to an identified worker ([parent address gate](parent-address-gate.md)). This does not restrict the main session asking the real user or bypass required approvals. A native launch passes the full contents of `worker_prompt_file` as its prompt, which carries the contract and the parent ID, host and message address.
+**Questions to the main session are real messages.** A worker asks its parent through the messaging channel the [communication contract](worker-communication.md) appended by `roll` names, and the gate refuses UI question tools to an identified worker ([parent address gate](parent-address-gate.md)). This does not restrict the main session asking the real user or bypass required approvals. A native launch after `status: native` passes the full contents of `worker_prompt_file` as its prompt, which carries the contract and the parent ID, host and message address; a manual launch after `record` adds them itself ([dispatch rules, section 7](dispatch-rules.md#7-parent-address-and-worker-messages)). Missing parent information prohibits launch.
 
 Which channel carries the report is decided per dispatch and written into the [worker communication contract](worker-communication.md). A watched dispatch puts the full report in the final reply; the completion watcher sends that reply in one notice. A dispatch with no watcher sends `[Worker final report]` itself.
 
@@ -332,7 +332,8 @@ Always pass the explicit permission mode from `selected_bundle.modeId` (never re
 | **`opencode`** | Paseo (`provider: "opencode"`) | `modeId: "build"` | OpenCode free worker (`deepseek-v4.1-flash-free`, `launch_model: "opencode/deepseek-v4.1-flash-free"`). |
 | **`dot`** | [`dot-subagent`](../../dot-subagent/SKILL.md) | `run_dot_task.py` | Remote worker (`dot2api`); receives the brief's full text, so `--local-only` keeps material that must not leave this machine off it. |
 | **`grok-bot`** | [Grok Bot adapter](grok-bot.md) | `run_grok_bot.py` | Automatic remote text candidate; no local file transfer; receives the brief's full text, so `--local-only` keeps material that must not leave this machine off it. |
-| **`chatgpt-web`** | [`chatgpt-pro-consult`](../../chatgpt-pro-consult/SKILL.md) | Browser bridge | `gpt-6-pro` read-only advisor for `architecture_reasoning` and `creative_ideation`. |
+| **`grok`** | Grok CLI | No `modeId` (its bundles carry none); the CLI is started with `--always-approve` | Grok Build harness (`grok-4.7`). |
+| **`chatgpt-web`** | [`chatgpt-pro-consult`](../../chatgpt-pro-consult/SKILL.md) | Browser bridge | `gpt-6-pro` read-only advisor for `architecture_reasoning` and `creative_ideation`; receives the brief's full text, and `--local-only` does not exclude it. |
 
 ---
 
