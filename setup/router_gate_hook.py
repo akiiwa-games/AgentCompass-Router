@@ -1437,10 +1437,9 @@ def check_account_quota_exhausted(
     # This applies to new launches and resumed turns, never to read-only investigation.
     held = latched_windows(account, windows, usage_cache_path, HOME)
     if held:
-        every, script, end_text = router_owner("quota_exhaustion", "ALL", "__file__", "end_text")
+        every, end_text = router_owner("quota_exhaustion", "ALL", "end_text")
         drawn = f"every window of {account}" if every in held else f"window {', '.join(sorted(held))} of {account}"
-        clear = (f'{"agentcompass" if getattr(sys, "frozen", False) else "python"} -X utf8 '
-                 f'"{Path(script).resolve().as_posix()}" --clear {account}')
+        clear = f'{router_owner("provider_retry", "CLEAR_COMMAND")} {account}'
         return (
             f'[Router Gate] A confirmed quota failure is recorded for {drawn}, which this launch draws: '
             f'{end_text(account) or "0 left until it is re-probed"}, or until a newer successful usage reading shows the '

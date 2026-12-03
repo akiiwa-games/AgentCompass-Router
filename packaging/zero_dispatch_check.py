@@ -66,6 +66,11 @@ PARENT = "parent-session-7"
 GIT_BASH = "C:" + chr(92) + "Program Files" + chr(92) + "Git" + chr(92) + "bin" + chr(92) + "bash.exe"     # Claude Code runs hook commands through bash on Windows
 TASK_BODY = "Rename the helper foo to bar in util.py and update its two callers."
 LOCAL_ONLY_REASON = "fixture classification: this edit stays in the local repository"
+# The classifier's reading of a fixture worker's error (provider_retry's scope question, which carries provider_message):
+# the usage-limit text is the account's used-up quota; the worker's own failure is not the provider's; any other text
+# gets `unknown`.
+ERROR_SCOPES = {"You've hit your usage limit. Try again later.": {"scope": "account", "quota_exhausted": True},
+                "fixture worker failure": {"scope": "none"}}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -90,6 +95,15 @@ class ScorerServer:
                 outer.requests.append({"path": self.path, "authorization": self.headers.get("Authorization"), "model": body.get("model"),
                                        "system_chars": len(next((m["content"] for m in body.get("messages", []) if m.get("role") == "system"), "")),
                                        "user": user})
+                try:
+                    question = json.loads(user)
+                except ValueError:
+                    question = None
+                if isinstance(question, dict) and "provider_message" in question:
+                    entry = ERROR_SCOPES.get(str(question.get("provider_message") or "").strip(), {"scope": "unknown"})
+                    answer = {"scope": entry["scope"], "reason": "fixture reading of the worker's error",
+                              "quota_exhausted": entry.get("quota_exhausted", False), "subscription_inactive": False}
+                    return self._send(200, {"choices": [{"message": {"content": json.dumps(answer)}}]})
                 if "SCORER-FAIL" in user:
                     return self._send(500, {"error": "fixture scorer failure"})
                 if "SCORER-GARBAGE" in user:
@@ -670,7 +684,7 @@ def step_paseo_host(z: Zero):
             row = settle(z, op, did, "completed", env)
             op.check("the worker it launched completes", row.get("state") == "completed", row)
 
-    op = run.operation("Paseo host: worker errors, crashes and quota", "the host reports the failure; the registry ends failed; a quota text marks the account exhausted for the next plan")
+    op = run.operation("Paseo host: worker errors, crashes and quota", "the host reports the failure; the registry ends failed; a quota text the classifier reads as used-up quota marks the account exhausted for the next plan")
     for scenario in ("error", "crash", "quota"):
         z.ctx["mark"] = time.time() - 1
         result = z.call(op, "roll", "--task", z.task(scenario, "paseo"), **env)
@@ -682,6 +696,13 @@ def step_paseo_host(z: Zero):
         op.check(f"[{scenario}] the failed dispatch no longer holds a reservation", not [r for r in reservations if r.get("dispatch_id") == did], reservations)
         mail = [m for m in z.inbox(PARENT) if scenario in m["text"]]
         op.check(f"[{scenario}] no success report was sent", not mail, mail)
+        if scenario == "quota":
+            latched = (json.loads((z.box.state / "quota-exhaustion.json").read_text(encoding="utf-8"))
+                       if (z.box.state / "quota-exhaustion.json").is_file() else {}).get("accounts") or {}
+            op.check("[quota] the classifier's quota reading of the watcher's terminal latches the account's quota", bool(latched), latched)
+            # The latch waits for its re-probe time; the next case needs the account now (hold --clear ends it too).
+            for account in latched:
+                z.call(op, "hold", "--clear", account, **env)
         # A failed turn holds its provider until the retry time (provider_retry); the next case needs the account now.
         for key in list(parse(z.call(op, "hold", **env).stdout) or {}):
             z.call(op, "hold", "--clear", key, **env)

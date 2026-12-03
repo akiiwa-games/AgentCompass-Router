@@ -265,7 +265,7 @@ class ReplayScorer:
     """The model behind the classifier: answers the OpenAI-compatible request the router sends with the profile declared for
     the brief (found by its `EXPERIENCE-BRIEF: <id>` line), or with the real classifier's stored answer for it. A request
     about a worker's error (provider_retry's scope question, whose input carries `provider_message`) is answered with the
-    scope declared for that exact error text (`error_scopes`); any other gets no answer."""
+    scope and flags declared for that exact error text (`error_scopes`); any other gets no answer."""
 
     MARK = re.compile(r"EXPERIENCE-BRIEF:\s*([\w.-]+)")
 
@@ -287,11 +287,13 @@ class ReplayScorer:
                 user = next((m["content"] for m in body.get("messages", []) if m.get("role") == "user"), "")
                 found = outer.MARK.search(user or "")
                 key = found.group(1) if found else None
-                scope = None if found else outer.scope_of(user)
-                if scope is not None:
+                entry = None if found else outer.scope_of(user)
+                if entry is not None:
+                    scope = entry["scope"]
                     outer.scopes_answered[scope] = outer.scopes_answered.get(scope, 0) + 1
                     return self._send(200, {"choices": [{"message": {"content": json.dumps(
-                        {"scope": scope, "reason": "experience-run fixture: the scope declared for this error text"})}}]})
+                        {"scope": scope, "reason": "experience-run fixture: the scope declared for this error text",
+                         **{flag: entry.get(flag) is True for flag in ("quota_exhausted", "subscription_inactive")}})}}]})
                 profile = outer.replay.get(key) or (outer.corpus.get(key) or {}).get("profile")
                 if profile is None:
                     outer.unknown.append((user or "")[:200])
@@ -309,14 +311,15 @@ class ReplayScorer:
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
-    def scope_of(self, text: str) -> str | None:
-        """The declared scope of the error a scope question carries, or None (not a scope question, or an undeclared text)."""
+    def scope_of(self, text: str) -> dict | None:
+        """The declared reading (scope and flags) of the error a scope question carries, or None (not a scope question,
+        or an undeclared text)."""
         try:
             message = json.loads(text).get("provider_message")
         except (ValueError, AttributeError):
             return None
         entry = self.error_scopes.get(message.strip()) if isinstance(message, str) else None
-        return entry.get("scope") if isinstance(entry, dict) else None
+        return entry if isinstance(entry, dict) and isinstance(entry.get("scope"), str) else None
 
     @property
     def port(self) -> int:

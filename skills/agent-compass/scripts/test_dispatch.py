@@ -3236,6 +3236,18 @@ class CreateLifecycleTests(unittest.TestCase):
         self.assertIs(settled['create_failure_attributed'], True)
         self.assertEqual(settled['next_action'], flow.CREATE_FAILED_NEXT)
 
+    def test_a_create_failure_the_classifier_reads_as_transient_cools_only_that_model(self):
+        """Rule (provider_retry.CREATION_SCOPE_CLASSES): a `transient` answer holds only the model, as it does for a
+        failed turn; the account's other models stay eligible."""
+        import launch_failures
+        _, row, store, _ = self.settle_text_failure('upstream connect error', ('transient', {'source': 'system_one'}))
+        bundle = row['bundle']
+        with patch.dict(os.environ, {'ROUTER_LAUNCH_FAILURES': str(store)}):
+            entries = launch_failures.active(now=self.now)
+        self.assertIsNotNone(launch_failures.reason(bundle, entries, now=self.now))
+        other = dict(bundle, model=f"{bundle['model']}-other")
+        self.assertIsNone(launch_failures.reason(other, entries, now=self.now))
+
     def test_a_create_failure_the_classifier_cannot_answer_stays_unknown_and_quotes_the_host(self):
         """Degrade (audit F1): no answer is `unknown`: no cooldown, no switch, Paseo's message in next_action."""
         message = 'Failed to start agent: unknown error (model gpt-5.5)'

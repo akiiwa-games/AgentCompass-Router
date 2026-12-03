@@ -79,7 +79,7 @@ FLAGS = ('quota_exhausted', 'subscription_inactive')
 # What an answer about a create failure's text means as a create failure class (launch_failures): the scope, and for a
 # `model` or `account` answer the flag it sets first. `unknown` cools nothing and switches nothing.
 CREATION_SCOPE_CLASSES = {'model': 'model_unavailable', 'account': 'provider_unavailable',
-                          'transient': 'provider_unavailable', 'none': 'request_invalid',
+                          'transient': 'model_unavailable', 'none': 'request_invalid',
                           'task_input': 'request_invalid', 'unknown': 'unknown'}
 CREATION_FLAG_CLASSES = (('subscription_inactive', 'subscription_inactive'), ('quota_exhausted', 'quota'))
 CREATION_FLAGGED_SCOPES = ('model', 'account')

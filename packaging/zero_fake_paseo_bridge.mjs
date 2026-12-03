@@ -7,6 +7,7 @@
 // "create_delay_ms": N}
 // (each fault is consumed by the next call that matches it).
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -42,7 +43,7 @@ function takeFault(kind) {
 function project(agent) {
   if (!agent) return null;
   const keys = ['id', 'provider', 'model', 'status', 'cwd', 'updatedAt', 'createdAt', 'attentionReason', 'archivedAt',
-    'providerUnavailable', 'currentModeId', 'thinkingOptionId', 'effectiveThinkingOptionId', 'labels', 'lastError'];
+    'providerUnavailable', 'currentModeId', 'thinkingOptionId', 'effectiveThinkingOptionId', 'labels'];
   return Object.fromEntries(keys.filter(k => agent[k] !== undefined).map(k => [k, agent[k]]));
 }
 
@@ -147,6 +148,22 @@ function resume(input) {
   return { ok: true, sent: true, agent: project(existing), completion_notification: receipt(existing) };
 }
 
+// The watcher's terminal receipt, as the real bridge's notifier saves it (notificationFile, turnFailure): the first
+// error it sees ends the dispatch, and the worker's error text reaches the router only here, as provider_message with
+// its structured code. The agent snapshot (project) never carries the text.
+const RETRY_MESSAGE_LIMIT = 2000;
+function writeTerminal(agent) {
+  if (!agent || agent.status !== 'error' || !/^[a-zA-Z0-9_-]{1,128}$/.test(agent.id)) return;
+  const file = path.join(process.env.ROUTER_STATE_DIR ?? path.join(os.homedir(), '.agent-compass'), 'paseo-notifications', `${agent.id}.json`);
+  const receipt = readJson(file, {});
+  if (receipt.terminal) return;
+  const message = typeof agent.lastError === 'string' ? agent.lastError.trim() : '';
+  receipt.dispatch_id = agent.id; receipt.agent_id = agent.id; receipt.created_agent = true;
+  receipt.terminal = { reason: 'error', status: agent.status, attentionReason: agent.attentionReason ?? null, at: nowIso(),
+    ...(message ? { failure_code: 'provider_turn_failed', provider_message: message.slice(0, RETRY_MESSAGE_LIMIT) } : {}) };
+  writeJson(file, receipt);
+}
+
 function writeEndNotice(agent) {
   // One inbox message for a watched finish. The worker does not write one itself.
   if (!agent || agent.end_notice === 'sent') return;
@@ -176,7 +193,7 @@ function observe(input) {
     agent = found[0] ? observeAgent(found[0].id) : null;
   }
   // Like the daemon: no record for a create that never reached this host.
-  if (agent) writeEndNotice(agent);
+  if (agent) { writeTerminal(agent); writeEndNotice(agent); }
   return { ok: true, agent: project(agent), missing: Boolean(input.agent_id && !agent), ...(!agent && !input.agent_id ? { creation: null } : {}),
     completion_notification: receipt(agent) };
 }
