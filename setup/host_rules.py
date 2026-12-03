@@ -92,7 +92,7 @@ Cross-project rules for agents that can delegate work through the AgentCompass r
 3. Read the result's `status` and do exactly `next_action` (if awaiting a notification, end your turn; never poll in a shell).
 4. Never pick a model or effort yourself; the router does.
 5. Before dispatching, load the `agent-compass` skill and read its dispatch rules (`@@DISPATCH_RULES@@`): named models, re-rolls, worker continuation, permission modes, the gate, parent messaging.
-6. A worker asks its parent and reports through a real message, never a UI question tool; the contract at the end of its brief says how.
+6. A worker asks its parent through a real message, never a UI question tool; the contract at the end of its brief says how it reports.
 @@PERSONAL_DISPATCH_LINE@@
 
 ## 3. Large files, tables and logs
@@ -108,7 +108,7 @@ DEFAULT_DAEMON_APPEND = (
     "read the result's status and do exactly next_action (if awaiting a notification, end your turn; never poll in a shell); "
     "never pick a model or effort yourself. "
     "Before dispatching, load the agent-compass skill and read @@DISPATCH_RULES@@.@@PERSONAL_DISPATCH_SENTENCE@@ "
-    "A worker asks its parent and reports through a real message, never a UI question tool."
+    "A worker asks its parent through a real message, never a UI question tool; the contract at the end of its brief says how it reports."
 )
 
 
