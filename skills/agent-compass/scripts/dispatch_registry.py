@@ -511,8 +511,17 @@ def expire(connection, now):
     settle_ended_workers(connection, now)
     refresh_live_rounds(connection, now)
     for row in _active_rows(connection):
-        if row['state'] in ACTIVE and parse(row['lease_until']) <= now:
-            event(row, 'expired', now, 'lease_elapsed_without_fresh_host_observation')
+        # A CLI worker is observed by its own process (cli_worker_runs): its exit ends the claim, with no exit code to
+        # tell success from failure; while it runs, a lapsed lease is renewed up to hard_until instead of expiring.
+        runs = cli_worker_runs(row)
+        if runs is False:
+            event(row, 'completed', now, CLI_PROCESS_EXITED)
+            save(connection, row)
+        elif row['state'] in ACTIVE and parse(row['lease_until']) <= now:
+            if runs and now < parse(row['hard_until']):
+                row['lease_until'] = stamp(min(now + timedelta(seconds=RUN_LEASE), parse(row['hard_until'])))
+            else:
+                event(row, 'expired', now, 'lease_elapsed_without_fresh_host_observation')
             save(connection, row)
 
 
@@ -2082,9 +2091,13 @@ def fallback_guard(row, now):
 def unresolved(row, now, exempt_chain=None):
     """A launch whose worker may be alive or may still appear; an expired Paseo lease stays open until a later
     observation. For non-Paseo host claims (`orca`, `t3`, `native`, `herdr`, `cli`) where roll has no daemon
-    reconcile channel, the claim holds while its lease is live. A brief AgentCompass is relaunching is open too,
-    except to that relaunch itself (`exempt_chain`, its first dispatch)."""
+    reconcile channel, the claim holds while its lease is live; a `cli` claim naming its worker's process holds while
+    that process runs and no longer (cli_worker_runs), within `hard_until`. A brief AgentCompass is relaunching is open
+    too, except to that relaunch itself (`exempt_chain`, its first dispatch)."""
     if row.get('dispatch_mode', 'paseo') != 'paseo':
+        runs = cli_worker_runs(row)
+        if runs is not None:
+            return runs and parse(row['hard_until']) > now
         return row['state'] in ACTIVE and parse(row['lease_until']) > now
     return row['state'] in ACTIVE or (row['state'] == 'expired' and bool(row.get('launched_at')) and parse(row['hard_until']) > now) \
         or (fallback_guard(row, now) and chain_root(row) != exempt_chain)
@@ -3365,14 +3378,84 @@ def roll_decision_ids(path=None, *, timeout=0.5):
     return owned
 
 
-def host_claim_launched(dispatch_id, *, now=None, path=None):
-    """Stamp a host claim (record_host_claim) launched once its worker started: its launch time, and the run lease."""
+CLI_PROCESS_EXITED = 'cli_process_exited'
+
+
+def process_runs(pid, started):
+    """Whether the process that had `pid` and start time `started` (as process_started read them) still runs, in three
+    answers. True: it runs. False: it certainly does not (no process has the pid, the one that has it has ended, or it
+    started at another time, so the OS gave the pid to another process). None: the OS gives no answer (the process
+    cannot be opened or read). An ended process is told by its handle being signalled, never by its exit code: 259
+    (STILL_ACTIVE) is also a code a process may exit with."""
+    if any(not isinstance(value, int) or isinstance(value, bool) for value in (pid, started)) or pid <= 0:
+        return None
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x1000 | 0x00100000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+        if not handle:
+            # ERROR_INVALID_PARAMETER: no process has this pid. Any other refusal (access denied) is no answer.
+            return False if ctypes.get_last_error() == 87 else None
+        try:
+            waited = kernel.WaitForSingleObject(handle, 0)
+            if waited == 0:   # WAIT_OBJECT_0: ended; a handle someone still holds keeps its pid open
+                return False
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if waited != 0x102 or not kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):   # WAIT_TIMEOUT
+                return None
+            return ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime) == started
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+        return fields[0] != 'Z' and int(fields[19]) == started   # Z: ended, not yet reaped by its parent
+    except FileNotFoundError:
+        if Path('/proc/self/stat').exists():   # Linux: no such process
+            return False
+    except (OSError, IndexError, ValueError):
+        return None
+    try:
+        os.kill(pid, 0)   # no start time is readable here: the pid alone names the process (process_started)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return None
+    return True
+
+
+def cli_worker_runs(row):
+    """Whether the process `roll.cli` started for this launched `cli` claim still runs (process_runs, on the pid and start
+    time the launch recorded). None when the row names no process (a claim recorded before launches named one, or a
+    launch whose process could not be read) or the process cannot be read now, whatever the reason: its lease decides,
+    as for the other host claims."""
+    process = row.get('worker_process')
+    if row.get('dispatch_mode') != 'cli' or row.get('state') != 'launched' or not isinstance(process, dict):
+        return None
+    try:
+        return process_runs(process.get('pid'), process.get('started'))
+    except Exception:   # a query that failed is no answer about the process, and never ends expire's transaction
+        return None
+
+
+def host_claim_launched(dispatch_id, *, process=None, now=None, path=None):
+    """Stamp a host claim (record_host_claim) launched once its worker started: its launch time, and the run lease.
+    `process` names the worker's own process (`pid`, and `started` as process_started read it) where roll started one
+    (`roll.cli`); one whose start time could not be read is not recorded (cli_worker_runs)."""
     now = now or utcnow()
     with transaction(path) as connection:
         row = get(connection, 'dispatches', dispatch_id)
         if row['state'] in ('prepared', 'expired'):
             row.update(launched_at=stamp(now),
                        lease_until=stamp(min(now + timedelta(seconds=RUN_LEASE), parse(row['hard_until']))))
+            if isinstance(process, dict) and process.get('started') is not None:
+                row['worker_process'] = {'pid': process['pid'], 'started': process['started']}
             event(row, 'launched', now)
             save(connection, row)
         return row

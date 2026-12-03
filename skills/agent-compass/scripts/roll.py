@@ -822,7 +822,8 @@ def grok_bot(args, out, prompt_file, task, bundle, *, decision=None):
 def settle_claim(claim_row, res, refusal, *, new_worker=False):
     """A host claim after its start: stamped launched when the worker started, or may have (Herdr's uncertain send,
     `launched` None); canceled with `refusal` when nothing started (`launched` False), recording a separate one-use
-    `native` hand-over when `roll.cli` hands an expressible launch to the caller (`launch_with_native_host_tool`)."""
+    `native` hand-over when `roll.cli` hands an expressible launch to the caller (`launch_with_native_host_tool`). A
+    worker `roll.cli` started is named by its process in the same stamp, so the registry settles the claim when it exits."""
     if res.get('launched') is False:
         registry.settle_host_claim(claim_row['dispatch_id'], 'canceled', refusal)
         if res.get('caller_action') == 'launch_with_native_host_tool':
@@ -834,7 +835,10 @@ def settle_claim(claim_row, res, refusal, *, new_worker=False):
                 new_worker=new_worker,
             )
     else:
-        registry.host_claim_launched(claim_row['dispatch_id'])
+        worker = res.get('worker') if res.get('dispatch_mode') == 'cli' else None
+        registry.host_claim_launched(
+            claim_row['dispatch_id'],
+            process={'pid': worker.get('pid'), 'started': worker.get('started')} if isinstance(worker, dict) else None)
 
 
 def task_access(args, read_only_review=None):
@@ -1462,7 +1466,9 @@ def cli(args, out, bundle, text, *, native_spec=None, why_not_native=''):
             f'the {executable} CLI could not start ({exc})',
             native_spec=native_spec, why_not_native=why_not_native,
         )
+    # The process as the registry reads it back (pid and start time): its claim ends when this process does (settle_claim).
     worker = {'provider': bundle['provider'], 'cli': executable, 'pid': process.pid,
+              'started': registry.process_started(process.pid),
               'output': str(run / 'output.txt'), 'stderr': str(run / 'stderr.txt'), 'exit': None}
     return dict(out, launched=True, dispatch_mode='cli', caller_action='already_launched_do_not_respawn',
                 worker=worker,
