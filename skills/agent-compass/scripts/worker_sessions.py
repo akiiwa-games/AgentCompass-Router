@@ -1,7 +1,10 @@
 """Worker session reads: the Paseo agent record, its harness session log, and the context it has used."""
 
 import json
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # run as a script under -I, which leaves its directory off the path
 
 import antigravity_telemetry
 import provider_inventory
@@ -209,5 +212,4 @@ def continuation_verdict(agent_id):
 
 
 if __name__ == '__main__':
-    import sys
     print(continuation_verdict(sys.argv[1] if len(sys.argv) > 1 else ''))
