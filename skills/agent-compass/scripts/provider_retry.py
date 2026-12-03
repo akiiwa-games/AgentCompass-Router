@@ -6,11 +6,12 @@ Contract: the Paseo bridge's watcher records a terminal sighting carrying the pr
     auto-retry status line), with the provider's next retry time when it gave one, or
   - `provider_turn_failed`: the worker's turn ended in error with the provider's error text (agent.lastError; opencode
     2.x fails a free model at once: "Free usage limit reached. Connect a provider or subscribe to OpenCode Go ...").
-None is special-cased here. Who decides what, once: the classifier decides the scope from the message; the quota
-pattern (quota_exhaustion.confirmed) decides only whether an `account` answer, or no answer (`unknown`), is a used-up
-quota, which is then recorded as the exhaustion of the windows the bundle draws instead of a hold (below); a `model`,
-`transient`, `none` or `task_input` answer stands as answered whatever the message says. This module records each such
-dispatch once in <state dir>/provider-retry.json:
+None is special-cased here. Who decides what, once: the classifier reads the message and answers its scope and two
+flags in the same call (`classify_scope`): `quota_exhausted` (a usage quota, credit balance or spending limit is used
+up) and `subscription_inactive` (the subscription or plan has lapsed). No code reads the message: an `account` answer
+with a flag is recorded as a latch instead of a hold (below); any other answer stands as answered whatever the message
+says, and no answer is `unknown` with no flag. The same answer classifies a create failure the bridge could not name
+from fields (`creation_failure_class`). This module records each turn failure once in <state dir>/provider-retry.json:
   - Scope: the configured System-One classifier reads the provider's message and answers `model` (this model only),
     `account` (every model of the account, e.g. rejected credentials or a limit shared by its models), `transient`, `none` (not
     the provider refusing or failing to serve, e.g. a tool or code error), `task_input` (this task's own input was
@@ -40,14 +41,16 @@ dispatch once in <state dir>/provider-retry.json:
     and a good usage reading, a re-login or a named route lifts it earlier (Lifting early). No hold waits for a person (owner,
     2026-11-24): a hold written without a retry time (by v0.7.x, which held a classifier `account` answer until
     cleared) is due by the same rule, counted from its `observed_at` (`due_at`).
-  - A failed turn the classifier answered `account` or not at all whose message is a confirmed quota failure is not a
-    provider hold: it is recorded as the exhaustion of the windows the bundle draws (dispatch_registry.quota_latch:
-    the whole account only when it declares no window at all), with the reset the message states
-    (`quota_exhaustion.record`), and the dispatch keeps the classifier's scope for the fall-back. A bundle drawing none
-    of its account's windows (another launch prefix of the account) has no window to latch: the classifier's hold of
-    its own pool stands.
+  - A failed turn the classifier answered `account` with `quota_exhausted` is not a provider hold: it is recorded as
+    the exhaustion of the windows the bundle draws (dispatch_registry.quota_latch: the whole account only when it
+    declares no window at all), with the reset the message states (`quota_exhaustion.record`), and the dispatch keeps
+    the classifier's scope for the fall-back. A bundle drawing none of its account's windows (another launch prefix of
+    the account), or an account whose windows cannot be read, has no window to latch: the classifier's hold of its own
+    pool stands. One answered `account` with `subscription_inactive` latches the account's plan as inactive
+    (account_state.record_launch_error) instead of a hold.
   - Lifting early: the tray's clear button (one pool at a time when pools are held), `agentcompass hold --clear ACCOUNT`
-    (every hold of it), `ACCOUNT#POOL` (that pool's hold and its models') or `ACCOUNT/MODEL` (that model's hold only);
+    (every hold of it, and the account's quota and plan latches, `clear_key`), `ACCOUNT#POOL` (that pool's hold and its
+    models') or `ACCOUNT/MODEL` (that model's hold only);
     a probe: routing never picks a held bundle, but a model the user names explicitly (`roll --model`) is dispatched
     anyway, and a dispatch launched after the hold whose turn ended on the model's reply clears the account's hold,
     its pool's and that model's (dispatch_registry.observe; a start, a stop or a cancel does not); or, on an account
@@ -70,6 +73,16 @@ import override_store
 FAILURE_CODE = 'provider_retry_stuck'
 TURN_FAILED_CODE = 'provider_turn_failed'
 FAILURE_CODES = (FAILURE_CODE, TURN_FAILED_CODE)
+# The host refused to create the worker and no field named why (paseo_dispatch_bridge.mjs creationFailureText).
+CREATE_FAILED_CODE = 'host_creation_failed'
+FLAGS = ('quota_exhausted', 'subscription_inactive')
+# What an answer about a create failure's text means as a create failure class (launch_failures): the scope, and for a
+# `model` or `account` answer the flag it sets first. `unknown` cools nothing and switches nothing.
+CREATION_SCOPE_CLASSES = {'model': 'model_unavailable', 'account': 'provider_unavailable',
+                          'transient': 'provider_unavailable', 'none': 'request_invalid',
+                          'task_input': 'request_invalid', 'unknown': 'unknown'}
+CREATION_FLAG_CLASSES = (('subscription_inactive', 'subscription_inactive'), ('quota_exhausted', 'quota'))
+CREATION_FLAGGED_SCOPES = ('model', 'account')
 # A failed turn whose message the classifier reads as not the provider's doing.
 WORKER_TURN_FAILED_CODE = 'worker_turn_failed'
 TASK_INPUT_CODE = 'task_input_rejected'
@@ -90,14 +103,21 @@ SCOPE_SCHEMA = {
     'properties': {
         'scope': {'type': 'string', 'enum': list(SCOPES)},
         'reason': {'type': 'string', 'description': 'One short sentence: what in the message decides the scope.'},
+        'quota_exhausted': {'type': 'boolean',
+                            'description': 'True only when the message says a usage quota, credit balance or spending '
+                                           'limit is used up.'},
+        'subscription_inactive': {'type': 'boolean',
+                                  'description': 'True only when the message says the subscription or plan has expired, '
+                                                 'was cancelled, is unpaid or is inactive.'},
     },
-    'required': ['scope', 'reason'],
+    'required': ['scope', 'reason', *FLAGS],
 }
 SCOPE_INSTRUCTIONS = (
     'You are a System-One classifier. Do NOT call tools, run commands, or read files. Return ONLY structured JSON.\n'
     'A coding agent sent a request to a model provider. The request failed: either the provider kept answering with an '
-    'error and retrying without getting through (`failure`: provider_retry_stuck), or the agent\'s turn ended with this '
-    'error (`failure`: provider_turn_failed). Read the provider\'s own message below and say what it blocks:\n'
+    'error and retrying without getting through (`failure`: provider_retry_stuck), the agent\'s turn ended with this '
+    'error (`failure`: provider_turn_failed), or the agent host refused to create the agent with this error (`failure`: '
+    'host_creation_failed). Read the provider\'s or host\'s own message below and say what it blocks:\n'
     '- `model`: only this model is affected; other models of the same account would still work (for example this model '
     'is overloaded, removed, or not included in the plan).\n'
     '- `account`: every model of this account or login is blocked (for example a usage quota, credit balance, spending '
@@ -111,6 +131,10 @@ SCOPE_INSTRUCTIONS = (
     'provider, the model or the account: another task would go through (for example the prompt or context is too long '
     'for the model, an attachment is too large or unsupported, or the request content is malformed or refused).\n'
     '- `unknown`: the message does not say which.\n'
+    'Also answer two flags: `quota_exhausted` is true only when the message says a usage quota, credit balance or '
+    'spending limit is used up (a short rate limit that clears in seconds is not); `subscription_inactive` is true only '
+    'when the message says the subscription or plan has expired, was cancelled, is unpaid or is inactive (a plan that '
+    'only lacks this model is not). Both are false when the message does not say so.\n'
     'Answer from the meaning of the message in any language, not from single words.'
 )
 
@@ -283,8 +307,11 @@ def validate_scope(answer):
     scope = (answer or {}).get('scope') if isinstance(answer, dict) else None
     if scope not in SCOPES:
         raise ValueError('Classifier answered no known scope.')
+    if any(not isinstance(answer.get(name), bool) for name in FLAGS):
+        raise ValueError('Classifier answered without its flags.')
     reason = answer.get('reason')
-    return {'scope': scope, **({'reason': reason[:300]} if isinstance(reason, str) and reason else {})}
+    return {'scope': scope, **{name: answer[name] for name in FLAGS},
+            **({'reason': reason[:300]} if isinstance(reason, str) and reason else {})}
 
 
 def turn_error_text(message):
@@ -296,7 +323,8 @@ def turn_error_text(message):
 
 
 def classify_scope(account, provider, model, message, failure=FAILURE_CODE):
-    """(scope, metadata) from the configured System-One classifier; `unknown` when it cannot answer."""
+    """(scope, metadata) from the configured System-One classifier; `unknown` when it cannot answer. The metadata
+    carries each flag (`FLAGS`) the answer set true; no answer sets none."""
     if not isinstance(message, str) or not message:
         return 'unknown', {'source': 'no_message'}
     import scorer_client
@@ -306,7 +334,34 @@ def classify_scope(account, provider, model, message, failure=FAILURE_CODE):
                                                      timeout=CLASSIFIER_TIMEOUT_SECONDS)
     if answer is None:
         return 'unknown', meta
-    return answer['scope'], {**meta, **({'reason': answer['reason']} if answer.get('reason') else {})}
+    return answer['scope'], {**meta, **{name: True for name in FLAGS if answer.get(name) is True},
+                             **({'reason': answer['reason']} if answer.get('reason') else {})}
+
+
+def flagged(scope, meta, name):
+    """Whether the classifier's `account` answer set flag `name`. A flag on any other answer, or on none, holds no
+    latch."""
+    return scope == 'account' and isinstance(meta, dict) and meta.get(name) is True
+
+
+def creation_failure_class(scope, meta):
+    """The create failure class the classifier's answer about a create failure's text means (CREATION_SCOPE_CLASSES,
+    CREATION_FLAG_CLASSES); `unknown` for an answer it does not list."""
+    if scope in CREATION_FLAGGED_SCOPES and isinstance(meta, dict):
+        for name, failure_class in CREATION_FLAG_CLASSES:
+            if meta.get(name) is True:
+                return failure_class
+    return CREATION_SCOPE_CLASSES.get(scope, 'unknown')
+
+
+def classify_creation(bundle, message):
+    """(failure class, metadata) of a create failure the bridge could not name from fields, from its text: the same
+    classifier question as a failed turn's (`classify_scope`, failure `host_creation_failed`). No text, or no answer, is
+    `unknown`."""
+    account, model = (bundle or {}).get('account'), launch_model(bundle)
+    scope, meta = classify_scope(account, (bundle or {}).get('provider') or account, model, turn_error_text(message),
+                                 CREATE_FAILED_CODE)
+    return creation_failure_class(scope, meta), dict(meta, scope=scope)
 
 
 def retry_seconds(streak, account_scoped=False):
@@ -386,11 +441,15 @@ def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, a
     scope, meta = (classify or classify_scope)(account, provider, model, message, code)
     scope = scope if scope in SCOPES else 'unknown'
     at = _time(at) or _time(failure.get('at')) or datetime.now(timezone.utc)
-    # A used-up quota the classifier scoped `account` (or did not scope) is not a provider hold: it is the exhaustion of
-    # the windows the bundle draws, latched with the reset the message states (quota_exhaustion owns both). The dispatch
-    # keeps the classifier's scope for the fall-back. Any other answer stands as answered.
+    # A used-up quota the classifier scoped `account` is not a provider hold: it is the exhaustion of the windows the
+    # bundle draws, latched with the reset the message states (quota_exhaustion owns both); a lapsed subscription it
+    # scoped `account` latches the account's plan. The dispatch keeps the classifier's scope for the fall-back. Any
+    # other answer, and no answer, stands as answered: no latch.
     import quota_exhaustion
-    quota = scope in ('account', 'unknown') and quota_exhaustion.confirmed(message)
+    lapsed = flagged(scope, meta, 'subscription_inactive')
+    if lapsed:
+        account_state.record_launch_error(account, code='subscription_inactive', at=at.isoformat(), source=dispatch_id)
+    quota = not lapsed and flagged(scope, meta, 'quota_exhausted')
     if quota:
         import dispatch_registry
         quota, windows = dispatch_registry.quota_latch(bundle, accounts)
@@ -401,16 +460,17 @@ def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, a
             quota_exhaustion.record(account, message, windows=windows, at=at.isoformat(), source=dispatch_id,
                                     resets_at=axis_scores.opencode_failure_reset(message, at, cut_at=MESSAGE_LIMIT))
     # Reading the accounts can take a moment too, and a scope that holds nothing needs no pool.
-    pool = resolve_pool(bundle, accounts) if scope not in NO_HOLD and not quota else None
+    pool = resolve_pool(bundle, accounts) if scope not in NO_HOLD and not (quota or lapsed) else None
     nxt = _time(failure.get('next'))
     with override_store.locked(path):
         doc = _read(path)
         if dispatch_id in doc['dispatches']:
             return None
         doc['dispatches'][dispatch_id] = {'at': at.isoformat(), 'scope': scope,
-                                          **({'quota_exhausted': True} if quota else {})}
-        if scope in NO_HOLD or quota:
-            # Read, and not the provider's doing (or a quota latch holds it): nothing to hold, and never read again.
+                                          **({'quota_exhausted': True} if quota else {}),
+                                          **({'subscription_inactive': True} if lapsed else {})}
+        if scope in NO_HOLD or quota or lapsed:
+            # Read, and not the provider's doing (or a latch holds it): nothing to hold, and never read again.
             override_store.write(path, doc)
             return None
         entries = doc['entries']
@@ -727,14 +787,33 @@ def clear_key(value):
     return clear(account_name, model_name or None)
 
 
+def clear_latches(account):
+    """The account's confirmed quota latch (quota_exhaustion) and plan-inactive latch (account_state), cleared by hand;
+    True when either held. Each also ends by itself at its own time."""
+    import quota_exhaustion
+    quota = quota_exhaustion.ends(account) is not None and quota_exhaustion.clear(account)
+    plan = account_state.clear_latch(account)
+    return bool(quota or plan)
+
+
+def clear_command(value):
+    """`agentcompass hold --clear VALUE`: a bare ACCOUNT clears every hold of it and its quota and plan latches; an
+    `ACCOUNT#POOL` or `ACCOUNT/MODEL` clears that hold only. True when anything held."""
+    held = clear_key(value)
+    if value and not any(mark in value for mark in (POOL_SEPARATOR, '/')):
+        held = clear_latches(value) or held
+    return held
+
+
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(prog='agentcompass hold', description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--clear', metavar='ACCOUNT[#POOL|/MODEL]',
-                        help='Clear one held model, one held quota pool, or ACCOUNT for all its holds')
+                        help='Clear one held model, one held quota pool, or ACCOUNT for all its holds and its quota and '
+                             'plan latches')
     args = parser.parse_args(argv)
-    if args.clear and not clear_key(args.clear):
+    if args.clear and not clear_command(args.clear):
         print(f'nothing held for {args.clear}')
     print(json.dumps(_read(store_path())['entries'], ensure_ascii=False, indent=2))
     return 0

@@ -67,7 +67,12 @@ CREATE_FAILED_NEXT = ('Paseo confirms it created no worker for this attempt and 
                       'reaches a final state: do not roll it again.')
 REQUEST_CREATE_FAILED_NEXT = ('Paseo refused to create this worker and none can appear later. The refusal was not '
                               'attributed to the model or account, so AgentCompass did not cool down or switch '
-                              'candidates: check cause and your launch arguments before rolling again.')
+                              'candidates: fix what the refusal names in your launch arguments or brief, then roll again.')
+# What a refusal not attributed to the candidate names: Paseo's own message (`failure_detail.host_error`, cut), else its
+# code, else that it gave none.
+HOST_ERROR_TEXT = " Paseo's message: {error}"
+HOST_CODE_TEXT = ' Paseo gave no message, only the code {code}.'
+HOST_SILENT_TEXT = ' Paseo gave no message or code for it.'
 MODEL_LATCHED_NEXT = (' The provider reported that model {model} does not exist on {account} ({code}), so routing excludes it '
                       'until {retry} and the relaunch picks another model. Tell the user it is unavailable.')
 WORKER_FAILED_NEXT = ('Paseo created this worker and it ended in error, so it no longer runs this brief. AgentCompass '
@@ -532,8 +537,15 @@ def public(row, now=None):
     if row['state'] == 'create_failed':
         import launch_failures
         candidate_scoped = bool(launch_failures.candidate_failure_class(row.get('failure_class'), row.get('failure_code')))
+        # Whether the refusal was the candidate's (cooled down, switched): what the caller does next, as a field.
+        out['create_failure_attributed'] = candidate_scoped
         out['next_action'] = (REQUEST_CREATE_FAILED_NEXT if not candidate_scoped
                               else CREATE_FAILED_NEXT if auto else MANUAL_NEXT['create_failed'])
+        host_error = (row.get('failure_detail') or {}).get('host_error')
+        if not candidate_scoped and (row.get('creation') or {}).get('phase') == 'failed':
+            out['next_action'] += (HOST_ERROR_TEXT.format(error=host_error) if isinstance(host_error, str) and host_error
+                                   else HOST_CODE_TEXT.format(code=row['failure_code']) if row.get('failure_code')
+                                   else HOST_SILENT_TEXT)
         import model_latch
         if model_latch.means_unavailable(row.get('failure_code')):
             out['next_action'] += (MODEL_LATCHED_NEXT if auto else MANUAL_NEXT['model_latched']).format(
@@ -626,7 +638,22 @@ def require_actual_parent(parent_id):
         raise registry.Refused('Dispatch parent differs from actual PASEO_AGENT_ID; another agent cannot claim this assignment')
 
 
+def classified_creation(row, creation):
+    """`creation` with the class the classifier gives a definitive create failure the bridge could not name from fields
+    (`unknown` with Paseo's message, `provider_message`): provider_retry.classify_creation, asked before the registry's
+    transaction and only for a row that failure can still settle. No message, or no answer, stays `unknown`."""
+    if not (isinstance(creation, dict) and creation.get('phase') == 'failed' and not creation.get('outcome_unknown')
+            and not creation.get('agent_created') and creation.get('failure_class', 'unknown') == 'unknown'
+            and isinstance(creation.get('provider_message'), str) and creation['provider_message'].strip()
+            and row['state'] in ('launching', 'expired') and not row.get('agent_id') and row.get('operation') == 'create'):
+        return creation
+    import provider_retry
+    failure_class, _meta = provider_retry.classify_creation(row.get('bundle'), creation['provider_message'])
+    return dict(creation, failure_class=failure_class)
+
+
 def settle_create(row, creation, now, path):
+    creation = classified_creation(row, creation)
     settled, transitioned = registry.resolve_creation(row['dispatch_id'], creation, now=now, path=path)
     if transitioned:
         import launch_failures
@@ -637,7 +664,7 @@ def settle_create(row, creation, now, path):
             try:
                 launch_failures.record(settled['bundle'], settled.get('failure_class'),
                                        failure_code=settled.get('failure_code'), now=now)
-                account_state.record_launch_error(settled['bundle']['account'], None, code=effective_class,
+                account_state.record_launch_error(settled['bundle']['account'], code=effective_class,
                                                   source=settled['dispatch_id'])
             except OSError:
                 pass  # A cooldown is best effort: a busy store must not stop this observation or the roll that made it.
@@ -1007,8 +1034,8 @@ def launch(dispatch_id, parent_id, host=None, watch_seconds=3600, poll_seconds=5
             setup_hint = response.get('setupHint')
             if launch_error == 'host_creation_failed':
                 row = settle_create(row, {'phase': 'failed', 'failure_class': response.get('failure_class') or 'unknown',
-                                          **({'failure_code': response['failure_code']}
-                                             if isinstance(response.get('failure_code'), str) else {})}, None, path)
+                                          **{k: response[k] for k in ('failure_code', 'provider_message')
+                                             if isinstance(response.get(k), str)}}, None, path)
             else:
                 cause = ':'.join(str(p) for p in (launch_error, response.get('failure_class')) if p)
                 row = registry.release(dispatch_id, parent_id,
@@ -1161,8 +1188,9 @@ def settle(dispatch_id, path=None, now=None):
     creating_failed = not resumed_receipt and (reason == 'creation failed' or receipt.get('status') == 'creation_failed')
     if creating_failed and not row.get('agent_id') and row['state'] in ('launching', 'expired'):
         failure = terminal.get('failure_class') if terminal and isinstance(terminal.get('failure_class'), str) else 'unknown'
-        code = terminal.get('failure_code') if terminal and isinstance(terminal.get('failure_code'), str) else None
-        creation = {'phase': 'failed', 'failure_class': failure, **({'failure_code': code} if code else {})}
+        creation = {'phase': 'failed', 'failure_class': failure,
+                    **{k: terminal[k] for k in ('failure_code', 'provider_message')
+                       if terminal and isinstance(terminal.get(k), str)}}
         settled = settle_create(row, creation, now, path)
         return end_notices(public(settled, now), now, path)
     if reason == 'creation failed' and row.get('operation') == 'resume' and not row.get('observed_at') and row['state'] in ('launching', 'expired'):

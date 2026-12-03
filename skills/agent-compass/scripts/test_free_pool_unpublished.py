@@ -46,6 +46,8 @@ CLOCK = "You've used today's free messages. They reset at 11:59 PM"
 DATE = "You've used today's free messages. They reset at {date}"
 COUNTDOWN = 'Free usage exceeded, subscribe to Go reintentando en 74000s - intento n.º 1'
 UNREADABLE = "You've used today's free messages. They reset at tomorrow morning"
+# The classifier's answer to these sentences (provider_retry.classify_scope): an account-wide used-up quota.
+QUOTA_ANSWER = {'source': 'system_one', 'quota_exhausted': True}
 # The shape of a shipped measurement (reference_provenance.valid_measured_capacity), with a test value.
 MEASURED = {'kind': 'maintainer', 'as_of': '2026-11-24', 'capacity_usd': 50.0, 'period_hours': 24, 'bound': 'lower_bound',
             'model': 'deepseek-v4.1-flash-free', 'requests': 100,
@@ -124,7 +126,7 @@ class UnpublishedFreePoolTests(unittest.TestCase):
             return provider_retry.record({**bundle, 'id': bid, 'account': POOL}, {
                 'failure_code': provider_retry.TURN_FAILED_CODE, 'provider_message': message,
                 'at': (at or self.now).isoformat()}, dispatch_id=dispatch_id, accounts=acc,
-                classify=lambda *args: ('account', {'source': 'system_one'}))
+                classify=lambda *args: ('account', QUOTA_ANSWER))
 
     def discovered(self, acc):
         """Discovery's reading of the latches (provider_inventory, as every plan and the tray read them)."""
@@ -397,12 +399,12 @@ class UnpublishedFreePoolTests(unittest.TestCase):
         bid, b = next((i, b) for i, b in acc['accounts'][POOL]['bundles'].items() if b.get('launch_model') == launch)
         return {**b, 'id': bid, 'account': POOL}
 
-    def fail_bundle(self, acc, launch, message, dispatch_id, scope='account'):
+    def fail_bundle(self, acc, launch, message, dispatch_id, scope='account', quota=True):
         with tf._synthetic_doc_ctx(self.doc):
             return provider_retry.record(self.bundle_of(acc, launch), {
                 'failure_code': provider_retry.TURN_FAILED_CODE, 'provider_message': message,
                 'at': self.now.isoformat()}, dispatch_id=dispatch_id, accounts=acc,
-                classify=lambda *args: (scope, {'source': 'system_one'}))
+                classify=lambda *args: (scope, {'source': 'system_one', **({'quota_exhausted': True} if quota else {})}))
 
     def latch(self):
         return (quota_exhaustion._read(quota_exhaustion.store_path()).get('accounts') or {}).get(POOL) or {}
@@ -470,18 +472,25 @@ class UnpublishedFreePoolTests(unittest.TestCase):
             self.assertEqual(dispatch_registry.quota_latch({**bare['accounts']['meter']['bundles']['m'], 'account': 'meter'},
                                                            bare), (True, None))
 
-    def test_the_quota_pattern_decides_only_where_the_classifier_answered_account_or_nothing(self):
-        """Classifier authority (provider_retry docstring): the quota pattern turns an `account` answer or no answer
-        (`unknown`) into a quota record of the windows the bundle draws; `model`, `transient`, `none` and `task_input`
-        stand as answered."""
+    def test_accounts_that_cannot_be_read_latch_no_window(self):
+        """Rule (dispatch_registry.quota_latch, audit F5): an unreadable configuration names no window, so no quota
+        latch is guessed for the whole account; the classifier's hold stands instead."""
+        import dispatch_registry
+        with patch.object(dispatch_registry, '_overlaid', side_effect=OSError('accounts unreadable')):
+            self.assertEqual(dispatch_registry.quota_latch({'account': POOL, 'model': FREE_MODEL}), (False, None))
+
+    def test_only_an_account_answer_with_the_quota_flag_latches_the_quota(self):
+        """Rule (provider_retry.record, audit F2): the classifier's `quota_exhausted` flag on an `account` answer is the
+        one thing that turns a failed turn into a quota record; no word of the message decides it. A flag on any other
+        answer, an `account` answer without it, and no answer at all (`unknown`) stand as answered: no latch."""
         acc = self.with_go()
-        for n, (scope, latched, held) in enumerate((('account', True, False), ('unknown', True, False),
-                                                    ('model', False, True), ('transient', False, True),
-                                                    ('none', False, False), ('task_input', False, False))):
-            with self.subTest(scope=scope):
+        for n, (scope, quota, latched, held) in enumerate((
+                ('account', True, True, False), ('account', False, False, True), ('unknown', False, False, True),
+                ('model', True, False, True), ('none', True, False, False))):
+            with self.subTest(scope=scope, quota=quota):
                 (self.state / 'quota-exhaustion.json').unlink(missing_ok=True)
                 (self.state / provider_retry.FILE).unlink(missing_ok=True)
-                self.fail_bundle(acc, self.ZEN, LIMIT, f's{n}', scope=scope)
+                self.fail_bundle(acc, self.ZEN, LIMIT, f's{n}', scope=scope, quota=quota)
                 self.assertEqual(bool(self.latch().get('blocked')), latched, self.latch())
                 self.assertEqual(bool(provider_retry.active()), held, provider_retry.active())
 
@@ -1198,12 +1207,6 @@ class StatedResetParseTests(unittest.TestCase):
         with patch.object(public_data, 'document', return_value={'claude': {'max': {'windows': {'w': window}}}}):
             self.assertEqual(quota_exhaustion.longest_reset_hours(), 5)
 
-    def test_the_limit_sentences_are_confirmed_quota_failures(self):
-        for text in (LIMIT, CLOCK, COUNTDOWN, UNREADABLE):
-            self.assertTrue(quota_exhaustion.confirmed(text), text)
-        for text in ('HTTP 429: temporary rate limit', 'Network timeout', 'fixture worker failure'):
-            self.assertFalse(quota_exhaustion.confirmed(text), text)
-
 
 class ObservationStoreTests(unittest.TestCase):
     """The account's observation at its limit error (quota_exhaustion.record / observation): local state, kept apart
@@ -1319,7 +1322,7 @@ class OpenCodeFailureResetTests(unittest.TestCase):
                 tf._synthetic_doc_ctx(tf.document(accounts['models'])):
             self.assertIsNone(provider_retry.record({**bundle, 'id': bid, 'account': POOL}, {
                 'failure_code': provider_retry.TURN_FAILED_CODE, 'provider_message': LIMIT, 'at': now.isoformat()},
-                dispatch_id='d-data', accounts=acc, classify=lambda *args: ('account', {'source': 'system_one'})))
+                dispatch_id='d-data', accounts=acc, classify=lambda *args: ('account', QUOTA_ANSWER)))
             found = quota_exhaustion.ends(POOL)
         self.assertEqual(found, (now - timedelta(seconds=5) + timedelta(milliseconds=self.ERROR['retryAfterMs']), True))
 

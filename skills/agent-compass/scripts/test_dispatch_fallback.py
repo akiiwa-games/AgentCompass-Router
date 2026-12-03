@@ -488,11 +488,12 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(public['next_action'], flow.TASK_INPUT_NEXT + flow.WORKER_ERROR_TEXT.format(error='prompt is too long'))
         self.assertEqual(public['worker_error'], 'prompt is too long')
 
-    # A worker error an observation sees first is read by the classifier like the watcher's (snapshot_turn_failure).
+    # A worker error reaches the router as the watcher's terminal (the bridge's turnFailure); the snapshot carries none.
 
     def observed_error(self, message='Error: the test suite failed in tests/test_parser.py'):
         root = self.first()
-        self.host.end(root['dispatch_id'], 'error', lastError=message)     # no watcher terminal: observe reads it
+        self.host.end(root['dispatch_id'], 'error', terminal={'reason': 'error', **(
+            {'failure_code': 'provider_turn_failed', 'provider_message': message} if message else {})})
         return root, self.handle(root['dispatch_id'])
 
     def test_a_worker_error_the_classifier_reads_as_the_works_own_ends_the_chain_and_carries_it(self):
@@ -509,9 +510,9 @@ class FallbackTests(unittest.TestCase):
         self.assertIn('the test suite failed in tests/test_parser.py', public['next_action'])
         self.assertEqual(public['worker_error'], 'Error: the test suite failed in tests/test_parser.py')
 
-    def test_the_workers_error_is_kept_by_the_watchers_rule_on_the_snapshot_path(self):
-        """Round 2 review A: the worker's own error text an observation reads is kept and forwarded by the one rule the
-        watcher applies (provider_retry.turn_error_text: stripped, cut at MESSAGE_LIMIT), not a second limit."""
+    def test_the_workers_error_is_kept_by_the_watchers_rule(self):
+        """Round 2 review A: the worker's own error text is kept and forwarded by the one rule the watcher applies
+        (provider_retry.turn_error_text: stripped, cut at MESSAGE_LIMIT), not a second limit."""
         self.scopes = ['none']
         message = '  Error: ' + 'x' * 900 + '  '
         root, out = self.observed_error(message)

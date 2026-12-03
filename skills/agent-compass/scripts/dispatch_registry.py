@@ -38,10 +38,12 @@ def bundle_windows(bundle, accounts=None):
 
 def quota_latch(bundle, accounts=None):
     """(latch?, windows) for a used-up quota the bundle's provider reported: the windows the bundle draws; the whole
-    account (None) when its account declares no quota window at all, so no narrower window exists to latch, or when
-    the accounts cannot be read; nothing (False) when the account declares windows and the bundle draws none of them
-    (a model launched under another prefix of the account, such as OpenCode Go beside the free allowance: its quota
-    is none of those windows, and the classifier's hold of its own pool is the smallest true scope)."""
+    account (None) when its account declares no quota window at all, so no narrower window exists to latch; nothing
+    (False) when the account declares windows and the bundle draws none of them (a model launched under another prefix
+    of the account, such as OpenCode Go beside the free allowance: its quota is none of those windows, and the
+    classifier's hold of its own pool is the smallest true scope), or when the accounts cannot be read: an unreadable
+    configuration says nothing of which windows the quota is, so the classifier's hold stands instead of a guessed
+    account-wide latch."""
     try:
         import quota_pools
         fleet = _overlaid(accounts)
@@ -51,7 +53,7 @@ def quota_latch(bundle, accounts=None):
         spec = (fleet.get('accounts') or {}).get((bundle or {}).get('account')) or {}
         return (False, None) if spec.get('windows') else (True, None)
     except Exception:
-        return True, None
+        return False, None
 
 ACTIVE = ('prepared', 'launching', 'launched', 'started')
 TERMINAL = ('completed', 'failed', 'create_failed', 'canceled', 'expired')
@@ -2486,6 +2488,11 @@ def resolve_creation(dispatch_id, creation, now=None, path=None):
                 row['failure_class'] = creation.get('failure_class') or 'unknown'
                 if isinstance(creation.get('failure_code'), str):
                     row['failure_code'] = creation['failure_code']
+                import provider_retry
+                if host_error := provider_retry.turn_error_text(creation.get('provider_message')):
+                    # Paseo's own message, cut, as a failed turn's is kept: the caller's answer quotes it. Never an
+                    # event reason or a cause (those stay the class and the code).
+                    row['failure_detail'] = {'host_error': host_error}
             row['creation'] = {'phase': phase}
         elif creation is None and now >= create_deadline(row):
             event(row, 'create_failed', now, 'host_never_admitted_create')
@@ -2590,43 +2597,6 @@ def provider_replied(terminal, launched_at):
     except ValueError:
         return False
 
-
-
-def snapshot_turn_failure(dispatch_id, snapshot, terminal, path=None):
-    """`terminal` as the notifier would have written it when this observation, not the notifier, is the first to see the
-    launch's turn end in error: the host snapshot's `lastError` read as a turn failure (the bridge's turnFailure), so the
-    classifier's scope attributes it to the provider or to the work like every other turn failure. Anything else, or a
-    terminal that already names a provider failure, is returned unchanged."""
-    import provider_retry
-    if not isinstance(snapshot, dict) or (isinstance(terminal, dict)
-                                          and terminal.get('failure_code') in provider_retry.FAILURE_CODES):
-        return terminal
-    message = provider_retry.turn_error_text(snapshot.get('lastError'))
-    updated = snapshot.get('updatedAt')
-    if not message or not isinstance(updated, str) or not (
-            snapshot.get('status') == 'error' or snapshot.get('attentionReason') == 'error'):
-        return terminal
-    try:
-        row = inspect(dispatch_id, path)
-    except (ValueError, OSError):
-        return terminal
-    launched_at = row.get('launched_at')
-    labels = snapshot.get('labels') or {}
-    if (row.get('state') in TERMINAL or not isinstance(launched_at, str) or snapshot.get('id') != row.get('agent_id', snapshot.get('id'))
-            or any(labels.get(k) != row['request']['labels'][k] for k in LABELS)):
-        return terminal
-    try:
-        if parse(updated) < parse(launched_at):
-            return terminal
-        # A resumed worker's error is this turn's only once the turn was seen or its message sent after the launch.
-        last_message = snapshot.get('lastUserMessageAt')
-        if row.get('operation') == 'resume' and not row.get('started_at') and not (
-                isinstance(last_message, str) and parse(last_message) >= parse(launched_at)):
-            return terminal
-    except ValueError:
-        return terminal
-    return {**(terminal if isinstance(terminal, dict) else {}), 'reason': 'error', 'at': updated,
-            'failure_code': provider_retry.TURN_FAILED_CODE, 'provider_message': message}
 
 
 def classify_provider_failure(dispatch_id, terminal, path=None):
@@ -2814,7 +2784,6 @@ def observe(dispatch_id, snapshot, now=None, path=None, terminal=None):
     `terminal` is the notifier's first terminal sighting of this dispatch, when it has one."""
     now = now or utcnow()
     import provider_retry
-    terminal = snapshot_turn_failure(dispatch_id, snapshot, terminal, path)
     scope = classify_provider_failure(dispatch_id, terminal, path)
     with transaction(path, upkeep=True) as connection:
         row = get(connection, 'dispatches', dispatch_id)
@@ -2882,26 +2851,18 @@ def observe(dispatch_id, snapshot, now=None, path=None, terminal=None):
             effort = snapshot.get('effectiveThinkingOptionId') or snapshot.get('thinkingOptionId')
             if settings.get('thinkingOptionId') and effort != settings['thinkingOptionId']:
                 raise Refused('Host thinking option differs from dispatched settings')
-        # A completed worker can be resumed; its later quota failure still matters.
+        # A completed worker can be resumed; its later lapse still matters. The bridge's snapshot carries no error text
+        # (`project`): only its structured class is read here; the text reaches the classifier through the watcher's
+        # terminal (provider_retry.record).
         if snapshot.get('status') == 'error':
             updated_error = snapshot.get('updatedAt')
             if isinstance(updated_error, str) and parse(updated_error) >= parse(row['launched_at']):
                 import account_state
-                import quota_exhaustion
-                # The classifier decides when it read this failure (provider_retry.record); with no answer at all the
-                # quota pattern may record the windows the bundle draws.
-                latch, windows = quota_latch(row['bundle']) if scope is None else (False, None)
                 try:
-                    if latch:
-                        quota_exhaustion.record(row['bundle']['account'], snapshot.get('lastError'),
-                                                windows=windows, at=updated_error, source=agent_id)
+                    account_state.record_launch_error(row['bundle']['account'], code=snapshot.get('lastErrorClass'),
+                                                      at=updated_error, source=agent_id)
                 except OSError:
                     pass  # Best effort: a busy store must not stop this observation or the reconcile that made it.
-                try:
-                    account_state.record_launch_error(row['bundle']['account'], snapshot.get('lastError'),
-                                                      code=snapshot.get('lastErrorClass'), at=updated_error, source=agent_id)
-                except OSError:
-                    pass
         try:
             within_life = now < parse(row['hard_until'])
         except (TypeError, ValueError):

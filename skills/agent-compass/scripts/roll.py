@@ -1112,7 +1112,7 @@ def paseo(args, out, decision, task, text, parent, usage, judge=None):
         return dict(out, launched=False, dispatch_mode='paseo', caller_action='check_error', next=receipt['next_action'],
                     worker=dict(receipt, provider=decision['selected_bundle']['provider'])), 2
     if receipt.get('state') == 'create_failed':
-        action = 'check_error' if receipt.get('next_action') == dispatch_flow.REQUEST_CREATE_FAILED_NEXT else 'roll_again_safe'
+        action = 'roll_again_safe' if receipt.get('create_failure_attributed') else 'check_error'
         return dict(out, launched=False, dispatch_mode='paseo', caller_action=action, next=receipt['next_action'],
                     worker=dict(receipt, provider=decision['selected_bundle']['provider'])), 1
     notification = receipt.get('completion_notification') or {}
