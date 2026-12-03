@@ -19,7 +19,7 @@ class FakeRouter:
 
 
 def context(rows, **extra):
-    base = {"rows": rows, "usage_now": {"accounts": {}}, "router": FakeRouter, "usage_reading": FakeRouter, "now_row": {"usage": {}},
+    base = {"rows": rows, "usage_now": {"accounts": {}}, "usage_reading": FakeRouter, "now_row": {"usage": {}},
             "heavy_by_day": {}, "heavy_detail": {}, "sessions": [], "dot": None, "ledger_rows": [row(0)], "peaks": {}}
     base.update(extra)
     return base
@@ -110,6 +110,31 @@ class FindingTests(unittest.TestCase):
         self.assertIn("override", found)
         self.assertIn("sol_max", found["override"]["evidence"])
         self.assertIn("flash_high", found["override"]["evidence"])
+
+    def test_cliff_and_render_handle_unset_reset_and_use_usage_reading(self):
+        class WindowReading:
+            @staticmethod
+            def tightest_window(account_row, model=""):
+                return account_row.get("_window")
+
+        usage_now = {"accounts": {
+            "codex": {"status": "fresh", "fetched_at": "2026-10-08T00:00:00+00:00",
+                      "_window": {"id": "usage", "remaining_pct_before_reset": 10.0, "seconds_until_reset": 72 * 3600}},
+            "claude": {"status": "fresh", "fetched_at": "2026-10-08T00:00:00+00:00",
+                       "_window": {"id": "seven_day", "remaining_pct_before_reset": 95.0, "seconds_until_reset": 5 * 86400}},
+            "claude-2": {"status": "fresh", "fetched_at": "2026-10-08T00:00:00+00:00",
+                         "_window": {"id": "five_hour", "remaining_pct_before_reset": 15.0, "seconds_until_reset": None}},
+        }}
+        ctx = context([], usage_now=usage_now, usage_reading=WindowReading, now=T0,
+                      codex_days={}, claude_days={})
+        findings = audit.build_findings(ctx)
+        found = {f["key"]: f for f in findings}
+        self.assertIn("cliff-codex", found)
+        self.assertIn("claude(95% 余", found["cliff-codex"]["evidence"])
+        self.assertNotIn("cliff-claude-2", found)
+        ctx["findings"] = findings
+        report = audit.render(ctx, days=7, detail_days=2, commentary="")
+        self.assertIn("| claude-2 | fresh | five_hour | 15% | — |", report)
 
     def capacity(self, minutes_old=5):
         return {"v": 2, "generated_at": (T0 - dt.timedelta(minutes=minutes_old)).isoformat(),

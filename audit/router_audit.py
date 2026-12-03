@@ -14,6 +14,7 @@ import collections
 import datetime as dt
 import glob
 import json
+import math
 import os
 import re
 import sqlite3
@@ -550,7 +551,7 @@ def find_unrouted_spawns(
     carries_route, standalone_record_rows = dl.carries_route, dl.standalone_record_rows
     try:
         import account_fleet
-        accounts = account_fleet.load_accounts()
+        accounts = account_fleet.load_accounts(read_only=True)
     except Exception:
         accounts = None
 
@@ -773,13 +774,15 @@ def build_findings(ctx: dict) -> list[dict]:
     accounts = now_usage.get("accounts", {})
     for name, row in accounts.items():
         window = ctx["usage_reading"].tightest_window(row)
-        if window and window["remaining_pct_before_reset"] <= LOW_REMAINING_PCT and window["seconds_until_reset"] > 48 * 3600:
-            idle = [f"{a}({ctx['router'].tightest_window(r)['remaining_pct_before_reset']:.0f}% 余,近期峰值已用 "
+        reset_s = window.get("seconds_until_reset") if isinstance(window, dict) else None
+        has_reset = isinstance(reset_s, (int, float)) and not isinstance(reset_s, bool) and math.isfinite(reset_s) and reset_s >= 0
+        if window and window["remaining_pct_before_reset"] <= LOW_REMAINING_PCT and has_reset and reset_s > 48 * 3600:
+            idle = [f"{a}({ctx['usage_reading'].tightest_window(r)['remaining_pct_before_reset']:.0f}% 余,近期峰值已用 "
                     f"{max([v for (acc, _), v in ctx['peaks'].items() if acc == a] or [0]):.0f}%)" for a, r in accounts.items()
                     if a != name and r.get("status") == "fresh" and ctx["usage_reading"].tightest_window(r)
                     and ctx["usage_reading"].tightest_window(r)["remaining_pct_before_reset"] >= 80]
             add("crit", f"cliff-{name}", f"{name} 额度见底且重置还很远",
-                f"{name}/{window['id']} 仅剩 {window['remaining_pct_before_reset']:.0f}%,{window['seconds_until_reset'] / 86400:.1f} 天后重置。"
+                f"{name}/{window['id']} 仅剩 {window['remaining_pct_before_reset']:.0f}%,{reset_s / 86400:.1f} 天后重置。"
                 + (f" 同期几乎闲置:{', '.join(idle)}。" if idle else ""),
                 "余量取决于刚重置的时点 —— 峰值说明同样的负载也会烧光它们;换账户不创造容量,要降强度(并行度/档位/上下文)。被钉死的路由不会自己让位,需用户决定。")
     for name, row in accounts.items():
@@ -909,7 +912,10 @@ def render(ctx: dict, days: int, detail_days: int, commentary: str) -> str:
     for name, row in sorted(ctx["usage_now"].get("accounts", {}).items()):
         window = usage_reading.tightest_window(row)
         flag = " ⚠标志冲突" if row.get("flag_conflict") else ""
-        reset_days = "—" if not window else f"{window['seconds_until_reset'] / 86400:.1f}d"
+        reset_s = window.get("seconds_until_reset") if isinstance(window, dict) else None
+        reset_days = (f"{reset_s / 86400:.1f}d"
+                      if isinstance(reset_s, (int, float)) and not isinstance(reset_s, bool) and math.isfinite(reset_s) and reset_s >= 0
+                      else "—")
         lines.append(f"| {name} | {row.get('status')}{flag} | {(window or {}).get('id', '—')} | "
                      f"{fmt_pct((window or {}).get('remaining_pct_before_reset'))} | "
                      f"{reset_days} | {(row.get('fetched_at') or '—')[:16]} |")

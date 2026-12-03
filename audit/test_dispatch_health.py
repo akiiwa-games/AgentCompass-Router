@@ -1,0 +1,178 @@
+import datetime as dt
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import dispatch_health as health
+import router_audit
+
+UTC = dt.timezone.utc
+NOW = dt.datetime(2026, 12, 3, 2, 0, tzinfo=UTC)
+
+
+def _init_db(path: Path, dispatches: list[dict]) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("CREATE TABLE dispatches (dispatch_id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        conn.execute("CREATE TABLE decisions (decision_id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        for idx, row in enumerate(dispatches):
+            conn.execute("INSERT INTO dispatches VALUES (?, ?)", (row.get("dispatch_id", f"d{idx}"), json.dumps(row)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class DispatchHealthTests(unittest.TestCase):
+    def test_separates_non_paseo_fallback_from_real_failures_and_flags_both_dimensions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            recent = (NOW - dt.timedelta(hours=1)).isoformat()
+            old_open = (NOW - dt.timedelta(hours=4)).isoformat()
+            _init_db(state / "dispatch.sqlite3", [
+                # 5 completed dispatches whose actual active time is 0.1h vs 0.5h expected (ratio=0.20 < 0.5)
+                *[
+                    {
+                        "dispatch_id": f"d-ok-{i}", "decision_id": f"dec-ok-{i}", "state": "completed",
+                        "created_at": recent, "launched_at": recent, "completed_at": recent,
+                        "profile": {"work_kind": "code_implementation", "expected_hours": 0.5},
+                        "bundle": {"account": "codex", "model": "gpt-6.2-sol", "effort": "medium"},
+                        "active_seconds": 360,
+                        "ground_truth_recorded_at": recent,
+                        "events": [{"state": "completed"}],
+                    }
+                    for i in range(5)
+                ],
+                # Non-Paseo fallback pair: failed pre-check + expired CLI claim
+                {
+                    "dispatch_id": "d-fallback-paseo", "decision_id": "dec-1", "state": "failed",
+                    "created_at": recent,
+                    "events": [{"state": "failed", "reason": "host_rejected_before_create:parent_agent_not_found"}],
+                },
+                {
+                    "dispatch_id": "d-fallback-cli", "decision_id": "cli:dec-1:abcd1234", "dispatch_mode": "cli",
+                    "state": "expired", "created_at": recent, "launched_at": recent,
+                    "events": [{"state": "expired", "reason": "lease_elapsed_without_fresh_host_observation"}],
+                },
+                # Genuine worker failure (with private free-form detail that must never leak)
+                {
+                    "dispatch_id": "d-real-fail", "decision_id": "dec-2", "state": "failed",
+                    "created_at": recent,
+                    "events": [{
+                        "state": "failed",
+                        "reason": "worker_turn_failed:provider_500",
+                        "detail": "PRIVATE_EVENT_SECRET_SHOULD_NOT_LEAK",
+                    }],
+                },
+                # Stuck open dispatch (>2h)
+                {
+                    "dispatch_id": "d-stuck", "decision_id": "dec-3", "state": "started",
+                    "created_at": old_open,
+                    "events": [{"state": "started"}],
+                },
+            ])
+
+            # 8 plans + 3 constraint_record overrides (plan share = 73% < 99%), plus slow p90 latency
+            ledger_rows = []
+            for i in range(8):
+                ledger_rows.append({
+                    "at": recent, "stage": "plan", "source": "deterministic_allocator",
+                    "choice": "sol62_medium", "action": "resume" if i == 0 else ("switch" if i == 1 else "start"),
+                    "duration_ms": 45000 if i >= 6 else 5000, "scorer_ms": 2000,
+                    "profile": {"work_kind": "code_audit"},
+                })
+            for i in range(3):
+                ledger_rows.append({
+                    "at": recent, "stage": "record", "source": "constraint_record",
+                    "choice": "constraint", "constraint": "user_override",
+                    "agrees": False, "duration_ms": 3000,
+                })
+            ledger_rows.append({
+                "at": recent, "stage": "record", "source": "explicit_resume",
+                "choice": "sol62_medium", "constraint": "explicit_resume",
+                "duration_ms": 1500,
+            })
+            (state / "router-ledger.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in ledger_rows) + "\n", encoding="utf-8"
+            )
+
+            # Usage collection log with a 45-min gap
+            t1 = (NOW - dt.timedelta(minutes=60)).isoformat()
+            t2 = (NOW - dt.timedelta(minutes=15)).isoformat()
+            (state / "usage-collect.log").write_text(
+                json.dumps({"observed_at": t1}) + "\n" + json.dumps({"observed_at": t2}) + "\n",
+                encoding="utf-8",
+            )
+
+            # Recent tray error traceback with private text on last line
+            local_ts = (NOW - dt.timedelta(minutes=10)).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+            (state / "tray-errors.log").write_text(
+                f"[{local_ts}]\nTraceback (most recent call last):\n  File \"x.py\", line 1\n"
+                "OSError: [WinError 448] PRIVATE_TRAY_SECRET_SHOULD_NOT_LEAK\n",
+                encoding="utf-8",
+            )
+
+            before_snapshot = {p.name: p.read_bytes() for p in state.iterdir() if p.is_file()}
+            with tempfile.TemporaryDirectory() as fake_home:
+                empty_roots = {"codex": [], "claude": []}
+                with mock.patch.object(router_audit, "HOME", Path(fake_home)), \
+                     mock.patch.object(router_audit, "log_roots", return_value=empty_roots):
+                    data = health.build_health(state, days=7, now=NOW, check_spawns=True)
+            after_snapshot = {p.name: p.read_bytes() for p in state.iterdir() if p.is_file()}
+            self.assertEqual(before_snapshot, after_snapshot)
+
+            disp = data["reliability"]["dispatches"]
+            self.assertEqual(disp["parent_agent_not_found_failed"], 1)
+            self.assertEqual(disp["cli_fallback_expired"], 1)
+            self.assertEqual(disp["real_failed_total"], 1)
+            self.assertEqual(disp["stuck_open_count"], 1)
+
+            cont = data["design_fidelity"]["ledger"]["continuation"]
+            self.assertEqual(cont["start"], 6)
+            self.assertEqual(cont["resume"], 1)
+            self.assertEqual(cont["switch"], 1)
+            self.assertEqual(cont["explicit_resume"], 1)
+
+            keys = {f["key"] for f in data["findings"]}
+            self.assertTrue({
+                "real_dispatch_failures",
+                "stuck_open_dispatches",
+                "non_paseo_fallback_noise",
+                "slow_roll_latency",
+                "usage_collect_gaps",
+                "tray_error_tracebacks",
+                "low_plan_share",
+                "calibration_hours_drift",
+            }.issubset(keys), keys)
+
+            dumped = json.dumps(data, ensure_ascii=False)
+            md = health.render_markdown(data)
+            self.assertNotIn("PRIVATE_EVENT_SECRET_SHOULD_NOT_LEAK", dumped)
+            self.assertNotIn("PRIVATE_TRAY_SECRET_SHOULD_NOT_LEAK", dumped)
+            self.assertIn("OSError[WinError 448]", dumped)
+            self.assertIn("维度 1：设计目的还原度", md)
+            self.assertIn("维度 2：BUG 与可靠性巡检", md)
+            self.assertIn("真实派发失败 vs 非 Paseo 降级预检失败", md)
+
+    def test_handles_missing_dispatches_table_unreadable_cache_and_rejects_out_in_state_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            conn = sqlite3.connect(state / "dispatch.sqlite3")
+            conn.close()
+            (state / "usage-cache.json").write_text("{not-json", encoding="utf-8")
+
+            data = health.build_health(state, days=7, now=NOW, check_spawns=False)
+            keys = {f["key"] for f in data["findings"]}
+            self.assertIn("dispatch_db_unreadable", keys)
+            self.assertIn("usage_cache_issues", keys)
+
+            with self.assertRaises(SystemExit) as ctx:
+                health.main(["--state-dir", str(state), "--out", str(state / "nested"), "--skip-spawns"])
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertFalse((state / "nested").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
