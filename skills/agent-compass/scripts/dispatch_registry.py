@@ -3381,16 +3381,67 @@ def roll_decision_ids(path=None, *, timeout=0.5):
 CLI_PROCESS_EXITED = 'cli_process_exited'
 
 
+def process_runs(pid, started):
+    """Whether the process that had `pid` and start time `started` (as process_started read them) still runs, in three
+    answers. True: it runs. False: it certainly does not (no process has the pid, the one that has it has ended, or it
+    started at another time, so the OS gave the pid to another process). None: the OS gives no answer (the process
+    cannot be opened or read). An ended process is told by its handle being signalled, never by its exit code: 259
+    (STILL_ACTIVE) is also a code a process may exit with."""
+    if any(not isinstance(value, int) or isinstance(value, bool) for value in (pid, started)) or pid <= 0:
+        return None
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x1000 | 0x00100000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+        if not handle:
+            # ERROR_INVALID_PARAMETER: no process has this pid. Any other refusal (access denied) is no answer.
+            return False if ctypes.get_last_error() == 87 else None
+        try:
+            waited = kernel.WaitForSingleObject(handle, 0)
+            if waited == 0:   # WAIT_OBJECT_0: ended; a handle someone still holds keeps its pid open
+                return False
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if waited != 0x102 or not kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):   # WAIT_TIMEOUT
+                return None
+            return ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime) == started
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+        return fields[0] != 'Z' and int(fields[19]) == started   # Z: ended, not yet reaped by its parent
+    except FileNotFoundError:
+        if Path('/proc/self/stat').exists():   # Linux: no such process
+            return False
+    except (OSError, IndexError, ValueError):
+        return None
+    try:
+        os.kill(pid, 0)   # no start time is readable here: the pid alone names the process (process_started)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return None
+    return True
+
+
 def cli_worker_runs(row):
-    """Whether the process `roll.cli` started for this launched `cli` claim still runs: a process of this user under the
-    recorded pid with the recorded start time (process_started), so a pid the OS gave to another process is not it. None
-    when the row names no process (a claim recorded before launches named one, or a launch whose process could not be
-    read): its lease decides, as for the other host claims."""
+    """Whether the process `roll.cli` started for this launched `cli` claim still runs (process_runs, on the pid and start
+    time the launch recorded). None when the row names no process (a claim recorded before launches named one, or a
+    launch whose process could not be read) or the process cannot be read now, whatever the reason: its lease decides,
+    as for the other host claims."""
     process = row.get('worker_process')
     if row.get('dispatch_mode') != 'cli' or row.get('state') != 'launched' or not isinstance(process, dict):
         return None
-    started = process_started(process.get('pid'))
-    return started is not None and started == process.get('started')
+    try:
+        return process_runs(process.get('pid'), process.get('started'))
+    except Exception:   # a query that failed is no answer about the process, and never ends expire's transaction
+        return None
 
 
 def host_claim_launched(dispatch_id, *, process=None, now=None, path=None):

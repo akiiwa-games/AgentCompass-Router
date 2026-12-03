@@ -3929,9 +3929,9 @@ class WorkspaceWriterTests(unittest.TestCase):
         process = {'pid': worker.pid, 'started': registry.process_started(worker.pid)} if worker else None
         return registry.host_claim_launched(claim['dispatch_id'], process=process, now=self.now)
 
-    def cli_worker(self):
+    def cli_worker(self, source='import time; time.sleep(120)', **options):
         """A real child process standing in for a CLI worker; it is ended here whatever the test did with it."""
-        worker = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(120)'])
+        worker = subprocess.Popen([sys.executable, '-I', '-c', source], **options)
 
         def end():
             worker.kill()
@@ -3977,6 +3977,36 @@ class WorkspaceWriterTests(unittest.TestCase):
         lapsed = registry.inspect(claim['dispatch_id'])
         self.assertEqual((lapsed['state'], lapsed['events'][-1].get('reason')),
                          ('expired', 'lease_elapsed_without_fresh_host_observation'))
+
+    def test_a_cli_claim_whose_process_cannot_be_read_follows_its_lease_and_is_never_read_as_exited(self):
+        # Degrade: no answer about the process (a query that fails, a process this user may not open) is not an exit.
+        ws, worker = self.ws_dir('W'), self.cli_worker()
+        claim = self.cli_claim(ws, 'cli-writer', worker=worker)
+        if os.name == 'nt':
+            import ctypes
+            if not ctypes.windll.shell32.IsUserAnAdmin():   # the System process: access denied, not "no such process"
+                self.assertIsNone(registry.process_runs(4, claim['worker_process']['started']))
+        with patch.object(registry, 'process_runs', side_effect=OSError('query failed')):
+            inside = self.now + timedelta(seconds=registry.RUN_LEASE - 1)
+            self.assertEqual([h['dispatch_id'] for h in registry.writers_at(ws, now=inside)], [claim['dispatch_id']])
+            self.assertEqual(registry.inspect(claim['dispatch_id'])['state'], 'launched')
+            late = self.now + timedelta(seconds=registry.RUN_LEASE + 1)
+            self.assertEqual(registry.writers_at(ws, now=late), [])
+        lapsed = registry.inspect(claim['dispatch_id'])
+        self.assertEqual((lapsed['state'], lapsed['events'][-1].get('reason')),
+                         ('expired', 'lease_elapsed_without_fresh_host_observation'))
+
+    def test_a_cli_worker_that_exited_with_code_259_is_read_as_exited(self):
+        # Rule: an ended process is told by its handle, not by its exit code; 259 is Windows' STILL_ACTIVE.
+        ws = self.ws_dir('W')
+        worker = self.cli_worker('import sys; sys.stdin.read(); sys.exit(259)', stdin=subprocess.PIPE)
+        claim = self.cli_claim(ws, 'cli-writer', worker=worker)
+        worker.communicate()
+        if os.name == 'nt':
+            self.assertEqual(worker.returncode, 259)
+        self.assertIs(registry.cli_worker_runs(claim), False)   # the Popen object still holds the process handle
+        self.assertEqual(registry.writers_at(ws, now=self.now + timedelta(seconds=1)), [])
+        self.assertEqual(registry.inspect(claim['dispatch_id'])['state'], 'completed')
 
 
 class RollLifecycleTests(unittest.TestCase):
