@@ -35,8 +35,8 @@ shared quota, model identity, unlimited capacity or a dollar price.
   route position and shared-pool burn calibration belong in the local fleet.
   Normal capability, account and configured route policies apply.
   Local-only work, file transfer/application and visual inputs are incompatible;
-  an explicit refusal of outbound work excludes this remote worker. Private
-  material still requires the caller's existing outbound authorization.
+  an explicit refusal of outbound work excludes this remote worker. The Bot
+  receives the brief's full text; `--local-only "<reason>"` keeps material that must not leave this machine off it.
 - When `quota_sources` (or an account's `quota_source`) explicitly binds the Bot to
   another account, the owner's observations retain their original freshness and reset.
   Missing or stale owner data stays unknown; a Bot snapshot cannot replace it. Fresh

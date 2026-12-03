@@ -767,17 +767,30 @@ SCORER_UNAVAILABLE_NEXT = (
 )
 
 
+# The classifier was not asked at all (--no-score, a dry run without --score, or a task with no objective to read) and
+# the caller gave no profile: the way out is the caller's own input, not waiting for a classifier.
+NO_PROFILE_NEXT = (
+    'This run did not call the classifier (--no-score, a dry run without --score, or a task with no objective to '
+    'classify) and its input has no complete task.profile, so nothing was routed or launched. Give the task its '
+    'objective and run without --no-score so the classifier profiles it (add --score to a dry run), or pass the complete '
+    'task.profile.'
+)
+
+
 def scorer_unavailable_result(task, scorer, started):
-    """When all System-One classifiers fail or time out, do not guess mechanically: nothing is routed without a profile."""
+    """No task profile, so nothing is routed: every System-One classifier failed or timed out (never guess mechanically),
+    or this run did not ask one (`fallback_reason` `no_score_without_profile`) and the caller supplied none."""
     why = (scorer or {}).get('fallback_detail') or (scorer or {}).get('fallback_reason') or 'scorer_unavailable'
-    reason = f'System-One classifier unavailable ({why}); nothing is routed without a task profile.'
+    not_asked = (scorer or {}).get('fallback_reason') == 'no_score_without_profile'
+    reason = (f'No task profile ({why}); nothing is routed without one.' if not_asked else
+              f'System-One classifier unavailable ({why}); nothing is routed without a task profile.')
     objective = task.get('objective')
     result = {
         'stage': 'plan', 'status': 'blocked', 'choice': 'none', 'error': 'scorer_unavailable',
         'caller_action': 'execute_self_or_roll_later',
         'scorer': scorer, 'task_profile': None, 'reason': reason,
         'decision': {'action': 'none', 'reason': reason},
-        'next': SCORER_UNAVAILABLE_NEXT,
+        'next': NO_PROFILE_NEXT if not_asked else SCORER_UNAVAILABLE_NEXT,
     }
     decision_ledger.append_ledger({
         'v': 1, 'at': datetime.now(timezone.utc).isoformat(), 'stage': 'plan', 'choice': 'none',
@@ -977,8 +990,8 @@ def plan_task(task, args, unavailable=None):
         return scorer_unavailable_result(
             task,
             {'source': 'scorer_unavailable', 'model': None, 'fallback_reason': 'no_score_without_profile',
-             'fallback_detail': 'This run does not call the classifier (--no-score, or a dry run without --score), so it '
-                                'requires a complete caller-supplied task.profile.'},
+             'fallback_detail': 'This run does not call the classifier (--no-score, a dry run without --score, or a task '
+                                'with no objective), so it requires a complete caller-supplied task.profile.'},
             started,
         ), 2
     if fatal_gap and not isinstance(task.get('profile'), dict):
@@ -1144,8 +1157,10 @@ def score_stage(args):
     policy = loaded['scoring']
     profile, scorer = scorer_client.score_task(task, capabilities, args.score_timeout, use_model=not args.dry_run)
     if profile is None:
+        # `score --dry-run` asks no model: with no cached answer there is no profile, and no classifier failed.
         result = {'stage': 'score', 'status': 'blocked', 'source': scorer['source'], 'task_profile': None,
-                  'scorer': scorer, 'error': 'scorer_unavailable', 'next': SCORER_UNAVAILABLE_NEXT}
+                  'scorer': scorer, 'error': 'scorer_unavailable',
+                  'next': NO_PROFILE_NEXT if args.dry_run else SCORER_UNAVAILABLE_NEXT}
         return result, 2
     derived = task_intake.profile_difficulty(profile, policy)
     result = {'stage': 'score', 'source': scorer['source'], 'task_profile': profile, 'scorer': scorer,

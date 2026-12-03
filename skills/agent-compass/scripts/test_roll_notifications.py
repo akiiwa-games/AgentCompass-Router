@@ -17,6 +17,20 @@ def setUpModule():
     isolated_router_state(unittest.addModuleCleanup)
 
 
+class VerdictRunsAsTheCommand(unittest.TestCase):
+    """Rule (`agentcompass.cli.runner_command`): `agentcompass continuation-verdict <id>` runs this file with `python -I`,
+    which leaves the script's directory off the path, so the file finds its sibling modules itself. Without that every
+    notification of a non-frozen install read `Continuation: unknown (verdict_unavailable)`."""
+
+    def test_the_script_answers_a_verdict_under_isolated_mode(self):
+        import subprocess
+        import sys
+        done = subprocess.run([sys.executable, '-I', '-X', 'utf8', worker_sessions.__file__, 'no-such-worker'],
+                              capture_output=True, text=True, encoding='utf-8', timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr[-400:])
+        self.assertTrue(done.stdout.startswith('Continuation: '), done.stdout[:200])
+
+
 class RollNotificationTests(unittest.TestCase):
     def setUp(self):
         # The account side of the verdict is test_turn_refusal.py's; here the carried context alone decides.

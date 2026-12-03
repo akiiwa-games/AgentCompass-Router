@@ -200,7 +200,7 @@ def chain_answers(scenario: dict, chain: dict) -> list[dict]:
 def is_dead_end(scenario: dict, chain: dict) -> bool:
     """A chain that reached no worker and ended on an answer the session cannot act on: the run had to stop following
     (dead_end), or the last answer (a deferral the run did not wait out included) is an error or a block whose
-    next_action is empty. A deferral whose next_action says what to do (wait, name a route, do it yourself) is one the
+    next_action is empty. A deferral whose next_action says what to do (wait, do it yourself) is one the
     session can act on: `deferred_past_wait`."""
     if chain.get("outcome") == "dead_end":
         return True
@@ -474,7 +474,7 @@ def look_first(rows: dict, summary: dict, most: int = 10) -> list[dict]:
         hours = sorted(d["hours"] for _, d in beyond if isinstance(d["hours"], (int, float)))
         told = f"; told to wait {hours[0]}..{hours[-1]} h (median {hours[len(hours) // 2]})" if hours else ""
         items.append({"weight": 80 + len(beyond), "title": f"{len(beyond)} chain(s) ended on a deferral the run did not wait out (over "
-                      f"{wait_limit():g} h, or a third in a row){told}: next_action says to wait, name a route or do the task "
+                      f"{wait_limit():g} h, or a third in a row){told}: next_action says to wait or do the task "
                       "yourself; whether rolling again then launches is not played",
                       "rows": [{"scenario": n, **d} for n, d in beyond]})
     errors = [s["name"] for s in summary["scenarios"] if s.get("error")]

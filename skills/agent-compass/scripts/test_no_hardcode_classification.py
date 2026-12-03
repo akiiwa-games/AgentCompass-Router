@@ -1396,6 +1396,9 @@ class PhrasingInvarianceAndBlockedFallbackTests(unittest.TestCase):
                 self.assertEqual(roll_code, 2)
                 self.assertEqual(roll_res['status'], 'blocked')
                 self.assertEqual(roll_res['error'], 'scorer_unavailable')
+                # No classifier was asked, so the answer names the caller's own arguments and not a classifier outage.
+                self.assertIn('--no-score', roll_res['next_action'])
+                self.assertNotIn('timed out', roll_res['next_action'])
 
                 # roll --dry-run does not call the classifier either: no caller profile, no route
                 dry_ns = argparse.Namespace(**{**vars(roll_ns), 'dry_run': True, 'no_score': False})

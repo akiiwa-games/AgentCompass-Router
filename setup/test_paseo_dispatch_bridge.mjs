@@ -9,7 +9,7 @@ import net from 'node:net';
 import {randomUUID, createHash} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
 import {execute, project, normalizeProviderModels, notificationStep, notificationEvents, ensureNotification, notificationReceipt,
-  creationFailureClass, creationFailureCode, creationRecord, creationFailureText, resolvePaseoPlacement, providerRetry, retryStreak, retryIsStuck,
+  creationFailureClass, creationFailureCode, parentRefusal, creationRecord, creationFailureText, resolvePaseoPlacement, providerRetry, retryStreak, retryIsStuck,
   workedBeforeRetrying, endedOnReply, turnFailure, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
   attemptsNote, notificationFile, agentResumed, settleArgv, settleBeforeExit, enterRecovery, leaveRecovery, reviveRetryWatch,
   finalReplyText, reportSection, composeNotice, notifyEnd, hostFailure, hostFailureClass, CONDITIONS, RECORDED_ENDS,
@@ -1046,6 +1046,22 @@ test('the notifier keeps its first terminal sighting and the receipt reports it'
     if (previous === undefined) delete process.env.ROUTER_STATE_DIR; else process.env.ROUTER_STATE_DIR = previous;
     fs.rmSync(stateDir, {recursive: true, force: true});
   }
+});
+
+// 2026-12-03: a loop left behind by an archived session rolled 39 times; each create reached the daemon and came back
+// "Caller agent <id> not found" with no code, so every answer was host_creation_failed:unknown.
+test('an archived parent is refused before anything is sent, on create and on resume, and named as archived', async () => {
+  let sent = 0;
+  const client = {fetchAgent: async id => ({agent: id === 'parent' ? {cwd: '/fixture', archivedAt: '2026-12-03T08:53:00.493Z'} : {id}}),
+    createAgent: async () => { sent++; return {}; }, sendAgentMessage: async () => { sent++; }};
+  for (const operation of ['create', 'resume']) {
+    const answer = await execute(client, {operation, dispatch_id: 'd', parent_id: 'parent', agent_id: 'worker',
+      request: {provider: 'codex/m', cwd: '/fixture'}}, async () => { sent++; return {status: 'watching'}; });
+    assert.deepEqual([answer.ok, answer.sent, answer.error], [false, false, 'parent_agent_archived']);
+  }
+  assert.equal(sent, 0);
+  assert.equal(parentRefusal(undefined), 'parent_agent_not_found');
+  assert.equal(parentRefusal({cwd: '/fixture'}), null);
 });
 
 test('a lapsed subscription is read from structured fields only, never from the words of the error', () => {
