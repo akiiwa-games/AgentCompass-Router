@@ -237,6 +237,10 @@ NOT_SENT_NEXT = {
                                    'nothing was launched. Roll the brief again.'),
     'parent_agent_not_found': ('Paseo does not know the parent agent this roll names, so nothing was launched. Check '
                                'PASEO_AGENT_ID or --parent-id against `paseo ls`, then roll the brief again.'),
+    'parent_agent_archived': ('The parent agent this roll names is archived in Paseo, and Paseo creates no worker for an '
+                              'archived session, so nothing was launched. Roll from a session that is open in Paseo, or '
+                              'unarchive that session there and roll the brief again; rolling again as it is fails the '
+                              'same way.'),
 }
 NOT_SENT_OTHER = 'Paseo refused the launch before it created a worker ({code}), so nothing was sent.'
 _TOKEN = re.compile(r'[a-z_]{1,48}')
@@ -970,7 +974,8 @@ def launch(dispatch_id, parent_id, host=None, watch_seconds=3600, poll_seconds=5
                              'parent_id': parent_id, 'agent_id': row['agent_id'], 'request': row['request'],
                              **resume_extra})
             refused_resume = response.get('sent') is False and response.get('error') not in (
-                'addressable_parent_required', 'parent_agent_not_found', 'notification_start_failed')
+                'addressable_parent_required', 'parent_agent_not_found', 'parent_agent_archived',
+                'notification_start_failed')
             if refused_resume and registry.named_resume(row, path):
                 # `--resume <id>` named this worker: its context is what the caller asked for, and a new worker has
                 # none of it. Nothing is created in its place, on any account; the caller decides what comes next.

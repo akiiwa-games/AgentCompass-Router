@@ -1311,6 +1311,15 @@ export function subscriptionLapsed(code, status, text) {
   return typeof text === 'string' && INACTIVE_TEXT.test(text);
 }
 
+// Why Paseo cannot take this session as a worker's parent, from the agent record alone; null when it can. The daemon
+// resolves a creation's caller among its loaded agents and its stored ones that are not archived (server 0.18
+// `resolveCreationCaller`), so an archived parent is refused there with a message of no code. Read here, the caller
+// learns which of the two it is and nothing is sent.
+export function parentRefusal(agent) {
+  if (!agent) return 'parent_agent_not_found';
+  return agent.archivedAt ? 'parent_agent_archived' : null;
+}
+
 export function creationFailureClass(creation) {
   const rawCode = typeof creation?.errorCode === 'string' ? creation.errorCode.trim().toLowerCase() : '';
   // Paseo's toWorktreeWireError converts any Error without a worktree code (including "Workspace ... not found")
@@ -1522,7 +1531,8 @@ export async function execute(client, input, notify = ensureNotification) {
     if (typeof input.parent_id !== 'string' || !input.parent_id.trim() || input.parent_id === 'top-level')
       return {ok: false, sent: false, error: 'addressable_parent_required'};
     const parent = await client.fetchAgent(input.parent_id);
-    if (!parent?.agent) return {ok: false, sent: false, error: 'parent_agent_not_found'};
+    const parentGone = parentRefusal(parent?.agent);
+    if (parentGone) return {ok: false, sent: false, error: parentGone};
     const placement = await resolvePaseoPlacement(client, r.cwd, parent.agent);
     if (!placement.ok) {
       return {
@@ -1579,7 +1589,8 @@ export async function execute(client, input, notify = ensureNotification) {
     if (typeof input.agent_id !== 'string' || !input.agent_id.trim())
       return {ok: false, sent: false, error: 'resume_agent_required'};
     const parent = await client.fetchAgent(input.parent_id);
-    if (!parent?.agent) return {ok: false, sent: false, error: 'parent_agent_not_found'};
+    const parentGone = parentRefusal(parent?.agent);
+    if (parentGone) return {ok: false, sent: false, error: parentGone};
     const existing = (await client.fetchAgent(input.agent_id))?.agent;
     if (!existing || existing.archivedAt)
       return {ok: false, sent: false, error: 'worker_not_found', condition: existing ? 'archived' : 'absent'};

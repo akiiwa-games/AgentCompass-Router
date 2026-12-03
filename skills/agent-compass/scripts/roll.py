@@ -563,9 +563,9 @@ def none_next(decision):
                "An account's cwd_regex holds for a named route too.")
         return ("No worker fits: only the user's own settings on this machine keep the closest candidates out ("
                 + '; '.join(settings['exclusions']) + f"). They are the user's choice, not a fault. {way} Otherwise do the "
-                'task yourself or ask the user.')
-    return ('No worker fits this brief (route.reason lists the closest candidates and why each is excluded); do it yourself '
-            'or ask the user.')
+                'task yourself.')
+    return ('No worker fits this brief (route.reason lists the closest candidates and why each is excluded); do it '
+            'yourself.')
 
 
 def defer_next(decision, wait, *, named=False):
@@ -593,7 +593,8 @@ def defer_next(decision, wait, *, named=False):
         return f'{base} Otherwise do the task yourself or tell the user; do not substitute another model.'
     # A way out is offered only when it works: rolling without the wait helps when something can start now.
     sooner = (f"roll again without --can-wait-hours ({plan['starts_now']} can start now), " if plan.get('starts_now') else '')
-    return f'{base} To launch sooner {sooner}name a route with --provider --account --model --basis, or do the task yourself.'
+    return (f'{base} To launch sooner {sooner}or do the task yourself.' if sooner else
+            f'{base} Otherwise do the task yourself.')
 
 
 def paseo_choice(provider, parent_host, args):
@@ -868,7 +869,11 @@ def same_cwd_warning(out, cwd, parent):
 
 
 def workspace_blocked(out, workspace, holders, dispatch_mode='paseo', resumable_ids=None):
-    named = '; '.join(f"{h.get('state')} dispatch {h.get('dispatch_id')} (agent {h.get('agent_id') or 'not created yet'})" for h in holders)
+    named = '; '.join(
+        # A worker sent a follow-up after its dispatch ended is a writer by what Paseo shows now, not by that dispatch's state.
+        f"agent {h['agent_id']} is {h['agent_status']} there now (its dispatch {h.get('dispatch_id')} is {h.get('state')})"
+        if h.get('agent_status') and h.get('agent_id') else
+        f"{h.get('state')} dispatch {h.get('dispatch_id')} (agent {h.get('agent_id') or 'not created yet'})" for h in holders)
     idle_resume = [h['agent_id'] for h in holders if h.get('agent_id') and h.get('agent_id') in (resumable_ids or ())]
     if idle_resume:
         resume_hint = ' or '.join(f'--resume {aid}' for aid in idle_resume)
@@ -1944,19 +1949,6 @@ def _run(args, judge):
         else:
             args.stage = 'roll'
             decision, _ = judge.plan_stage({'task': task}, args)
-            if (getattr(args, 'no_score', False) and not getattr(args, 'dry_run', False)
-                    and not isinstance(task.get('profile'), dict)
-                    and decision.get('error') != 'no_ready_account'):
-                decision = judge.scorer_unavailable_result(
-                    task,
-                    {
-                        'source': 'scorer_unavailable',
-                        'model': None,
-                        'fallback_reason': 'no_score_without_profile',
-                        'fallback_detail': 'roll --no-score requires a complete caller-supplied task.profile.',
-                    },
-                    time.monotonic(),
-                )
     out = {'stage': 'roll', 'route': summary(decision), 'parent_id': parent,
            'parent_host': parent_host, 'parent_address': parent_address,
            **({'workspace': canonical_ws} if canonical_ws else {})}
