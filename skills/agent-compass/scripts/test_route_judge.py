@@ -301,6 +301,71 @@ class RoutingTests(unittest.TestCase):
             with patch.object(usage_reading, 'usage_snapshot', return_value={'read_ok': True, 'accounts': {}}),                     self.assertRaisesRegex(ValueError, 'unchecked in model management'):
                 router.record_constraint(args)
 
+    def test_capacity_alerts_handles_unset_reset_times(self):
+        """A pooled/idle window with remaining_pct_before_reset and seconds_until_reset=None never raises TypeError
+        in capacity_alerts (idle_alternative or carrying account) or in roll (--new-worker and default)."""
+        import roll
+
+        def pooled_row(base_now, reset_iso):
+            return {
+                'fetched_at': (base_now - timedelta(seconds=30)).isoformat(), 'available': True, 'stale': False,
+                'windows': [
+                    {'id': 'seven_day', 'used_pct': 1.0, 'resets_at': reset_iso,
+                     'members': [{'used_pct': 2.0, 'resets_at': reset_iso}, {'used_pct': 0.0, 'resets_at': reset_iso}]},
+                    {'id': 'five_hour', 'used_pct': 0.0, 'resets_at': None,
+                     'members': [{'used_pct': 0.0, 'resets_at': None}, {'used_pct': 0.0, 'resets_at': None}]},
+                ],
+            }
+
+        reset = (self.now + timedelta(days=3)).isoformat()
+        pooled_alerts = decision_ledger.capacity_alerts(
+            self.snapshot({'codex': self.row(used=90, reset=reset), 'claude-2': pooled_row(self.now, reset)}),
+            ['codex'], [], self.now)
+        self.assertEqual({a['code'] for a in pooled_alerts}, {'low_remaining', 'idle_alternative'})
+        idle_msg = next(a['message'] for a in pooled_alerts if a['code'] == 'idle_alternative')
+        self.assertIn('seven_day 198% (3.0d)', idle_msg)
+        self.assertIn('five_hour 200%', idle_msg)
+        self.assertNotIn('five_hour 200% (', idle_msg)
+
+        carrying_history = [{'usage': {'claude-2': {
+            'fetched_at': (self.now - timedelta(hours=2)).isoformat(),
+            'windows': [{'id': 'five_hour', 'used_pct': 50.0, 'resets_at': None}]}}}]
+        carrying = decision_ledger.capacity_alerts(
+            self.snapshot({'claude-2': {
+                'fetched_at': (self.now - timedelta(seconds=30)).isoformat(), 'available': True, 'stale': False,
+                'windows': [{'id': 'five_hour', 'used_pct': 90.0, 'resets_at': None,
+                             'members': [{'used_pct': 90.0, 'resets_at': None}]}]}}),
+            ['claude-2'], carrying_history, self.now)
+        self.assertEqual([a['code'] for a in carrying], ['low_remaining'])
+        self.assertEqual(carrying[0]['message'], 'claude-2/five_hour: 10% left.')
+
+        live = datetime.now(timezone.utc)
+        live_reset = (live + timedelta(days=3)).isoformat()
+        live_low = {'fetched_at': (live - timedelta(seconds=30)).isoformat(), 'available': True, 'stale': False,
+                    'windows': [{'id': 'usage', 'used_pct': 90, 'resets_at': live_reset}]}
+        with tempfile.TemporaryDirectory() as directory:
+            cache = self.write_cache(directory, {'codex': live_low, 'claude-2': pooled_row(live, live_reset)})
+            brief = Path(directory) / 'review.md'
+            brief.write_text('Read-only review of local changes.', encoding='utf-8')
+            for new_worker in (True, False):
+                roll_args = router.build_parser().parse_args(
+                    ['roll', *(['--new-worker'] if new_worker else []), '--dry-run', '--score', '--verbose',
+                     '--local-only', 'local review', '--usage-cache', str(cache), '--brief', str(brief)])
+                roll_args.brief = roll_args.brief[0]
+                seen, real_alerts = [], decision_ledger.capacity_alerts
+                with patch.object(decision_ledger, 'LEDGER_WRITES', False), \
+                        patch.object(decision_ledger, 'capacity_alerts', side_effect=lambda *a, **kw: (seen.extend(r := real_alerts(*a, **kw)), r)[1]), \
+                        patch.object(router, 'dot_unreachable', return_value='down'), \
+                        patch.object(scorer_client, 'score_task', return_value=(
+                            profile(work_kind='code_audit', local_only=True, read_only_review=True),
+                            {'source': 'system_one', 'model': 'stub'})), \
+                        patch.object(account_fleet, 'load_accounts',
+                                     return_value=account_fleet.load_accounts(account_fleet.reference_fleet_path())), \
+                        patch('host_policy.load_policy', return_value={'allowed_accounts': ['codex']}):
+                    roll_out, roll_code = roll.run(roll_args, router)
+                self.assertEqual((roll_code, roll_out['status']), (0, 'dry_run'))
+                self.assertTrue(any(a['code'] == 'idle_alternative' and 'five_hour 200%' in a['message'] for a in seen), seen)
+
     def test_ledger_rows_name_the_writing_session_not_its_parent(self):
         """The spawn gate binds Workflow records and schedule plans to `session_ids`; parent_id stays the parent link."""
         import roll

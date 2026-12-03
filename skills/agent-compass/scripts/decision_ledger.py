@@ -187,6 +187,18 @@ def burn_projection(account, window, records, now, current_fetched=None):
             'hours_to_exhaustion': round((100 - points[last]) / rate, 2)}
 
 
+def _reset_days(window):
+    """Days until a window's reset, or None when no reset timer has started (e.g. an idle pooled window)."""
+    seconds = window.get('seconds_until_reset')
+    return seconds / 86400 if usage_reading.finite_number(seconds, low=0, high=float('inf')) else None
+
+
+def _idle_window_text(window):
+    days = _reset_days(window)
+    base = f'{window["id"]} {window["remaining_pct_before_reset"]:.0f}%'
+    return f'{base} ({days:.1f}d)' if days is not None else base
+
+
 def capacity_alerts(usage, carrying, records, now, model='', account_specs=None):
     """Deterministic warnings for the account(s) that will carry work. They never block dispatch."""
     alerts = []
@@ -209,12 +221,14 @@ def capacity_alerts(usage, carrying, records, now, model='', account_specs=None)
                                'message': f'{name}: no current window observation.'})
             continue
         remaining = window['remaining_pct_before_reset']
-        days = window['seconds_until_reset'] / 86400
+        days = _reset_days(window)
         if remaining <= ALERT_REMAINING_PCT:
+            reset_note = f', resets in {days:.1f} days.' if days is not None else '.'
             alerts.append({'code': 'low_remaining', 'severity': 'warn', 'account': name,
                            'window': window['id'],
-                           'message': f'{name}/{window["id"]}: {remaining:.0f}% left, resets in {days:.1f} days.'})
-        burn = burn_projection(name, window, records, now, usage_reading.timestamp(row.get('fetched_at')))
+                           'message': f'{name}/{window["id"]}: {remaining:.0f}% left{reset_note}'})
+        burn = (burn_projection(name, window, records, now, usage_reading.timestamp(row.get('fetched_at')))
+                if days is not None else None)
         if burn and burn['hours_to_exhaustion'] * 3600 < window['seconds_until_reset']:
             alerts.append({'code': 'exhaustion_before_reset', 'severity': 'warn', 'account': name,
                            'window': window['id'], 'burn': burn,
@@ -232,8 +246,7 @@ def capacity_alerts(usage, carrying, records, now, model='', account_specs=None)
             window = (usage_reading.tightest_window(row) if name not in carrying and not is_metered
                       and row.get('status') == 'fresh' else None)
             if window and window['remaining_pct_before_reset'] >= IDLE_REMAINING_PCT:
-                shown = ', '.join(f'{w["id"]} {w["remaining_pct_before_reset"]:.0f}% ({w["seconds_until_reset"] / 86400:.1f}d)'
-                                  for w in usage_reading.applicable_windows(row))
+                shown = ', '.join(_idle_window_text(w) for w in usage_reading.applicable_windows(row))
                 alerts.append({'code': 'idle_alternative', 'severity': 'info', 'account': name,
                                'message': f'{name}: {shown} left. Informational: percentages '
                                           'are not token-equivalent across providers; ask before relaxing a pin.'})
