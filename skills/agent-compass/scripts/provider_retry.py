@@ -42,7 +42,8 @@ from fields (`creation_failure_class`). This module records each turn failure on
     2026-11-24): a hold written without a retry time (by v0.7.x, which held a classifier `account` answer until
     cleared) is due by the same rule, counted from its `observed_at` (`due_at`).
   - A failed turn the classifier answered `account` with `quota_exhausted` is not a provider hold: it is recorded as
-    the exhaustion of the windows the bundle draws (dispatch_registry.quota_latch: the whole account only when it
+    the exhaustion of the windows the bundle draws (`latch_quota`, which a create failure the classifier read the same
+    way goes through too: dispatch_registry.quota_latch, the whole account only when it
     declares no window at all), with the reset the message states (`quota_exhaustion.record`), and the dispatch keeps
     the classifier's scope for the fall-back. A bundle drawing none of its account's windows (another launch prefix of
     the account), or an account whose windows cannot be read, has no window to latch: the classifier's hold of its own
@@ -76,13 +77,13 @@ FAILURE_CODES = (FAILURE_CODE, TURN_FAILED_CODE)
 # The host refused to create the worker and no field named why (paseo_dispatch_bridge.mjs creationFailureText).
 CREATE_FAILED_CODE = 'host_creation_failed'
 FLAGS = ('quota_exhausted', 'subscription_inactive')
-# What an answer about a create failure's text means as a create failure class (launch_failures): the scope, and for a
-# `model` or `account` answer the flag it sets first. `unknown` cools nothing and switches nothing.
+# What an answer about a create failure's text means as a create failure class (launch_failures), by its scope. A flag
+# counts only on an `account` answer, as on a failed turn (`flagged`): `subscription_inactive` is that class and latches
+# the plan; `quota_exhausted` latches the windows the bundle draws (`latch_quota`) and is the class `quota`, or, with no
+# window to latch, reads as the scope. `unknown` cools nothing and switches nothing.
 CREATION_SCOPE_CLASSES = {'model': 'model_unavailable', 'account': 'provider_unavailable',
                           'transient': 'model_unavailable', 'none': 'request_invalid',
                           'task_input': 'request_invalid', 'unknown': 'unknown'}
-CREATION_FLAG_CLASSES = (('subscription_inactive', 'subscription_inactive'), ('quota_exhausted', 'quota'))
-CREATION_FLAGGED_SCOPES = ('model', 'account')
 # A failed turn whose message the classifier reads as not the provider's doing.
 WORKER_TURN_FAILED_CODE = 'worker_turn_failed'
 TASK_INPUT_CODE = 'task_input_rejected'
@@ -344,24 +345,45 @@ def flagged(scope, meta, name):
     return scope == 'account' and isinstance(meta, dict) and meta.get(name) is True
 
 
-def creation_failure_class(scope, meta):
-    """The create failure class the classifier's answer about a create failure's text means (CREATION_SCOPE_CLASSES,
-    CREATION_FLAG_CLASSES); `unknown` for an answer it does not list."""
-    if scope in CREATION_FLAGGED_SCOPES and isinstance(meta, dict):
-        for name, failure_class in CREATION_FLAG_CLASSES:
-            if meta.get(name) is True:
-                return failure_class
+def latch_quota(bundle, message, *, at, source, accounts=None):
+    """Latch a used-up quota the classifier read from the bundle's failure: the windows the bundle draws
+    (dispatch_registry.quota_latch), with the reset the vendor gave as data, else the one the message states
+    (quota_exhaustion.record). False when there is no window to latch. The one path of a failed turn and a create
+    failure."""
+    import dispatch_registry
+    import quota_exhaustion
+    latched, windows = dispatch_registry.quota_latch(bundle, accounts)
+    if latched:
+        # The reset the vendor gave as data beats the sentence: OpenCode's retry-after, which Paseo's turn failure
+        # drops, read back from OpenCode's own store (axis_scores.opencode_failure_reset).
+        import axis_scores
+        quota_exhaustion.record(bundle['account'], message, windows=windows, at=at.isoformat(), source=source,
+                                resets_at=axis_scores.opencode_failure_reset(message, at, cut_at=MESSAGE_LIMIT))
+    return latched
+
+
+def creation_failure_class(scope, meta, quota_latched=False):
+    """The create failure class the classifier's answer about a create failure's text means: `subscription_inactive`
+    for an `account` answer with that flag (`flagged`), `quota` when its quota was latched (`latch_quota`), else the
+    scope's (CREATION_SCOPE_CLASSES); `unknown` for an answer it does not list."""
+    if flagged(scope, meta, 'subscription_inactive'):
+        return 'subscription_inactive'
+    if quota_latched:
+        return 'quota'
     return CREATION_SCOPE_CLASSES.get(scope, 'unknown')
 
 
-def classify_creation(bundle, message):
+def classify_creation(bundle, message, *, at, source, accounts=None):
     """(failure class, metadata) of a create failure the bridge could not name from fields, from its text: the same
-    classifier question as a failed turn's (`classify_scope`, failure `host_creation_failed`). No text, or no answer, is
-    `unknown`."""
+    classifier question as a failed turn's (`classify_scope`, failure `host_creation_failed`), with the same consequence
+    of a flag: an `account` answer with `quota_exhausted` latches the windows the bundle draws (`latch_quota`), and one
+    with `subscription_inactive` is the class the caller latches the plan from. No text, or no answer, is `unknown`."""
     account, model = (bundle or {}).get('account'), launch_model(bundle)
-    scope, meta = classify_scope(account, (bundle or {}).get('provider') or account, model, turn_error_text(message),
-                                 CREATE_FAILED_CODE)
-    return creation_failure_class(scope, meta), dict(meta, scope=scope)
+    text = turn_error_text(message)
+    scope, meta = classify_scope(account, (bundle or {}).get('provider') or account, model, text, CREATE_FAILED_CODE)
+    quota = (not flagged(scope, meta, 'subscription_inactive') and flagged(scope, meta, 'quota_exhausted')
+             and latch_quota(bundle, text, at=at, source=source, accounts=accounts))
+    return creation_failure_class(scope, meta, quota), dict(meta, scope=scope)
 
 
 def retry_seconds(streak, account_scoped=False):
@@ -445,20 +467,11 @@ def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, a
     # bundle draws, latched with the reset the message states (quota_exhaustion owns both); a lapsed subscription it
     # scoped `account` latches the account's plan. The dispatch keeps the classifier's scope for the fall-back. Any
     # other answer, and no answer, stands as answered: no latch.
-    import quota_exhaustion
     lapsed = flagged(scope, meta, 'subscription_inactive')
     if lapsed:
         account_state.record_launch_error(account, code='subscription_inactive', at=at.isoformat(), source=dispatch_id)
-    quota = not lapsed and flagged(scope, meta, 'quota_exhausted')
-    if quota:
-        import dispatch_registry
-        quota, windows = dispatch_registry.quota_latch(bundle, accounts)
-        if quota:
-            # The reset the vendor gave as data beats the sentence: OpenCode's retry-after, which Paseo's turn
-            # failure drops, read back from OpenCode's own store (axis_scores.opencode_failure_reset).
-            import axis_scores
-            quota_exhaustion.record(account, message, windows=windows, at=at.isoformat(), source=dispatch_id,
-                                    resets_at=axis_scores.opencode_failure_reset(message, at, cut_at=MESSAGE_LIMIT))
+    quota = (not lapsed and flagged(scope, meta, 'quota_exhausted')
+             and latch_quota(bundle, message, at=at, source=dispatch_id, accounts=accounts))
     # Reading the accounts can take a moment too, and a scope that holds nothing needs no pool.
     pool = resolve_pool(bundle, accounts) if scope not in NO_HOLD and not (quota or lapsed) else None
     nxt = _time(failure.get('next'))

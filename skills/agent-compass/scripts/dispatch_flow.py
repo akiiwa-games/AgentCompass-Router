@@ -646,7 +646,7 @@ def require_actual_parent(parent_id):
         raise registry.Refused('Dispatch parent differs from actual PASEO_AGENT_ID; another agent cannot claim this assignment')
 
 
-def classified_creation(row, creation):
+def classified_creation(row, creation, now):
     """`creation` with the class the classifier gives a definitive create failure the bridge could not name from fields
     (`unknown` with Paseo's message, `provider_message`): provider_retry.classify_creation, asked before the registry's
     transaction and only for a row that failure can still settle. No message, or no answer, stays `unknown`."""
@@ -656,12 +656,13 @@ def classified_creation(row, creation):
             and row['state'] in ('launching', 'expired') and not row.get('agent_id') and row.get('operation') == 'create'):
         return creation
     import provider_retry
-    failure_class, _meta = provider_retry.classify_creation(row.get('bundle'), creation['provider_message'])
+    failure_class, _meta = provider_retry.classify_creation(row.get('bundle'), creation['provider_message'], at=now,
+                                                            source=row['dispatch_id'])
     return dict(creation, failure_class=failure_class)
 
 
 def settle_create(row, creation, now, path):
-    creation = classified_creation(row, creation)
+    creation = classified_creation(row, creation, now)
     settled, transitioned = registry.resolve_creation(row['dispatch_id'], creation, now=now, path=path)
     if transitioned:
         import launch_failures

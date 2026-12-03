@@ -363,13 +363,3 @@ def clear(account, *, path=None, expected_observed_at=None):
         row.update(blocked=False, observed_at=datetime.now(timezone.utc).isoformat())
         override_store.write(path, doc)
         return True
-
-
-if __name__ == '__main__':
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--clear', metavar='ACCOUNT', help='Explicitly clear one confirmed quota failure')
-    args = parser.parse_args()
-    if args.clear:
-        clear(args.clear)
-    print(json.dumps(_read(store_path()), ensure_ascii=False, indent=2))

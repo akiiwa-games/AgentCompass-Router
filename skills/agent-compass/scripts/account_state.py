@@ -451,13 +451,3 @@ def latch_outlived(latch, last_good, row=None, now=None):
     return bool(row.get('plan_source') in ONLINE_PLAN_SOURCES and plan
                 and not plan_is_inactive(family, plan) and plan_read and plan_read > observed
                 and (not prior_plan or plan_without_vendor(plan) != plan_without_vendor(prior_plan)))
-
-
-if __name__ == '__main__':
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--clear', metavar='ACCOUNT', help='Clear one latched launch failure by hand')
-    args = parser.parse_args()
-    if args.clear:
-        clear_latch(args.clear)
-    print(json.dumps(latched(), ensure_ascii=False, indent=2))

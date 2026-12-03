@@ -3262,19 +3262,38 @@ class CreateLifecycleTests(unittest.TestCase):
         self.assertIs(settled['create_failure_attributed'], False)
         self.assertTrue(settled['next_action'].endswith(flow.HOST_ERROR_TEXT.format(error=message)))
 
-    def test_the_answer_to_a_create_failure_maps_to_a_class_by_its_declared_table(self):
-        """Rule (provider_retry.creation_failure_class): a flag on a `model` or `account` answer wins over its scope;
-        every other answer reads the scope table."""
-        import provider_retry
-        table = provider_retry.CREATION_SCOPE_CLASSES
-        for scope in provider_retry.SCOPES:
-            with self.subTest(scope=scope):
-                self.assertEqual(provider_retry.creation_failure_class(scope, {}), table[scope])
-        self.assertEqual(provider_retry.creation_failure_class('account', {'quota_exhausted': True}), 'quota')
-        self.assertEqual(provider_retry.creation_failure_class('model', {'subscription_inactive': True,
-                                                                         'quota_exhausted': True}), 'subscription_inactive')
-        self.assertEqual(provider_retry.creation_failure_class('none', {'quota_exhausted': True}), 'request_invalid')
-        self.assertEqual(provider_retry.creation_failure_class('unknown', {'quota_exhausted': True}), 'unknown')
+    def test_a_flag_on_a_create_failure_has_the_consequence_it_has_on_a_failed_turn(self):
+        """Rule (provider_retry.flagged, latch_quota): a flag counts only on an `account` answer, on a create failure as
+        on a failed turn. A `model` answer with any flag latches nothing on the account; `account` with
+        `quota_exhausted` latches the windows the bundle draws; `account` with `subscription_inactive` latches the plan."""
+        import account_state
+        import quota_exhaustion
+        state = self.root / 'state'
+        state.mkdir()
+        with patch.dict(os.environ, {'ROUTER_STATE_DIR': str(state)}), \
+                patch.object(account_fleet, 'load_accounts', return_value=self.accounts):
+            both = {'source': 'system_one', 'quota_exhausted': True, 'subscription_inactive': True}
+            _, row, store, _ = self.settle_text_failure('Your plan is no longer active', ('model', both))
+            account = row['bundle']['account']
+            self.assertEqual(row['failure_class'], 'model_unavailable')
+            self.assertEqual(account_state.latched(), {})
+            self.assertIsNone(quota_exhaustion.ends(account))
+            store.unlink()
+
+            _, row, store, _ = self.settle_text_failure("You've hit your usage limit.",
+                                                        ('account', {'source': 'system_one', 'quota_exhausted': True}))
+            drawn = registry.quota_latch(row['bundle'], self.accounts)
+            self.assertEqual(drawn[0], True)
+            latch = quota_exhaustion._read(quota_exhaustion.store_path())['accounts'][account]
+            self.assertEqual(latch.get('windows'), sorted(drawn[1]) if drawn[1] else None)
+            self.assertEqual(account_state.latched(), {})
+            quota_exhaustion.clear(account)
+            store.unlink(missing_ok=True)
+
+            _, row, _, _ = self.settle_text_failure('Your plan is no longer active',
+                                                    ('account', {'source': 'system_one', 'subscription_inactive': True}))
+            self.assertIn(account, account_state.latched())
+            self.assertIsNone(quota_exhaustion.ends(account))
 
     def test_a_request_never_admitted_fails_only_after_its_provider_deadline(self):
         for provider, seconds in (('claude-lab', registry.CREATE_DEADLINE),
