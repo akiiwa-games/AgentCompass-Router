@@ -333,7 +333,7 @@ Always pass the explicit permission mode from `selected_bundle.modeId` (never re
 | **`dot`** | [`dot-subagent`](../../dot-subagent/SKILL.md) | `run_dot_task.py` | Remote worker (`dot2api`); receives the brief's full text, so `--local-only` keeps material that must not leave this machine off it. |
 | **`grok-bot`** | [Grok Bot adapter](grok-bot.md) | `run_grok_bot.py` | Automatic remote text candidate; no local file transfer; receives the brief's full text, so `--local-only` keeps material that must not leave this machine off it. |
 | **`grok`** | Grok CLI | No `modeId` (its bundles carry none); the CLI is started with `--always-approve` | Grok Build harness (`grok-4.7`). |
-| **`chatgpt-web`** | [`chatgpt-pro-consult`](../../chatgpt-pro-consult/SKILL.md) | Browser bridge | `gpt-6-pro` read-only advisor for `architecture_reasoning` and `creative_ideation`; receives the brief's full text, and `--local-only` does not exclude it. |
+| **`chatgpt-web`** | [`chatgpt-pro-consult`](../../chatgpt-pro-consult/SKILL.md) | Browser bridge | `gpt-6-pro` read-only advisor for `architecture_reasoning` and `creative_ideation`; receives the brief's full text, so `--local-only` keeps material that must not leave this machine off it. |
 
 ---
 

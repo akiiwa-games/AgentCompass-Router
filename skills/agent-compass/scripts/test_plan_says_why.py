@@ -94,6 +94,20 @@ class WorkspaceMakesTheWorkLocal(Base):
                     self.assertNotIn('needs this repo', reason)
                     self.assertNotIn(str(ws.name), reason)
 
+    def test_local_only_work_is_kept_off_every_surface_that_receives_the_brief_off_this_machine(self):
+        # Rule (references/accounts.json `excluded_when`, host_placement.REMOTE_SURFACES; owner 2026-12-04): a surface that
+        # receives the brief's full text off this machine takes no local-only work, the ChatGPT Web consultation included.
+        # Read from the shipped document, so a remote surface without the mark fails here.
+        import public_data
+        accounts = account_fleet.load_accounts(document=public_data.document(account_fleet.REFERENCES / 'accounts.json'),
+                                               read_only=True)
+        remote = {b['id'] for b in account_fleet.bundles(accounts).values() if b['provider'] in host_placement.REMOTE_SURFACES}
+        self.assertTrue(remote)
+        plan = allocator.plan(task_with_profile(needs={'local_only': True}), {'accounts': {}}, accounts=accounts,
+                              records=[], overrides=[])
+        kept_off = {c['id'] for c in plan['ranking'] if any('runs remotely' in r for r in c['excluded'])}
+        self.assertEqual(remote - kept_off, set())
+
 
 class LocalSettingsAreSaid(Base):
     """Finding 6: a route the user's local settings exclude names the account or model, the setting, and that it is this

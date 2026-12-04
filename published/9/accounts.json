@@ -2159,6 +2159,7 @@
     "statement": "maintainer (owner, 2026-11-19): a GPT-6 Pro response through ChatGPT Web takes 10 minutes or more from sending the request to the complete answer. The row is that path only: OpenAI API docs have no gpt-6-pro page (developers.openai.com/api/docs/models/gpt-6-pro: 404, 2026-11-19) and the Help Center names GPT-6 Pro as a ChatGPT option (\"GPT-6 Pro, powered by GPT-6 Astra, is available in ChatGPT for Pro $100, Pro $200, Business, and Enterprise plans\"). Community reports of the predecessor, corroborating the order of magnitude only (not readings of this row, in no fit): TechRadar, \"I compared ChatGPT-5 Pro with ChatGPT-5\" (2025-08-19, https://www.techradar.com/ai-platforms-assistants/chatgpt/i-compared-chatgpt-5-pro-with-chatgpt-5-and-theres-a-reason-its-usd200): GPT-5 Pro \"requires around five minutes per prompt to respond\""
    },
    "label": "GPT 6 Pro",
+   "excluded_when": "local_only",
    "advisor_only": true,
    "advisor_for": [
     "architecture_reasoning",

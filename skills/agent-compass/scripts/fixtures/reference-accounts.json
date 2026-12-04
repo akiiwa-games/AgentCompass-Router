@@ -231,6 +231,7 @@
       "excluded_when": "local_only"
     },
     "gpt-6-pro": {
+      "excluded_when": "local_only",
       "advisor_only": true,
       "advisor_for": [
         "architecture_reasoning",
