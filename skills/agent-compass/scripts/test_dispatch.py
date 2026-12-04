@@ -4640,6 +4640,20 @@ class ModelLatchTests(unittest.TestCase):
         self.assertTrue(model_latch.clear('antigravity', 'gemini-4-argon-high'))
         self.assertEqual(model_latch.active(now=t0, catalog={}), {})
 
+    def test_hold_clear_of_a_model_ends_its_latch_and_the_exclusion_names_that_command(self):
+        """Rule (provider_retry.clear_command): the command an exclusion names exists in the product. A model latched as
+        unavailable says `agentcompass hold --clear ACCOUNT/MODEL`, and that clears it."""
+        import contextlib
+        import io
+        import model_latch
+        import provider_retry
+        model_latch.record(self.bundle, 'invalid_model', at=self.now)
+        name = model_latch.key(self.bundle['account'], model_latch.launch_model(self.bundle))
+        self.assertIn(f'`{provider_retry.CLEAR_COMMAND} {name}`', model_latch.reason(self.bundle, model_latch.active(now=self.now)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            provider_retry.main(['--clear', name])
+        self.assertEqual(model_latch.active(now=self.now), {})
+
     def test_a_started_worker_on_the_latched_model_clears_it(self):
         import model_latch
         row = self.prepare(self.issue())

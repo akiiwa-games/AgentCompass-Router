@@ -135,14 +135,22 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
     fallback_failures = 0
     stuck_open = 0
 
+    # A pre-check refused for an unknown parent is fall-back noise only when a CLI worker took the brief over: the
+    # registry cancels that row (`fallback_to_cli:`, since v0.7.12), and an earlier version left it `failed` beside a
+    # `cli` row of the same decision. A refusal no CLI row follows launched nothing: a real failure.
+    cli_decisions = {calibration_report._base_decision_id(r.get("decision_id"))
+                     for _, r in rows if r.get("dispatch_mode") == "cli"}
     for ts, r in rows:
         state = r.get("state")
-        if state in ("failed", "create_failed"):
-            reason = _last_event_reason(r)
-            if "parent_agent_not_found" in reason:
+        reason = _last_event_reason(r)
+        base_id = calibration_report._base_decision_id(r.get("decision_id"))
+        if state == "canceled" and reason.startswith("fallback_to_cli:"):
+            fallback_failures += 1
+            parent_not_found_decs.add(base_id)
+        elif state in ("failed", "create_failed"):
+            if "parent_agent_not_found" in reason and base_id in cli_decisions:
                 fallback_failures += 1
-                if r.get("decision_id"):
-                    parent_not_found_decs.add(str(r["decision_id"]))
+                parent_not_found_decs.add(base_id)
             else:
                 real_failures[reason] += 1
         elif state in OPEN_STATES:
@@ -429,7 +437,7 @@ def build_findings(data: dict) -> list[dict]:
     if disp.get("real_failed_total", 0) > 0:
         top = "; ".join(f"{k} ×{v}" for k, v in list((disp.get("real_failed_by_reason") or {}).items())[:3])
         add("crit", "reliability", "real_dispatch_failures",
-            f"检测到 {disp['real_failed_total']} 次真实派发失败（已剔除 parent_agent_not_found 降级）", top)
+            f"检测到 {disp['real_failed_total']} 次真实派发失败（已剔除由 CLI 接手的 parent_agent_not_found 降级）", top)
 
     if disp.get("stuck_open_count", 0) > 0:
         add("warn", "reliability", "stuck_open_dispatches",
@@ -438,8 +446,8 @@ def build_findings(data: dict) -> list[dict]:
 
     if disp.get("parent_agent_not_found_failed", 0) > 0:
         add("warn", "design_fidelity", "non_paseo_fallback_noise",
-            f"非 Paseo 宿主触发 {disp['parent_agent_not_found_failed']} 次 parent_agent_not_found 预检失败",
-            f"其中 {disp.get('cli_fallback_expired', 0)} 次降级为 CLI 启动并在租约后落为 expired，污染校准统计。")
+            f"非 Paseo 宿主触发 {disp['parent_agent_not_found_failed']} 次 parent_agent_not_found 预检失败并由 CLI 接手",
+            f"其中 {disp.get('cli_fallback_expired', 0)} 次的 CLI 派发在租约后落为 expired（v0.7.12 起按进程结算为 completed）。")
 
     lat = led.get("latency_ms") or {}
     if isinstance(lat.get("p90"), (int, float)) and lat["p90"] >= SLOW_P90_MS:

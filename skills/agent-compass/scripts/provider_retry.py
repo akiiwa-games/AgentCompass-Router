@@ -810,11 +810,16 @@ def clear_latches(account):
 
 
 def clear_command(value):
-    """`agentcompass hold --clear VALUE`: a bare ACCOUNT clears every hold of it and its quota and plan latches; an
-    `ACCOUNT#POOL` or `ACCOUNT/MODEL` clears that hold only. True when anything held."""
+    """`agentcompass hold --clear VALUE`: a bare ACCOUNT clears every hold of it, its quota and plan latches and its
+    models latched as unavailable (model_latch); an `ACCOUNT#POOL` clears that hold only, an `ACCOUNT/MODEL` that model's
+    hold and its latch. True when anything held."""
+    import model_latch
     held = clear_key(value)
-    if value and not any(mark in value for mark in (POOL_SEPARATOR, '/')):
-        held = clear_latches(value) or held
+    if value and POOL_SEPARATOR not in value:
+        account, _, model = value.partition('/')
+        held = model_latch.clear(account, model or None) or held
+        if not model:
+            held = clear_latches(account) or held
     return held
 
 
@@ -823,8 +828,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='agentcompass hold', description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--clear', metavar='ACCOUNT[#POOL|/MODEL]',
-                        help='Clear one held model, one held quota pool, or ACCOUNT for all its holds and its quota and '
-                             'plan latches')
+                        help='Clear one held or latched model, one held quota pool, or ACCOUNT for all its holds and its '
+                             'quota, plan and model latches')
     args = parser.parse_args(argv)
     if args.clear and not clear_command(args.clear):
         print(f'nothing held for {args.clear}')

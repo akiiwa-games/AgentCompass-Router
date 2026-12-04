@@ -1556,7 +1556,7 @@ def main(argv=None) -> int:
         meta["processes_at_end"] = left
         meta["processes_after_end"] = sc.sandbox_processes(base)
         if not args.keep:
-            remove_tree(base)
+            sc.remove_tree(base)
         meta["sandbox_left"] = str(base) if base.exists() else None
         meta["seconds"] = round(time.time() - started, 1)
         order = {s["name"]: i for i, s in enumerate(selected)}
@@ -1595,21 +1595,6 @@ def signals_off() -> None:
     for name in ("SIGINT", "SIGBREAK", "SIGTERM"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), signal.SIG_IGN)
-
-
-def remove_tree(base: Path) -> None:
-    """Delete the run's sandbox; git keeps its object files read-only, so clear that bit and retry a locked file."""
-    def writable(func, path, _exc):
-        os.chmod(path, 0o700)
-        func(path)
-    for _ in range(5):
-        try:
-            shutil.rmtree(base, **({"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}))
-        except OSError:
-            pass
-        if not base.exists():
-            return
-        time.sleep(2)
 
 
 def product_command() -> list[str]:

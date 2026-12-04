@@ -1189,6 +1189,22 @@ def write_reports(run: Run, started: float, notes: dict):
     (run.report / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def remove_tree(base: Path) -> None:
+    """Delete a check's sandbox directory. git keeps its object files read-only, which rmtree refuses on Windows, so clear
+    that bit; a file still locked by a process that is ending gets a few retries."""
+    def writable(func, path, _exc):
+        os.chmod(path, 0o700)
+        func(path)
+    for _ in range(5):
+        try:
+            shutil.rmtree(base, **({"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}))
+        except OSError:
+            pass
+        if not base.exists():
+            return
+        time.sleep(2)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--wheel", type=Path, help="Install this wheel instead of building one from the working tree.")
@@ -1274,7 +1290,7 @@ def main(argv=None) -> int:
         write_reports(run, started, notes)
         (args.report / "latest.txt").write_text(run_dir.name + "\n", encoding="utf-8")
         if not args.keep:
-            shutil.rmtree(base, ignore_errors=True)
+            remove_tree(base)
     print(f"sandbox check: {run.failures} failed assertion(s); report {run_dir / 'report.md'}")
     return run.failures
 

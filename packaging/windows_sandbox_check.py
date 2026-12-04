@@ -231,7 +231,7 @@ def main(argv=None) -> int:
         if args.artifacts and stage_in:
             keep_artifacts(args.artifacts, stage_in, out, failures)
         if not args.keep_stage:
-            shutil.rmtree(base, ignore_errors=True)
+            sc.remove_tree(base)
         write_report(run_dir, notes, started)
         print(f"windows sandbox check: {failures} failed assertion(s); report {run_dir / 'report.md'}")
 

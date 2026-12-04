@@ -1104,7 +1104,7 @@ def main(argv=None) -> int:
         sc.write_reports(run, started, notes)
         (args.report / "latest.txt").write_text(run_dir.name + "\n", encoding="utf-8")
         if not args.keep:
-            shutil.rmtree(base, ignore_errors=True)
+            sc.remove_tree(base)
     print(f"zero dispatch check: {run.failures} failed assertion(s); report {run_dir / 'report.md'}")
     return run.failures
 

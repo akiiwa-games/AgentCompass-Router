@@ -7,7 +7,7 @@ first of:
   - a worker on that account and model starts after the latch (registry observe),
   - discovery (the tray's model-catalog.json) lists the model in a probe newer than the latch,
   - RETRY_HOURS pass, after which the next roll may pick the model again and so re-probes it,
-  - the user clears it (`model_latch.py --clear <account>/<model>`).
+  - the user clears it (`agentcompass hold --clear <account>/<model>`: provider_retry.clear_command).
 Settings never hold a latch: the user's model checkboxes stay as they were.
 """
 from datetime import datetime, timedelta, timezone
@@ -144,7 +144,7 @@ def reason(bundle, entries):
     if not entry:
         return None
     return (f"model launch failed: unavailable ({entry.get('code')}); next retry at {retry_text(entry)}, "
-            f"or clear with `model_latch.py --clear {key(entry.get('account'), entry.get('model'))}`")
+            f"or clear with `agentcompass hold --clear {key(entry.get('account'), entry.get('model'))}`")
 
 
 def warnings(entries, allowed=None):
@@ -173,13 +173,3 @@ def clear(account, model=None, *, launched_at=None, path=None):
         override_store.write(path, doc)
     return True
 
-
-if __name__ == '__main__':
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--clear', metavar='ACCOUNT/MODEL', help='Clear one latched model (or ACCOUNT for all) by hand')
-    args = parser.parse_args()
-    if args.clear:
-        account, _, model = args.clear.partition('/')
-        clear(account, model or None)
-    print(json.dumps(_read(store_path())['models'], ensure_ascii=False, indent=2))

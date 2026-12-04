@@ -56,6 +56,23 @@ class DispatchHealthTests(unittest.TestCase):
                     "state": "expired", "created_at": recent, "launched_at": recent,
                     "events": [{"state": "expired", "reason": "lease_elapsed_without_fresh_host_observation"}],
                 },
+                # The same pair as v0.7.12 writes it: the pre-check canceled, the CLI claim completed by its process
+                {
+                    "dispatch_id": "d-superseded-paseo", "decision_id": "dec-4", "state": "canceled",
+                    "created_at": recent,
+                    "events": [{"state": "canceled", "reason": "fallback_to_cli:parent_agent_not_found"}],
+                },
+                {
+                    "dispatch_id": "d-superseded-cli", "decision_id": "cli:dec-4:abcd1234", "dispatch_mode": "cli",
+                    "state": "completed", "created_at": recent, "launched_at": recent,
+                    "events": [{"state": "completed", "reason": "cli_process_exited"}],
+                },
+                # A refusal for an unknown parent that no CLI worker took over: nothing was launched
+                {
+                    "dispatch_id": "d-refused", "decision_id": "dec-5", "state": "failed",
+                    "created_at": recent,
+                    "events": [{"state": "failed", "reason": "host_rejected_before_create:parent_agent_not_found"}],
+                },
                 # Genuine worker failure (with private free-form detail that must never leak)
                 {
                     "dispatch_id": "d-real-fail", "decision_id": "dec-2", "state": "failed",
@@ -124,9 +141,11 @@ class DispatchHealthTests(unittest.TestCase):
             self.assertEqual(before_snapshot, after_snapshot)
 
             disp = data["reliability"]["dispatches"]
-            self.assertEqual(disp["parent_agent_not_found_failed"], 1)
+            # Rule: a refused pre-check is fall-back noise only when a CLI worker took the brief over (both shapes);
+            # one nothing followed is a real failure.
+            self.assertEqual(disp["parent_agent_not_found_failed"], 2)
             self.assertEqual(disp["cli_fallback_expired"], 1)
-            self.assertEqual(disp["real_failed_total"], 1)
+            self.assertEqual(disp["real_failed_total"], 2)
             self.assertEqual(disp["stuck_open_count"], 1)
 
             cont = data["design_fidelity"]["ledger"]["continuation"]
