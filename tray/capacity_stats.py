@@ -482,6 +482,10 @@ def conversation_model(connection: sqlite3.Connection) -> str | None:
     return (suffixed or counts).most_common(1)[0][0]
 
 
+SCRATCH = "agentcompass-capacity"            # under the system temporary directory
+COPY_SUFFIXES = ("", "-wal", "-shm")
+
+
 def scan_antigravity(path: Path, entry: dict) -> None:
     """New steps of one conversation database; each step is a call at its earliest timestamp (no tokens are recorded).
 
@@ -494,22 +498,30 @@ def scan_antigravity(path: Path, entry: dict) -> None:
         return
     if stamp == entry["offset"]:
         return
-    # The copy is scratch: a file an indexer or antivirus still holds must not fail the scan when the folder is removed.
-    with tempfile.TemporaryDirectory(prefix="agentcompass-capacity-", ignore_cleanup_errors=True) as scratch:
-        copy = Path(scratch) / path.name
+    # The copies go into one kept folder and are removed file by file. A folder made per scan stayed behind, empty, each
+    # time Windows could not remove it at once (WinError 145: an indexer or antivirus still held the copy).
+    scratch = Path(tempfile.gettempdir()) / SCRATCH
+    copy = scratch / f"{os.getpid()}-{time.monotonic_ns()}-{path.name}"
+    try:
+        scratch.mkdir(exist_ok=True)
+        for suffix in COPY_SUFFIXES:
+            source = Path(str(path) + suffix)
+            if source.exists():
+                shutil.copy2(source, str(copy) + suffix)
+        connection = sqlite3.connect(str(copy))
         try:
-            for suffix in ("", "-wal", "-shm"):
-                source = Path(str(path) + suffix)
-                if source.exists():
-                    shutil.copy2(source, str(copy) + suffix)
-            connection = sqlite3.connect(str(copy))
+            rows = connection.execute("select idx, metadata from steps where idx >= ? order by idx", (entry["total"],)).fetchall()
+            model = conversation_model(connection) if rows else None
+        finally:
+            connection.close()
+    except (OSError, sqlite3.Error):
+        return
+    finally:
+        for suffix in COPY_SUFFIXES:
             try:
-                rows = connection.execute("select idx, metadata from steps where idx >= ? order by idx", (entry["total"],)).fetchall()
-                model = conversation_model(connection) if rows else None
-            finally:
-                connection.close()
-        except (OSError, sqlite3.Error):
-            return
+                os.unlink(str(copy) + suffix)
+            except OSError:        # absent, or still held: a held file goes when its holder closes it
+                pass
     entry["model"] = model or entry["model"]
     for idx, blob in rows:
         entry["total"] = idx + 1
