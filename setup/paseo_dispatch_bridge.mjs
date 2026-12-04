@@ -49,6 +49,14 @@ const RETRY_STUCK_ATTEMPTS = Number(process.env.AGENTCOMPASS_RETRY_STUCK_ATTEMPT
 const RETRY_STUCK_MS = (Number(process.env.AGENTCOMPASS_RETRY_STUCK_SECONDS) || 300) * 1000;
 const RETRY_TIMELINE_LIMIT = 40;
 const RETRY_MESSAGE_LIMIT = 2000;
+
+// `text` cut to at most `limit` UTF-16 units without splitting a character: a cut that would end between the two halves
+// of a surrogate pair ends before the pair, so no lone surrogate reaches the router (which cannot store one).
+export function cutText(text, limit) {
+  if (text.length <= limit) return text;
+  const last = text.charCodeAt(limit - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
 const RETRY_STUCK = 'provider retry stuck';
 // Terminal sightings AgentCompass may retry or relaunch by itself (dispatch_fallback.py decides, from the registry and the
 // classifier's scope; this list only says which sightings to hand over before telling the parent anything).
@@ -150,7 +158,7 @@ function fallbackRecord(outcome) {
   const keep = {action: typeof outcome?.action === 'string' ? outcome.action : 'unavailable'};
   for (const key of ['dispatch_id', 'root_dispatch_id', 'result'])
     if (typeof outcome?.[key] === 'string') keep[key] = outcome[key];
-  if (typeof outcome?.text === 'string') keep.text = outcome.text.slice(0, FALLBACK_TEXT_LIMIT);
+  if (typeof outcome?.text === 'string') keep.text = cutText(outcome.text, FALLBACK_TEXT_LIMIT);
   if (Array.isArray(outcome?.lines)) keep.lines = outcome.lines.filter(l => typeof l === 'string').slice(0, 64);
   return keep;
 }
@@ -533,7 +541,7 @@ function turnIsCurrent(agent, record) {
 export function turnFailure(agent, record) {
   if (record && !turnIsCurrent(agent, record)) return {};
   const message = typeof agent?.lastError === 'string' ? agent.lastError.trim() : '';
-  return message ? {failure_code: TURN_FAILED_CODE, provider_message: message.slice(0, RETRY_MESSAGE_LIMIT)} : {};
+  return message ? {failure_code: TURN_FAILED_CODE, provider_message: cutText(message, RETRY_MESSAGE_LIMIT)} : {};
 }
 
 // Whether a finished turn ended on the model's own reply: its last item is an assistant message and nothing back to the
@@ -650,7 +658,7 @@ export function reportSection(dispatchId, text, whenEmpty = WITHOUT_REPLY) {
   const file = path.join(path.dirname(notificationFile(dispatchId)), `${dispatchId}.report.txt`);
   fs.mkdirSync(path.dirname(file), {recursive: true});
   fs.writeFileSync(file, text, {mode: 0o600});
-  return `Final reply is ${text.length} characters. Full text: ${file}\nSummary:\n${text.slice(0, REPORT_SUMMARY_LIMIT)}\n`;
+  return `Final reply is ${text.length} characters. Full text: ${file}\nSummary:\n${cutText(text, REPORT_SUMMARY_LIMIT)}\n`;
 }
 
 // The tail of the worker's timeline.
@@ -788,7 +796,7 @@ export async function stuckProviderRetry(client, agentId, now) {
   const message = streak.newest.message ?? streak.oldest.message;
   return {reason: RETRY_STUCK, failure_code: RETRY_STUCK_CODE,
     partial_work: workedBeforeRetrying(page.entries, streak, page.hasOlder),
-    provider_message: typeof message === 'string' ? message.slice(0, RETRY_MESSAGE_LIMIT) : null,
+    provider_message: typeof message === 'string' ? cutText(message, RETRY_MESSAGE_LIMIT) : null,
     next: streak.newest.next, attempts: Math.max(streak.newest.attempt, streak.count),
     retrying_since: new Date(streak.oldest.at).toISOString(), at: new Date(now).toISOString()};
 }
@@ -1340,7 +1348,7 @@ export function creationFailureClass(creation) {
 export function creationFailureText(creation) {
   if (creationFailureClass(creation) !== 'unknown') return {};
   const text = typeof creation?.error === 'string' ? creation.error.trim() : '';
-  return text ? {provider_message: text.slice(0, RETRY_MESSAGE_LIMIT)} : {};
+  return text ? {provider_message: cutText(text, RETRY_MESSAGE_LIMIT)} : {};
 }
 
 // The provider's own error code as the daemon recorded it (a plugin's ProviderActionError code, e.g. INVALID_MODEL).

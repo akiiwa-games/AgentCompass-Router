@@ -3,8 +3,9 @@
 // JSON answer. Unlike the real bridge it needs no daemon: agents are records under $FIXTURE_STATE/agents, and each
 // created agent is a REAL process (the fixture CLI in $FIXTURE_BIN) that finishes, fails, hangs or crashes by itself.
 //
-// Fault injection for the tests: $FIXTURE_STATE/faults.json {"create": "reject" | "uncertain" | "gone", "observe": "unavailable",
-// "create_delay_ms": N}
+// Fault injection for the tests: $FIXTURE_STATE/faults.json {"create": "reject" | "reject_unknown" | "uncertain" | "gone",
+// "observe": "unavailable", "create_delay_ms": N}. `reject_unknown` refuses with a message and no field that names its
+// class, as the real bridge hands such a refusal on (creationFailureText): the router's classifier reads the message.
 // (each fault is consumed by the next call that matches it).
 import fs from 'node:fs';
 import os from 'node:os';
@@ -75,8 +76,8 @@ function create(input) {
   if (!parents.includes(input.parent_id)) return { ok: false, sent: false, error: 'parent_agent_not_found' };
   const fault = takeFault('create');
   if (fault === 'reject') return { ok: false, sent: false, error: 'host_creation_failed', failure_class: 'model_unavailable' };
-  if (fault === 'reject_request') return { ok: false, sent: false, error: 'host_creation_failed', failure_class: 'request_invalid' };
-  if (fault === 'reject_unknown') return { ok: false, sent: false, error: 'host_creation_failed', failure_class: 'unknown' };
+  if (fault === 'reject_unknown') return { ok: false, sent: false, error: 'host_creation_failed', failure_class: 'unknown',
+    provider_message: 'Fixture host: this model is not served here' };
   const existing = observeAgent(input.dispatch_id);
   if (existing) return { ok: true, sent: true, agent: project(existing), completion_notification: receipt(existing) };
   const request = input.request;
@@ -152,13 +153,13 @@ function resume(input) {
 // error it sees ends the dispatch, and the worker's error text reaches the router only here, as provider_message with
 // its structured code. The agent snapshot (project) never carries the text.
 const RETRY_MESSAGE_LIMIT = 2000;
-function writeTerminal(agent) {
-  if (!agent || agent.status !== 'error' || !/^[a-zA-Z0-9_-]{1,128}$/.test(agent.id)) return;
-  const file = path.join(process.env.ROUTER_STATE_DIR ?? path.join(os.homedir(), '.agent-compass'), 'paseo-notifications', `${agent.id}.json`);
+function writeTerminal(agent, dispatchId) {
+  if (!agent || agent.status !== 'error' || !/^[a-zA-Z0-9_-]{1,128}$/.test(dispatchId ?? '')) return;
+  const file = path.join(process.env.ROUTER_STATE_DIR ?? path.join(os.homedir(), '.agent-compass'), 'paseo-notifications', `${dispatchId}.json`);
   const receipt = readJson(file, {});
   if (receipt.terminal) return;
   const message = typeof agent.lastError === 'string' ? agent.lastError.trim() : '';
-  receipt.dispatch_id = agent.id; receipt.agent_id = agent.id; receipt.created_agent = true;
+  receipt.dispatch_id = dispatchId; receipt.agent_id = agent.id; receipt.created_agent = true;
   receipt.terminal = { reason: 'error', status: agent.status, attentionReason: agent.attentionReason ?? null, at: nowIso(),
     ...(message ? { failure_code: 'provider_turn_failed', provider_message: message.slice(0, RETRY_MESSAGE_LIMIT) } : {}) };
   writeJson(file, receipt);
@@ -193,7 +194,7 @@ function observe(input) {
     agent = found[0] ? observeAgent(found[0].id) : null;
   }
   // Like the daemon: no record for a create that never reached this host.
-  if (agent) { writeTerminal(agent); writeEndNotice(agent); }
+  if (agent) { writeTerminal(agent, input.dispatch_id); writeEndNotice(agent); }
   return { ok: true, agent: project(agent), missing: Boolean(input.agent_id && !agent), ...(!agent && !input.agent_id ? { creation: null } : {}),
     completion_notification: receipt(agent) };
 }

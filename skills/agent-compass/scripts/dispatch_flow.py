@@ -372,7 +372,7 @@ def host_call(payload):
     except OSError:
         return {'ok': False, 'sent': False, 'error': 'bridge_unavailable'}
     try:
-        response = json.loads(output)
+        response = registry.host_json(output)
         if not isinstance(response, dict):
             raise ValueError()
         return response
@@ -650,23 +650,27 @@ def require_actual_parent(parent_id):
         raise registry.Refused('Dispatch parent differs from actual PASEO_AGENT_ID; another agent cannot claim this assignment')
 
 
-def classified_creation(row, creation, now):
-    """`creation` with the class the classifier gives a definitive create failure the bridge could not name from fields
-    (`unknown` with Paseo's message, `provider_message`): provider_retry.classify_creation, asked before the registry's
-    transaction and only for a row that failure can still settle. No message, or no answer, stays `unknown`."""
+def classified_creation(row, creation):
+    """(`creation`, the classifier's answer or None): `creation` with the class the classifier gives a definitive create
+    failure the bridge could not name from fields (`unknown` with Paseo's message, `provider_message`):
+    provider_retry.classify_creation, asked before the registry's transaction and only for a row that failure can still
+    settle. It writes nothing. No message, or no answer, stays `unknown`."""
     if not (isinstance(creation, dict) and creation.get('phase') == 'failed' and not creation.get('outcome_unknown')
             and not creation.get('agent_created') and creation.get('failure_class', 'unknown') == 'unknown'
             and isinstance(creation.get('provider_message'), str) and creation['provider_message'].strip()
             and row['state'] in ('launching', 'expired') and not row.get('agent_id') and row.get('operation') == 'create'):
-        return creation
+        return creation, None
     import provider_retry
-    failure_class, _meta = provider_retry.classify_creation(row.get('bundle'), creation['provider_message'], at=now,
-                                                            source=row['dispatch_id'])
-    return dict(creation, failure_class=failure_class)
+    failure_class, answer = provider_retry.classify_creation(row.get('bundle'), creation['provider_message'])
+    return dict(creation, failure_class=failure_class), answer
 
 
 def settle_create(row, creation, now, path):
-    creation = classified_creation(row, creation, now)
+    """Settle a create's definitive outcome first; what it implies for routing (cooldown, plan, model and quota
+    latches) is written only after it is settled, and a store that cannot be written loses that write, never the
+    settlement: the next failure writes it."""
+    now = now or registry.utcnow()
+    creation, answer = classified_creation(row, creation)
     settled, transitioned = registry.resolve_creation(row['dispatch_id'], creation, now=now, path=path)
     if transitioned:
         import launch_failures
@@ -685,6 +689,14 @@ def settle_create(row, creation, now, path):
                 model_latch.record(settled['bundle'], settled.get('failure_code'), source=settled['dispatch_id'])
             except OSError:
                 pass
+            if settled.get('failure_class') == 'quota' and (answer or {}).get('quota_drawn'):
+                import provider_retry
+                try:
+                    message = provider_retry.turn_error_text(creation['provider_message'])
+                    provider_retry.latch_quota(settled['bundle'], message, answer['quota_drawn'], at=now,
+                                               source=settled['dispatch_id'])
+                except OSError:
+                    pass
             if model_latch.means_unavailable(settled.get('failure_code')):
                 # The provider just refused this model: drop its cached live list so the next roll reads it afresh.
                 import live_models
@@ -1175,7 +1187,7 @@ def notification_file(dispatch_id):
 def read_notification(dispatch_id):
     """(the receipt, None), or (None, why there is none: `missing`, `unreadable` or `not_a_receipt`)."""
     try:
-        document = json.loads(notification_file(dispatch_id).read_text(encoding='utf-8'))
+        document = registry.host_json(notification_file(dispatch_id).read_text(encoding='utf-8'))
     except FileNotFoundError:
         return None, 'missing'
     except (OSError, ValueError):

@@ -345,14 +345,13 @@ def flagged(scope, meta, name):
     return scope == 'account' and isinstance(meta, dict) and meta.get(name) is True
 
 
-def latch_quota(bundle, message, *, at, source, accounts=None):
-    """Latch a used-up quota the classifier read from the bundle's failure: the windows the bundle draws
-    (dispatch_registry.quota_latch), with the reset the vendor gave as data, else the one the message states
+def latch_quota(bundle, message, drawn, *, at, source):
+    """Latch a used-up quota the classifier read from the bundle's failure: `drawn`, the windows the bundle draws as
+    dispatch_registry.quota_latch reads them, with the reset the vendor gave as data, else the one the message states
     (quota_exhaustion.record). False when there is no window to latch. The one path of a failed turn and a create
     failure."""
-    import dispatch_registry
     import quota_exhaustion
-    latched, windows = dispatch_registry.quota_latch(bundle, accounts)
+    latched, windows = drawn
     if latched:
         # The reset the vendor gave as data beats the sentence: OpenCode's retry-after, which Paseo's turn failure
         # drops, read back from OpenCode's own store (axis_scores.opencode_failure_reset).
@@ -362,28 +361,33 @@ def latch_quota(bundle, message, *, at, source, accounts=None):
     return latched
 
 
-def creation_failure_class(scope, meta, quota_latched=False):
+def creation_failure_class(scope, meta, quota_drawn=False):
     """The create failure class the classifier's answer about a create failure's text means: `subscription_inactive`
-    for an `account` answer with that flag (`flagged`), `quota` when its quota was latched (`latch_quota`), else the
-    scope's (CREATION_SCOPE_CLASSES); `unknown` for an answer it does not list."""
+    for an `account` answer with that flag (`flagged`), `quota` when its used-up quota has a window to latch
+    (`quota_drawn`, `latch_quota`), else the scope's (CREATION_SCOPE_CLASSES); `unknown` for an answer it does not list."""
     if flagged(scope, meta, 'subscription_inactive'):
         return 'subscription_inactive'
-    if quota_latched:
+    if quota_drawn:
         return 'quota'
     return CREATION_SCOPE_CLASSES.get(scope, 'unknown')
 
 
-def classify_creation(bundle, message, *, at, source, accounts=None):
+def classify_creation(bundle, message, accounts=None):
     """(failure class, metadata) of a create failure the bridge could not name from fields, from its text: the same
     classifier question as a failed turn's (`classify_scope`, failure `host_creation_failed`), with the same consequence
-    of a flag: an `account` answer with `quota_exhausted` latches the windows the bundle draws (`latch_quota`), and one
-    with `subscription_inactive` is the class the caller latches the plan from. No text, or no answer, is `unknown`."""
+    of a flag. It reads and writes nothing: an `account` answer with `quota_exhausted` is the class `quota` when the
+    bundle draws a window to latch, and the metadata carries those windows (`quota_drawn`) for the caller to latch
+    (`latch_quota`) once the failure is settled; one with `subscription_inactive` is the class the caller latches the
+    plan from. No text, or no answer, is `unknown`."""
+    import dispatch_registry
     account, model = (bundle or {}).get('account'), launch_model(bundle)
-    text = turn_error_text(message)
-    scope, meta = classify_scope(account, (bundle or {}).get('provider') or account, model, text, CREATE_FAILED_CODE)
-    quota = (not flagged(scope, meta, 'subscription_inactive') and flagged(scope, meta, 'quota_exhausted')
-             and latch_quota(bundle, text, at=at, source=source, accounts=accounts))
-    return creation_failure_class(scope, meta, quota), dict(meta, scope=scope)
+    scope, meta = classify_scope(account, (bundle or {}).get('provider') or account, model, turn_error_text(message),
+                                 CREATE_FAILED_CODE)
+    drawn = (dispatch_registry.quota_latch(bundle, accounts)
+             if not flagged(scope, meta, 'subscription_inactive') and flagged(scope, meta, 'quota_exhausted')
+             else (False, None))
+    return (creation_failure_class(scope, meta, drawn[0]),
+            dict(meta, scope=scope, **({'quota_drawn': drawn} if drawn[0] else {})))
 
 
 def retry_seconds(streak, account_scoped=False):
@@ -470,8 +474,11 @@ def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, a
     lapsed = flagged(scope, meta, 'subscription_inactive')
     if lapsed:
         account_state.record_launch_error(account, code='subscription_inactive', at=at.isoformat(), source=dispatch_id)
-    quota = (not lapsed and flagged(scope, meta, 'quota_exhausted')
-             and latch_quota(bundle, message, at=at, source=dispatch_id, accounts=accounts))
+    if not lapsed and flagged(scope, meta, 'quota_exhausted'):
+        import dispatch_registry
+        quota = latch_quota(bundle, message, dispatch_registry.quota_latch(bundle, accounts), at=at, source=dispatch_id)
+    else:
+        quota = False
     # Reading the accounts can take a moment too, and a scope that holds nothing needs no pool.
     pool = resolve_pool(bundle, accounts) if scope not in NO_HOLD and not (quota or lapsed) else None
     nxt = _time(failure.get('next'))

@@ -9,7 +9,7 @@ import net from 'node:net';
 import {randomUUID, createHash} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
 import {execute, project, normalizeProviderModels, notificationStep, notificationEvents, ensureNotification, notificationReceipt,
-  creationFailureClass, creationFailureCode, parentRefusal, creationRecord, creationFailureText, resolvePaseoPlacement, providerRetry, retryStreak, retryIsStuck,
+  creationFailureClass, creationFailureCode, parentRefusal, creationRecord, creationFailureText, cutText, resolvePaseoPlacement, providerRetry, retryStreak, retryIsStuck,
   workedBeforeRetrying, endedOnReply, turnFailure, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
   attemptsNote, notificationFile, agentResumed, settleArgv, settleBeforeExit, enterRecovery, leaveRecovery, reviveRetryWatch,
   finalReplyText, reportSection, composeNotice, notifyEnd, hostFailure, hostFailureClass, CONDITIONS, RECORDED_ENDS,
@@ -1075,6 +1075,16 @@ test('a lapsed subscription is read from structured fields only, never from the 
   // A tool error that mentions a lapsed subscription is not a lapse (audit F3 sample).
   assert.equal(project({id: 'x', status: 'error',
     lastError: 'Request rejected: the subscription_expired webhook test in billing_test.py failed'}).lastErrorClass, undefined);
+});
+
+test('a cut of remote text never splits a character', () => {
+  // Rule (cutText): 1,999 ASCII characters then an emoji straddle the 2,000-unit limit; the cut ends before the emoji,
+  // where a plain slice left a lone high surrogate the router cannot store.
+  const error = 'x'.repeat(1999) + '\u{1F600}' + ' and more';
+  const {provider_message: cut} = creationFailureText({phase: 'failed', errorCode: 'unknown', error});
+  assert.equal(cut, 'x'.repeat(1999));
+  assert.equal(cut.isWellFormed(), true);
+  assert.equal(cutText('ab\u{1F600}', 4), 'ab\u{1F600}');
 });
 
 test('a create failure no field names is unknown and hands its cut text to the router, whatever its words', () => {

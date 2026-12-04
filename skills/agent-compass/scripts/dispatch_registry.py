@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 from typing import NamedTuple
@@ -1051,6 +1052,24 @@ def _later_dispatch_ids(connection, row):
     return found
 
 
+_LONE_SURROGATE = re.compile('[\ud800-\udfff]')
+
+
+def host_json(text):
+    """JSON a host wrote (the bridge's answer, a watcher's receipt), with every lone surrogate in its strings replaced by
+    U+FFFD: a sender that cut a text between the two halves of a character leaves one, and no store here can hold it.
+    Raises ValueError like json.loads."""
+    def whole(value):
+        if isinstance(value, str):
+            return _LONE_SURROGATE.sub('\ufffd', value)
+        if isinstance(value, list):
+            return [whole(item) for item in value]
+        if isinstance(value, dict):
+            return {whole(key): whole(item) for key, item in value.items()}
+        return value
+    return whole(json.loads(text))
+
+
 def _safe_dispatch_id(value):
     return (isinstance(value, str) and 0 < len(value) <= 128 and value[0].isalnum()
             and all(character.isalnum() or character in '-_' for character in value))
@@ -1062,7 +1081,7 @@ def watcher_receipt(dispatch_id):
         return None
     root = Path(os.environ.get('ROUTER_STATE_DIR') or Path.home() / '.agent-compass')
     try:
-        document = json.loads((root / 'paseo-notifications' / f'{dispatch_id}.json').read_text(encoding='utf-8'))
+        document = host_json((root / 'paseo-notifications' / f'{dispatch_id}.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
     return document if isinstance(document, dict) else None

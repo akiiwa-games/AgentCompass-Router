@@ -3262,6 +3262,70 @@ class CreateLifecycleTests(unittest.TestCase):
         self.assertIs(settled['create_failure_attributed'], False)
         self.assertTrue(settled['next_action'].endswith(flow.HOST_ERROR_TEXT.format(error=message)))
 
+    def refused_on_create(self, message, answer, refusal=None):
+        """A launch whose create the host refuses at once (the synchronous path), with a failure no field names;
+        `refusal` is the host's answer when given."""
+        import provider_retry
+        import usage_reading
+        refusal = refusal or {'ok': False, 'sent': False, 'error': 'host_creation_failed', 'failure_class': 'unknown',
+                              'provider_message': message}
+
+        def host(request):
+            if request['operation'] == 'create':
+                return refusal
+            return {'ok': True, 'agent': None, 'missing': False, 'creation': None}
+        row = self.prepare()
+        with patch.object(provider_retry, 'classify_scope', return_value=answer), \
+                patch.object(usage_reading, 'usage_snapshot', return_value=self.usage):
+            result = flow.launch(row['dispatch_id'], 'parent-a', host, watch_seconds=0)
+        return result, registry.inspect(row['dispatch_id'])
+
+    def test_a_used_up_quota_refused_on_create_is_settled_then_latched(self):
+        """Rule (dispatch_flow.settle_create): the synchronous create path settles a definitive refusal the classifier
+        reads as a used-up quota, with the time taken on entry, and latches the windows the bundle draws after it."""
+        import quota_exhaustion
+        state = self.root / 'state'
+        state.mkdir()
+        with patch.dict(os.environ, {'ROUTER_STATE_DIR': str(state)}), \
+                patch.object(account_fleet, 'load_accounts', return_value=self.accounts):
+            result, row = self.refused_on_create("You've hit your usage limit.",
+                                                 ('account', {'source': 'system_one', 'quota_exhausted': True}))
+            drawn = registry.quota_latch(row['bundle'], self.accounts)
+            latch = quota_exhaustion._read(quota_exhaustion.store_path())['accounts'].get(row['bundle']['account'])
+        self.assertEqual((result['state'], row['state'], row['failure_class']), ('create_failed', 'create_failed', 'quota'))
+        self.assertTrue(drawn[0])
+        self.assertEqual((latch or {}).get('windows'), sorted(drawn[1]) if drawn[1] else None)
+
+    def test_a_quota_latch_that_cannot_be_written_never_stops_the_settlement(self):
+        """Degrade (dispatch_flow.settle_create): a quota store that refuses the write loses the latch, not the
+        settlement: the row is create_failed and the caller gets the ordinary answer of a refused create."""
+        import quota_exhaustion
+        state = self.root / 'state'
+        state.mkdir()
+        with patch.dict(os.environ, {'ROUTER_STATE_DIR': str(state)}), \
+                patch.object(account_fleet, 'load_accounts', return_value=self.accounts), \
+                patch.object(quota_exhaustion, 'record', side_effect=PermissionError('store busy')):
+            result, row = self.refused_on_create("You've hit your usage limit.",
+                                                 ('account', {'source': 'system_one', 'quota_exhausted': True}))
+        self.assertEqual((result['state'], result['error'], row['state'], row['failure_class']),
+                         ('create_failed', 'host_creation_failed', 'create_failed', 'quota'))
+        self.assertIs(result['create_failure_attributed'], True)
+
+    def test_a_lone_surrogate_in_the_hosts_answer_still_settles(self):
+        """Degrade (dispatch_registry.host_json): a host that cut a message inside a character sends a lone surrogate;
+        the answer is read with it replaced, so the refusal settles and its text is stored."""
+        raw = json.dumps({'ok': False, 'sent': False, 'error': 'host_creation_failed', 'failure_class': 'unknown',
+                          'provider_message': 'refused here \ud83d'})
+
+        def bridge(args, **kwargs):
+            kwargs['stdout'].write(raw.encode('utf-8'))
+            return SimpleNamespace(wait=lambda timeout: None)
+        with patch.object(flow.subprocess, 'Popen', side_effect=bridge):
+            refusal = flow.host_call({'operation': 'create'})
+        result, row = self.refused_on_create(None, ('none', {'source': 'system_one'}), refusal)
+        self.assertEqual((result['state'], row['state']), ('create_failed', 'create_failed'))
+        self.assertEqual(row['failure_detail']['host_error'], 'refused here �')
+
     def test_a_flag_on_a_create_failure_has_the_consequence_it_has_on_a_failed_turn(self):
         """Rule (provider_retry.flagged, latch_quota): a flag counts only on an `account` answer, on a create failure as
         on a failed turn. A `model` answer with any flag latches nothing on the account; `account` with
