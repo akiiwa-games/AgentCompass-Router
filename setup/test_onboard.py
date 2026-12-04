@@ -106,9 +106,14 @@ class RuleSourceTests(HomeCase):
             self.assertIn(needle.lower(), text.lower())
         # The procedure itself lives in the skill's docs, which ship with the install the pointer names.
         rules = Path(host_rules.DISPATCH_RULES).read_text(encoding="utf-8")
-        for needle in ("launched", "bypassPermissions", "full-access", "notifyOnFinish", "[Worker final report]",
+        for needle in ("launched", "notifyOnFinish", "[Worker final report]",
                        "record --constraint", "gate-hook", "rotate_after_carried_tokens", "--basis"):
             self.assertIn(needle, rules)
+        # Each rule has one owner: the provider modes are in the launch contract the rules link.
+        self.assertIn("router-internals.md#3-worker-launch-communication--permission-contract", rules)
+        contract = (Path(host_rules.DISPATCH_RULES).parent / "router-internals.md").read_text(encoding="utf-8")
+        for needle in ("bypassPermissions", "full-access"):
+            self.assertIn(needle, contract)
         self.assertNotIn("2M", rules)
         self.assertIn(host_rules.agentcompass_command() + " roll --task", text)
         self.assertNotIn("route_judge", text)
