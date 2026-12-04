@@ -1752,5 +1752,31 @@ class StoredTaskRelaunchTests(unittest.TestCase):
         self.assertEqual(sorted(re.findall(r"'([a-z_]+)'", found.group(1))), sorted(fallback.NOTHING_RUNS))
 
 
+class UnsentRowTests(unittest.TestCase):
+    def test_a_launch_the_host_refused_before_sending_is_read_as_that_whenever_the_row_is_read(self):
+        """Rule (dispatch_registry.release `not_sent`): the row keeps the host's code for a launch it refused before sending
+        anything, and every later reader goes by that field: no worker failure to cover (nothing is relaunched), the
+        refusal's own way out, and no launch in the cadence count."""
+        import tempfile
+        now = registry.utcnow()
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'dispatch.sqlite3'
+            with registry.transaction(db) as conn:
+                registry.save(conn, dict(
+                    dispatch_id='d', decision_id='x', state='launching', operation='resume', agent_id='old',
+                    bundle={'account': 'a', 'model': 'm'}, parent_id='parent', launched_at=registry.stamp(now),
+                    lease_until=registry.stamp(now + timedelta(hours=1)), hard_until=registry.stamp(now + timedelta(hours=2))))
+            row = registry.release('d', 'parent', 'host_rejected_before_create:parent_agent_archived', path=db, failed=True,
+                                   not_sent='parent_agent_archived')
+        cause = fallback.failure_of(row)
+        self.assertEqual((cause['covered'], cause['kind']), (False, None), cause)
+        self.assertEqual(flow.public(row)['next_action'], flow.not_sent_next('parent_agent_archived'))
+        self.assertIsNone(registry.launch_record(row, now)['at'])
+        sent = dict(row)
+        del sent['not_sent']
+        self.assertTrue(fallback.failure_of(sent)['covered'])
+        self.assertIsNotNone(registry.launch_record(sent, now)['at'])
+
+
 if __name__ == '__main__':
     unittest.main()

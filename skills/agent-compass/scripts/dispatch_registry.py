@@ -816,8 +816,8 @@ def _stored_time(row, key):
 def launch_record(row, now, since=None):
     """One stored dispatch as the cadence count reads it (quota_pools.cadence_dispatches), whatever its surface or state:
     `at` is when it was launched, or None when it never was. A dispatch is launched from `launched_at` (the Paseo claim,
-    a started host CLI, an external runner's launch) unless the host refused its create (`create_failed`: the prompt
-    never left); a reservation still holding its lease before launch counts from its creation, as it holds the account's
+    a started host CLI, an external runner's launch) unless the host refused its create (`create_failed`) or refused the
+    launch before sending it (`not_sent`): the prompt never left; a reservation still holding its lease before launch counts from its creation, as it holds the account's
     other windows. The registry is derived state: a row the count cannot place (no object, no `dispatch_id`, a `bundle`
     that is not an object, a launch time that is not a time, or neither time at all) is no launch in any window, read
     without a default time and without an exception. None when `since` is given and the row was launched, or else
@@ -831,7 +831,7 @@ def launch_record(row, now, since=None):
     lease = _stored_time(row, 'lease_until')
     if not row.get('dispatch_id') or bundle is None or (row.get('launched_at') and launched is None):
         at = None
-    elif launched and row.get('state') != 'create_failed':
+    elif launched and row.get('state') != 'create_failed' and not row.get('not_sent'):
         at = row['launched_at']
     elif row.get('state') in ACTIVE and not row.get('native_handover') and created and lease is not None and lease > now:
         at = row['created_at']
@@ -3382,8 +3382,7 @@ def process_runs(pid, started):
         fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
         return fields[0] != 'Z' and int(fields[19]) == started   # Z: ended, not yet reaped by its parent
     except FileNotFoundError:
-        if Path('/proc/self/stat').exists():   # Linux: no such process
-            return False
+        pass   # no /proc entry: no such process, one hidden from this user (hidepid), or no /proc at all; the pid tells
     except (OSError, IndexError, ValueError):
         return None
     try:
@@ -3412,7 +3411,9 @@ def cli_worker_runs(row):
 def host_claim_launched(dispatch_id, *, process=None, now=None, path=None):
     """Stamp a host claim (record_host_claim) launched once its worker started: its launch time, and the run lease.
     `process` names the worker's own process (`pid`, and `started` as process_started read it) where roll started one
-    (`roll.cli`); one whose start time could not be read is not recorded (cli_worker_runs)."""
+    (`roll.cli`); one whose start time could not be read is not recorded (cli_worker_runs). A process its starter saw
+    end before that time could be read (`exited`) ends the claim in the same stamp: an ended process has no start time
+    to read back, and without this its claim would hold the workspace for the whole lease."""
     now = now or utcnow()
     with transaction(path) as connection:
         row = get(connection, 'dispatches', dispatch_id)
@@ -3422,6 +3423,8 @@ def host_claim_launched(dispatch_id, *, process=None, now=None, path=None):
             if isinstance(process, dict) and process.get('started') is not None:
                 row['worker_process'] = {'pid': process['pid'], 'started': process['started']}
             event(row, 'launched', now)
+            if isinstance(process, dict) and process.get('exited') and row.get('dispatch_mode') == 'cli':
+                event(row, 'completed', now, CLI_PROCESS_EXITED)
             save(connection, row)
         return row
 

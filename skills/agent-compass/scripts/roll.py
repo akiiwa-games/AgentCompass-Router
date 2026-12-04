@@ -838,7 +838,8 @@ def settle_claim(claim_row, res, refusal, *, new_worker=False):
         worker = res.get('worker') if res.get('dispatch_mode') == 'cli' else None
         registry.host_claim_launched(
             claim_row['dispatch_id'],
-            process={'pid': worker.get('pid'), 'started': worker.get('started')} if isinstance(worker, dict) else None)
+            process={'pid': worker.get('pid'), 'started': worker.get('started'),
+                     'exited': worker.get('exit') is not None} if isinstance(worker, dict) else None)
 
 
 def task_access(args, read_only_review=None):
@@ -1468,9 +1469,11 @@ def cli(args, out, bundle, text, *, native_spec=None, why_not_native=''):
             native_spec=native_spec, why_not_native=why_not_native,
         )
     # The process as the registry reads it back (pid and start time): its claim ends when this process does (settle_claim).
-    worker = {'provider': bundle['provider'], 'cli': executable, 'pid': process.pid,
-              'started': registry.process_started(process.pid),
-              'output': str(run / 'output.txt'), 'stderr': str(run / 'stderr.txt'), 'exit': None}
+    # One that has already ended has no start time to read back: its exit code, which this process alone holds, says so.
+    started = registry.process_started(process.pid)
+    worker = {'provider': bundle['provider'], 'cli': executable, 'pid': process.pid, 'started': started,
+              'output': str(run / 'output.txt'), 'stderr': str(run / 'stderr.txt'),
+              'exit': process.poll() if started is None else None}
     return dict(out, launched=True, dispatch_mode='cli', caller_action='already_launched_do_not_respawn',
                 worker=worker,
                 next='No automatic completion notification is installed for this CLI worker. '

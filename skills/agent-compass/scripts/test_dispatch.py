@@ -4040,6 +4040,20 @@ class WorkspaceWriterTests(unittest.TestCase):
         self.assertEqual((settled['state'], settled['events'][-1].get('reason')), ('completed', 'cli_process_exited'))
         self.assertEqual(self.cli_claim(ws, 'next-writer')['state'], 'launched')
 
+    def test_a_cli_worker_that_ended_before_its_start_time_was_read_ends_its_claim_at_once(self):
+        # Rule: an ended process has no start time to read back, so its starter's own word that it ended settles the
+        # claim; without it the workspace would stay held for the whole lease.
+        ws, worker = self.ws_dir('W'), self.cli_worker('raise SystemExit(2)')
+        worker.wait()
+        claim = registry.record_host_claim('cli', {'decision_id': 'decision-fast'}, dict(self.task, task_id='fast'),
+                                           {'bundle_id': 'fixture'}, workspace=ws, now=self.now)
+        started = registry.process_started(worker.pid)
+        self.assertIsNone(started)
+        settled = registry.host_claim_launched(claim['dispatch_id'], now=self.now,
+                                               process={'pid': worker.pid, 'started': started, 'exited': True})
+        self.assertEqual((settled['state'], settled['events'][-1].get('reason')), ('completed', 'cli_process_exited'))
+        self.assertEqual(registry.writers_at(ws, now=self.now + timedelta(seconds=1)), [])
+
     def test_a_cli_claim_holds_the_workspace_past_its_lease_while_its_process_runs(self):
         # Rule: a running CLI worker keeps its claim when the lease lapses (renewed, never past hard_until).
         ws, worker = self.ws_dir('W'), self.cli_worker()

@@ -775,6 +775,9 @@ NO_PROFILE_NEXT = (
     'objective and run without --no-score so the classifier profiles it (add --score to a dry run), or pass the complete '
     'task.profile.'
 )
+# `score --dry-run` never asks the classifier: it only shows a profile already cached for this task.
+SCORE_DRY_RUN_NEXT = ('`score --dry-run` does not call the classifier and no cached profile matches this task, so there is no '
+                      'profile to show. Run `score` without --dry-run so the classifier profiles the task.')
 
 
 def scorer_unavailable_result(task, scorer, started):
@@ -1160,7 +1163,7 @@ def score_stage(args):
         # `score --dry-run` asks no model: with no cached answer there is no profile, and no classifier failed.
         result = {'stage': 'score', 'status': 'blocked', 'source': scorer['source'], 'task_profile': None,
                   'scorer': scorer, 'error': 'scorer_unavailable',
-                  'next': NO_PROFILE_NEXT if args.dry_run else SCORER_UNAVAILABLE_NEXT}
+                  'next': SCORE_DRY_RUN_NEXT if args.dry_run else SCORER_UNAVAILABLE_NEXT}
         return result, 2
     derived = task_intake.profile_difficulty(profile, policy)
     result = {'stage': 'score', 'source': scorer['source'], 'task_profile': profile, 'scorer': scorer,

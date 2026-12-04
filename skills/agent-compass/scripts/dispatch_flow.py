@@ -559,6 +559,10 @@ def public(row, now=None):
             out['next_action'] += (MODEL_LATCHED_NEXT if auto else MANUAL_NEXT['model_latched']).format(
                 model=model_latch.launch_model(row['bundle']), account=row['bundle'].get('account'),
                 code=row['failure_code'], retry=model_latch.retry_text({'observed_at': row.get('updated_at')}))
+    elif row['state'] == 'failed' and row.get('not_sent'):
+        # The host refused the launch before it sent anything (the row keeps the host's code): the way out is the
+        # refusal's own, whenever the row is read.
+        out['next_action'] = not_sent_next(row['not_sent'])
     elif row['state'] == 'failed' and row.get('agent_id'):
         out['next_action'] = (retry_stuck_next(row) if row.get('failure_code') == 'provider_retry_stuck'
                               else (TURN_FAILED_NEXT if auto else MANUAL_NEXT['turn_failed'])
@@ -1090,6 +1094,8 @@ def launch(dispatch_id, parent_id, host=None, watch_seconds=3600, poll_seconds=5
                                      else not_sent_next(launch_error, launch_condition, setup_hint))
     elif row['state'] == 'create_failed':
         result['error'] = 'create_failed'
+    elif row['state'] == 'failed' and row.get('not_sent'):
+        result['error'] = row['not_sent']
     elif row['state'] == 'failed' and row.get('agent_id'):
         result['error'] = 'worker_failed'
     if failure_cause(row, result.get('error')):

@@ -111,6 +111,9 @@ def notification_dir():
 def failure_of(row):
     """What ended one attempt: {covered, kind ('switch' | 'transient' | None), label, scope}."""
     state, code = row.get('state'), row.get('failure_code')
+    if row.get('not_sent'):
+        # The host refused the launch before it sent anything: no worker ran, so there is no worker failure to cover.
+        return {'covered': False, 'kind': None, 'scope': None, 'label': f"not_sent:{row['not_sent']}"}
     if state == 'create_failed':
         import launch_failures
         creation = row.get('creation') or {}
