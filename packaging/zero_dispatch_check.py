@@ -67,10 +67,12 @@ GIT_BASH = "C:" + chr(92) + "Program Files" + chr(92) + "Git" + chr(92) + "bin" 
 TASK_BODY = "Rename the helper foo to bar in util.py and update its two callers."
 LOCAL_ONLY_REASON = "fixture classification: this edit stays in the local repository"
 # The classifier's reading of a fixture worker's error (provider_retry's scope question, which carries provider_message):
-# the usage-limit text is the account's used-up quota; the worker's own failure is not the provider's; any other text
-# gets `unknown`.
+# the usage-limit text is the account's used-up quota; the worker's own failure is not the provider's; the fixture
+# host's create refusal (zero_fake_paseo_bridge.mjs `reject_unknown`) is the model's; any other text gets `unknown`.
+CREATE_REFUSAL = "Fixture host: this model is not served here"
 ERROR_SCOPES = {"You've hit your usage limit. Try again later.": {"scope": "account", "quota_exhausted": True},
-                "fixture worker failure": {"scope": "none"}}
+                "fixture worker failure": {"scope": "none"},
+                CREATE_REFUSAL: {"scope": "model"}}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -683,6 +685,25 @@ def step_paseo_host(z: Zero):
         if did:
             row = settle(z, op, did, "completed", env)
             op.check("the worker it launched completes", row.get("state") == "completed", row)
+
+    op = run.operation("Paseo host: a create refusal no field names is read by the classifier",
+                       "the host refuses a create with only a message: the router asks the classifier about it as a create failure, the answer sets the class, and the class cools the answer's scope (the model), never the account")
+    asked_from = len(z.scorer.requests)
+    z.set_fault(create="reject_unknown")
+    result = z.call(op, "roll", "--task", z.task("ok", "reject-unknown"), **env)
+    doc = parse(result.stdout) or {}
+    asked = [r["user"] for r in z.scorer.requests[asked_from:] if CREATE_REFUSAL in r["user"]]
+    op.check("the classifier was asked about the host's message as a create failure",
+             any('"host_creation_failed"' in user for user in asked), asked[:1])
+    # The class is the cooldown's scope (launch_failures: model_unavailable cools account/model); the cooldown itself is
+    # gone again once the relaunch starts a worker on that account, so the attempt's class is the evidence.
+    attempts = doc.get("attempts") or details(doc).get("attempts") or []
+    op.check("the answer `model` makes the refusal model_unavailable (the model is cooled, not the account) and the brief moves on",
+             bool(attempts) and "create_failed:model_unavailable" in attempts[0], attempts)
+    relaunched = (details(doc).get("worker") or {}).get("dispatch_id")
+    if doc.get("status") == "launched" and relaunched:
+        row = settle(z, op, relaunched, "completed", env)
+        op.check("the brief relaunched on another candidate completes", row.get("state") == "completed", row)
 
     op = run.operation("Paseo host: worker errors, crashes and quota", "the host reports the failure; the registry ends failed; a quota text the classifier reads as used-up quota marks the account exhausted for the next plan")
     for scenario in ("error", "crash", "quota"):
