@@ -1450,8 +1450,8 @@ def orca_executable(program: object) -> str | None:
 def orca_worker(program: object, dispatch: str) -> dict | None:
     """What the worker of a LiWork (Orca) dispatch runs, `{"agent", "model", "effort"}` as LiWork started it
     (`orchestration worker-show --dispatch <id> --json --full`: `result.worker.startOptions.launch.effective`); None
-    when the CLI is not found, does not answer in ORCA_PROBE_SECONDS (it is stopped with what it started) or names no
-    agent."""
+    when the CLI is not found, does not answer in ORCA_PROBE_SECONDS (it is stopped with what it started; a stop that
+    itself fails raises, and the caller's `attempt` reads that as no answer) or names no agent."""
     exe = orca_executable(program)
     if not exe:
         return None
@@ -1510,7 +1510,7 @@ def check_orca_turn(args: dict, accounts: dict | None, route_rows) -> str | None
         return ("[Router Gate] 拦截：这条 orchestration send 的目标（--to）不是字面量，门禁读不出它续派的是哪个 worker；"
                 f"本机账号 {', '.join(out)} 不参与自动派发（用户在本机的设置），发给这些账号上 worker 的新一轮只在用户点名时放行。"
                 "请把目标写成字面量 --to dispatch:<id>（一条命令一个），门禁会逐个核对后放行其余的。")
-    worker = orca_worker(args.get("program"), dispatch)
+    worker = attempt("the route of the LiWork worker", lambda: orca_worker(args.get("program"), dispatch), None)
     if not worker:
         return None
     target = launch_target(SHELL_LAUNCH, {"provider": worker["agent"], **{k: worker[k] for k in ("model", "effort") if k in worker}},
@@ -2313,7 +2313,9 @@ def _decide_checked(
                                            ("model", target.get("model"))) if v}, accounts, route_rows)):
                     return format_response(False, harness_kind, out_of_routing_text(
                         f"worker {target['agent_id']}", switched,
-                        f"运行 {ROUTER_CMD} roll --resume {target['agent_id']} --account {account} "
+                        f"运行 {ROUTER_CMD} roll --resume {target['agent_id']} "
+                        f"--provider {next((c['provider'] for c in candidates if c.get('provider')), target.get('provider') or account)} "
+                        f"--account {account} "
                         f"--model {target.get('model') or '<该 worker 的模型>'} --basis \"<用户原话>\" --brief <task.md> 续派。",
                         "cancel_agent"))
                 own = native_own_account(name, target, accounts) if trigger else None

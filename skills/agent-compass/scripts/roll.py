@@ -294,8 +294,8 @@ def _worker_gate_refusal(worker, usage_cache_path=None, accounts=None):
 def resume_out_of_routing(args, worker, accounts=None):
     """Why `roll --resume` sends no turn to `worker`: its route is out of automatic routing (turn_refusal.out_of_routing:
     the user's switches take no new work, a turn to an existing worker included) and the user did not name it. The user
-    names it with the worker's own route in the route flags (named_route_conflict refuses any other) and their words in
-    --basis. None when the turn may go."""
+    names it as any named route is named (named_route_refusal: --provider, --account, --model and their words in
+    --basis), and named_route_conflict refuses any route but the worker's own. None when the turn may go."""
     if accounts is None:
         import account_fleet
         accounts = account_fleet.load_accounts()
@@ -303,13 +303,13 @@ def resume_out_of_routing(args, worker, accounts=None):
     if bundle is None:
         return None     # _worker_gate_refusal says what could not be resolved
     switched = turn_refusal.out_of_routing(bundle, accounts)
-    if not switched or (named_route_given(args) and (getattr(args, 'basis', None) or '').strip()):
+    if not switched or named_route_refusal(args, require=True) is None:
         return None
-    account, model = bundle.get('account'), bundle.get('model')
+    provider, account, model = bundle.get('provider'), bundle.get('account'), bundle.get('model')
     return (f"Nothing was launched: worker {worker.get('agent_id')!r} runs on {account}/{model}, and {switched} (the "
             "user's own setting on this machine), so no new turn goes to it. When the user names this route in this "
-            f'request, repeat with --account {account} --model {model} --basis "<their words>"; otherwise roll '
-            'without --resume to start a worker on a route in automatic routing.')
+            f'request, repeat with --provider {provider} --account {account} --model {model} --basis "<their words>"; '
+            'otherwise roll without --resume to start a worker on a route in automatic routing.')
 
 
 def worker_cwd_spec(worker, accounts):

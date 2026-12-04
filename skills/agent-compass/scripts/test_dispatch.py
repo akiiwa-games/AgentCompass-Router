@@ -5694,7 +5694,8 @@ class ContinuationRollTests(unittest.TestCase):
 
     def test_worker_gate_refusal_resolves_bundle_id_and_fails_closed(self):
         # An unresolvable worker fails closed. A model unchecked since the launch, or an account out of automatic
-        # routing, is a preference: an explicit --resume proceeds (the latter with a warning), an automatic one does not.
+        # routing, is the user's switch: it is no fact of the worker (_worker_gate_refusal), and no resume reaches past
+        # it but one on the route the user named.
         import argparse
         import host_policy
         import roll
@@ -5725,7 +5726,8 @@ class ContinuationRollTests(unittest.TestCase):
                          resume='agent-disabled-opus', new_worker=False)
         off_policy = {'allowed_accounts': [a for a in self.accounts['accounts'] if a != 'claude-lab']}
 
-        named_route = dict(account='claude-lab', model='claude-opus-5-5', basis='user: carry on with that Opus worker')
+        named_route = dict(provider='claude-lab', account='claude-lab', model='claude-opus-5-5',
+                           basis='user: carry on with that Opus worker')
 
         def resume(brief, accounts=None, named=True, **patches):
             args = dict(base_args, **(named_route if named else {}))
@@ -5749,6 +5751,10 @@ class ContinuationRollTests(unittest.TestCase):
         self.assertEqual((code, res['status'], res['cause']), (2, 'blocked', 'resume_worker_out_of_routing'), res)
         self.assertIn('--account claude-lab --model claude-opus-5-5 --basis', res['next_action'])
         self.assertEqual(registry.read_dispatches(), [])
+        # The naming is a whole named route (named_route_refusal): a model and --basis alone do not name it.
+        partly = argparse.Namespace(**{**base_args, 'model': 'claude-opus-5-5', 'basis': 'user: that worker'})
+        with patch.object(host_policy, 'load_policy', return_value=off_policy):
+            self.assertIn('--provider claude-lab', roll.resume_out_of_routing(partly, disabled_worker, self.accounts))
         res, code = resume(b1)
         self.assertEqual((code, res['status']), (0, 'launched'), res)
         self.assertTrue(res['worker'].get('resumed'), res)
@@ -5848,7 +5854,7 @@ class ContinuationRollTests(unittest.TestCase):
                 brief.write_text(f'# Continue t-idle-{n}\n', encoding='utf-8')
                 args = dict(task=None, file=[], apply_to=None, local_only='local', keep_whole=None, hours=0.5,
                             title=None, workspace=None, task_id=f't-idle-{n}', wait=0, parent_id=None,
-                            parent_host=None, parent_address=None, provider=None,
+                            parent_host=None, parent_address=None, provider=bundle['provider'] if basis else None,
                             account=bundle['account'] if basis else None, model=bundle['model'] if basis else None,
                             effort=None, basis=basis, usage_cache=None, dry_run=False, verbose=False, fast=False,
                             resume=named, new_worker=False)
@@ -5918,7 +5924,8 @@ class ContinuationRollTests(unittest.TestCase):
                                 usage_cache=None, dry_run=False, verbose=False, fast=False, resume=named,
                                 new_worker=False)
                     if 'claude-lab' not in allowed:     # an account out of automatic routing: the user named its route
-                        args.update(account='claude-lab', model=bundle['model'], basis='user: carry on with that worker')
+                        args.update(provider=bundle['provider'], account='claude-lab', model=bundle['model'],
+                                    basis='user: carry on with that worker')
                     with fake_owners(self), patch.dict(os.environ, {'PASEO_AGENT_ID': 'parent-a'}), \
                             patch.object(account_fleet, 'load_accounts', return_value=self.accounts), \
                             patch.object(roll, 'WORKER_PROMPTS_DIR', self.root / 'wp'), \
