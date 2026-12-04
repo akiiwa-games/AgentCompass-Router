@@ -1162,6 +1162,7 @@ class LaunchValueTests(unittest.TestCase):
 
         class Process:
             pid = 4242
+            poll = staticmethod(lambda: None)   # still running
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(roll, 'provider_definition', lambda provider, bundle=None: ('codex', {})), \
                 patch.object(roll, 'cli_command', lambda family, provider: ['codex']), \

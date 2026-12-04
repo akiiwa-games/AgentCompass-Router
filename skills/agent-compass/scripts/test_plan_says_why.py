@@ -499,6 +499,7 @@ class WorkerDirectory(Base):
 
         class Process:
             pid = 4242
+            poll = staticmethod(lambda: None)   # still running
 
             def __init__(self, argv, **kw):
                 seen.append(claims()[-1].get('launched_at'))

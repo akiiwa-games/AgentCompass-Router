@@ -253,6 +253,7 @@ class NativeExpressibilityContractTests(unittest.TestCase):
 
         class FakeProc:
             pid = 9001
+            poll = staticmethod(lambda: None)   # still running
             returncode = 0
             stderr = 'task_id=dot-1\n'
 

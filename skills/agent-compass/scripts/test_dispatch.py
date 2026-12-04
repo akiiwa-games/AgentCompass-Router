@@ -2466,6 +2466,7 @@ class RollTests(unittest.TestCase):
 
             class Process:
                 pid = 4242
+                poll = staticmethod(lambda: None)   # still running
 
                 def __init__(self, command, stdin=None, stdout=None, env=None, **_):
                     calls.append({'argv': command, 'env': env,
@@ -2517,6 +2518,7 @@ class RollTests(unittest.TestCase):
 
         class Process:
             pid = 5151
+            poll = staticmethod(lambda: None)   # still running
 
             def __init__(self, command, stdin=None, stdout=None, env=None, **_):
                 calls.append({'argv': command, 'env': env})
