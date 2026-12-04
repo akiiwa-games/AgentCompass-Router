@@ -2,6 +2,14 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.13 - 2026-12-04
+
+- A route the user took out of automatic routing (an account outside `allowed_accounts`, a model unchecked in model management) takes no new work on a worker that already exists. A parent's new turn to its own idle worker on such a route and `roll --resume <agent_id>` (`status: blocked`, `cause: resume_worker_out_of_routing`) are refused, and the continuation verdict says `roll`. The user's naming of that route still reaches past the switch: `roll --resume <agent_id> --provider <provider> --account <account> --model <model> --basis "<their words>"`. This replaces the v0.7.1 rule that continuing a worker does not read the switches. Stopping a worker is never refused.
+- The spawn gate reads a LiWork `orca|liwork orchestration send --to dispatch:<id>` as a new turn to that dispatch's worker and refuses it on the same condition, after reading the route LiWork started the worker on. A recent `record --constraint user_override` for that route lets it pass. A target that is not a literal is refused only while an account LiWork can start is out of automatic routing as a whole. When LiWork does not answer, nothing is refused.
+- Work marked local-only (`--workspace`, `--local-only`) is kept off the ChatGPT Web consultation, which receives the brief off this machine. The mark is reference data (`excluded_when: local_only`) and reached installs through the data channel on 2026-12-04.
+- The spawn gate reads `orchestration worker-start` and `agent launch` as a launch under both names of the LiWork CLI (`orca`, `liwork`). Only `orca` was read, so the same launch under the other name passed every launch check.
+- Tray: the capacity scan keeps one scratch folder in the system temporary directory instead of leaving one behind per scan, and removes the copies a killed scan left there once they are an hour old. The model checkbox hover says a worker already on an unchecked model gets no new turn.
+
 ## v0.7.12 - 2026-12-04
 
 - Dispatch from an archived Paseo session: the bridge checks the parent before it sends anything and `roll` answers `parent_agent_archived` with the way out (roll from an open session, or unarchive it). It used to end as `host_creation_failed:unknown`. A launch the host refused before sending anything is kept on the dispatch as `not_sent`, and every reader goes by that field: it is not a worker failure, enters no fall-back, counts as no launch, and answers with the refusal's own way out whenever it is read.
