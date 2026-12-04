@@ -355,7 +355,7 @@ class ProviderListFactTests(NamedRouteCase):
             del marked[:]
             bundle = next(b for b in account_fleet.bundles(self.accounts).values() if b['account'] == 'codex')
             task = self.task(parent_agent_id='parent-1')
-            args = argparse.Namespace(usage_cache=None, accounts=None)
+            args = argparse.Namespace(usage_cache=None, accounts=None, basis=None)
             with patch.object(account_fleet, 'load_accounts', return_value=copy.deepcopy(self.accounts)), \
                     patch.object(route_judge.usage_reading, 'usage_snapshot', return_value=copy.deepcopy(self.usage)):
                 route_judge.record_resume(args, task, {'task': task, 'scorer': None}, dict(bundle), 'agent-1')

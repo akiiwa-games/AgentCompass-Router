@@ -446,7 +446,8 @@ def record_constraint(args, task=None, classified=None):
 
 def record_resume(args, task, classified, bundle, agent_id):
     """`roll --resume <agent_id>`: the caller named a worker, so the route is that worker's own bundle, whatever an
-    automatic plan would choose for the task (an account out of automatic routing included). The task is classified
+    automatic plan would choose for the task (roll refused a worker whose route is out of automatic routing unless the
+    user named it, and the user's words are kept in `basis`). The task is classified
     like any roll (`classify_pinned`) so the turn is priced and reserved; the facts about the worker (busy, worn, a
     refusing window, a model its account no longer offers) are decided where they live: roll's
     resume checks, the gate's turn check and `dispatch_registry.prepare`. Returns the finalized decision."""
@@ -460,7 +461,8 @@ def record_resume(args, task, classified, bundle, agent_id):
                  **({'parent_agent_id': task['parent_agent_id']} if task.get('parent_agent_id') else {})}
     chosen = bundle.get('bundle_id') or bundle.get('id')
     result = {'stage': 'record', 'choice': 'constraint', 'source': 'explicit_resume', 'constraint': 'explicit_resume',
-              'basis': f'roll --resume {agent_id}', 'selected_bundle': dict(bundle),
+              'basis': f'roll --resume {agent_id}' + (f': {said}' if (said := _whole_basis(args)) else ''),
+              'selected_bundle': dict(bundle),
               'observed_at': now.isoformat(), 'usage': usage, '_allocation_task': plan_task}
     if classified.get('scorer') is not None:
         result.update(scorer=classified['scorer'], task_profile=plan_task.get('profile'))
@@ -472,8 +474,11 @@ def record_resume(args, task, classified, bundle, agent_id):
     if classified.get('alerts'):
         result['alerts'] = list(classified['alerts'])
     cadence_records, cadence = cadence_reading(bundle['account'], accounts, now)
-    warnings = [f'{text}; the turn goes to worker {agent_id!r} because --resume named it'
-                for text in automatic_routing_texts(bundle, accounts, cadence)]
+    # A switch is reached past only on the user's naming (roll.resume_out_of_routing); the cadence by --resume itself.
+    warnings = [*(f'{text}; the turn goes to worker {agent_id!r} because the user named its route (--basis)'
+                  for text in host_policy.exclusion_texts(bundle, accounts, host_policy.load_policy())),
+                *([f"{cadence['message']}; the turn goes to worker {agent_id!r} because --resume named it"]
+                  if cadence else [])]
     _compare_with_router(result, plan_task, usage, now, chosen, bool(bundle.get('fast')), classified)
     if result.get('agrees') is False and result.get('router_choice') not in (None, 'none'):
         warnings.append(f"The turn goes to worker {agent_id!r} on its existing bundle {chosen!r} as requested "

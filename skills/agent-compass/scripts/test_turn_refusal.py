@@ -121,17 +121,33 @@ class ContinuationVerdictTests(VerdictTestCase):
         self.fleet['_discovery']['accounts']['acme'] = {'status': 'auth_failed', 'reason': 'credentials_rejected'}
         self.assertRoll(self.verdict(), 'not ready', 'credentials_rejected')
 
-    def test_preference_switches_do_not_refuse_a_turn(self):
-        # Continuing a worker is not choosing its account or model: an account out of automatic routing and a model
-        # unchecked since the launch neither roll the verdict nor refuse the gate's turn.
+    def test_a_route_out_of_automatic_routing_takes_no_new_turn(self):
+        # Rule (owner, 2026-12-04; turn_refusal.out_of_routing): an account outside allowed_accounts and a model
+        # unchecked in model management take no new work, a turn to an existing worker included, so the verdict rolls
+        # and names the switch. The gate's fact check (gate_refusal) stays about quota only.
         for name, change in (
-                ('out of automatic routing', lambda: setattr(self, 'policy', {'allowed_accounts': ['other']})),
-                ('unchecked', lambda: [b.update(disabled=True) for b in self.fleet['accounts']['acme']['bundles'].values()])):
+                ('not in allowed_accounts', lambda: setattr(self, 'policy', {'allowed_accounts': ['other']})),
+                ('unchecked in model management',
+                 lambda: [b.update(disabled=True) for b in self.fleet['accounts']['acme']['bundles'].values()])):
             with self.subTest(name=name):
                 self.setUp()
                 change()
-                self.assertSame(self.verdict())
+                self.assertRoll(self.verdict(), 'out of automatic routing', name)
                 self.assertIsNone(turn_refusal.gate_refusal('worker', now=NOW))
+
+    def test_a_target_that_names_no_model_is_read_by_its_account(self):
+        # Rule (out_of_routing): a host that started the account's default model names no model; the route is out when
+        # the account is outside allowed_accounts or every row of it is unchecked, and in while one row is checked.
+        target = {'account': 'acme'}
+        self.assertIsNone(turn_refusal.out_of_routing(target, self.fleet, {}))
+        self.assertIn('allowed_accounts', turn_refusal.out_of_routing(target, self.fleet, {'allowed_accounts': ['other']}))
+        rows = list(self.fleet['accounts']['acme']['bundles'].values())
+        rows[0].update(disabled=True)
+        if len(rows) > 1:
+            self.assertIsNone(turn_refusal.out_of_routing(target, self.fleet, {}))
+        for row in rows:
+            row.update(disabled=True)
+        self.assertIn('every model of account acme', turn_refusal.out_of_routing(target, self.fleet, {}))
 
     def test_over_the_threshold_stays_a_rotate_verdict_whatever_the_account_state(self):
         for state in ('ready', 'exhausted', 'held', 'not_ready'):

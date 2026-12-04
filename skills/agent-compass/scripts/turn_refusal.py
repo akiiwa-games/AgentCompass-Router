@@ -12,10 +12,11 @@ Two readers, two contracts:
   (`provider_retry`), or a model latch (`model_latch`). A parent that sends the follow-up anyway is admitted by the gate
   whenever the enforced conditions pass.
 
-The two preference switches are neither: an account outside host policy's `allowed_accounts` is out of automatic
-routing (`host_policy.account_allowed`), and a model unchecked in model management is out of routing, but continuing a
-worker that already exists is not the router choosing that account or model. Only `roll`'s automatic resume of an idle
-worker, which is the router's choice, reads them (`roll._auto_resumable`).
+The two preference switches refuse a new turn as well (owner, 2026-12-04; `out_of_routing`): an account outside host
+policy's `allowed_accounts` and a model unchecked in model management take no new work, a turn to a worker that already
+exists included. Only a route the user names reaches past them: `roll --resume <id>` with the worker's own route in the
+route flags and the user's words in `--basis` (`roll.resume_out_of_routing`), or, for a turn the parent sends itself, a
+`record --constraint user_override` of that route (the gate's `named_turn`). The verdict says `roll` for them.
 
 The verdict's own reads are read-only and bounded: the registry on a read-only connection with a short wait, the exhaustion
 latch without clearing it, and the failed turn from the watcher's receipt, so it does not depend on the hold or the
@@ -86,6 +87,24 @@ def window_refusal(account, accounts, now, usage_cache_path, records, bundles=No
         for wid, why in quota_pools.launch_blockers(probe, priced, usage, now, records=records):
             return probe.get('id') or probe.get('model') or '?', wid, why
     return None
+
+
+def out_of_routing(bundle, accounts, policy=None):
+    """Which automatic-routing switches the route of `bundle` is behind now, in their owner's words
+    (`host_policy.exclusion_texts`: its account outside `allowed_accounts`, its model unchecked in model management),
+    joined; None when the route takes part in automatic routing. A bundle that names neither a row nor a model (a host
+    that started the account's default model) is read by its account: every row of it unchecked."""
+    policy = host_policy.load_policy() if policy is None else policy
+    account = bundle.get('account')
+    if bundle.get('model') or bundle.get('bundle_id') or bundle.get('id'):
+        texts = host_policy.exclusion_texts(bundle, accounts, policy)
+    elif not host_policy.account_allowed(policy, account):
+        texts = [host_policy.outside_routing(account)]
+    else:
+        rows = [b for b in account_fleet.bundles(accounts).values() if b['account'] == account]
+        texts = ([f'every model of account {account} is out of automatic routing on this host (unchecked in model '
+                  'management)'] if rows and all(b.get('disabled') for b in rows) else [])
+    return '; '.join(texts) or None
 
 
 def worker_row(agent_id, stored):
@@ -169,6 +188,9 @@ def worker_refusal(agent_id, now=None, home=None):
         return ('its last turn ended in a provider failure' + (f' ({failure})' if failure is not True else '')
                 + '; whether the provider holds the account is classified separately')
     accounts = account_fleet.load_accounts()
+    switched = out_of_routing(bundle, accounts)
+    if switched:
+        return f"{switched}: the user's own setting on this machine, and only a route the user names reaches past it"
     unavailable = provider_inventory.unavailable_reason(accounts.get('_discovery') or {}, account, bundle.get('provider'))
     if unavailable:
         return f'account {account} is not ready ({unavailable})'

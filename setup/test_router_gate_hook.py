@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -1898,10 +1899,12 @@ process.stdout.write(JSON.stringify(out));
             json.dumps({"schema_version": 2, "accounts": accounts or {}}), encoding="utf-8"
         )
 
-    def test_preferences_refuse_launches_only_and_facts_refuse_own_turns_only(self):
-        # Gate contract (parent-address-gate.md): an unchecked model refuses a launch, host policy refuses neither a launch
-        # nor a turn, a turn to an agent the caller does not own is communication and is not checked, and the caller's own
-        # idle worker is refused only for facts (confirmed quota exhaustion here; window readings and compaction elsewhere).
+    def test_switches_and_facts_refuse_own_turns_and_a_message_to_another_agent_passes(self):
+        # Gate contract (parent-address-gate.md): an unchecked model refuses a launch and host policy does not (a launch
+        # carries the authority of the route it matches). A new turn to the caller's own idle worker is refused by
+        # either switch (owner, 2026-12-04: a route out of automatic routing takes no new work) unless a record is the
+        # user's naming of that route, and by facts (confirmed quota exhaustion here; window readings and compaction
+        # elsewhere). A turn to an agent the caller does not own is communication and is not checked.
         from contextlib import contextmanager, nullcontext
 
         names = ("own", "peer", "free")
@@ -1952,10 +1955,13 @@ process.stdout.write(JSON.stringify(out));
         with mock.patch.object(gate.router_module("dispatch_registry"), "claim", return_value=None):
             # (case, settings, fact context, cause in the block reason, blocked calls, passed calls)
             for case, settings, fact_ctx, cause, blocked, passed in (
-                    ("out of automatic routing", {"allowed": everyone}, nullcontext, None, (),
-                     own_turns + communication + [launch("sonnet")]),
-                    ("unchecked model", {"accounts": unchecked}, nullcontext, "档位 lab_sonnet55_high",
-                     [launch("sonnet")], own_turns + communication + [launch("opus")]),
+                    ("out of automatic routing", {"allowed": everyone}, nullcontext, "not in allowed_accounts",
+                     own_turns, communication + [launch("sonnet")]),
+                    ("unchecked model, a launch", {"accounts": unchecked}, nullcontext, "档位 lab_sonnet55_high",
+                     [launch("sonnet")], communication + [launch("opus")]),
+                    ("unchecked model, an own turn", {"allowed": [*everyone, "claude-lab"], "accounts": unchecked},
+                     nullcontext, "unchecked in model management",
+                     own_turns, ()),
                     ("confirmed quota exhaustion", {}, latched_exhaustion,
                      "confirmed quota failure is recorded for every window of claude-lab",
                      own_turns + [launch("opus")], communication),
@@ -1970,6 +1976,100 @@ process.stdout.write(JSON.stringify(out));
                     for payload in passed:
                         with self.subTest(case=case, passed=payload):
                             self.assertNotIn("reason", gate.evaluate_payload(payload, ledger_path=ledger, now=T0))
+            # Rule (named_turn): only a record of the user's naming of that route lets the turn through; a project
+            # rule on it, or the user's naming of another account, does not.
+            self.write_settings(allowed=everyone)
+            record = dict(stage="record", basis="User: keep going on the lab account")
+            for case, rows, passes in (
+                    ("named", [self.route("claude-lab", "claude-sonnet-5-5", "high", constraint="user_override", **record)], True),
+                    ("project rule", [self.route("claude-lab", "claude-sonnet-5-5", "high", constraint="hard_constraint", **record)], False),
+                    ("another account named", [self.route("codex", constraint="user_override", **record)], False)):
+                named = self.write_ledger(str(self.state), rows)
+                for payload in own_turns:
+                    with self.subTest(case=case, payload=payload):
+                        self.assertEqual("reason" not in gate.evaluate_payload(payload, ledger_path=named, now=T0), passes)
+
+    def test_a_liwork_send_to_a_dispatch_is_a_new_turn_to_its_worker(self):
+        # Gate contract (parent-address-gate.md; check_orca_turn): LiWork's `orchestration send --to dispatch:<id>`
+        # hands the worker of that dispatch another turn, so it is refused when that worker's route is out of automatic
+        # routing, unless a record is the user's naming of it. The route is what LiWork says the worker runs; a send
+        # LiWork cannot answer for, or one that addresses no dispatch, passes.
+        workers = {"ctx_codex": {"agent": "codex", "model": "gpt-6-astra", "effort": "high"},
+                   "ctx_default": {"agent": "codex"}, "ctx_lab": {"agent": "claude", "model": "claude-sonnet-5-5"}}
+        asked = []
+
+        def worker(program, dispatch):
+            asked.append((program, dispatch))
+            return workers.get(dispatch)
+
+        def send(target, program="orca"):
+            return {"tool_name": "Bash", "tool_input": {
+                "command": f'{program} orchestration send --to {target} --subject "next" --body "more" 2>&1 | tail -3'}}
+
+        def looped(target):
+            return {"tool_name": "Bash", "tool_input": {"command":
+                'for id in ctx_codex ctx_lab; do orca orchestration send --to ' + target + ' --subject s --body b; done'}}
+
+        without_codex = ["claude", "antigravity", "dot"]
+        with mock.patch.object(gate, "orca_worker", side_effect=worker):
+            self.write_settings(allowed=without_codex)
+            named_way = ("record --constraint user_override", "roll --brief", "worker-stop")
+            for payload, words in (
+                    (send("dispatch:ctx_codex"), ("ctx_codex", "not in allowed_accounts", *named_way)),
+                    (send("dispatch:ctx_default", "liwork"), ("ctx_default", "not in allowed_accounts", *named_way)),
+                    # A target that is not written out cannot be read: refused while an account LiWork can start is
+                    # out as a whole, with the way out.
+                    (looped("dispatch:$id"), ("codex", "--to dispatch:<id>")),
+                    (looped('"$target"'), ("codex", "--to dispatch:<id>"))):
+                with self.subTest(blocked=payload):
+                    reason = gate.evaluate_payload(payload, now=T0).get("reason", "")
+                    for word in words:
+                        self.assertIn(word, reason)
+            for payload in (send("dispatch:ctx_lab"), send("dispatch:ctx_unknown"), send("bot:helper"), send("run:r1"),
+                            {"tool_name": "Bash", "tool_input": {"command": "orca orchestration send --help"}},
+                            {"tool_name": "Bash", "tool_input": {"command": "orca orchestration reply --id 3 --body ok"}}):
+                with self.subTest(passed=payload):
+                    self.assertNotIn("reason", gate.evaluate_payload(payload, now=T0))
+            self.assertEqual({d for _, d in asked}, {"ctx_codex", "ctx_default", "ctx_lab", "ctx_unknown"})
+            self.assertEqual({p for p, _ in asked}, {"orca", "liwork"})
+            named = self.write_ledger(str(self.state), [self.route(
+                "codex", constraint="user_override", stage="record", basis="User: send it to codex")])
+            self.assertNotIn("reason", gate.evaluate_payload(send("dispatch:ctx_codex"), ledger_path=named, now=T0))
+            # With every account LiWork can start in automatic routing, a target that cannot be read refuses nothing.
+            self.write_settings()
+            for payload in (looped("dispatch:$id"), send("dispatch:ctx_codex")):
+                with self.subTest(all_in_routing=payload):
+                    self.assertNotIn("reason", gate.evaluate_payload(payload, now=T0))
+
+    def test_the_liwork_probe_reads_the_route_liwork_started_and_degrades_to_none(self):
+        # orca_worker: the route is `result.worker.startOptions.launch.effective` of `worker-show --json --full`; a CLI
+        # that is not found, answers something else or does not answer in time gives None (nothing is refused on it).
+        answer = {"ok": True, "result": {"worker": {"startOptions": {"launch": {
+            "requested": {"agent": "codex", "model": None, "effort": None},
+            "effective": {"agent": "codex", "model": "gpt-6-astra", "effort": None}}}}}}
+        fake = self.state / "fake_orca.py"
+        fake.write_text("import json, os, sys, time\n"
+                        "time.sleep(float(os.environ.get('FAKE_ORCA_SLEEP', '0')))\n"
+                        "print(os.environ['FAKE_ORCA_ANSWER'])\n", encoding="utf-8")
+        real_popen = subprocess.Popen
+
+        def popen(command, **options):     # only the probe is replaced: stopping it starts a process of its own
+            return real_popen([sys.executable, str(fake), *command[1:]] if command[0] == "orca" else command, **options)
+
+        self.assertIsNone(gate.orca_worker("no-such-liwork-cli", "ctx_1"))
+        with mock.patch.object(gate, "orca_executable", return_value="orca"), \
+                mock.patch.object(gate.subprocess, "Popen", side_effect=popen):
+            for case, env, expected in (
+                    ("answered", {"FAKE_ORCA_ANSWER": json.dumps(answer)}, {"agent": "codex", "model": "gpt-6-astra"}),
+                    ("not json", {"FAKE_ORCA_ANSWER": "liwork: not connected"}, None),
+                    ("no worker", {"FAKE_ORCA_ANSWER": json.dumps({"ok": False, "error": {"code": "not_found"}})}, None)):
+                with self.subTest(case=case), mock.patch.dict(os.environ, env):
+                    self.assertEqual(gate.orca_worker("orca", "ctx_1"), expected)
+            with mock.patch.dict(os.environ, {"FAKE_ORCA_ANSWER": json.dumps(answer), "FAKE_ORCA_SLEEP": "30"}), \
+                    mock.patch.object(gate, "ORCA_PROBE_SECONDS", 0.5):
+                started = time.monotonic()
+                self.assertIsNone(gate.orca_worker("orca", "ctx_1"))
+                self.assertLess(time.monotonic() - started, 15)
 
     def test_a_launch_on_an_unchecked_model_passes_only_on_the_users_naming(self):
         # Gate contract (parent-address-gate.md; amendment 2): the checkbox is a preference, so a launch whose authority
@@ -2260,13 +2360,14 @@ process.stdout.write(JSON.stringify(out));
             ('self', wid, {'router.parent_id': wid}, {'lastStatus': 'running'}, True),
         )
         worker_sessions = gate.router_module('worker_sessions')
-        # A preference switch (host policy, an unchecked model) refuses no turn. A fact (the rotation limit, a used-up
-        # window) refuses only the caller's own idle or unknown-state worker; a message to an agent the caller does not
-        # own, or whose ownership cannot be proven, is communication.
+        # A route out of automatic routing (host policy, an unchecked model) and a fact (the rotation limit, a used-up
+        # window) each refuse a new turn, and only to the caller's own idle or unknown-state worker; a message to an
+        # agent the caller does not own, or whose ownership cannot be proven, is communication.
         communication = {'nonowner', 'unknown caller', 'unknown owner', 'conflicting parents', 'self'}
         for settings, tokens, cause in (
-                ({'allowed': []}, 0, None),
-                ({'accounts': {'claude-lab': {'bundles': {'lab_sonnet55_high': {'disabled': True}}}}}, 0, None),
+                ({'allowed': []}, 0, 'not in allowed_accounts'),
+                ({'allowed': ['claude-lab'], 'accounts': {'claude-lab': {'bundles': {'lab_sonnet55_high': {'disabled': True}}}}},
+                 0, 'unchecked in model management'),
                 ({}, 2_000_000, 'historical_context_tokens=2,000,000/2,000,000'),
                 ({}, 0, 'five_hour')):
             self.write_settings(**settings)

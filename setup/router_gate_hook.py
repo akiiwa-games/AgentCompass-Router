@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import sqlite3
@@ -374,6 +375,14 @@ SHELL_LAUNCH = "shell_launch"
 HELP_FLAGS = frozenset({"--help", "-h"})
 DOT_INSPECT_WORDS = HELP_FLAGS | {"--check-only", "doctor", "status", "--task-id"}
 ORCA_LAUNCH_COMMANDS = frozenset({("orchestration", "worker-start"), ("agent", "launch")})
+# LiWork ships the Orca CLI under both names. `orchestration send --to dispatch:<id>` hands the worker of that dispatch
+# another turn (it reopens a settled one): a cli_turn_calls entry ORCA_TURN, args {"dispatch": <id>, "program": <word>}.
+ORCA_PROGRAMS = frozenset({"orca", "liwork"})
+ORCA_SEND_COMMAND = ("orchestration", "send")
+ORCA_DISPATCH_PREFIX = "dispatch:"
+ORCA_TURN = "orca_turn"
+ORCA_LAUNCH_TRIGGER = "shell:orca worker launch"
+ORCA_PROBE_SECONDS = 5
 # Programs that run another command line: shells take it after -c / -Command / /c, package runners as their argv.
 SHELL_PROGRAMS = frozenset({"bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"})
 POSIX_SHELL_COMMAND_FLAG_RE = re.compile(r"-[A-Za-z]*c[A-Za-z]*")   # `-c`, `-lc`, `-ec`
@@ -741,6 +750,21 @@ def cli_flag_options(words: list, mapping: dict[str, str]) -> dict[str, str]:
     return options
 
 
+def orca_send_dispatch(words: list) -> str | None:
+    """The dispatch an `orchestration send` addresses: its id for `--to dispatch:<id>`, UNKNOWN_CLI_VALUE when the
+    target is not a literal (a shell variable), None when the send addresses something else (a Run, a bot, a group,
+    a handle) or names no target."""
+    target = cli_flag_options(words, {"--to": "to"}).get("to")
+    if target is None:
+        return None
+    if target == UNKNOWN_CLI_VALUE or "$" in target or "`" in target:    # a quoted expansion reaches here as written
+        return UNKNOWN_CLI_VALUE
+    if not target.startswith(ORCA_DISPATCH_PREFIX):
+        return None
+    dispatch = target[len(ORCA_DISPATCH_PREFIX):]
+    return dispatch if re.fullmatch(r"[\w-]+", dispatch) else UNKNOWN_CLI_VALUE
+
+
 def paseo_schedule_args(tool: str, words: list) -> dict[str, str]:
     """A `paseo schedule create|update` command as the arguments of the MCP tool it is: its launch options, and its one
     argument when that is a literal."""
@@ -789,10 +813,14 @@ def cli_turn_calls(tool_name: str, tool_input: dict) -> list[tuple[str, dict]]:
         elif exe == "run_dot_task.py" or stem == "dot-subagent":
             if not any(isinstance(w, str) and (w in DOT_INSPECT_WORDS or w.startswith("--task-id=")) for w in args):
                 launch("run_dot_task.py")
-        elif stem == "orca":
-            if tuple(args[:2]) in ORCA_LAUNCH_COMMANDS and not HELP_FLAGS.intersection(literal_args):
+        elif stem in ORCA_PROGRAMS:
+            if HELP_FLAGS.intersection(literal_args):
+                pass
+            elif stem == "orca" and tuple(args[:2]) in ORCA_LAUNCH_COMMANDS:
                 launch("orca worker launch", {**cli_flag_options(args[2:], ORCA_LAUNCH_OPTIONS),
                                               "orca_flags": cli_flag_options(args[2:], ORCA_RAW_FLAGS)})
+            elif tuple(args[:2]) == ORCA_SEND_COMMAND and (dispatch := orca_send_dispatch(args[2:])):
+                targets.append((ORCA_TURN, {"dispatch": dispatch, "program": words[0]}))
         elif stem in SHELL_PROGRAMS:
             dialect = CMD if stem == "cmd" else POWERSHELL if stem in ("pwsh", "powershell") else POSIX
             flags = [i for i, w in enumerate(words) if isinstance(w, str) and (
@@ -1353,9 +1381,10 @@ DISABLED_RECOVERY = (
 
 
 def check_target_disabled(account: str | None, candidates: list[dict]) -> str | None:
-    """Refusal when every matching bundle on `account` is unchecked in model management (out of automatic routing, so
-    the launch passes only on a route the user named, which the caller decides from the launch's authority), else None.
-    Host policy is not read here: it governs automatic routing, and a launch carries the authority of the route it matches."""
+    """Refusal of a launch when every matching bundle on `account` is unchecked in model management (out of automatic
+    routing, so the launch passes only on a route the user named, which the caller decides from the launch's authority),
+    else None. Host policy is not read here: a launch carries the authority of the route it matches. A new turn to an
+    existing worker has no such route and is read by turn_out_of_routing."""
     if not account:
         return None
     unchecked_bundles, unchecked_bundles_text = router_owner("host_policy", "unchecked_bundles", "unchecked_bundles_text")
@@ -1364,6 +1393,141 @@ def check_target_disabled(account: str | None, candidates: list[dict]) -> str | 
         return None
     return (f"[Router Gate] 拦截：{unchecked_bundles_text(found)}，只有用户在本次请求中点名的路由"
             "（user_override 记录）可以启动它。" + DISABLED_RECOVERY)
+
+
+def named_turn(rows: list[dict], bundle: dict, accounts: dict) -> bool:
+    """A recent `record --constraint user_override` names the route of `bundle`: the user named it in this request, so
+    a turn on it reaches past the automatic-routing switches. The same account, and the same row or the same model (a
+    target that names no model is named by any record on its account)."""
+    row_key = router_owner("account_fleet", "row_key")
+
+    def same(recorded: dict) -> bool:
+        if recorded.get("account") != bundle.get("account"):
+            return False
+        if bundle.get("bundle_id") and recorded.get("bundle_id") == bundle["bundle_id"]:
+            return True
+        if not bundle.get("model"):
+            return not bundle.get("bundle_id")
+        return bool(recorded.get("model")) and row_key(recorded["model"], accounts) == row_key(bundle["model"], accounts)
+
+    return any(row.get("stage") == "record" and row.get("constraint") == "user_override"
+               and isinstance(row.get("bundle"), dict) and same(row["bundle"]) for row in rows)
+
+
+def turn_out_of_routing(bundle: dict, accounts: dict | None, route_rows) -> str | None:
+    """Which automatic-routing switches a new turn on `bundle` would reach past (turn_refusal.out_of_routing: the
+    account outside `allowed_accounts`, the model unchecked), unless a recent record is the user's naming of that route
+    (named_turn). None when the turn may go, and when the fleet or the policy cannot be read (fail-open)."""
+    if not accounts or not bundle.get("account"):
+        return None
+    out_of_routing = router_owner("turn_refusal", "out_of_routing")
+    switched = attempt("the automatic-routing switches of the target", lambda: out_of_routing(bundle, accounts), None)
+    if not switched or attempt("the user's naming of the target route", lambda: named_turn(route_rows(), bundle, accounts), False):
+        return None
+    return switched
+
+
+def out_of_routing_text(who: str, switched: str, named: str, stop: str) -> str:
+    return (f"[Router Gate] 拦截：{who} 所在的路由不参与自动派发（{switched}；这是用户在本机的设置），不再向它派发新一轮。"
+            f"用户在本次请求中点名了该路由时，{named}"
+            f"否则把后续任务写进 <task.md>，运行 {ROUTER_CMD} roll --brief <task.md>，由路由在参与自动派发的模型中选择；"
+            f"需要让它停下时用 {stop}。")
+
+
+def orca_executable(program: object) -> str | None:
+    """The LiWork (Orca) CLI the command itself runs, as a file this hook can start without a shell: the word as written
+    when it is a file, else as PATH finds it; a batch launcher stands for the executable beside it."""
+    word = program if isinstance(program, str) else ""
+    found = word if word and Path(word).is_file() else shutil.which(word) if word else None
+    if not found:
+        return None
+    path = Path(found)
+    if path.suffix.lower() in (".cmd", ".bat"):
+        path = path.with_suffix(".exe")
+    return str(path) if path.is_file() else None
+
+
+def orca_worker(program: object, dispatch: str) -> dict | None:
+    """What the worker of a LiWork (Orca) dispatch runs, `{"agent", "model", "effort"}` as LiWork started it
+    (`orchestration worker-show --dispatch <id> --json --full`: `result.worker.startOptions.launch.effective`); None
+    when the CLI is not found, does not answer in ORCA_PROBE_SECONDS (it is stopped with what it started) or names no
+    agent."""
+    exe = orca_executable(program)
+    if not exe:
+        return None
+    # The answer goes to a file, never a pipe: the CLI starts a process of its own, and a pipe that process still holds
+    # would keep this hook waiting past the time limit.
+    options = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+               else {"start_new_session": True})
+    with tempfile.TemporaryFile() as answer:
+        try:
+            process = subprocess.Popen([exe, "orchestration", "worker-show", "--dispatch", dispatch, "--json", "--full"],
+                                       stdin=subprocess.DEVNULL, stdout=answer, stderr=subprocess.DEVNULL, **options)
+        except OSError:
+            return None
+        try:
+            process.wait(ORCA_PROBE_SECONDS)
+        except subprocess.TimeoutExpired:
+            router_owner("subscription_cli", "stop_process")(process)
+            return None
+        answer.seek(0)
+        try:
+            doc = json.loads(answer.read().decode("utf-8", errors="replace"))
+        except ValueError:
+            return None
+    try:
+        launch = doc["result"]["worker"]["startOptions"]["launch"]["effective"]
+    except (KeyError, TypeError):
+        return None
+    if not isinstance(launch, dict) or not isinstance(launch.get("agent"), str) or not launch["agent"]:
+        return None
+    return {key: launch[key] for key in ("agent", "model", "effort") if isinstance(launch.get(key), str) and launch[key]}
+
+
+def orca_accounts_out(accounts: dict) -> list[str]:
+    """The accounts LiWork (Orca) can start a worker on (the `orca` row of account_fleet.NATIVE_HOST_TOOLS) that are out
+    of automatic routing as a whole: outside `allowed_accounts`, or every model unchecked."""
+    bundles, bundle_harness, hosts = router_owner("account_fleet", "bundles", "bundle_harness", "NATIVE_HOST_TOOLS")
+    out_of_routing = router_owner("turn_refusal", "out_of_routing")
+    policy = router_owner("host_policy", "load_policy")()
+    names = sorted({b["account"] for bundle_id, b in bundles(accounts).items()
+                    if bundle_harness(b, b["account"], bundle_id) in hosts["orca"]["harnesses"]})
+    return [name for name in names if out_of_routing({"account": name}, accounts, policy)]
+
+
+def check_orca_turn(args: dict, accounts: dict | None, route_rows) -> str | None:
+    """Refusal of a LiWork (Orca) `orchestration send --to dispatch:<id>` whose worker runs on a route out of automatic
+    routing (turn_out_of_routing), else None. The worker's route is read from LiWork (orca_worker); when LiWork does not
+    say, nothing is refused. A target that is not a literal cannot be read at all: it is refused only while an account
+    LiWork can start is out of automatic routing as a whole, with the way out (write the id out)."""
+    if not accounts:
+        return None
+    dispatch = args.get("dispatch")
+    if dispatch == UNKNOWN_CLI_VALUE:
+        out = attempt("the accounts out of automatic routing", lambda: orca_accounts_out(accounts), [])
+        if not out:
+            return None
+        return ("[Router Gate] 拦截：这条 orchestration send 的目标（--to）不是字面量，门禁读不出它续派的是哪个 worker；"
+                f"本机账号 {', '.join(out)} 不参与自动派发（用户在本机的设置），发给这些账号上 worker 的新一轮只在用户点名时放行。"
+                "请把目标写成字面量 --to dispatch:<id>（一条命令一个），门禁会逐个核对后放行其余的。")
+    worker = orca_worker(args.get("program"), dispatch)
+    if not worker:
+        return None
+    target = launch_target(SHELL_LAUNCH, {"provider": worker["agent"], **{k: worker[k] for k in ("model", "effort") if k in worker}},
+                           ORCA_LAUNCH_TRIGGER)
+    account = attempt("the account of the LiWork worker", lambda: resolve_target(target, accounts)[0], None)
+    if not account:
+        return None
+    bundle = {"account": account, **({"model": target["model"]} if target.get("model") else {})}
+    switched = turn_out_of_routing(bundle, accounts, route_rows)
+    if not switched:
+        return None
+    model = target.get("model") or "<该 worker 的模型>"
+    return out_of_routing_text(
+        f"LiWork dispatch {dispatch} 的 worker", switched,
+        f"先运行 {ROUTER_CMD} record --constraint user_override --provider {target.get('provider') or account} "
+        f"--account {account} --model {model} --basis \"<用户原话>\" 记录，再重发这条消息。",
+        f"orchestration worker-stop --dispatch {dispatch}")
 
 
 def read_reference(read):
@@ -2082,7 +2246,7 @@ def _decide_checked(
             trigger = None  # shell launches are in `calls` as individual SHELL_LAUNCH entries from cli_turn_calls
         else:
             trigger = detect_subagent_launch(name, args, payload.get("cwd"))
-        if trigger or name in PASEO_TURN_TOOLS or (
+        if trigger or name in PASEO_TURN_TOOLS or name == ORCA_TURN or (
             name in CODEMODE_TOOLS | SHELL_TOOLS and CODEMODE_TURN_AGENT_RE.search(json.dumps(args, ensure_ascii=False))
         ):
             executing.append((name, args, trigger))
@@ -2105,7 +2269,18 @@ def _decide_checked(
     pending_native_claims: list[tuple[list[str], str | None, str]] = []
     reserved_handover_ids: set[str] = set()
     claim_native_handovers_fn = None
+
+    def route_rows() -> list[dict]:
+        nonlocal rows
+        if rows is None:
+            rows = recent_routes(ledger, now=now, window_seconds=win)
+        return rows
+
     for name, args, trigger in executing:
+        if name == ORCA_TURN:
+            if reason := check_orca_turn(args, accounts, route_rows):
+                return format_response(False, harness_kind, reason)
+            continue
         if trigger:
             if malformed := launch_model_problem(args):
                 return format_response(False, harness_kind, f"[Router Gate] 拦截格式错误的模型参数 ({trigger})：{malformed}")
@@ -2133,6 +2308,14 @@ def _decide_checked(
                     unchecked = found
                     if (name in CLAUDE_AGENT_TOOLS or name == "spawn_agent") and target.get("model"):
                         native_unchecked = (account, target["model"])
+                if not trigger and (switched := turn_out_of_routing(
+                        {k: v for k, v in (("account", account), ("bundle_id", target.get("bundle_id")),
+                                           ("model", target.get("model"))) if v}, accounts, route_rows)):
+                    return format_response(False, harness_kind, out_of_routing_text(
+                        f"worker {target['agent_id']}", switched,
+                        f"运行 {ROUTER_CMD} roll --resume {target['agent_id']} --account {account} "
+                        f"--model {target.get('model') or '<该 worker 的模型>'} --basis \"<用户原话>\" --brief <task.md> 续派。",
+                        "cancel_agent"))
                 own = native_own_account(name, target, accounts) if trigger else None
                 if own and own != account:
                     own_target = dict(target, account=own)

@@ -270,9 +270,9 @@ def plan_row_holds(candidate, named):
     """What holds a decision's bundle in its own plan row at launch: `(exclusions, waits)`, each wait a window with a
     known time. A recorded route (`named`: a route the user named, an explicit resume) is not the router's choice, so
     what only automatic routing is held to does not stop it: an account out of automatic routing, a model unchecked (an
-    explicit resume continues a worker whose model was unchecked after its launch), the account's dispatch cadence, the
-    ability fit and the constraint filters, and a provider hold (a named model on a held account or model is the probe
-    that can lift it, provider_retry)."""
+    explicit resume gets here on such a route only when the user named it, roll.resume_out_of_routing), the account's
+    dispatch cadence, the ability fit and the constraint filters, and a provider hold (a named model on a held account
+    or model is the probe that can lift it, provider_retry)."""
     import candidate_eval
     import provider_retry
     exclusions = list(candidate['excluded'])

@@ -291,6 +291,27 @@ def _worker_gate_refusal(worker, usage_cache_path=None, accounts=None):
         return text if text == 'worker_not_resolvable' else GATE_CHECK_FAILED + text
 
 
+def resume_out_of_routing(args, worker, accounts=None):
+    """Why `roll --resume` sends no turn to `worker`: its route is out of automatic routing (turn_refusal.out_of_routing:
+    the user's switches take no new work, a turn to an existing worker included) and the user did not name it. The user
+    names it with the worker's own route in the route flags (named_route_conflict refuses any other) and their words in
+    --basis. None when the turn may go."""
+    if accounts is None:
+        import account_fleet
+        accounts = account_fleet.load_accounts()
+    bundle = _resolve_worker_bundle(worker, accounts)
+    if bundle is None:
+        return None     # _worker_gate_refusal says what could not be resolved
+    switched = turn_refusal.out_of_routing(bundle, accounts)
+    if not switched or (named_route_given(args) and (getattr(args, 'basis', None) or '').strip()):
+        return None
+    account, model = bundle.get('account'), bundle.get('model')
+    return (f"Nothing was launched: worker {worker.get('agent_id')!r} runs on {account}/{model}, and {switched} (the "
+            "user's own setting on this machine), so no new turn goes to it. When the user names this route in this "
+            f'request, repeat with --account {account} --model {model} --basis "<their words>"; otherwise roll '
+            'without --resume to start a worker on a route in automatic routing.')
+
+
 def worker_cwd_spec(worker, accounts):
     """The account a resumed worker's turn runs on, as candidate_eval reads its cwd_regex, and that account's spec."""
     import accounts_override
@@ -332,8 +353,9 @@ def _auto_resumable(worker, policy, usage_cache_path=None, accounts=None):
     (`host_policy.account_allowed`) and the worker's model is not unchecked in model management. The gate must admit
     the turn too. The plan matched the account's `cwd_regex` against the directory a new worker would get, and the
     worker resumed instead runs in its own (host_placement.worker_directory), which the restriction must admit too: one
-    that cannot be read is not resumed automatically. An explicit `--resume` is the caller's choice and reads only the
-    gate (`_worker_gate_refusal`); its plan is matched against the worker's own directory (resumed_directory)."""
+    that cannot be read is not resumed automatically. An explicit `--resume` is the caller's choice: it reads the gate
+    (`_worker_gate_refusal`) and the same two switches unless the user named the route (resume_out_of_routing); its plan
+    is matched against the worker's own directory (resumed_directory)."""
     import account_fleet
     if accounts is None:
         accounts = account_fleet.load_accounts()
@@ -959,6 +981,8 @@ def paseo(args, out, decision, task, text, parent, usage, judge=None):
             )
         if gate_reason := _worker_gate_refusal(explicit_worker, usage_cache_path=usage_cache_path, accounts=fleet):
             return _resume_refusal(out, explicit_id, 'resume_worker_gated', gate_refusal_text(explicit_id, gate_reason))
+        if switched := resume_out_of_routing(args, explicit_worker, fleet):
+            return _resume_refusal(out, explicit_id, 'resume_worker_out_of_routing', switched)
         selected_bundle = decision.get('selected_bundle') or {}
         if not _bundle_matches_worker(selected_bundle, explicit_worker, same_model):
             routed_id = selected_bundle.get('bundle_id') or selected_bundle.get('id')
@@ -1901,6 +1925,8 @@ def _run(args, judge):
             if gate_reason := _worker_gate_refusal(explicit_worker, usage_cache_path=usage_cache_path):
                 return _resume_refusal(base_out, explicit_id, 'resume_worker_gated',
                                        gate_refusal_text(explicit_id, gate_reason))
+            if switched := resume_out_of_routing(args, explicit_worker):
+                return _resume_refusal(base_out, explicit_id, 'resume_worker_out_of_routing', switched)
             own_dir = host_placement.canonical_dir(host_placement.worker_directory(None, explicit_worker))
             if canonical_ws and own_dir and own_dir != canonical_ws:
                 # A worker does not move: the host resumes it only in its own directory (the bridge's
@@ -1935,8 +1961,9 @@ def _run(args, judge):
     with provider_inventory.snapshot():
         if explicit_id:
             # The caller named the worker: its route is the worker's own bundle, not what an automatic plan of this
-            # task would choose (which excludes, for one, an account out of automatic routing). Model flags that name
-            # that same route add nothing (named_route_conflict refused any other).
+            # task would choose. Model flags that name that same route (named_route_conflict refused any other), with
+            # the user's words in --basis, are the user's naming: resume_out_of_routing needs them for a worker whose
+            # route is out of automatic routing.
             classified = judge.classify_pinned(task, args)
             decision = (classified['result'] if 'result' in classified else
                         judge.record_resume(args, task, classified, _resolve_worker_bundle(matched_worker), explicit_id))

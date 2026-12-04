@@ -215,9 +215,9 @@ def account_allowed(policy, account):
 
     An account outside `allowed_accounts` is never chosen by the router: not by a plan, a fallback, an automatic resume
     of an idle worker, nor as the scorer. It is not banned: a route the user names in the request still
-    dispatches on it (`route_judge.record_constraint`, constraint `user_override`), and a turn to an existing session on
-    it is not a routing choice. The model-management checkbox is the same kind of switch for a model
-    (`model_unchecked`)."""
+    dispatches on it (`route_judge.record_constraint`, constraint `user_override`). A worker that already runs on it
+    takes no new turn either unless the user names that route (`turn_refusal.out_of_routing`). The model-management
+    checkbox is the same kind of switch for a model (`model_unchecked`)."""
     if policy is None:
         return True
     if 'allowed_accounts' in policy:
@@ -283,8 +283,8 @@ def exclusion_texts(bundle, accounts, policy):
 
 def unchecked_bundles(candidates):
     """Bundle ids when `candidates` is non-empty and every matching bundle row is unchecked in model management, else
-    `[]`. Out of automatic routing: only a route the user named (`user_override`) launches it, and continuing an
-    existing worker does not read it. Host policy governs automatic routing only (`account_allowed`)."""
+    `[]`. Out of automatic routing: only a route the user named (`user_override`) launches it. The spawn gate reads it
+    for a launch; a turn to an existing worker is read by `turn_refusal.out_of_routing`."""
     if candidates and all(c.get('disabled') for c in candidates):
         return [c['bundle_id'] for c in candidates]
     return []

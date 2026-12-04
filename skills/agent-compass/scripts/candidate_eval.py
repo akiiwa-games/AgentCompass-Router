@@ -32,8 +32,8 @@ QUOTA_NO_LONG_WINDOW = ('no weekly quota window (neither the account configurati
                         'account a long reset-period window, so its spend cannot be priced)')
 QUOTA_DATA_ERRORS = (QUOTA_READING_UNAVAILABLE, QUOTA_LONG_UNREAD, QUOTA_NO_LONG_WINDOW)
 # The two exclusions that are the user's routing preferences rather than facts. A route the user names lifts
-# OUT_OF_AUTOMATIC_ROUTING (host policy governs only what the router chooses by itself); an explicit resume of an
-# existing worker lifts both, since continuing a worker is not choosing its account or model (dispatch_registry.prepare).
+# OUT_OF_AUTOMATIC_ROUTING (host policy governs only what the router chooses by itself); an explicit resume reaches
+# prepare on such a route only when the user named it (roll.resume_out_of_routing), and prepare lifts both for it.
 OUT_OF_AUTOMATIC_ROUTING = 'excluded by host policy'
 UNCHECKED = 'unchecked in model management'
 # The user's local settings that exclude a candidate, by kind (`local_settings`): host policy's allowed_accounts, the

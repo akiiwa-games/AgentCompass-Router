@@ -5725,7 +5725,10 @@ class ContinuationRollTests(unittest.TestCase):
                          resume='agent-disabled-opus', new_worker=False)
         off_policy = {'allowed_accounts': [a for a in self.accounts['accounts'] if a != 'claude-lab']}
 
-        def resume(brief, accounts=None, **patches):
+        named_route = dict(account='claude-lab', model='claude-opus-5-5', basis='user: carry on with that Opus worker')
+
+        def resume(brief, accounts=None, named=True, **patches):
+            args = dict(base_args, **(named_route if named else {}))
             with patch.dict(os.environ, {'PASEO_AGENT_ID': 'parent-a'}), \
                     patch.object(account_fleet, 'load_accounts', return_value=accounts or self.accounts), \
                     patch.object(roll, 'WORKER_PROMPTS_DIR', self.root / 'wp'), \
@@ -5735,15 +5738,22 @@ class ContinuationRollTests(unittest.TestCase):
                     patch.object(flow, 'host_call', host), ExitStack() as stack:
                 for target, name, value in patches.values():
                     stack.enter_context(patch.object(target, name, **value))
-                return roll.run(argparse.Namespace(brief=brief, **base_args), judge)
+                return roll.run(argparse.Namespace(brief=brief, **args), judge)
 
-        # Rule: --resume names the worker, so its route is the worker's own bundle and does not depend on the automatic
-        # plan (which excludes claude-lab, out of automatic routing, and the unchecked model).
+        # Rule (dispatch-rules.md, the switches; owner, 2026-12-04): a route out of automatic routing takes no new
+        # work, so --resume alone sends no turn to a worker on it; the user's naming of that route (the route flags
+        # with --basis) does, on the worker's own bundle, whatever the automatic plan would choose.
+        b0 = self.root / 'g0.md'
+        b0.write_text('# Gate check, nobody named the route\n', encoding='utf-8')
+        res, code = resume(b0, named=False)
+        self.assertEqual((code, res['status'], res['cause']), (2, 'blocked', 'resume_worker_out_of_routing'), res)
+        self.assertIn('--account claude-lab --model claude-opus-5-5 --basis', res['next_action'])
+        self.assertEqual(registry.read_dispatches(), [])
         res, code = resume(b1)
         self.assertEqual((code, res['status']), (0, 'launched'), res)
         self.assertTrue(res['worker'].get('resumed'), res)
         self.assertTrue(any("account claude-lab is out of automatic routing on this host" in w
-                            and "the turn goes to worker 'agent-disabled-opus' because --resume named it" in w
+                            and "the turn goes to worker 'agent-disabled-opus' because the user named its route (--basis)" in w
                             for w in res.get('warnings', ())), res)
         self.assertFalse(any('resumed' in w for w in res.get('warnings', ())), res)
         import decision_ledger
@@ -5788,18 +5798,22 @@ class ContinuationRollTests(unittest.TestCase):
         # Rule (router-internals.md, Continuation): resuming an idle worker without being told to is the router's choice,
         # so both preference switches apply at both call sites of roll (run: the worker a task continues; paseo: the
         # worker a launch resumes). The plan names the worker's bundle so only those call sites decide.
-        # --resume names the worker and resumes it whatever the switches say.
+        # --resume names a worker, not a route: on a route out of automatic routing it sends no turn (owner, 2026-12-04)
+        # unless the user named that route (the route flags with --basis).
         import argparse
         import host_policy
         import roll
         everyone = list(self.accounts['accounts'])
         off = [a for a in everyone if a != 'claude-lab']
-        cases = (   # (worker bundle, allowed accounts, --resume, resumed?)
-            ('lab_sonnet55_high', everyone, None, True),       # control: nothing stands in the way
-            ('lab_sonnet55_high', off, None, False),           # account out of automatic routing
-            ('lab_opus55_high', everyone, None, False),        # model unchecked in model management (fixture)
-            ('lab_sonnet55_high', off, 'agent-idle', True),
-            ('lab_opus55_high', everyone, 'agent-idle', True),
+        said = 'user: carry on with that worker'
+        cases = (   # (worker bundle, allowed accounts, --resume, --basis, resumed? or the refusal)
+            ('lab_sonnet55_high', everyone, None, None, True),       # control: nothing stands in the way
+            ('lab_sonnet55_high', off, None, None, False),           # account out of automatic routing
+            ('lab_opus55_high', everyone, None, None, False),        # model unchecked in model management (fixture)
+            ('lab_sonnet55_high', off, 'agent-idle', None, 'resume_worker_out_of_routing'),
+            ('lab_opus55_high', everyone, 'agent-idle', None, 'resume_worker_out_of_routing'),
+            ('lab_sonnet55_high', off, 'agent-idle', said, True),
+            ('lab_opus55_high', everyone, 'agent-idle', said, True),
         )
         prepared = []
 
@@ -5812,9 +5826,9 @@ class ContinuationRollTests(unittest.TestCase):
                 return real(decision_id, task, *a, **kw)
             return prepare
 
-        for n, (bid, allowed, named, resumed) in enumerate(cases):
+        for n, (bid, allowed, named, basis, resumed) in enumerate(cases):
             prepared.clear()
-            with self.subTest(bundle=bid, off='claude-lab' not in allowed, resume=named):
+            with self.subTest(bundle=bid, off='claude-lab' not in allowed, resume=named, basis=basis):
                 bundle = dict(account_fleet.bundles(self.accounts)[bid], bundle_id=bid)
                 operations, host, _, _ = self._setup_paseo_env()
 
@@ -5834,8 +5848,9 @@ class ContinuationRollTests(unittest.TestCase):
                 brief.write_text(f'# Continue t-idle-{n}\n', encoding='utf-8')
                 args = dict(task=None, file=[], apply_to=None, local_only='local', keep_whole=None, hours=0.5,
                             title=None, workspace=None, task_id=f't-idle-{n}', wait=0, parent_id=None,
-                            parent_host=None, parent_address=None, provider=None, account=None, model=None,
-                            effort=None, basis=None, usage_cache=None, dry_run=False, verbose=False, fast=False,
+                            parent_host=None, parent_address=None, provider=None,
+                            account=bundle['account'] if basis else None, model=bundle['model'] if basis else None,
+                            effort=None, basis=basis, usage_cache=None, dry_run=False, verbose=False, fast=False,
                             resume=named, new_worker=False)
                 with fake_owners(self), patch.dict(os.environ, {'PASEO_AGENT_ID': 'parent-a'}), \
                         patch.object(account_fleet, 'load_accounts', return_value=self.accounts), \
@@ -5844,8 +5859,12 @@ class ContinuationRollTests(unittest.TestCase):
                         patch.object(registry, 'reusable_workers', return_value=[worker]), \
                         patch.object(roll, '_worker_gate_refusal', return_value=None), \
                         patch.object(host_policy, 'load_policy', return_value={'allowed_accounts': allowed}), \
-                        patch.object(registry, 'prepare', side_effect=asked(registry.prepare)),                         patch.object(flow, 'host_call', host):
+                        patch.object(registry, 'prepare', side_effect=asked(registry.prepare)), \
+                        patch.object(flow, 'host_call', host):
                     res, code = roll.run(argparse.Namespace(brief=brief, **args), judge)
+                if isinstance(resumed, str):    # refused before any decision: nothing was asked of prepare or the host
+                    self.assertEqual((code, res['status'], res['cause'], prepared, operations), (2, 'blocked', resumed, [], []), res)
+                    continue
                 # What roll asked prepare for is the call sites' decision; prepare's own re-plan may refuse a route the
                 # router excludes, so a refused launch afterwards is not what is tested here.
                 first = prepared[-1] if prepared else None
@@ -5898,6 +5917,8 @@ class ContinuationRollTests(unittest.TestCase):
                                 parent_address=None, provider=None, account=None, model=None, effort=None, basis=None,
                                 usage_cache=None, dry_run=False, verbose=False, fast=False, resume=named,
                                 new_worker=False)
+                    if 'claude-lab' not in allowed:     # an account out of automatic routing: the user named its route
+                        args.update(account='claude-lab', model=bundle['model'], basis='user: carry on with that worker')
                     with fake_owners(self), patch.dict(os.environ, {'PASEO_AGENT_ID': 'parent-a'}), \
                             patch.object(account_fleet, 'load_accounts', return_value=self.accounts), \
                             patch.object(roll, 'WORKER_PROMPTS_DIR', self.root / 'wp'), \
