@@ -1506,7 +1506,7 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
 
     def _plan(self, *, claude_plan='pro', codex_plan='plus', claude_used=0.15, codex_used=0.15,
               claude_reset_h=84.0, codex_reset_h=84.0, seats_used=0, cadence_reset_h=9.0,
-              creativity=1, hours=0.3, local_only=True, records=None, cadence_on=None):
+              creativity=1, hours=0.3, local_only=False, records=None, cadence_on=None):
         acc = copy.deepcopy(self.accounts)
         if cadence_on:
             acc['accounts'][cadence_on]['cadence'] = copy.deepcopy(acc['accounts']['chatgpt-web']['cadence'])
@@ -1551,12 +1551,13 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
                 host_policy_config={'allowed_accounts': ['claude', 'codex', 'chatgpt-web', 'dot']},
             )
 
-    def test_l1_local_research_with_4_of_5_seats_used_does_not_pick_pro_max_and_c_rises_with_used_seats(self):
+    def test_the_cadence_cost_rises_with_used_seats_and_never_gains_rank(self):
+        # The work is not local-only: local-only work is kept off ChatGPT Web (accounts.json `excluded_when`).
         # AGENTS.md: quota cost is non-decreasing in used share, here from 0 seats used to the last free one.
         costs = []
         for seats in range(5):
             d = self._plan(claude_plan='pro', codex_plan='plus', claude_used=0.35, codex_used=0.35,
-                           seats_used=seats, cadence_reset_h=9.0, creativity=1, hours=0.3, local_only=True)
+                           seats_used=seats, cadence_reset_h=9.0, creativity=1, hours=0.3)
             cw = window_reports(d)['chatgpt-web/cadence']
             self.assertEqual(cw['capacity_usd'], 5.0)
             self.assertEqual(cw['used_usd'], float(seats))
@@ -1570,7 +1571,7 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
             prev = None
             for seats in range(5):
                 d = self._plan(claude_plan=cl_plan, codex_plan=cx_plan, claude_used=used, codex_used=used,
-                               seats_used=seats, cadence_reset_h=9.0, creativity=1, hours=0.3, local_only=True)
+                               seats_used=seats, cadence_reset_h=9.0, creativity=1, hours=0.3)
                 ids = [c['id'] for c in eligible(d)]
                 pro = row(d, 'pro_max')
                 now_ = (pro['components']['opportunity_cost'], ids.index('pro_max') if 'pro_max' in ids else len(ids))
@@ -1581,7 +1582,7 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
 
         # Dot stays unmetered (no cadence window, zero opportunity cost).
         d_remote = self._plan(claude_plan='pro', codex_plan='plus', claude_used=0.35, codex_used=0.35,
-                              seats_used=4, cadence_reset_h=9.0, creativity=1, hours=0.3, local_only=False)
+                              seats_used=4, cadence_reset_h=9.0, creativity=1, hours=0.3)
         dot_row = row(d_remote, 'dot_text')
         self.assertEqual(dot_row['components']['opportunity_cost'], 0.0)
         self.assertNotIn('dot/cadence', window_reports(d_remote))

@@ -816,7 +816,7 @@ def cli_turn_calls(tool_name: str, tool_input: dict) -> list[tuple[str, dict]]:
         elif stem in ORCA_PROGRAMS:
             if HELP_FLAGS.intersection(literal_args):
                 pass
-            elif stem == "orca" and tuple(args[:2]) in ORCA_LAUNCH_COMMANDS:
+            elif tuple(args[:2]) in ORCA_LAUNCH_COMMANDS:
                 launch("orca worker launch", {**cli_flag_options(args[2:], ORCA_LAUNCH_OPTIONS),
                                               "orca_flags": cli_flag_options(args[2:], ORCA_RAW_FLAGS)})
             elif tuple(args[:2]) == ORCA_SEND_COMMAND and (dispatch := orca_send_dispatch(args[2:])):

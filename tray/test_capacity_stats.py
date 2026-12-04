@@ -318,6 +318,19 @@ class AntigravityTests(Fixture):
         self.assertEqual(again["buckets"][cs.hour_key(T0)]["gemini-3.8-flash-high"][1], 3)
         self.assertNotEqual(again["offset"], 0)
 
+    def test_a_copy_a_killed_scan_left_is_removed_once_it_is_older_than_any_running_scan(self):
+        # Rule (cs.LEFTOVER_SECONDS): a copy in the kept folder that old belongs to no running scan and is removed; a
+        # younger one may be another scan's and is left.
+        import time
+        scratch = self.root / cs.SCRATCH
+        scratch.mkdir()
+        left = scratch / "4242-1-conversation.db"
+        left.write_bytes(b"copy")
+        cs.clear_leftovers(scratch, now=time.time() + cs.LEFTOVER_SECONDS - 60)
+        self.assertTrue(left.exists())
+        cs.clear_leftovers(scratch, now=time.time() + cs.LEFTOVER_SECONDS + 60)
+        self.assertEqual(list(scratch.iterdir()), [])
+
     def test_a_database_that_cannot_be_read_records_nothing_and_is_tried_again(self):
         folder = self.root / ".gemini" / "antigravity-cli" / "conversations"
         folder.mkdir(parents=True)

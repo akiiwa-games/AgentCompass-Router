@@ -727,6 +727,8 @@ process.stdout.write(JSON.stringify(out));
                 'orca orchestration worker-start --spec "task" --worktree current --agent codex --json',
                 "orca.cmd agent launch --agent claude --prompt hi",
                 r"C:\Users\me\.orca\bin\orca.exe orchestration worker-start --task t1 --agent claude",
+                # LiWork ships the same CLI under its own name: one program, one rule.
+                "liwork orchestration worker-start --task t1 --agent grok --model grok-4.7",
             ):
                 self.assertEqual(decide("Bash", {"command": cmd}), "block", msg=cmd)
             for cmd in (

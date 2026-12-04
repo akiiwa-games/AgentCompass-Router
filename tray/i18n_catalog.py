@@ -98,7 +98,7 @@ EN = {
     '估价': 'Estimated price',
     '未验证': 'Unverified',
     '参与自动派发：{0}；不参与：{1}': 'Auto-routed: {0}; not auto-routed: {1}',
-    '勾选：参与自动派发。未勾选的模型不会被自动选中，用户点名时仍可启动': 'Checked: takes part in automatic routing. An unchecked model is never picked automatically; it still launches when the user names it',
+    '勾选：参与自动派发。未勾选的模型不会被自动选中，已有 worker 也不再接新一轮；用户点名时仍可启动': 'Checked: takes part in automatic routing. An unchecked model is never picked automatically and a worker already on it gets no new turn; it still launches when the user names it',
     '模型选择已保存': 'Model selection saved',
     '刷新模型': 'Refresh models',
     '账号目录限制': 'Account directory restriction',

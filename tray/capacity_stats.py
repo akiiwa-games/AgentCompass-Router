@@ -484,6 +484,25 @@ def conversation_model(connection: sqlite3.Connection) -> str | None:
 
 SCRATCH = "agentcompass-capacity"            # under the system temporary directory
 COPY_SUFFIXES = ("", "-wal", "-shm")
+LEFTOVER_SECONDS = 3600                     # a copy this old belongs to no running scan
+
+
+def clear_leftovers(scratch: Path, now: float | None = None) -> None:
+    """Remove the copies earlier scans left in the kept folder: a scan that was killed never reached its own removal,
+    and a copy another program still held could not be removed then."""
+    now = time.time() if now is None else now
+    try:
+        entries = list(os.scandir(scratch))
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            made = entry.stat()
+            # copy2 gives a copy its source's modification time, so its age is read from when the copy was made.
+            if now - getattr(made, "st_birthtime", made.st_ctime) >= LEFTOVER_SECONDS:
+                os.unlink(entry.path)
+        except OSError:
+            pass
 
 
 def scan_antigravity(path: Path, entry: dict) -> None:
@@ -504,6 +523,7 @@ def scan_antigravity(path: Path, entry: dict) -> None:
     copy = scratch / f"{os.getpid()}-{time.monotonic_ns()}-{path.name}"
     try:
         scratch.mkdir(exist_ok=True)
+        clear_leftovers(scratch)
         for suffix in COPY_SUFFIXES:
             source = Path(str(path) + suffix)
             if source.exists():

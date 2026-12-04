@@ -344,7 +344,7 @@ class ModelsTab:
                                     command=lambda m=model["model"], v=var: self.toggle_model(row["account"], row["harness"], m, v.get()))
             check.pack(anchor="w", fill="x", padx=10, pady=4)
             check.state(["!disabled"] if routed and row["enabled"] else ["disabled"])
-            check._tooltip_text = _tr("勾选：参与自动派发。未勾选的模型不会被自动选中，用户点名时仍可启动")
+            check._tooltip_text = _tr("勾选：参与自动派发。未勾选的模型不会被自动选中，已有 worker 也不再接新一轮；用户点名时仍可启动")
             self.attach_tooltip(check)
             self.model_menu_items.append((model, var, check))
 
