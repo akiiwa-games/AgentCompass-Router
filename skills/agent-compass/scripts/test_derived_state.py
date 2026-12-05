@@ -204,6 +204,25 @@ class InventoryReplacedTests(unittest.TestCase):
         target.unlink()                                   # follow it
         self.assertEqual(provider_inventory.current()['schema'], self.SCHEMA)
 
+    def test_a_read_refused_while_the_file_is_replaced_is_waited_out_and_is_no_fault(self):
+        # 2026-12-04: the tray's model page failed with "provider inventory unreadable ... Fix: delete" while another
+        # process was publishing the file (on Windows a rename over a file refuses a concurrent open). Rule
+        # (REPLACE_WAITS): a refused read is tried again; only a file still refused after every wait is the fault.
+        target = self.state / 'provider-inventory.json'
+        doc = self.tombstone_inventory(self.SCHEMA)
+        target.write_text(json.dumps(doc), encoding='utf-8')
+        waits = len(provider_inventory.REPLACE_WAITS)
+        for refusals, fault in ((2, False), (waits + 1, True)):
+            answers = [PermissionError(13, 'refused')] * refusals + [(doc, None)]
+            with self.subTest(fault=fault), patch.object(provider_inventory.time, 'sleep') as slept, \
+                    patch.object(provider_inventory, 'load_json', side_effect=answers):
+                if fault:
+                    with self.assertRaisesRegex(ValueError, 'provider inventory unreadable'):
+                        provider_inventory.previous_inventory(target)
+                else:
+                    self.assertEqual(provider_inventory.previous_inventory(target)['removed'], doc['removed'])
+                self.assertEqual(slept.call_count, min(refusals, waits))
+
     def test_an_inventory_of_an_unknown_schema_that_holds_removals_is_refused_not_dropped(self):
         target = self.state / 'provider-inventory.json'
         target.write_text(json.dumps(self.tombstone_inventory('route-manager.providers.v1')), encoding='utf-8')

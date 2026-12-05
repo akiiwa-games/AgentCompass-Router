@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
+import time
 import tomllib
 from typing import NamedTuple
 import account_state
@@ -187,7 +188,9 @@ def array(value):
     return value if isinstance(value, list) else []
 
 
-def read_json(path, expected=dict):
+def load_json(path, expected=dict):
+    """`read_json`, except that a read the system refuses (PermissionError: the file is there and another process
+    holds it, or its access rights deny it) is raised instead of answered: only the caller knows whether to wait."""
     try:
         if path.stat().st_size > MAX_BYTES:
             return expected(), 'oversized'
@@ -195,7 +198,16 @@ def read_json(path, expected=dict):
         return (value, None) if isinstance(value, expected) else (expected(), 'invalid_shape')
     except FileNotFoundError:
         return expected(), 'missing'
+    except PermissionError:
+        raise
     except (OSError, ValueError, UnicodeError):
+        return expected(), 'unreadable'
+
+
+def read_json(path, expected=dict):
+    try:
+        return load_json(path, expected)
+    except PermissionError:
         return expected(), 'unreadable'
 
 
@@ -657,12 +669,29 @@ LOCAL_UPGRADES = {
 }
 
 
+# Every process that loads the fleet may publish the inventory (`current`, `write_json`: a rename over the file). On
+# Windows that rename refuses a concurrent open for a moment; these are the waits, in seconds, a refused read is given.
+REPLACE_WAITS = (0.05, 0.1, 0.2, 0.4)
+
+
+def read_replaced(path):
+    """`read_json` of a file other processes replace: a refused read is tried again after each of `REPLACE_WAITS`,
+    and is 'unreadable' only when it is still refused after the last one."""
+    for wait in REPLACE_WAITS:
+        try:
+            return load_json(path)
+        except PermissionError:
+            time.sleep(wait)
+    return read_json(path)
+
+
 def previous_inventory(path):
     """The last published inventory in the current shape (`LOCAL_UPGRADES`); `{}` when there is none. A file that
     cannot be read, or of another schema that holds removals nothing can read, is a fault, not something to replace:
-    the next publish would drop what the user removed. Another schema without removals holds only derived data."""
+    the next publish would drop what the user removed. Another schema without removals holds only derived data. A read
+    refused while another process replaces the file is waited out (`read_replaced`): that file can be read."""
     import state_upgrade
-    doc, why = read_json(path)
+    doc, why = read_replaced(path)
     if why not in (None, 'missing'):
         raise state_upgrade.StateIssue(state_upgrade.format_issue(path, f'provider inventory unreadable ({why})', _inventory_fix(path)))
     for has_shape, step in LOCAL_UPGRADES.values():
