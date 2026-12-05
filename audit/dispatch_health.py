@@ -132,6 +132,7 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
     by_mode = collections.Counter(r.get("dispatch_mode") or "paseo" for _, r in rows)
     parent_not_found_decs: set[str] = set()
     real_failures: collections.Counter[str] = collections.Counter()
+    failing_parents: collections.Counter[str] = collections.Counter()
     fallback_failures = 0
     stuck_open = 0
 
@@ -153,6 +154,7 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
                 parent_not_found_decs.add(base_id)
             else:
                 real_failures[reason] += 1
+                failing_parents[str(r.get("parent_id") or "none")[:8]] += 1
         elif state in OPEN_STATES:
             age_h = (now - ts).total_seconds() / 3600
             if age_h >= STUCK_OPEN_HOURS:
@@ -180,6 +182,7 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
         "cli_fallback_expired": cli_fallback_expired,
         "real_failed_total": sum(real_failures.values()),
         "real_failed_by_reason": dict(real_failures.most_common(10)),
+        "real_failed_by_parent": dict(failing_parents.most_common(5)),
         "expired_by_mode": dict(expired_breakdown),
         "stuck_open_count": stuck_open,
     }
@@ -436,8 +439,10 @@ def build_findings(data: dict) -> list[dict]:
 
     if disp.get("real_failed_total", 0) > 0:
         top = "; ".join(f"{k} ×{v}" for k, v in list((disp.get("real_failed_by_reason") or {}).items())[:3])
+        by_parent = "; ".join(f"{k} ×{v}" for k, v in (disp.get("real_failed_by_parent") or {}).items())
         add("crit", "reliability", "real_dispatch_failures",
-            f"检测到 {disp['real_failed_total']} 次真实派发失败（已剔除由 CLI 接手的 parent_agent_not_found 降级）", top)
+            f"检测到 {disp['real_failed_total']} 次真实派发失败（已剔除由 CLI 接手的 parent_agent_not_found 降级）",
+            f"{top}。按父会话：{by_parent}")
 
     if disp.get("stuck_open_count", 0) > 0:
         add("warn", "reliability", "stuck_open_dispatches",

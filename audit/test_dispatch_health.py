@@ -146,6 +146,8 @@ class DispatchHealthTests(unittest.TestCase):
             self.assertEqual(disp["parent_agent_not_found_failed"], 2)
             self.assertEqual(disp["cli_fallback_expired"], 1)
             self.assertEqual(disp["real_failed_total"], 2)
+            # The alert names who rolled the failures: one looping parent reads differently from many.
+            self.assertEqual(sum(disp["real_failed_by_parent"].values()), disp["real_failed_total"])
             self.assertEqual(disp["stuck_open_count"], 1)
 
             cont = data["design_fidelity"]["ledger"]["continuation"]
