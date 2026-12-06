@@ -141,6 +141,9 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
     # `cli` row of the same decision. A refusal no CLI row follows launched nothing: a real failure.
     cli_decisions = {calibration_report._base_decision_id(r.get("decision_id"))
                      for _, r in rows if r.get("dispatch_mode") == "cli"}
+    # The registry closes a row whose lease lapsed when the next roll sweeps it (`dispatch_registry.expire`). A row
+    # no roll has followed since its lease lapsed is waiting for that sweep, not stuck.
+    newest_roll = max((ts for ts, _ in rows), default=None)
     for ts, r in rows:
         state = r.get("state")
         reason = _last_event_reason(r)
@@ -157,7 +160,8 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
                 failing_parents[str(r.get("parent_id") or "none")[:8]] += 1
         elif state in OPEN_STATES:
             age_h = (now - ts).total_seconds() / 3600
-            if age_h >= STUCK_OPEN_HOURS:
+            lease = parse_ts(r.get("lease_until"))
+            if age_h >= STUCK_OPEN_HOURS and not (lease and newest_roll and newest_roll <= lease):
                 stuck_open += 1
 
     expired_breakdown = collections.Counter()

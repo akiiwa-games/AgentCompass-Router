@@ -89,6 +89,12 @@ class DispatchHealthTests(unittest.TestCase):
                     "created_at": old_open,
                     "events": [{"state": "started"}],
                 },
+                # Open past 2h, but no roll has followed its lease lapse: it waits for the sweep, not stuck.
+                {
+                    "dispatch_id": "d-unswept", "decision_id": "dec-9", "state": "started",
+                    "created_at": old_open, "lease_until": (NOW + dt.timedelta(minutes=1)).isoformat(),
+                    "events": [{"state": "started"}],
+                },
             ])
 
             # 8 plans + 3 constraint_record overrides (plan share = 73% < 99%), plus slow p90 latency
