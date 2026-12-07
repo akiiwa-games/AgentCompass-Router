@@ -247,7 +247,14 @@ UNMEASURED = [
      'statement': 'Google states 5x / 20x usage for Gemini and Antigravity without naming the Claude / GPT track, and that '
                   'track measured on Ultra 20x (maintainer.antigravity.ultra20) is far below 20x the Pro figure, so no '
                   'multiplier sizes it on Ultra 5x'}
-    for window in ('3p-5h', '3p-weekly')]
+    for window in ('3p-5h', '3p-weekly')] + [
+    {'family': 'gemini-app', 'plan': plan, 'window': window, 'kind': 'maintainer', 'as_of': '2026-12-07',
+     'statement': 'Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra '
+                  '5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no '
+                  'absolute size; no community measurement in tokens, dollars or time to exhaustion was found '
+                  '(2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity '
+                  'measurements do not size it'}
+    for plan in ('ultra', 'pro') for window in ('current', 'weekly')]
 NOT_FOUND = {
     'claude/max5 (rung 1)': 'wokey is still collecting Max 5x accounts; finops measures a weekly lower bound and two '
                             'full sessions (used), so rung 3 is a cross-check only',
@@ -257,6 +264,9 @@ NOT_FOUND = {
                                                'to the Gemini track; the Claude / GPT track is a maintainer '
                                                'measurement on Ultra 20x and UNMEASURED on Ultra 5x',
     'pi/*': 'Pi spends a Codex account allowance; the plan behind it is not known',
+    'gemini-app/* (rungs 1-3)': 'Google publishes multiples only (Pro 4x standard, Ultra 5x or 20x Pro) and no absolute '
+                                'size; madrobot.blog (2026-12-07) and whizi.io (2026-11) state that no size is published; '
+                                'pre-May-2026 daily prompt counts predate the 5-hour and weekly windows',
 }
 
 

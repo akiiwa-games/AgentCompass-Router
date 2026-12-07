@@ -1,7 +1,7 @@
 {
  "schema": "agent-compass.five-axis-scores/12",
- "generated_at": "2026-11-19T00:35:51+00:00",
- "measurements_sha256": "91016695d86afb74aa3a79ea30ec9571e6d80d51f11a9a8ba99f32ae44fa665f",
+ "generated_at": "2026-12-07T00:00:00+00:00",
+ "measurements_sha256": "7ef7bfc810338baf7f6bb91260a0b56ab76a6d9d64c46ee1c257e0c808164434",
  "distrusted_sources": [],
  "method": "Category scores, usd_per_hour, duration and plan capacity from `references/public-measurements.json`.",
  "estimate_fits": {
@@ -70,7 +70,7 @@
  "tier_sources": {
   "arena_overall": 65,
   "other_overall": 22,
-  "sibling": 56,
+  "sibling": 57,
   "none": 12
  },
  "capacity": {
@@ -913,12 +913,59 @@
      "ref_hours": 4.6
     }
    }
+  },
+  "gemini-app": {
+   "ultra": {
+    "current": {
+     "unit": "usd",
+     "capacity_usd": null,
+     "status": "error",
+     "rung": null,
+     "sources": [],
+     "reference_model": null,
+     "ref_hours": null,
+     "as_of": null
+    },
+    "weekly": {
+     "unit": "usd",
+     "capacity_usd": null,
+     "status": "error",
+     "rung": null,
+     "sources": [],
+     "reference_model": null,
+     "ref_hours": null,
+     "as_of": null
+    }
+   },
+   "pro": {
+    "current": {
+     "unit": "usd",
+     "capacity_usd": null,
+     "status": "error",
+     "rung": null,
+     "sources": [],
+     "reference_model": null,
+     "ref_hours": null,
+     "as_of": null
+    },
+    "weekly": {
+     "unit": "usd",
+     "capacity_usd": null,
+     "status": "error",
+     "rung": null,
+     "sources": [],
+     "reference_model": null,
+     "ref_hours": null,
+     "as_of": null
+    }
+   }
   }
  },
  "capacity_not_found": {
   "claude/max5 (rung 1)": "wokey is still collecting Max 5x accounts; finops measures a weekly lower bound and two full sessions (used), so rung 3 is a cross-check only",
   "antigravity/ultra5, ultra20 (rungs 1-2)": "only Google AI Pro is measured (eneasf telemetry, September 2026; its Ultra 5x figures are 5x Pro by assumption, ADR-041); time-to-exhaust reports are set aside (EXHAUST_REJECTED); rung 3 (Google 5x / 20x Pro) applies to the Gemini track; the Claude / GPT track is a maintainer measurement on Ultra 20x and UNMEASURED on Ultra 5x",
-  "pi/*": "Pi spends a Codex account allowance; the plan behind it is not known"
+  "pi/*": "Pi spends a Codex account allowance; the plan behind it is not known",
+  "gemini-app/* (rungs 1-3)": "Google publishes multiples only (Pro 4x standard, Ultra 5x or 20x Pro) and no absolute size; madrobot.blog (2026-12-07) and whizi.io (2026-11) state that no size is published; pre-May-2026 daily prompt counts predate the 5-hour and weekly windows"
  },
  "capacity_errors": [
   {
@@ -941,6 +988,50 @@
    "reason": "capacity_unmeasured",
    "as_of": "2026-11-13",
    "statement": "Google states 5x / 20x usage for Gemini and Antigravity without naming the Claude / GPT track, and that track measured on Ultra 20x (maintainer.antigravity.ultra20) is far below 20x the Pro figure, so no multiplier sizes it on Ultra 5x",
+   "effect": "the bundles drawing this window stay out of automatic routing (name the model to dispatch it)"
+  },
+  {
+   "field": "capacity",
+   "family": "gemini-app",
+   "plan": "ultra",
+   "window": "current",
+   "level": "yellow",
+   "reason": "capacity_unmeasured",
+   "as_of": "2026-12-07",
+   "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it",
+   "effect": "the bundles drawing this window stay out of automatic routing (name the model to dispatch it)"
+  },
+  {
+   "field": "capacity",
+   "family": "gemini-app",
+   "plan": "ultra",
+   "window": "weekly",
+   "level": "yellow",
+   "reason": "capacity_unmeasured",
+   "as_of": "2026-12-07",
+   "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it",
+   "effect": "the bundles drawing this window stay out of automatic routing (name the model to dispatch it)"
+  },
+  {
+   "field": "capacity",
+   "family": "gemini-app",
+   "plan": "pro",
+   "window": "current",
+   "level": "yellow",
+   "reason": "capacity_unmeasured",
+   "as_of": "2026-12-07",
+   "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it",
+   "effect": "the bundles drawing this window stay out of automatic routing (name the model to dispatch it)"
+  },
+  {
+   "field": "capacity",
+   "family": "gemini-app",
+   "plan": "pro",
+   "window": "weekly",
+   "level": "yellow",
+   "reason": "capacity_unmeasured",
+   "as_of": "2026-12-07",
+   "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it",
    "effect": "the bundles drawing this window stay out of automatic routing (name the model to dispatch it)"
   }
  ],
@@ -17797,6 +17888,506 @@
     },
     {
      "model": "dot",
+     "field": "tool_operation",
+     "reason": "no_trusted_source",
+     "level": "red_if_demanded",
+     "effect": "no value: a task that demands this category leaves automatic routing for the model (mode B)"
+    }
+   ]
+  },
+  "gemini-task": {
+   "axes": {
+    "creativity": {
+     "facets": {
+      "creative_writing": {
+       "value": -0.7075,
+       "by_effort": {
+        "none": -3.3331,
+        "minimal": -3.3331,
+        "low": -3.0411,
+        "medium": -1.924,
+        "high": -0.7075,
+        "xhigh": -0.7075,
+        "max": -0.5461,
+        "ultra": -0.2735
+       },
+       "sources": {},
+       "status": "estimated",
+       "estimate": {
+        "method": "same_model",
+        "base_model": "gemini-4-hydrogen-high",
+        "base_status": "measured",
+        "kind": "maintainer",
+        "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
+        "as_of": "2026-12-07"
+       },
+       "measured_efforts": [],
+       "filled_efforts": {
+        "max": {
+         "method": "panel_effort_step",
+         "from_effort": "xhigh",
+         "from_value": -0.7075,
+         "step": 0.1614,
+         "n": 8
+        },
+        "minimal": {
+         "method": "other_facets_median",
+         "from_effort": "low",
+         "from_value": -3.0411,
+         "step": -0.292,
+         "n": 3
+        },
+        "ultra": {
+         "method": "other_facets_median",
+         "from_effort": "max",
+         "from_value": -0.5461,
+         "step": 0.2726,
+         "n": 3
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "high",
+         "from_value": -0.7075,
+         "step": 0.0,
+         "n": 4,
+         "bounded_from": -0.7075
+        }
+       }
+      }
+     },
+     "missing_facets": [],
+     "value": -0.7075,
+     "by_effort": {
+      "none": -3.3331,
+      "minimal": -3.3331,
+      "low": -3.0411,
+      "medium": -1.924,
+      "high": -0.7075,
+      "xhigh": -0.7075,
+      "max": -0.5461,
+      "ultra": -0.2735
+     },
+     "status": "estimated"
+    },
+    "coding": {
+     "facets": {
+      "execution": {
+       "value": -0.1847,
+       "by_effort": {
+        "none": -3.2767,
+        "minimal": -3.2767,
+        "low": -2.7561,
+        "medium": -1.0516,
+        "high": -0.1847,
+        "xhigh": 0.0073,
+        "max": 0.1652,
+        "ultra": 0.4378
+       },
+       "sources": {},
+       "status": "estimated",
+       "estimate": {
+        "method": "same_model",
+        "base_model": "gemini-4-hydrogen-high",
+        "base_status": "measured",
+        "kind": "maintainer",
+        "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
+        "as_of": "2026-12-07"
+       },
+       "measured_efforts": [],
+       "filled_efforts": {
+        "max": {
+         "method": "panel_effort_step",
+         "from_effort": "xhigh",
+         "from_value": 0.0073,
+         "step": 0.1579,
+         "n": 6
+        },
+        "minimal": {
+         "method": "fleet_lowest_step",
+         "from_effort": "low",
+         "from_value": -2.7561,
+         "step": -0.5206,
+         "n": 38
+        },
+        "ultra": {
+         "method": "fleet_highest_step",
+         "from_effort": "max",
+         "from_value": 0.1652,
+         "step": 0.2726,
+         "n": 31
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "high",
+         "from_value": -0.1847,
+         "step": 0.0,
+         "n": 15,
+         "bounded_from": -0.1847
+        }
+       }
+      },
+      "faithfulness": {
+       "value": -1.2737,
+       "by_effort": {
+        "none": -3.0465,
+        "minimal": -3.0465,
+        "low": -2.7545,
+        "medium": -1.5886,
+        "high": -1.2737,
+        "xhigh": -1.0265,
+        "max": -0.4411,
+        "ultra": -0.1685
+       },
+       "sources": {},
+       "status": "estimated",
+       "estimate": {
+        "method": "same_model",
+        "base_model": "gemini-4-hydrogen-high",
+        "base_status": "estimated",
+        "kind": "maintainer",
+        "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
+        "as_of": "2026-12-07"
+       },
+       "measured_efforts": [],
+       "filled_efforts": {
+        "xhigh": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": -1.2737,
+         "step": 0.2472,
+         "n": 7
+        },
+        "max": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": -1.2737,
+         "step": 0.8326,
+         "n": 6
+        },
+        "minimal": {
+         "method": "other_facets_median",
+         "from_effort": "low",
+         "from_value": -2.7545,
+         "step": -0.292,
+         "n": 3
+        },
+        "ultra": {
+         "method": "other_facets_median",
+         "from_effort": "max",
+         "from_value": -0.4411,
+         "step": 0.2726,
+         "n": 3
+        },
+        "none": {
+         "method": "other_facets_median",
+         "from_effort": "high",
+         "from_value": -1.2737,
+         "step": 0.0,
+         "n": 4,
+         "bounded_from": -1.2737
+        }
+       }
+      }
+     },
+     "missing_facets": [],
+     "value": -1.2737,
+     "by_effort": {
+      "none": -3.2767,
+      "minimal": -3.2767,
+      "low": -2.7561,
+      "medium": -1.5886,
+      "high": -1.2737,
+      "xhigh": -1.0265,
+      "max": -0.4411,
+      "ultra": -0.1685
+     },
+     "status": "estimated"
+    },
+    "aesthetics": {
+     "facets": {
+      "design": {
+       "value": -0.4487,
+       "by_effort": {
+        "none": -2.7697,
+        "minimal": -2.7697,
+        "low": -2.604,
+        "medium": -1.4994,
+        "high": -0.4487,
+        "xhigh": -0.3701,
+        "max": -0.1892,
+        "ultra": 0.135
+       },
+       "sources": {},
+       "status": "estimated",
+       "estimate": {
+        "method": "same_model",
+        "base_model": "gemini-4-hydrogen-high",
+        "base_status": "measured",
+        "kind": "maintainer",
+        "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
+        "as_of": "2026-12-07"
+       },
+       "measured_efforts": [],
+       "filled_efforts": {
+        "max": {
+         "method": "panel_effort_step",
+         "from_effort": "xhigh",
+         "from_value": -0.3701,
+         "step": 0.1809,
+         "n": 6
+        },
+        "minimal": {
+         "method": "fleet_lowest_step",
+         "from_effort": "low",
+         "from_value": -2.604,
+         "step": -0.1657,
+         "n": 6
+        },
+        "ultra": {
+         "method": "fleet_highest_step",
+         "from_effort": "max",
+         "from_value": -0.1892,
+         "step": 0.3242,
+         "n": 6
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "high",
+         "from_value": -0.4487,
+         "step": 0.0,
+         "n": 8,
+         "bounded_from": -0.4487
+        }
+       }
+      }
+     },
+     "missing_facets": [],
+     "value": -0.4487,
+     "by_effort": {
+      "none": -2.7697,
+      "minimal": -2.7697,
+      "low": -2.604,
+      "medium": -1.4994,
+      "high": -0.4487,
+      "xhigh": -0.3701,
+      "max": -0.1892,
+      "ultra": 0.135
+     },
+     "status": "estimated"
+    },
+    "tool_operation": {
+     "value": null,
+     "by_effort": {},
+     "status": "missing",
+     "facets": {},
+     "missing_facets": [
+      "responsiveness",
+      "image_recognition"
+     ],
+     "flag": "missing",
+     "reason": "no trusted source, no sibling and no fit for any of its facets"
+    }
+   },
+   "scores": {
+    "creativity": -0.7075,
+    "coding": -1.2737,
+    "aesthetics": -0.4487,
+    "tool_operation": null
+   },
+   "missing_axes": [
+    "tool_operation"
+   ],
+   "usd_per_hour": {
+    "value": 17.094,
+    "status": "ok",
+    "kind": "maintainer",
+    "method": "same_model",
+    "base_model": "gemini-4-hydrogen-high",
+    "fallback": false,
+    "merge": "same_model: usd_per_hour of gemini-4-hydrogen-high (maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.)",
+    "used": [
+     "arena.agent_sessions"
+    ],
+    "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
+    "as_of": "2026-12-07",
+    "sources": {
+     "base": {
+      "value": 17.094,
+      "status": "ok",
+      "merge": "arena.agent_sessions: High listing",
+      "used": [
+       "arena.agent_sessions"
+      ],
+      "sources": {
+       "arena.agent_sessions": {
+        "value": 17.094,
+        "how": "High listing",
+        "kind": "community",
+        "as_of": "2026-11-13",
+        "url": "https://arena.ai/leaderboard/agent",
+        "method": "arena.ai Agent / Overall: Cost/Task (P50) / Time/Task (P50) x 60",
+        "by_effort": {
+         "high": 17.094
+        },
+        "sessions": 8639
+       }
+      },
+      "kind": "community",
+      "fallback": false,
+      "model": "gemini-4-hydrogen-high"
+     },
+     "declaration": {
+      "kind": "maintainer",
+      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
+      "as_of": "2026-12-07"
+     }
+    }
+   },
+   "duration_multiplier": {
+    "status": "ok",
+    "anchor_minutes": 9.289,
+    "by_effort": {
+     "high": 0.9114,
+     "low": 0.1604,
+     "medium": 0.4355,
+     "xhigh": 1.6175,
+     "max": 2.7211,
+     "minimal": 0.0774,
+     "ultra": 4.5773,
+     "none": 0.0774
+    },
+    "minutes_by_effort": {
+     "high": 8.466,
+     "low": 1.49,
+     "medium": 4.045,
+     "xhigh": 15.025,
+     "max": 25.276,
+     "minimal": 0.719,
+     "ultra": 42.519,
+     "none": 0.719
+    },
+    "basis_by_effort": {
+     "high": {
+      "method": "same_model",
+      "base_model": "gemini-4-hydrogen-high",
+      "kind": "maintainer",
+      "url": null,
+      "as_of": "2026-12-07",
+      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+     },
+     "low": {
+      "method": "same_model",
+      "base_model": "gemini-4-hydrogen-high",
+      "kind": "maintainer",
+      "url": null,
+      "as_of": "2026-12-07",
+      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+     },
+     "medium": {
+      "method": "same_model",
+      "base_model": "gemini-4-hydrogen-high",
+      "kind": "maintainer",
+      "url": null,
+      "as_of": "2026-12-07",
+      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+     },
+     "xhigh": {
+      "method": "same_model",
+      "base_model": "gemini-4-hydrogen-high",
+      "kind": "maintainer",
+      "url": null,
+      "as_of": "2026-12-07",
+      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+     },
+     "max": {
+      "method": "fleet_effort_ratio",
+      "from_effort": "xhigh",
+      "ratio": 1.6822,
+      "n": 12,
+      "iqr": [
+       1.5495,
+       2.0111
+      ],
+      "source": "aa.cost_time",
+      "note": "fleet effort ratio max/xhigh, n=12, IQR 1.55-2.01"
+     },
+     "minimal": {
+      "method": "same_model",
+      "base_model": "gemini-4-hydrogen-high",
+      "kind": "maintainer",
+      "url": null,
+      "as_of": "2026-12-07",
+      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+     },
+     "ultra": {
+      "method": "same_model",
+      "base_model": "gemini-4-hydrogen-high",
+      "kind": "maintainer",
+      "url": null,
+      "as_of": "2026-12-07",
+      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+     },
+     "none": {
+      "method": "same_model",
+      "base_model": "gemini-4-hydrogen-high",
+      "kind": "maintainer",
+      "url": null,
+      "as_of": "2026-12-07",
+      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+     }
+    },
+    "efforts_without_time": []
+   },
+   "image_input": {
+    "value": null,
+    "status": "unknown",
+    "source": null,
+    "kind": null,
+    "sources": [],
+    "reason": "no cited public modality source"
+   },
+   "fast_mode": {
+    "status": "unsupported",
+    "price_multiplier": null,
+    "speed_multiplier": null,
+    "source": null
+   },
+   "price": null,
+   "intelligence_index": null,
+   "tier": {
+    "value": -0.1335,
+    "method": "sibling",
+    "base_model": "gemini-4-hydrogen-high",
+    "version_distance": 0,
+    "sources": []
+   },
+   "evidence": {
+    "independent_sources": {
+     "creativity": [
+      "lmarena.creative_writing"
+     ],
+     "coding": [
+      "arena.agent_code"
+     ],
+     "aesthetics": [
+      "designarena.3d",
+      "designarena.website",
+      "lmarena.webdev"
+     ],
+     "tool_operation": []
+    },
+    "aa_only": false
+   },
+   "data_errors": [
+    {
+     "model": "gemini-task",
+     "field": "image_input",
+     "reason": "no_cited_source",
+     "level": "red_if_vision_demanded",
+     "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
+    },
+    {
+     "model": "gemini-task",
      "field": "tool_operation",
      "reason": "no_trusted_source",
      "level": "red_if_demanded",
@@ -130698,6 +131289,20 @@
   },
   {
    "model": "dot",
+   "field": "tool_operation",
+   "reason": "no_trusted_source",
+   "level": "red_if_demanded",
+   "effect": "no value: a task that demands this category leaves automatic routing for the model (mode B)"
+  },
+  {
+   "model": "gemini-task",
+   "field": "image_input",
+   "reason": "no_cited_source",
+   "level": "red_if_vision_demanded",
+   "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
+  },
+  {
+   "model": "gemini-task",
    "field": "tool_operation",
    "reason": "no_trusted_source",
    "level": "red_if_demanded",

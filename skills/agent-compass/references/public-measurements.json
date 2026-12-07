@@ -1,6 +1,6 @@
 {
  "schema": "agent-compass.public-measurements/1",
- "generated_at": "2026-11-19T00:35:51+00:00",
+ "generated_at": "2026-12-07T00:00:00+00:00",
  "conversion": "z = (x - x_anchor) / sd_panel per board, anchor claude-opus-5-5; see calibration/measurements.py",
  "panel": {
   "models": [
@@ -6045,7 +6045,8 @@
   "not_found": {
    "claude/max5 (rung 1)": "wokey is still collecting Max 5x accounts; finops measures a weekly lower bound and two full sessions (used), so rung 3 is a cross-check only",
    "antigravity/ultra5, ultra20 (rungs 1-2)": "only Google AI Pro is measured (eneasf telemetry, September 2026; its Ultra 5x figures are 5x Pro by assumption, ADR-041); time-to-exhaust reports are set aside (EXHAUST_REJECTED); rung 3 (Google 5x / 20x Pro) applies to the Gemini track; the Claude / GPT track is a maintainer measurement on Ultra 20x and UNMEASURED on Ultra 5x",
-   "pi/*": "Pi spends a Codex account allowance; the plan behind it is not known"
+   "pi/*": "Pi spends a Codex account allowance; the plan behind it is not known",
+   "gemini-app/* (rungs 1-3)": "Google publishes multiples only (Pro 4x standard, Ultra 5x or 20x Pro) and no absolute size; madrobot.blog (2026-12-07) and whizi.io (2026-11) state that no size is published; pre-May-2026 daily prompt counts predate the 5-hour and weekly windows"
   },
   "unmeasured": [
    {
@@ -6063,6 +6064,38 @@
     "kind": "maintainer",
     "as_of": "2026-11-13",
     "statement": "Google states 5x / 20x usage for Gemini and Antigravity without naming the Claude / GPT track, and that track measured on Ultra 20x (maintainer.antigravity.ultra20) is far below 20x the Pro figure, so no multiplier sizes it on Ultra 5x"
+   },
+   {
+    "family": "gemini-app",
+    "plan": "ultra",
+    "window": "current",
+    "kind": "maintainer",
+    "as_of": "2026-12-07",
+    "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it"
+   },
+   {
+    "family": "gemini-app",
+    "plan": "ultra",
+    "window": "weekly",
+    "kind": "maintainer",
+    "as_of": "2026-12-07",
+    "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it"
+   },
+   {
+    "family": "gemini-app",
+    "plan": "pro",
+    "window": "current",
+    "kind": "maintainer",
+    "as_of": "2026-12-07",
+    "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it"
+   },
+   {
+    "family": "gemini-app",
+    "plan": "pro",
+    "window": "weekly",
+    "kind": "maintainer",
+    "as_of": "2026-12-07",
+    "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it"
    }
   ],
   "token_mix": {
@@ -12306,6 +12339,7 @@
     }
    ]
   },
+  "gemini-task": {},
   "gpt-6-pro": {
    "image_input": [
     {

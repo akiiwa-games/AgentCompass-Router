@@ -2184,14 +2184,14 @@
    "workspace_access": {
     "fetches_public_repository": true,
     "receives_files": true,
-    "returns_files": false,
+    "returns_files": true,
     "packet_bytes": 2285,
     "packet_bytes_reason": "the largest prompt with a file packet measured to reach a Gemini Task intact (2026-12-07)",
     "runs_on": "Linux x86_64 (kernel 6.12), Python 3.11.2 as python3 (no python command)",
     "source": {
      "kind": "maintainer",
      "as_of": "2026-12-07",
-     "statement": "maintainer measurements. 2026-12-07, real Gemini Task runs (gemini.google.com, Task mode, the account's 'Network access for remote computer' on): `uname -a` gave Linux x86_64 6.12, `python` was missing and `python3` was 3.11.2; it cloned a public GitHub repository at a named commit, ran `pip install -e \".[dev]\"` and pytest (3 passed) with no approval prompt; with the network setting off the clone failed (cannot resolve github.com). It received two source files as file blocks in a 2285-byte prompt, fixed one and returned it as a file block whose sha256 matched the correctly indented file."
+     "statement": "maintainer measurements. 2026-12-07, real Gemini Task runs (gemini.google.com, Task mode, the account's 'Network access for remote computer' on): `uname -a` gave Linux x86_64 6.12, `python` was missing and `python3` was 3.11.2; it cloned a public GitHub repository at a named commit, ran `pip install -e \".[dev]\"` and pytest (3 passed) with no approval prompt; with the network setting off the clone failed (cannot resolve github.com). It received two source files as file blocks in a 2285-byte prompt, fixed one and returned it as a file block whose sha256 matched the correctly indented file. Through AgentCompass's gemini-task run (2026-12-07): it fetched the public commit 27beada of this repository itself, changed one file and created another, and returned both as file blocks in code blocks; both sha256 matched here, were written into the workspace and their tests passed here. Its reply is read as rendered text, where whitespace survives only inside code blocks, so file blocks travel in code blocks (gemini_task.CHANNEL_NOTE)."
     }
    }
   },
