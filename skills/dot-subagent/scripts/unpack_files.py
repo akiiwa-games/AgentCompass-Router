@@ -17,6 +17,7 @@ The code that comes back is untrusted: read it and run its tests before relying 
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -121,7 +122,17 @@ APPLY_SAYS = {
                'workspace would not show it; its returned text is in the saved reply',
     'changed_locally': 'NOT written: the file here is not what the runner was shown (changed, created or deleted here '
                        'since the work was sent, or never sent); its returned text is in the saved reply',
-    'duplicate': 'NOT written: the reply returned this file twice',
+    'duplicate': 'NOT written: this return already holds a file of this name as this file system compares names '
+                 '(the same name, or one that differs only in letter case where case is not told apart)',
+    'not_utf8_name': 'NOT written: its name is not UTF-8 text, so it cannot be told what file it names here',
+    'blocked': 'NOT written: it cannot be written here (a file stands where one of its directories would be, or the file '
+               'there is read-only), so no file of this return is written; the returned change is saved beside the '
+               'manifest',
+    'held': 'NOT written: another file of this return cannot be written here, so none is',
+    'write_failed': 'NOT written: the file system refused the write (the file may be locked or in use); the file is '
+                    'as it was, and the returned change is saved beside the manifest',
+    'linked': 'NOT written: its path passes through a link in the workspace to a place whose name starts with a dot '
+              '(such as .git) or is not a plain name',
     'not_applied': 'NOT written: this work was sent as a report only',
 }
 
@@ -145,8 +156,8 @@ def admit(root, shown, name, data):
     """Whether a returned file may be written into the workspace at `root`: `data` its bytes as they would be written,
     None when the runner removed it. `shown` is the manifest's {name: digest} of what the runner was shown. Returns
     (status, target): status None to write (or remove), 'same' when the file here is already as returned, else a key of
-    APPLY_SAYS. The rule: a plain relative path that stays inside `root` (links followed) with no part that starts
-    with a dot, and the file here still what the runner was shown: listed with the same digest, or absent from both
+    APPLY_SAYS. The rule: a plain relative path that stays inside `root` with no part that starts with a dot, both as
+    returned and as the file system resolves it (links followed: a link to .git is not a way in), and the file here still what the runner was shown: listed with the same digest, or absent from both
     and, for a new file, on a path git does not ignore (so `git status` shows it)."""
     try:
         parts = safe_parts(name)
@@ -155,8 +166,11 @@ def admit(root, shown, name, data):
         return ('dot_name' if all(PART.match(p) or DOT_PART.match(p) for p in dotted) else 'unsafe'), None
     key = '/'.join(parts)
     target = root.joinpath(*parts)
-    if root not in target.resolve().parents:
+    real = target.resolve()
+    if root not in real.parents:
         return 'unsafe', None
+    if not all(PART.match(part) for part in real.relative_to(root).parts):
+        return 'linked', None       # a link inside the workspace leads to a dot name (.git) or another unplain name
     present = target.is_symlink() or target.exists()
     if data is None and not present:
         return 'same', target
@@ -168,6 +182,16 @@ def admit(root, shown, name, data):
     if key in shown:
         return 'changed_locally', target        # sent, and deleted here since
     return ('ignored' if git_ignores(root, key) else None), target
+
+
+def taken(seen, target):
+    """Whether `target` is already written by this return, as this file system compares names (so `Dup.txt` and
+    `dup.txt` are one file where case is not told apart); else note it."""
+    key = os.path.normcase(str(target.resolve()))
+    if key in seen:
+        return True
+    seen.add(key)
+    return False
 
 
 def apply(reply, manifest):
@@ -189,12 +213,11 @@ def apply(reply, manifest):
         if content is None:
             results.append((name, 'marker' if marker else 'mismatch'))
             continue
-        if name in done:
-            results.append((name, 'duplicate'))
-            continue
-        done.add(name)
         data = content.encode('utf-8')
         status, target = admit(root, shown, name, data)
+        if target is not None and taken(done, target):
+            results.append((name, 'duplicate'))
+            continue
         if status is None:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
