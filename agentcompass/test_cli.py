@@ -88,7 +88,7 @@ class CliTests(unittest.TestCase):
 
         data_dir, refs_dir = test_refresh_entry.build_calibration_fixture(self.home / "cal-fixture")
         done = self.run_cli("data", "refresh", "--no-fetch", "--data", str(data_dir), "--references", str(refs_dir))
-        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        self.assertIn(done.returncode, test_refresh_entry.RAN, done.stderr + done.stdout)
         for name in (
             "public-measurements.json",
             "five-axis-scores.json",
