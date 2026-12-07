@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -230,51 +231,191 @@ def tunnel_pids() -> list[int]:
         return [proc.pid for proc in found]
 
 
+START_WAIT_SECONDS = 20
+_dot_start_failure = ""
+
+
+def _serve_failure(since: int = 0) -> str:
+    """The last line serve.log gained after byte `since`: what this start's service said. The log is never truncated."""
+    try:
+        with (LOG_DIR / "serve.log").open("rb") as stream:
+            stream.seek(since)
+            lines = [line.strip() for line in stream.read().decode("utf-8", errors="replace").splitlines() if line.strip()]
+    except OSError:
+        return ""
+    return lines[-1][:200] if lines else ""
+
+
+def _launch_dot_server() -> str:
+    """Start the service and wait until it answers or exits; "" when it answers, else why it did not."""
+    log = LOG_DIR / "serve.log"
+    since = log.stat().st_size if log.is_file() else 0
+    server = hidden_popen(
+        [str(uv_path()), "run", "--no-sync", "dot2api", "--data-dir", str(LOG_DIR / "data"), "serve"],
+        dot_env(),
+        DOT_ROOT,
+        log,
+    )
+    deadline = time.monotonic() + START_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if dot_ready():
+            return ""
+        if server.poll() is not None:
+            return _serve_failure(since) or f"exit {server.returncode}"
+        time.sleep(0.5)
+    # Started by this call and not answering: it is not left running beside the next start.
+    kill_pid(server.pid)
+    return _serve_failure(since) or _tr("{0} 秒内没有响应").format(START_WAIT_SECONDS)
+
+
+def repair_dot2api_environment() -> bool:
+    """Reinstall the dot2api package into the plugin's own environment. A folder rename leaves its editable link dangling."""
+    done = run_hidden([str(uv_path()), "sync", "--reinstall-package", "dot2api", "--directory", str(DOT_ROOT)])
+    return done.returncode == 0
+
+
 def start_dot2api() -> str:
-    global _tunnel_processes
+    """Start the service and the tunnel. The result says what happened: "started" only when the service answers."""
+    global _dot_start_failure
     messages = []
     if dot_ready():
         messages.append(_tr("Dot2API 已在运行"))
+        _dot_start_failure = ""
     else:
         try:
-            uv = uv_path()
+            uv_path()
         except runtime_paths.ToolMissing as error:
             return str(error)
-        hidden_popen(
-            [str(uv), "run", "--no-sync", "dot2api", "--data-dir", str(LOG_DIR / "data"), "serve"],
-            dot_env(),
-            DOT_ROOT,
-            LOG_DIR / "serve.log",
-        )
+        failure = _launch_dot_server()
+        if failure and "No module named 'dot2api'" in failure and repair_dot2api_environment():
+            failure = _launch_dot_server()
+        _dot_start_failure = failure
+        if failure:
+            return _tr("Dot2API 启动失败：{0}").format(failure)
         messages.append(_tr("已启动 Dot2API"))
-    if tunnel_pids():
-        messages.append(_tr("隧道已在运行"))
-    else:
-        try:
-            cloudflared = cloudflared_path()
-        except runtime_paths.ToolMissing as error:
-            messages.append(str(error))
-            return "；".join(messages)
-        log = LOG_DIR / "tunnel.log"
-        log.write_bytes(b"")
-        tunnel = hidden_popen(
-            [
-                str(cloudflared),
-                "tunnel",
-                "--url",
-                f"http://127.0.0.1:{dot_port()}",
-                "--protocol",
-                "http2",
-                "--no-autoupdate",
-            ],
-            os.environ.copy(),
-            ROOT,
-            log,
-        )
-        with _tunnel_lock:
-            _tunnel_processes = [psutil.Process(tunnel.pid)]
-        messages.append(_tr("已启动隧道"))
+    messages.append(start_tunnel())
     return "；".join(messages)
+
+
+def start_tunnel() -> str:
+    """Start the quick tunnel to the service unless one runs; what happened, as one sentence."""
+    global _tunnel_processes
+    if tunnel_pids():
+        return _tr("隧道已在运行")
+    try:
+        cloudflared = cloudflared_path()
+    except runtime_paths.ToolMissing as error:
+        return str(error)
+    log = LOG_DIR / "tunnel.log"
+    log.write_bytes(b"")
+    tunnel = hidden_popen(
+        [
+            str(cloudflared),
+            "tunnel",
+            "--url",
+            f"http://127.0.0.1:{dot_port()}",
+            "--protocol",
+            "http2",
+            "--no-autoupdate",
+        ],
+        os.environ.copy(),
+        ROOT,
+        log,
+    )
+    with _tunnel_lock:
+        _tunnel_processes = [psutil.Process(tunnel.pid)]
+    return _tr("已启动隧道")
+
+
+TUNNEL_STUCK_SECONDS = 5 * 60
+TUNNEL_BACKOFF_MAX_SECONDS = 6 * 60 * 60
+TUNNEL_LOG_FRESH_SECONDS = 120
+_tunnel_down_since: float | None = None
+_tunnel_rebuilt_at: float | None = None
+_tunnel_rebuilds = 0
+
+
+def tunnel_log_state() -> str:
+    """What the tray's own tunnel says about itself: "registered" (its last word is a connection), "failing" (its last
+    word is an error and the log is still moving) or "unknown"."""
+    path = LOG_DIR / "tunnel.log"
+    try:
+        age = time.time() - path.stat().st_mtime
+        with path.open("rb") as stream:
+            stream.seek(max(0, path.stat().st_size - 20000))
+            lines = stream.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return "unknown"
+    for line in reversed(lines):
+        if "Registered tunnel connection" in line:
+            return "registered"
+        if " ERR " in line or "Retrying connection" in line:
+            return "failing" if age < TUNNEL_LOG_FRESH_SECONDS else "unknown"
+    return "unknown"
+
+
+def internet_reachable() -> bool:
+    """Whether this machine can open a connection to Cloudflare at all."""
+    try:
+        socket.create_connection(("api.trycloudflare.com", 443), timeout=5).close()
+    except OSError:
+        return False
+    return True
+
+
+def _rebuild_allowed(now: float) -> bool:
+    """A replacement that did not bring the address back is repeated at half the rate each time, up to six hours."""
+    if _tunnel_rebuilt_at is None:
+        return True
+    return now - _tunnel_rebuilt_at >= min(TUNNEL_STUCK_SECONDS * 2 ** _tunnel_rebuilds, TUNNEL_BACKOFF_MAX_SECONDS)
+
+
+def _rebuild_tunnel(now: float, said: str) -> str:
+    global _tunnel_down_since, _tunnel_rebuilt_at, _tunnel_rebuilds, _tunnel_processes
+    _tunnel_down_since = None
+    _tunnel_rebuilt_at = now
+    _tunnel_rebuilds += 1
+    for pid in tunnel_pids():     # the tunnels to this service's port, as stop_dot2api finds them
+        kill_pid(pid)
+    time.sleep(1)
+    with _tunnel_lock:
+        _tunnel_processes = None
+    started = start_tunnel()
+    return _tr(said) if capture_tunnel_url() else _tr("{0}；重建后没有拿到新地址：{1}").format(_tr(said), started)
+
+
+def repair_tunnel(now: float | None = None) -> str | None:
+    """Keep a tunnel to the service: start one when none runs, replace one that is wedged.
+
+    A quick tunnel can lose its edge connection and stay up, retrying for days; its address then answers no one. That is
+    told from "this machine cannot reach its own address" (a DNS filter, a proxy, no network) by two facts: the
+    tunnel's own log says it is failing, and this machine can open a connection to Cloudflare. Without both, nothing is
+    replaced. Each replacement that does not bring the address back waits twice as long as the one before. A new
+    tunnel has a new address, which dot_reconnect gives to the Dot."""
+    global _tunnel_down_since, _tunnel_rebuilds
+    now = time.monotonic() if now is None else now
+    if not dot_ready():
+        _tunnel_down_since = None
+        return None
+    if not tunnel_pids():
+        return _rebuild_tunnel(now, "Dot2API 隧道进程已退出，已重新启动") if _rebuild_allowed(now) else None
+    try:
+        base = json.loads((LOG_DIR / "connect.json").read_text(encoding="utf-8")).get("public_base_url")
+    except (OSError, ValueError):
+        base = None
+    if not base:
+        return None
+    if http_ok(f"{base}/readyz", timeout=10):
+        _tunnel_down_since = None
+        _tunnel_rebuilds = 0
+        return None
+    if _tunnel_down_since is None:
+        _tunnel_down_since = now
+    if now - _tunnel_down_since < TUNNEL_STUCK_SECONDS:
+        return None
+    if tunnel_log_state() != "failing" or not internet_reachable() or not _rebuild_allowed(now):
+        return None
+    return _rebuild_tunnel(now, "Dot2API 隧道无响应，已重建")
 
 
 def stop_dot2api(tunnel: bool = True) -> str:
@@ -494,12 +635,26 @@ def muse_label() -> str:
     return _tr("启动中") if listener_pid(gateways.MUSE_PORT) is not None else _tr("已停止")
 
 
+DOT_FAULT_LABELS = {
+    "dot_credential_expired": "凭据已过期，等待自动续期",
+    "dot_credential_revoked": "凭据已被撤销",
+    "dot_credential_unknown": "凭据不在数据库中",
+    "dot_plugin_not_connected": "Dot 未连接到当前地址",
+    "dot_paused_in_chatgpt": "Dot 在 ChatGPT 中已暂停",
+}
+
+
 def dot_label() -> str:
     if not dot_ready():
-        return _tr("已停止")
-    if tunnel_pids():
-        return _tr("运行中")
-    return _tr("服务已开，隧道未开")
+        return _tr("启动失败：{0}").format(_dot_start_failure) if _dot_start_failure else _tr("已停止")
+    import dot_health
+    fault = dot_health.credential_fault(Path.home(), os.environ) or dot_health.plugin_fault(
+        Path.home(), STATE_DIR, bridge_installed=(bridge_home() / "config.json").is_file())
+    if fault:
+        return _tr(DOT_FAULT_LABELS[fault])
+    if not tunnel_pids():
+        return _tr("服务已开，隧道未开")
+    return _tr("隧道无响应，将自动重建") if _tunnel_down_since is not None else _tr("运行中")
 
 
 def chatgpt_label() -> str:
@@ -771,6 +926,62 @@ def _submit_renewal(expires: float) -> None:
     )
     with urllib.request.urlopen(request, timeout=30) as response:
         response.read()
+
+
+TOKEN_RENEW_WINDOW = 7 * 24 * 60 * 60
+_token_renewal_failure = ""
+
+
+def _dot_cli(*arguments: str) -> str:
+    done = run_hidden([str(uv_path()), "run", "--directory", str(DOT_ROOT), "--no-sync", "dot2api",
+                      "--data-dir", str(LOG_DIR / "data"), *arguments])
+    if done.returncode != 0:
+        raise RuntimeError((done.stderr or done.stdout).strip().splitlines()[-1][:200] if (done.stderr or done.stdout).strip()
+                           else f"exit {done.returncode}")
+    return done.stdout.strip()
+
+
+def _write_json(path: Path, data: dict) -> None:
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def renew_dot_tokens(now: float | None = None) -> str | None:
+    """Issue a new caller token and a new Dot token when theirs end within a week or have ended; None when nothing was due.
+
+    The caller token goes to client.json, only when that file names this machine's service (a remote service's key is
+    not in this database). The Dot token goes to connect.json with its MCP link, which the reconnect (dot_reconnect)
+    then gives to the Dot. Each token is issued and saved on its own, so one that cannot be issued never costs the
+    other. The old tokens run to their own end. Tokens are written by the files that own them and never printed or logged."""
+    global _token_renewal_failure
+    import dot_health
+    now = time.time() if now is None else now
+    database = LOG_DIR / "data" / "dot2api.sqlite3"
+    client_path, connect_path = LOG_DIR / "client.json", LOG_DIR / "connect.json"
+    if not (database.is_file() and client_path.is_file() and connect_path.is_file()):
+        return None
+    renewed = []
+    try:
+        client = json.loads(client_path.read_text(encoding="utf-8"))
+        connect = json.loads(connect_path.read_text(encoding="utf-8"))
+        for principal, holder, path, field in (("api", client, client_path, "api_key"), ("dot", connect, connect_path, "dot_token")):
+            if principal == "api" and not dot_health.is_local_service(client.get("base_url")):
+                continue
+            row = dot_health.token_row(database, str(holder.get(field) or ""))
+            if row is not None and not row[1] and row[0] - now >= TOKEN_RENEW_WINDOW:
+                continue
+            holder[field] = _dot_cli("token-issue", "--principal", principal)
+            if field == "dot_token" and connect.get("public_base_url"):
+                connect["mcp_url"] = f"{connect['public_base_url']}/mcp/{holder[field]}"
+            _write_json(path, holder)
+            renewed.append(principal)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+        failure = str(error)[:200]
+        told, _token_renewal_failure = _token_renewal_failure, failure
+        return None if told == failure else _tr("Dot2API 凭据续期失败：{0}").format(failure)
+    _token_renewal_failure = ""
+    return _tr("Dot2API 凭据已续期") if renewed else None
 
 
 def maintain_subscription() -> str | None:

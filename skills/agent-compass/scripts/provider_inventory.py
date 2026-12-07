@@ -1139,6 +1139,7 @@ def _discover(home=None, environ=None, now=None):
     read_magpie(home, environ, result, bindings)
     previous = previous_inventory(state_dir / 'provider-inventory.json')
     apply_removals(result, previous)
+    _pause_unusable_dot(result, home, environ, state_dir, now, web_home)
     _pause_disabled_plugins(result, state_dir)
     _sync_launcher_status(result)
     # One subscription can be exposed through multiple launchers/products. Keep
@@ -1663,6 +1664,18 @@ def read_cc_switch(home, environ, definitions, result, bindings):
                                 'plan': facts.get('plan'), 'status': 'paused' if entry.get('healthy') is False else 'bound' if matched else 'saved'})
 
 
+def _pause_unusable_dot(result, home, environ, state_dir, now, web_home):
+    """Dot stays `ready` on its configuration alone; a rejected credential or a plugin that was not given the published
+    address takes it out of routing, and the account says why (dot_health reads local files only and ends by itself)."""
+    row = result['accounts'].get('dot')
+    if not row or row['status'] != 'ready':
+        return
+    import dot_health
+    reason = dot_health.credential_fault(home, environ, now.timestamp()) or dot_health.plugin_fault(home, state_dir, bridge_installed=(web_home / 'config.json').is_file())
+    if reason:
+        row.update(status='paused', reason=reason)
+
+
 def _pause_disabled_plugins(result, state_dir):
     """A plugin the user switched off in the AgentCompass panel takes its account out of routing at once."""
     plugin_state, _ = read_json(state_dir / 'plugins.json')
@@ -2103,7 +2116,8 @@ def unavailable_reason(inventory, account, provider=None):
         return f'provider discovery: {account_state.unavailable_text(row)}'
     reason = (row.get('reason') or row.get('status')) if row.get('status') is not None and not account_state.dispatchable(row) else launcher.get('status')
     if reason and reason != 'ready':
-        return f'provider discovery: {reason}; restore the account in its local product or sign in again'
+        import dot_health
+        return f'provider discovery: {reason}; {dot_health.NEXT.get(reason, "restore the account in its local product or sign in again")}'
     return None
 
 

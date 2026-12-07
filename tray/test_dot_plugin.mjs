@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import { actionExpression, findControl } from "./dot_plugin.mjs";
+import { actionExpression, findControl, settingsUrl } from "./dot_plugin.mjs";
 
 const button = (text, attrs = {}) => ({
   innerText: text, getAttribute: (key) => attrs[key] ?? null,
@@ -36,4 +36,8 @@ test("ambiguous and disabled actions are refused", () => {
   assert.equal(findControl(root([button("Delete"), button("Delete")]), [], ["Delete"]), null);
   assert.equal(findControl(root([button("Delete", {"aria-disabled": "true"})]), [], ["Delete"]), null);
   assert.equal(findControl(null, [], ["Delete"]), null);
+});
+
+test("refresh, connect and delete are read from the plugin's settings page", () => {
+  assert.equal(settingsUrl("https://chatgpt.com/plugins/plugin_asdk_app_1"), "https://chatgpt.com/settings/plugins-settings/plugin_asdk_app_1");
 });

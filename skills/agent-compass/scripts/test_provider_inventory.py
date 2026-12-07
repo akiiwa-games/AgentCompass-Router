@@ -520,6 +520,23 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual({b.get('launch_model') for b in bundles}, set(config['env'].values()) - {'https://example.invalid', 'SECRET-gateway'})
         self.assertEqual(settings.read_bytes(), before)
 
+    def test_dot_with_a_rejected_credential_is_paused_with_the_reason_until_the_key_is_valid(self):
+        import hashlib
+        import sqlite3
+        self.write('.dot2api/client.json', {'base_url': 'http://127.0.0.1:8788', 'api_key': 'SECRET'})
+        database = self.home / '.dot2api/data/dot2api.sqlite3'
+        database.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(database)
+        connection.execute('CREATE TABLE tokens (hash TEXT PRIMARY KEY, principal TEXT, expires REAL, revoked INTEGER)')
+        connection.execute('INSERT INTO tokens VALUES (?,?,?,?)', (hashlib.sha256(b'SECRET').hexdigest(), 'api', self.now.timestamp() - 5, 0))
+        connection.commit()
+        self.assertEqual(self.discover()['accounts']['dot']['reason'], 'dot_credential_expired')
+        self.assertEqual(self.discover()['accounts']['dot']['status'], 'paused')
+        connection.execute('UPDATE tokens SET expires=?', (self.now.timestamp() + 3600,))
+        connection.commit()
+        connection.close()
+        self.assertEqual(self.discover()['accounts']['dot']['status'], 'ready')
+
     def test_AgentCompass_plugin_switch_pauses_dot_and_chatgpt_web_until_reenabled(self):
         self.write('.dot2api/client.json', {'base_url': 'http://127.0.0.1:8788', 'api_key': 'SECRET'})
         self.write('.codex-chatgpt-web-consult/config.json', {'mode': 'browser-only', 'browserInteractionMode': 'automatic',

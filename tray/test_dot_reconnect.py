@@ -12,21 +12,38 @@ MCP = BASE + "/mcp/secret-token"
 
 
 class DueTests(unittest.TestCase):
-    def test_the_registered_address_needs_nothing(self):
-        self.assertFalse(dr.due({"url": BASE}, BASE, NOW))
+    def test_the_registered_address_and_link_need_nothing(self):
+        self.assertFalse(dr.due({"url": BASE, "mcp_fp": dr.dot_health.mcp_fingerprint(MCP)}, BASE, NOW, MCP))
 
     def test_a_new_address_is_due(self):
-        self.assertTrue(dr.due({"url": "https://old"}, BASE, NOW))
+        self.assertTrue(dr.due({"url": "https://old"}, BASE, NOW, MCP))
 
     def test_a_failed_address_waits_before_the_next_try_and_stops_after_the_last(self):
         failed = {"url": "https://old", "failed_url": BASE, "failed_at": NOW - 60, "tries": 1}
-        self.assertFalse(dr.due(failed, BASE, NOW))
-        self.assertTrue(dr.due(failed, BASE, NOW + dr.RETRY_SECONDS))
-        self.assertFalse(dr.due({**failed, "tries": dr.MAX_TRIES}, BASE, NOW + 10 * dr.RETRY_SECONDS))
+        self.assertFalse(dr.due(failed, BASE, NOW, MCP))
+        self.assertTrue(dr.due(failed, BASE, NOW + dr.RETRY_SECONDS, MCP))
+        self.assertFalse(dr.due({**failed, "tries": dr.MAX_TRIES}, BASE, NOW + dr.SLOW_RETRY_SECONDS - 120, MCP))
+
+    def test_after_the_last_quick_try_attempts_go_on_slowly(self):
+        failed = {"url": "https://old", "failed_url": BASE, "failed_at": NOW, "tries": dr.MAX_TRIES}
+        self.assertTrue(dr.due(failed, BASE, NOW + dr.SLOW_RETRY_SECONDS, MCP))
+
+    def test_a_renewed_dot_token_changes_the_link_and_makes_the_registered_address_due(self):
+        state = {"url": BASE, "mcp_fp": dr.dot_health.mcp_fingerprint(MCP)}
+        self.assertTrue(dr.due(state, BASE, NOW, BASE + "/mcp/renewed-token"))
+
+    def test_a_record_without_a_fingerprint_does_not_show_the_link_was_given(self):
+        # Written by a released version: the same address may carry a renewed token. One reconnect settles it.
+        self.assertTrue(dr.due({"url": BASE}, BASE, NOW, MCP))
+
+    def test_a_dot_paused_in_chatgpt_is_looked_at_again_on_the_short_wait_not_the_slow_one(self):
+        paused = {"url": BASE, "mcp_fp": dr.dot_health.mcp_fingerprint(MCP), "wake_pending": True, "failed_at": NOW,
+                  "tries": dr.MAX_TRIES, "last_error": "paused: paused"}
+        self.assertTrue(dr.due(paused, BASE, NOW + dr.RETRY_SECONDS, MCP))
 
     def test_a_failure_on_an_older_address_does_not_hold_back_the_new_one(self):
         state = {"url": "https://old", "failed_url": "https://older", "failed_at": NOW, "tries": dr.MAX_TRIES}
-        self.assertTrue(dr.due(state, BASE, NOW))
+        self.assertTrue(dr.due(state, BASE, NOW, MCP))
 
 
 class TurnTests(unittest.TestCase):
@@ -135,6 +152,7 @@ class ReconnectTests(unittest.TestCase):
         state = dr.load_state()
         self.assertEqual((state["url"], state["failed_url"], state["tries"]), ("https://old", BASE, 2))
         self.assertEqual([call[0] for call in self.calls], ["register", "register"])
+        self.assertEqual(len(state["old_names"]), 1)   # the plugin the failed attempt may have created is removed later
 
     def test_a_failed_wake_is_reported_but_the_new_plugin_is_kept(self):
         dr.save_state({"url": "https://old", "name": "old"})
@@ -143,8 +161,36 @@ class ReconnectTests(unittest.TestCase):
         self.assertIn("没能给 Dot 发消息", message)
         self.assertEqual(dr.load_state()["url"], BASE)
         self.assertTrue(dr.load_state()["wake_pending"])
-        self.assertFalse(dr.due(dr.load_state(), BASE, NOW + 100000))
+        self.assertFalse(dr.due(dr.load_state(), BASE, NOW + 60, MCP))
+        self.assertTrue(dr.due(dr.load_state(), BASE, NOW + dr.RETRY_SECONDS, MCP))
         self.assertNotIn("remove", [call[0] for call in self.calls])
+
+    def test_a_renewed_link_is_registered_even_while_a_wake_is_pending(self):
+        dr.save_state({"url": BASE, "mcp_fp": dr.dot_health.mcp_fingerprint(BASE + "/mcp/older-token"), "name": dr.BASE_NAME + " older",
+                       "wake_pending": True, "failed_url": BASE, "failed_at": NOW - 99999, "tries": 1, "at": NOW})
+        with self.node({"register": {"ok": True}, "wake": {"ok": True}, "remove": {"ok": True}}):
+            dr.reconnect(NOW)
+        self.assertEqual([call[0] for call in self.calls], ["register", "wake", "remove"])
+        self.assertEqual(dr.load_state()["mcp_fp"], dr.dot_health.mcp_fingerprint(MCP))
+
+    def test_a_pending_wake_is_sent_again_later_without_registering_the_plugin_twice(self):
+        old = dr.BASE_NAME + " old"
+        dr.save_state({"url": BASE, "mcp_fp": dr.dot_health.mcp_fingerprint(MCP), "name": dr.BASE_NAME + " new", "old_names": [old], "wake_pending": True,
+                       "failed_url": BASE, "failed_at": NOW, "tries": 1, "at": NOW})
+        with self.node({"wake": {"ok": True}, "remove": {"ok": True}}):
+            dr.reconnect(NOW + dr.RETRY_SECONDS)
+        self.assertEqual([call[0] for call in self.calls], ["wake", "remove"])
+        self.assertFalse(dr.load_state()["wake_pending"])
+
+    def test_a_dot_paused_in_chatgpt_is_named_and_read_as_that_by_the_router_side(self):
+        dr.save_state({"url": "https://old", "name": "old"})
+        with self.node({"register": {"ok": True}, "wake": {"ok": False, "step": "paused", "error": "x"}}):
+            message = dr.reconnect(NOW)
+        self.assertIn("暂停", message)
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / ".dot2api").mkdir()
+            (Path(home) / ".dot2api/connect.json").write_text(json.dumps({"public_base_url": BASE, "mcp_url": MCP}))
+            self.assertEqual(dr.dot_health.plugin_fault(home, dr.STATE.parent), dr.dot_health.DOT_PAUSED)
 
     def test_dead_plugins_stay_on_the_list_when_removing_them_fails(self):
         old = dr.BASE_NAME + " old"

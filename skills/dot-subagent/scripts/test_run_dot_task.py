@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import unittest
+from unittest import mock
 
 import run_dot_task as runner
 
@@ -112,6 +113,31 @@ class WaitTests(unittest.TestCase):
             self.assertIn("applied hello.py: ok", err.getvalue())
             self.assertEqual(src.read_text(encoding="utf-8"), new_body)
 
+
+
+class ServiceStateSentenceTests(unittest.TestCase):
+    """A caller reads one plain sentence for "not running" and "credential rejected", never a traceback."""
+
+    def run_main(self, error):
+        def refuse(*args, **kwargs):
+            raise error
+        config = {"base_url": "http://127.0.0.1:1", "api_key": "k", "queue": "dot", "completion_timeout": 9, "task_ttl": 9}
+        err = io.StringIO()
+        with mock.patch.object(runner.urllib.request, "urlopen", refuse), mock.patch.object(runner, "load_config", return_value=config),                 mock.patch.object(runner.sys, "argv", ["run_dot_task.py", "run", "--prompt", "hi"]), contextlib.redirect_stderr(err):
+            code = runner.main()
+        return code, err.getvalue()
+
+    def test_a_refused_connection_says_the_service_is_not_running(self):
+        code, text = self.run_main(runner.urllib.error.URLError(ConnectionRefusedError(10061, "refused")))
+        self.assertEqual(code, runner.EXIT_USAGE)
+        self.assertIn("not running", text)
+        self.assertNotIn("Traceback", text)
+
+    def test_a_401_says_the_credential_was_rejected(self):
+        error = runner.urllib.error.HTTPError("http://127.0.0.1:1", 401, "no", {}, io.BytesIO(b"{}"))
+        code, text = self.run_main(error)
+        self.assertEqual(code, runner.EXIT_USAGE)
+        self.assertIn("rejected the credential", text)
 
 if __name__ == "__main__":
     unittest.main()

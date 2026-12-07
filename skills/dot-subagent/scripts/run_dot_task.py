@@ -68,6 +68,16 @@ def load_config() -> dict:
     }
 
 
+class DotUnavailable(Exception):
+    """The Dot service cannot be used now; the message is the one sentence a caller reads, with what to do."""
+
+
+NOT_RUNNING = ("The Dot service is not running on this machine. Start Dot2API from the AgentCompass tray "
+               "(Hosted Services); the tray starts it at sign-in and repairs its environment itself.")
+REJECTED = ("The Dot service rejected the credential (expired or revoked). The AgentCompass tray renews it "
+            "while it runs; open it, or run the tray's Dot2API restart, then try again.")
+
+
 def request(config: dict, method: str, path: str, body: dict | None, timeout: float):
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(
@@ -84,7 +94,14 @@ def request(config: dict, method: str, path: str, body: dict | None, timeout: fl
         with urllib.request.urlopen(req, timeout=timeout) as response:
             return response.status, response.read()
     except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            raise DotUnavailable(REJECTED) from None
         return exc.code, exc.read()
+    except (urllib.error.URLError, ConnectionError) as exc:
+        reason = getattr(exc, "reason", exc)
+        if isinstance(reason, (ConnectionError, OSError)) and not isinstance(reason, TimeoutError):
+            raise DotUnavailable(NOT_RUNNING) from None
+        raise
 
 
 def reply_text(result) -> str:
@@ -282,7 +299,11 @@ def doctor(config: dict) -> int:
         print(f"base_url: {config['base_url']}")
         print("ready: false")
         return EXIT_FAILED
-    status, raw = request(config, "GET", "/v1/models", None, 15)
+    try:
+        status, raw = request(config, "GET", "/v1/models", None, 15)
+    except DotUnavailable as exc:
+        status, raw = 401, b""
+        print(str(exc), file=sys.stderr)
     model = ""
     if status == 200:
         body = json.loads(raw.decode())
@@ -481,6 +502,14 @@ def main() -> int:
     run.add_argument("--no-wait", action="store_true",
                      help="Submit the task and return immediately after printing task_id.")
     args = parser.parse_args()
+    try:
+        return dispatch(args)
+    except DotUnavailable as exc:
+        print(f"Status: blocked\n{exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+
+def dispatch(args) -> int:
     try:
         config = load_config()
     except (OSError, json.JSONDecodeError, RuntimeError, ValueError) as exc:

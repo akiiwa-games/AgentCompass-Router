@@ -20,8 +20,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function connect() {
   const pages = await (await fetch(new URL("/json/list", endpoint))).json();
-  const page = pages.find((p) => p.type === "page" && p.url.startsWith("https://chatgpt.com"));
-  if (!page) throw new Error("no ChatGPT page in the bridge browser");
+  // Never a conversation tab (/c/...): the Pro consultation runs its turns there.
+  const chatgpt = pages.filter((p) => p.type === "page" && p.url.startsWith("https://chatgpt.com"));
+  const page = chatgpt.find((p) => !p.url.startsWith("https://chatgpt.com/c/"));
+  if (!page) throw new Error("no ChatGPT tab outside a conversation in the bridge browser; it is tried again later");
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error("cannot open the debug socket")); });
   let nextId = 1;
@@ -40,6 +42,9 @@ async function connect() {
     if (reply.result?.exceptionDetails) throw new Error(reply.result.exceptionDetails.exception?.description?.split("\n")[0] ?? "script error");
     return reply.result?.result?.value;
   };
+  // The bridge window is off-screen, so the page counts as hidden and does not finish loading. Emulating focus
+  // makes it run as a focused page without bringing any window forward or taking the keyboard.
+  await call("Emulation.setFocusEmulationEnabled", { enabled: true });
   return { call, evaluate, close: () => ws.close() };
 }
 
@@ -100,6 +105,7 @@ const actions = {
   cancel: [["button[data-testid=cancel]", "button[data-action=cancel]"] , ["Cancel", "取消"]],
   create: [["button[type=submit]", "button[data-testid=create-plugin]"], ["Create plugin", "Create as plugin", "创建为插件"]],
   confirmDelete: [["button[type=submit]", "button[data-testid=confirm-delete]", "button[data-action=delete-plugin]"], ["Delete", "Remove", "删除", "删除应用"]],
+  resume: [[], ["继续运行 你的 dot", "继续运行", "Resume your dot"]],
   send: [["button[data-testid=send-button]", "button[data-testid=fruitjuice-send-button]"], ["Send", "Send message", "发送"]],
 };
 
@@ -112,10 +118,10 @@ export function actionExpression(action, root = "document", name = "") {
 const actionSource = (action, root, name) => `return ${actionExpression(action, root, name)};`;
 const hasAction = (action, root, name) => `!!${actionExpression(action, root, name)}`;
 
-async function go(page, url, readyExpression) {
+async function go(page, url, readyExpression, seconds = 40) {
   await page.call("Page.navigate", { url });
   await sleep(1500);
-  await until(page, `open ${url}`, readyExpression, 40);
+  await until(page, `open ${url}`, readyExpression, seconds);
 }
 
 async function listPlugins(page) {
@@ -124,13 +130,16 @@ async function listPlugins(page) {
   return page.evaluate(`[...document.querySelectorAll('a[href^="/plugins/plugin_"]')].map((a) => (a.innerText || "").trim().split(String.fromCharCode(10))[0].trim())`);
 }
 
-// A plugin is connected when its detail page offers 刷新工具 (refresh tools); until then it offers 关联 (connect).
+// The detail page (/plugins/<id>) lists the plugin; refresh, connect and delete live on its settings page.
+export const settingsUrl = (href) => href.replace("/plugins/plugin_", "/settings/plugins-settings/plugin_");
+
+// A plugin is connected when its settings page offers 刷新工具 (refresh tools); until then it offers 关联 (connect).
 async function ensureConnected(page, name) {
   const installed = await listPlugins(page);
   if (!installed.includes(name)) throw new Step("verify", "the new plugin is not in the installed list");
   const href = await page.evaluate(`[...document.querySelectorAll('a[href^="/plugins/plugin_"]')].find((a) => (a.innerText || "").trim().split(String.fromCharCode(10))[0].trim() === ${JSON.stringify(name)})?.href ?? ""`);
   if (!href) throw new Step("verify", `no manage link for ${name}`);
-  await go(page, href, hasAction("remove"));
+  await go(page, settingsUrl(href), hasAction("remove"));
   await sleep(1500);
   const state = `(${hasAction("refresh")} ? "connected" : ${hasAction("connect")} ? "unconnected" : "unknown")`;
   if ((await page.evaluate(state)) === "unconnected") {
@@ -197,7 +206,7 @@ async function remove(page, names) {
     if (!installed.includes(name)) continue;
     const href = await page.evaluate(`[...document.querySelectorAll('a[href^="/plugins/plugin_"]')].find((a) => (a.innerText || "").trim().split(String.fromCharCode(10))[0].trim() === ${JSON.stringify(name)})?.href ?? ""`);
     if (!href) throw new Step("find", `no manage link for ${name}`);
-    await go(page, href, hasAction("remove"));
+    await go(page, settingsUrl(href), hasAction("remove"));
     await click(page, "delete", actionSource("remove"));
     await until(page, "confirm", `!!document.querySelector("[role=dialog]")`, 10);
     const dialog = await page.evaluate(`document.querySelector("[role=dialog]").innerText`);
@@ -217,8 +226,11 @@ async function remove(page, names) {
 // there makes it subscribe to the queue through the plugin that is connected at that moment.
 async function wake(page, text) {
   const composer = `document.querySelector('#prompt-textarea[contenteditable=true], [data-testid=dot-composer][contenteditable=true], [role=textbox][contenteditable=true], div[contenteditable=true][aria-label=Message], div[contenteditable=true][aria-label="消息"]')`;
-  await go(page, "https://chatgpt.com/dots/home", `!!${composer}`);
+  // The Dot's page loads the whole thread first; on a slow connection that takes over a minute.
+  await go(page, "https://chatgpt.com/dots/home", `!!${composer} || ${hasAction("resume")}`, 150);
   await sleep(2500);
+  // A paused Dot has a read-only composer. Resuming it is the account owner's decision, never this script's.
+  if (await page.evaluate(hasAction("resume"))) throw new Step("paused", "the Dot is paused in ChatGPT; the account owner resumes it with 继续运行 你的 dot");
   const typed = await page.evaluate(`(() => {
     const el = ${composer};
     el.focus();

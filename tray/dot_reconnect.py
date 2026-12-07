@@ -23,6 +23,7 @@ from pathlib import Path
 
 import owned_process
 import services
+import dot_health
 
 SCRIPT = Path(__file__).resolve().parent / "dot_plugin.mjs"
 STATE = services.STATE_DIR / "dot-plugin.json"
@@ -31,6 +32,7 @@ HOST = socket.gethostname()
 BASE_NAME = f"Dot {HOST}"
 RETRY_SECONDS = 20 * 60
 MAX_TRIES = 4
+SLOW_RETRY_SECONDS = 6 * 60 * 60   # after MAX_TRIES the attempts go on, slowly: a failure never ends by itself otherwise
 RUN_SECONDS = 300
 
 
@@ -113,17 +115,26 @@ def run_node(endpoint: str, *arguments: str) -> dict:
     return json.loads(lines[-1])
 
 
-def due(state: dict, base: str, now: float) -> bool:
-    if state.get("url") == base and state.get("wake_pending"):
-        # Sending may have succeeded even when the UI acknowledgement was lost.
-        # Recover the existing subscription/conversation rather than duplicate the wake.
-        return False
-    if state.get("url") == base and not state.get("wake_pending"):
-        return False
-    if state.get("failed_url") == base:
-        if state.get("tries", 0) >= MAX_TRIES or now - state.get("failed_at", 0) < RETRY_SECONDS:
-            return False
-    return True
+def given(state: dict, base: str, mcp: str) -> bool:
+    """True when the record says the Dot was given this address and this link. A record without a fingerprint was written
+    before links were fingerprinted, so it cannot say the link is the current one."""
+    return state.get("url") == base and state.get("mcp_fp") == dot_health.mcp_fingerprint(mcp)
+
+
+def due(state: dict, base: str, now: float, mcp: str) -> bool:
+    if given(state, base, mcp):
+        # The plugin is connected but the Dot may not have been told. Telling it again only makes it subscribe again,
+        # so the message is retried on the same schedule as a failed registration; it never waits for a person.
+        return bool(state.get("wake_pending")) and now - state.get("failed_at", 0) >= _retry_wait(state)
+    # A new address, or the same address with a renewed Dot token (the link the Dot holds carries the old one).
+    return not (state.get("failed_url") == base and now - state.get("failed_at", 0) < _retry_wait(state))
+
+
+def _retry_wait(state: dict) -> float:
+    """A Dot paused in ChatGPT is watched on the short wait: the owner's resume is picked up within it."""
+    if str(state.get("last_error") or "").startswith("paused:"):
+        return RETRY_SECONDS
+    return SLOW_RETRY_SECONDS if state.get("tries", 0) >= MAX_TRIES else RETRY_SECONDS
 
 
 def reconnect(now: float | None = None) -> str | None:
@@ -134,36 +145,45 @@ def reconnect(now: float | None = None) -> str | None:
         return None
     base, mcp = address
     state = load_state()
-    if not due(state, base, now):
+    if not due(state, base, now, mcp):
         return None
     endpoint = bridge_endpoint()
     if endpoint is None or not services.chatgpt_ready() or turn_active():
         return None
     if not services.http_ok(f"{base}/readyz", timeout=10):
         return None
-    # One name per address, so a retry after a half-finished attempt finds the plugin it already added.
-    name = f"{BASE_NAME} {hashlib.sha1(base.encode()).hexdigest()[:6]}"
-    with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
-        url_file = Path(directory) / "url.txt"
-        url_file.write_text(mcp, encoding="utf-8")
-        result = run_node(endpoint, "register", name, DESCRIPTION, str(url_file))
-    if not result.get("ok"):
-        tries = state.get("tries", 0) + 1 if state.get("failed_url") == base else 1
-        save_state({**state, "failed_url": base, "failed_at": now, "tries": tries, "last_error": f"{result.get('step')}: {result.get('error')}"})
-        return _tr('Dot 连接地址更新失败（{0}），稍后重试').format(f"{result.get('step')}") if tries == 1 else None
+    resuming = given(state, base, mcp) and state.get("wake_pending")
+    # One name per address and link, so a retry after a half-finished attempt finds the plugin it already added.
+    name = state["name"] if resuming else f"{BASE_NAME} {hashlib.sha1(mcp.encode()).hexdigest()[:6]}"
+    if not resuming:
+        with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
+            url_file = Path(directory) / "url.txt"
+            url_file.write_text(mcp, encoding="utf-8")
+            result = run_node(endpoint, "register", name, DESCRIPTION, str(url_file))
+        if not result.get("ok"):
+            tries = state.get("tries", 0) + 1 if state.get("failed_url") == base else 1
+            # The plugin may exist although a later step failed: remember its name so the next success removes it.
+            orphans = list(dict.fromkeys([*state.get("old_names", []), name]))
+            save_state({**state, "failed_url": base, "failed_at": now, "tries": tries, "old_names": orphans,
+                        "last_error": f"{result.get('step')}: {result.get('error')}"})
+            return _tr('Dot 连接地址更新失败（{0}），稍后重试').format(f"{result.get('step')}") if tries == 1 else None
     # Only this host's recorded names are eligible. Never scan account-wide names for deletion.
-    previous = list(dict.fromkeys(n for n in [state.get("name"), *state.get("old_names", [])]
+    previous = list(dict.fromkeys(n for n in [*([] if resuming else [state.get("name")]), *state.get("old_names", [])]
                                  if isinstance(n, str) and n.startswith(BASE_NAME + " ") and n != name))
-    current = {"host": HOST, "url": base, "name": name, "at": now, "old_names": previous, "wake_pending": True}
+    current = {"host": HOST, "url": base, "mcp_fp": dot_health.mcp_fingerprint(mcp), "name": name,
+               "at": state["at"] if resuming else now, "old_names": previous, "wake_pending": True}
     save_state(current)
     with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
         message_file = Path(directory) / "message.txt"
         message_file.write_text(wake_message(name), encoding="utf-8")
         woke = run_node(endpoint, "wake", str(message_file))
     if not woke.get("ok"):
+        paused = woke.get("step") == "paused"
         save_state({**current, "failed_url": base, "failed_at": now, "tries": state.get("tries", 0) + 1,
-                    "last_error": "wake did not complete; inspect the existing Dot conversation before retrying"})
-        return _tr("Dot 本机插件已连接；但没能给 Dot 发消息，请检查现有 Dot 对话并让它订阅；其他主机连接未更改")
+                    "last_error": ("paused: " if paused else "wake did not complete; it is sent again later: ") + str(woke.get("step"))})
+        if paused:
+            return _tr("Dot 在 ChatGPT 中已暂停：请在 Dot 页面点“继续运行 你的 dot”，之后自动重发连接消息") if not resuming else None
+        return _tr("Dot 本机插件已连接；但没能给 Dot 发消息，稍后自动重发；其他主机连接未更改") if not resuming else None
     current["wake_pending"] = False
     save_state(current)
     cleaned = run_node(endpoint, "remove", *previous) if previous else {"ok": True, "removed": []}
