@@ -38,12 +38,21 @@ The check does not exercise page selectors, but it remembers the last consultati
 could not select and verify GPT-6 Pro (`model_version_unavailable`, nothing sent) it answers
 `"ready": false` with the reason and exits 1, `agentcompass providers` lists the account as
 `surface_failing` and the tray shows "Running, model cannot be selected". Fix: update ChatGPT Web
-from the tray (the page's model picker changed). The same mark and listing follow a failed browser-surface
-preflight (`ui_preflight_failed`, nothing sent): the answer carries the helper's own words (for example "Browser
-surface not ready" while the previous turn's tab still shows "ChatGPT is working"), so `--check` no longer says ready
-for a send that would fail. The mark is `last-consultation.json` in the bridge
+from the tray (the page's model picker changed). A Browser surface still working on the previous answer (the launcher's tab shows `running` for minutes after a long
+consultation) is busy, not failing: a send waits for it, polling every 10 s up to `--busy-wait` seconds (default 600),
+announces the bound on stderr (`waiting_for_surface`), and after it refuses with nothing sent and no hold
+(`ui_surface_busy` in `state.json`). A surface that is not working and cannot take a prompt (`error`, `signed-out`,
+or a failed preflight) is `ui_preflight_failed`: the answer carries the helper's own words, `--check` says `"ready":
+false` with the page's state, and `agentcompass providers` lists `surface_failing`. That hold ends when the surface is
+observed ready or working (`agentcompass chatgpt-web --observe` prints what the launcher shows, read-only), not only
+after 12 hours. The mark is `last-consultation.json` in the bridge
 home; it ends by itself when the bridge version changes, 12 hours pass, or a consultation completes.
 The consultation's prompt is the brief and the consultation's own section only; the worker contract is not sent.
+An answer the bridge could not capture whole (`response.failed`, for example `browser_stream_inconsistent`, raised by
+the bridge's own page capture) is never written as `response.md`: the run is `incomplete` in `state.json`
+(`answer_complete: false`, `do_not_resend: true`), stdout prints `{"status": "incomplete", ...}`, and the final-answer
+text that arrived is kept as `partial-response.md`, marked `INCOMPLETE`. Read it as partial; do not resend a prompt
+already submitted.
 Every failure of `agentcompass chatgpt-web` (model not selectable, bridge not running, `--out`
 exists, bridge stopped answering) ends in one plain sentence on stderr, not a traceback. An actual consultation must also return a
 completed answer. For the 6.1.0 Chinese UI, the original Stop selector recognizes only English

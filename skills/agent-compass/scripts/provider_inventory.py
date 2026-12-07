@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import time
 import tomllib
@@ -823,6 +824,18 @@ def consult_configuration(web_home):
 CONSULT_LAST_FILE = 'last-consultation.json'   # written by skills/chatgpt-pro-consult/scripts/consult_bridge.py
 
 
+def observed_consult_surface(web_home):
+    """What the bridge app's Browser surface says it is now (`ready`, `running`, ...), read-only through the client's own
+    `chatgpt-web --observe`, or None when it cannot be observed."""
+    import entry
+    try:
+        done = subprocess.run(entry.argv('chatgpt-web', '--observe'), capture_output=True, timeout=30,
+                              env={**os.environ, 'PRO_CONSULT_HOME': str(web_home)})
+        return json.loads(done.stdout.decode('utf-8').strip().splitlines()[-1]).get('surface') if done.returncode == 0 else None
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
 def consult_blocker(web_home):
     """Why the bridge cannot send, or None: the last consultation failed to select and verify its model, or found the
     Browser surface not ready, on this bridge version, and its hold (`blocked_until`) has not lapsed. A new bridge version or the time ends it; nobody clears it."""
@@ -832,6 +845,9 @@ def consult_blocker(web_home):
     if until is None or datetime.now(timezone.utc) >= until or record.get('bridge_version') != config.get('releaseVersion'):
         return None
     if record.get('code') == 'ui_preflight_failed':      # consult_bridge.PREFLIGHT_FAILED
+        # A fact ends it: a surface now ready, or only working on an answer (a send waits for it), is not failing.
+        if observed_consult_surface(web_home) in ('ready', 'running', 'loading'):    # consult_bridge.BUSY_STATUSES
+            return None
         return (f"the ChatGPT Web Browser surface was not ready to send ({record.get('detail') or 'no detail'}; "
                 f"{record.get('at')}, bridge {record.get('bridge_version')}); restart ChatGPT Web from the tray, or it "
                 f"clears at the next consultation that is sent or at {until.isoformat()}")

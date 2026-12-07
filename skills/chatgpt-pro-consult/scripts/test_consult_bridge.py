@@ -117,9 +117,10 @@ class CaptureTests(unittest.TestCase):
             consult_bridge.record_outcome(root, {'version': '6.1.18'}, None)
             self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
 
-    def run_main(self, root, name, wire, version='6.1.18'):
+    def run_main(self, root, name, wire, version='6.1.18', busy_wait=None):
         (root / 'prompt.md').write_text('question', encoding='utf-8')
-        argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / name)]
+        argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / name),
+                *(['--busy-wait', str(busy_wait)] if busy_wait is not None else [])]
         with mock.patch.object(sys, 'argv', argv), mock.patch.object(consult_bridge, 'bridge_home', return_value=root):
             with mock.patch.object(consult_bridge, 'ensure_connection', return_value=('http://127.0.0.1:1', {'version': version})):
                 with mock.patch.object(consult_bridge.urllib.request, 'urlopen', return_value=contextlib.nullcontext(io.BytesIO(wire))):
@@ -229,7 +230,7 @@ class CaptureTests(unittest.TestCase):
         done = {'id': 'r', 'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'ok'}]}]}
         completed = b'data: ' + json.dumps({'type': 'response.completed', 'response': done}).encode() + b'\n\n'
         said = ['file:///x.mjs:38', ' if(...)throw Error(1)', '', 'Error: Browser surface not ready', '    at file:///x.mjs']
-        failed = mock.Mock(returncode=1, stderr='\n'.join(said).encode())
+        failed = mock.Mock(returncode=1, stdout=b'{"not_ready":"error"}\n', stderr='\n'.join(said).encode())
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / 'runtime').mkdir()
@@ -239,9 +240,70 @@ class CaptureTests(unittest.TestCase):
                 with self.assertRaisesRegex(consult_bridge.Refusal, 'not ready to send .Browser surface not ready'):
                     self.run_main(root, 'first', completed)
                 self.assertEqual(json.loads((root / 'first' / 'state.json').read_text())['status'], 'ui_preflight_failed')
-                self.assertIn('Browser surface not ready', consult_bridge.blocker(root, '6.1.18'))
+                with mock.patch.object(consult_bridge, 'observed_surface', return_value='error'):
+                    self.assertIn('Browser surface not ready', consult_bridge.blocker(root, '6.1.18'))
                 self.run_main(root, 'second', completed)
                 self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
+
+    def test_a_surface_still_working_is_waited_for_and_a_failing_hold_ends_when_the_surface_is_observed(self):
+        # Rule (consult_bridge.main, blocker): a Browser surface still working on the previous answer is busy, not failing.
+        # A send waits for it within the bound it announces, then refuses without a hold; only a surface that is not
+        # working and cannot take a prompt holds `ready` back, and that hold ends when the surface is observed ready or busy.
+        done = {'id': 'r', 'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'ok'}]}]}
+        completed = b'data: ' + json.dumps({'type': 'response.completed', 'response': done}).encode() + b'\n\n'
+        busy = mock.Mock(returncode=1, stdout=b'{"not_ready":"running"}\n', stderr=b'Error: Browser surface not ready (running)\n')
+        ready = mock.Mock(returncode=0, stdout=b'', stderr=b'')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'runtime').mkdir()
+            (root / 'runtime' / 'launcher-browser.json').write_text('{}', encoding='utf-8')
+            patched = (mock.patch.object(consult_bridge.os, 'name', 'nt'), mock.patch.object(consult_bridge.time, 'sleep'))
+            with patched[0], patched[1] as slept:
+                with mock.patch.object(consult_bridge.subprocess, 'run', side_effect=[busy, busy, ready]), \
+                        mock.patch.object(sys, 'stderr', io.StringIO()) as told:
+                    self.run_main(root, 'waited', completed)
+                self.assertEqual(slept.call_count, 2)
+                self.assertIn('"wait_up_to_seconds": ', told.getvalue())
+                self.assertEqual(json.loads((root / 'waited' / 'state.json').read_text())['status'], 'completed')
+                # Still working at the end of the bound: nothing sent, no hold, and the registry does not count it as sent.
+                with mock.patch.object(consult_bridge.subprocess, 'run', side_effect=[busy]), \
+                        mock.patch.object(consult_bridge, 'BUSY_WAIT_SECONDS', 0), \
+                        self.assertRaisesRegex(consult_bridge.Refusal, 'busy, not failing'):
+                    self.run_main(root, 'bound', completed, busy_wait=0)
+                self.assertEqual(json.loads((root / 'bound' / 'state.json').read_text())['status'], consult_bridge.SURFACE_BUSY)
+                self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
+                # A failing surface holds `ready` back until it is observed ready or working.
+                consult_bridge.record_outcome(root, {'version': '6.1.18'}, consult_bridge.PREFLIGHT_FAILED, 'Browser surface not ready (error)')
+                for seen, held in (('error', True), (None, True), ('ready', False), ('running', False)):
+                    with mock.patch.object(consult_bridge, 'observed_surface', return_value=seen):
+                        self.assertEqual(consult_bridge.blocker(root, '6.1.18') is not None, held, seen)
+                # `--check` reads the surface too: a page that cannot take a prompt is not ready, a working one is.
+                for seen, said in (('error', True), ('signed-out', True), ('running', False), ('ready', False), (None, False)):
+                    with mock.patch.object(consult_bridge, 'observed_surface', return_value=seen):
+                        self.assertEqual(consult_bridge.surface_reason(root) is not None, said, seen)
+
+    def test_an_answer_the_bridge_could_not_capture_whole_is_incomplete_and_kept_apart_from_an_answer(self):
+        # Rule (consult_bridge.receive, main): a response.failed that carries text keeps it as `partial-response.md` marked
+        # incomplete, never as `response.md`; the run is `incomplete`, tells the parent where the text is, and says do
+        # not resend a prompt already submitted.
+        event = {'type': 'response.failed', 'response': {'id': 'r', 'status': 'failed',
+                 'output': [{'type': 'message', 'phase': 'commentary', 'content': [{'type': 'output_text', 'text': 'notice'}]},
+                            {'type': 'message', 'phase': 'final_answer', 'content': [{'type': 'output_text', 'text': 'cut off in'}]}],
+                 'error': {'code': 'browser_stream_inconsistent', 'message': 'final DOM could not be aligned'}}}
+        wire = b'data: ' + json.dumps(event).encode() + b'\n\n'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with mock.patch('sys.stdout', new=io.StringIO()) as said, \
+                    self.assertRaisesRegex(consult_bridge.Incomplete, 'Do not resend.*partial-response.md|partial-response.md.*Do not resend'):
+                self.run_main(root, 'run', wire)
+            state = json.loads((root / 'run' / 'state.json').read_text())
+            self.assertEqual((state['status'], state['answer_complete'], state['do_not_resend']), ('incomplete', False, True))
+            partial = (root / 'run' / 'partial-response.md').read_text(encoding='utf-8')
+            self.assertTrue(partial.startswith('INCOMPLETE:'))
+            self.assertIn('cut off in', partial)
+            self.assertNotIn('notice', partial)
+            self.assertFalse((root / 'run' / 'response.md').exists())
+            self.assertIn('"status": "incomplete"', said.getvalue())
 
     def test_tools_are_never_accepted_as_advice(self):
         with self.assertRaisesRegex(ValueError, 'non-advisory'):

@@ -580,8 +580,12 @@ class DiscoveryTests(unittest.TestCase):
         record = {'at': '2026-12-07T13:19:01+00:00', 'outcome': 'failed', 'code': 'ui_preflight_failed',
                   'detail': 'Browser surface not ready', 'bridge_version': '6.2.1', 'blocked_until': '2999-01-01T00:00:00+00:00'}
         self.write('.codex-chatgpt-web-consult/last-consultation.json', record)
-        row = self.discover()['accounts']['chatgpt-web']
-        self.assertEqual(row['status'], 'surface_failing')
+        # The hold ends by a fact: a surface observed ready, or only working on an answer (a send waits for it), is not failing.
+        for seen, status in (('error', 'surface_failing'), (None, 'surface_failing'), ('ready', 'ready'), ('running', 'ready')):
+            with patch.object(inventory, 'observed_consult_surface', return_value=seen):
+                self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], status, seen)
+        with patch.object(inventory, 'observed_consult_surface', return_value='error'):
+            row = self.discover()['accounts']['chatgpt-web']
         self.assertIn('Browser surface not ready', row['reason'])
         self.write('.codex-chatgpt-web-consult/last-consultation.json', dict(record, outcome='completed', code=None, blocked_until=None))
         self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'ready')
