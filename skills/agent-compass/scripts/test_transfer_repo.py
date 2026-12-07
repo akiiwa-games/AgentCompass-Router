@@ -188,7 +188,38 @@ class APushHasAnEnd(Configured):
         deleted = [a[-1] for a in asked if a[:3] == ('api', '-X', 'DELETE')]
         self.assertEqual(deleted, ['repos/owner/dot-transfer/git/refs/heads/agentcompass/job2',
                                    'repos/owner/dot-transfer/git/refs/heads/agentcompass/job1'])
-        self.assertEqual(json.loads(tr.pushes_file().read_text(encoding='utf-8')), [])
+        self.assertEqual(list(tr.pushes_dir().glob('*.json')), [])
+
+    def test_the_intent_is_recorded_before_the_push_and_ends_only_when_the_branch_is_gone(self):
+        # Rule (transfer_repo.push / remove / _records): the record is written before the push, and without it nothing
+        # is pushed; a refused push ends its record once the branch is answered gone (404 is gone); a damaged record is
+        # still known by its file name and removed by its file's age.
+        built = {'archive': b'x' * 100, 'tree': 'e' * 40, 'entries': [], 'objects': '.', 'files': 1, 'bytes': 100,
+                 'left_out': {}}
+        records = lambda: sorted(r.name for r in tr.pushes_dir().glob('*.json'))      # noqa: E731
+        gone = lambda *args: (1, '', 'gh: Not Found (HTTP 404)')      # noqa: E731
+        seen = []
+
+        def refused(*args):
+            seen.append(records())
+            raise OSError('push rejected')
+
+        with patch.object(tr, 'snapshot', return_value=built), self.assertRaises(OSError):
+            tr.push('.', 'c' * 40, {}, 'owner/dot-transfer', ARCHIVE, 'j1', run=gone, git=refused)
+        self.assertEqual(seen, [['owner~dot-transfer~j1.json']])
+        self.assertEqual(records(), [])
+        tr.pushes_dir().rmdir()
+        tr.pushes_dir().write_text('a file where the records go', encoding='utf-8')
+        with patch.object(tr, 'snapshot', return_value=built), self.assertRaises(OSError):
+            tr.push('.', 'c' * 40, {}, 'owner/dot-transfer', ARCHIVE, 'j2', run=gone,
+                    git=lambda *args: self.fail('pushed without a record'))
+        tr.pushes_dir().unlink()
+        tr.pushes_dir().mkdir()
+        damaged = tr.pushes_dir() / 'owner~dot-transfer~old.json'
+        damaged.write_text('{not json', encoding='utf-8')
+        os.utime(damaged, (1000, 1000))
+        self.assertEqual(tr.sweep(now=1001 + tr.KEEP_SECONDS, run=gone), ['agentcompass/old'])
+        self.assertEqual(records(), [])
 
     def test_the_manifest_lists_no_held_back_file_and_names_the_branch_to_remove(self):
         # Rule (workspace_transfer.manifest): a returned file may replace only a file the runner was shown.

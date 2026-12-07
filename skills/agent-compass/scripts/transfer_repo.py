@@ -18,7 +18,7 @@ here runs. With it, a commit that no stranger can fetch reaches a runner whose d
   and never on another branch, in the form the runner declares it reads (`form`): `branch`, a tree of exactly those
   files, for a reader that reads files at a branch through its connector; `archive`, the files as one gzip tar archive in
   base64 text parts, for a runner whose connector returns whole text blobs and that rebuilds the tree on its own computer
-  (it checks the tree id to show it holds exactly those files). It records the branch; `remove` deletes such a branch, and only one this module
+  (it checks the tree id to show it holds exactly those files). It records the push before it is made (one file per push in `transfer-pushes/`); `remove` deletes such a branch, and only one this module
   recorded. The push and the deletion use the user's own `gh` login on this machine; no credential goes to a runner.
 - `collected` removes the branch a transfer manifest names (the result was collected, or the task was seen failed);
   `sweep` removes every recorded branch older than KEEP_SECONDS, at each push and each collection, so a branch whose
@@ -60,8 +60,28 @@ def state_dir():
     return Path(os.environ.get('ROUTER_STATE_DIR') or Path.home() / '.agent-compass').expanduser()
 
 
-def pushes_file():
-    return state_dir() / 'transfer-pushes.json'
+def pushes_dir():
+    return state_dir() / 'transfer-pushes'
+
+
+def _record_path(repo, branch):
+    """The record of one push: its file name alone says which repository and branch, so a record whose content is
+    damaged is still known (and removed by its file's own age)."""
+    owner, name = repo.split('/')
+    return pushes_dir() / f'{owner}~{name}~{branch[len(BRANCH_PREFIX):]}.json'
+
+
+def _records():
+    """[(record file, repo, branch, pushed at)] of every recorded push."""
+    out = []
+    for path in sorted(pushes_dir().glob('*~*~*.json')) if pushes_dir().is_dir() else ():
+        owner, name, job = path.stem.split('~', 2)
+        try:
+            at = float(json.loads(path.read_text(encoding='utf-8'))['at'])
+        except (OSError, ValueError, KeyError, TypeError):
+            at = path.stat().st_mtime
+        out.append((path, f'{owner}/{name}', BRANCH_PREFIX + job, at))
+    return out
 
 
 def configured():
@@ -247,17 +267,6 @@ def reach(workspace, commit, held_back, run=gh):
     return {'repo': repo, 'files': len(kept), 'bytes': sum(size or 0 for _, _, _, size in kept)}
 
 
-def _record(change):
-    path = pushes_file()
-    with override_store.locked(path):
-        try:
-            records = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            records = []
-        records = change([r for r in records if isinstance(r, dict)])
-        override_store.write(path, records)
-
-
 def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=None):
     """At the launch: build what may leave of `commit` (snapshot) in the form `reads` declares
     (workspace_access.transfer_repository) and push it as one parentless commit on the new branch agentcompass/<job> of
@@ -277,11 +286,24 @@ def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=N
                + f'. Removed when the work is collected, or after {KEEP_SECONDS // 3600} h.')
     rows = ([f'100644 blob {p["blob"]}\t{p["name"]}' for p in listed] if form == 'archive'
             else [f'{mode} blob {blob}\t{path}' for path, mode, blob in built['entries']])
-    pushed = (git or _git_push)(repo, branch, message, rows, {p['blob']: data for p, data in zip(listed, parts)},
-                                built['objects'])
     stamp = time.time() if now is None else now
-    _record(lambda records: [*records, {'repo': repo, 'branch': branch, 'commit': pushed, 'source_commit': commit,
-                                        'at': stamp}])
+    # The intent is recorded before the push: a record that cannot be written stops the push, and a push that fails
+    # ends its record only when the branch is seen gone; otherwise the sweep removes it by its age.
+    record = _record_path(repo, branch)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    noted = {'repo': repo, 'branch': branch, 'source_commit': commit, 'at': stamp}
+    with open(record, 'x', encoding='utf-8', newline='\n') as handle:
+        json.dump(noted, handle)
+    try:
+        pushed = (git or _git_push)(repo, branch, message, rows, {p['blob']: data for p, data in zip(listed, parts)},
+                                    built['objects'])
+    except BaseException:
+        remove(repo, branch, run=run)
+        raise
+    try:
+        override_store.write(record, dict(noted, commit=pushed))
+    except OSError:
+        pass        # the intent stays recorded, which is all the removal reads
     sweep(now=stamp, run=run)
     return {'repo': repo, 'branch': branch, 'commit': pushed, 'tree': built['tree'], 'form': form,
             'files': built['files'], 'bytes': built['bytes'], 'left_out': built['left_out'], 'parts': listed}
@@ -313,33 +335,28 @@ def _git_push(repo, branch, message, rows, blobs, objects):
         return commit
 
 
+GONE = ('HTTP 404', 'Not Found', 'Reference does not exist')
+
+
 def remove(repo, branch, run=gh):
-    """Delete a branch this module pushed and recorded, and drop its record. Anything else is left alone. True when the
-    branch is gone (deleted now, or already absent)."""
-    mine = lambda r: r.get('repo') == repo and r.get('branch') == branch      # noqa: E731
-    try:
-        records = json.loads(pushes_file().read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        records = []
-    if not str(branch).startswith(BRANCH_PREFIX) or not any(isinstance(r, dict) and mine(r) for r in records):
+    """Delete a branch this module recorded, and end its record once the branch is gone (deleted now, or answered as
+    not found: gone is gone). Anything not recorded here is left alone. True when the branch is gone."""
+    if not isinstance(repo, str) or not REPO.fullmatch(repo) or not str(branch).startswith(BRANCH_PREFIX):
+        return False
+    record = _record_path(repo, branch)
+    if not record.exists():
         return False
     code, out, err = run('api', '-X', 'DELETE', f'repos/{repo}/git/refs/heads/{branch}')
-    gone = code == 0 or 'Reference does not exist' in (out + err)
+    gone = code == 0 or any(said in out + err for said in GONE)
     if gone:
-        _record(lambda kept: [r for r in kept if not mine(r)])
+        record.unlink(missing_ok=True)
     return gone
 
 
 def sweep(now=None, run=gh):
     """Remove every recorded branch pushed more than KEEP_SECONDS ago. Returns the branches removed."""
     stamp = time.time() if now is None else now
-    try:
-        records = json.loads(pushes_file().read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return []
-    old = [r for r in records if isinstance(r, dict) and isinstance(r.get('at'), (int, float))
-           and stamp - r['at'] > KEEP_SECONDS]
-    return [r['branch'] for r in old if remove(r.get('repo'), r.get('branch'), run=run)]
+    return [branch for _, repo, branch, at in _records() if stamp - at > KEEP_SECONDS and remove(repo, branch, run=run)]
 
 
 def collected(manifest, run=gh):
