@@ -367,9 +367,11 @@ class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
                                     needs_repo_files=True)
         running = self.exclusions(needs, self.accounts, work_kind='exploration_forensics', access='read-only', needs_repo_files=True)
         changing = self.exclusions(needs, self.accounts, work_kind='code_implementation', access='write', needs_repo_files=True)
-        # A workspace of changes the row has no way to receive (it declares no packet): refused with the reason in the plan.
-        dirty = self.exclusions({'workspace': PUBLIC}, self.accounts, work_kind='code_audit', read_only_review=True,
-                                access='read-only', needs_repo_files=True)
+        # A workspace whose changes or files exceed the packet the row declares: refused with the reason in the plan.
+        bound = {model: spec['workspace_access']['packet_bytes'] for model, spec in rows.items()}
+        dirty = {model: self.exclusions({'workspace': dict(PUBLIC, changed_bytes=size + 1)}, self.accounts,
+                                        work_kind='code_audit', read_only_review=True, access='read-only',
+                                        needs_repo_files=True)[model] for model, size in bound.items()}
         for model, spec in rows.items():
             with self.subTest(model=model):
                 # The test host allows only some accounts: that exclusion is the setting's, not this task's.
@@ -377,7 +379,7 @@ class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
                 self.assertIn('advisor only; cannot execute', running[model])
                 self.assertIn('advisor only; cannot execute', changing[model])
                 self.assertIn('cannot return files', ' '.join(changing[model]))
-                self.assertEqual(spec['workspace_access']['receives_files'], False)
+                self.assertTrue(spec['workspace_access']['receives_files'])
                 self.assertIn('do not fit', ' '.join(dirty[model]))
 
     def test_a_remote_route_keeps_work_that_needs_files_only_when_its_launcher_carries_them(self):

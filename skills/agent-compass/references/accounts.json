@@ -2182,13 +2182,15 @@
    "workspace_access": {
     "fetches_public_repository": true,
     "reads_repository_by": "its connected GitHub connector",
-    "receives_files": false,
+    "receives_files": true,
     "returns_files": false,
+    "packet_bytes": 38467,
+    "packet_bytes_reason": "the one text packet measured to arrive whole in a ChatGPT Web prompt (not a limit found)",
     "runs_on": "a ChatGPT conversation: it runs nothing and verifies nothing on any machine",
     "source": {
      "kind": "maintainer",
      "as_of": "2026-12-07",
-     "statement": "maintainer measurement (a worker's run for the owner), 2026-12-07, through the ChatGPT Web bridge 6.2.1 with the read-repository instruction: the consultation read skills/agent-compass/scripts/launch_failures.py of a public GitHub repository at a named commit through its connected GitHub connector, quoted the line MAX_COOLDOWN_MINUTES = 120 and the file's git blob id (both matched git), named the access it used and marked what it could not read, and ran no code. receives_files is false because no packet in a prompt has been measured: one of 38,467 bytes was prepared and the bridge's browser-surface preflight failed before it was sent, three times. Set receives_files with packet_bytes and its reason once a packet is measured to arrive whole."
+     "statement": "maintainer measurement (a worker's run for the owner), 2026-12-07, through the ChatGPT Web bridge 6.2.1 with the read-repository instruction: the consultation read skills/agent-compass/scripts/launch_failures.py of a public GitHub repository at a named commit through its connected GitHub connector, quoted the line MAX_COOLDOWN_MINUTES = 120 and the file's git blob id (both matched git), named the access it used and marked what it could not read, and ran no code. A second measurement the same day sent a text packet of 38,467 bytes (five public files, one carrying an uncommitted local edit) inside the prompt: the consultation quoted the exact last non-blank line of all five files, the uncommitted edit included, and named its access as the text of the prompt, so the packet arrived whole. The bridge then ended that run with browser_stream_inconsistent (its final DOM could not be aligned with the streamed text) and the captured answer stops inside its closing list; the packet is not affected. packet_bytes is the one size measured to arrive whole, not a limit found."
     }
    },
    "api_family": "codex",

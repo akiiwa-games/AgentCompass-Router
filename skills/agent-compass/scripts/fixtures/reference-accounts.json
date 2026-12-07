@@ -254,8 +254,10 @@
       "workspace_access": {
         "fetches_public_repository": true,
         "reads_repository_by": "its connected GitHub connector",
-        "receives_files": false,
+        "receives_files": true,
         "returns_files": false,
+        "packet_bytes": 38467,
+        "packet_bytes_reason": "the one text packet measured to arrive whole in a ChatGPT Web prompt (not a limit found)",
         "runs_on": "a ChatGPT conversation: it runs nothing and verifies nothing on any machine",
         "source": {
           "kind": "maintainer",
