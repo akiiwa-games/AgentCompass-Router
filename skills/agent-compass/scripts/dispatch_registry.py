@@ -822,7 +822,7 @@ CONSULT_STAMP = '%Y%m%d-%H%M%S'
 # What the bridge's own `state.json` (skills/chatgpt-pro-consult consult_bridge.main) says of a consultation whose prompt
 # was never sent: written before the send is attempted, or when the Browser surface was not ready. Any other status
 # (`submission_attempted`, `completed`, `unresolved`) is a prompt that was submitted.
-CONSULT_NOT_SENT = ('prepared', 'ui_preflight_failed', 'ui_surface_busy')
+CONSULT_NOT_SENT = ('prepared', 'ui_preflight_failed', 'ui_surface_busy', 'not_sent')
 CONSULT_FOLDER_SECONDS = 120    # how long before a row's launch roll named the folder, for a row that stored no folder
 
 

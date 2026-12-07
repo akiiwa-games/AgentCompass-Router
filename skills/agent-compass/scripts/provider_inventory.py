@@ -845,12 +845,18 @@ def consult_blocker(web_home):
     if until is None or datetime.now(timezone.utc) >= until or record.get('bridge_version') != config.get('releaseVersion'):
         return None
     if record.get('code') == 'ui_preflight_failed':      # consult_bridge.PREFLIGHT_FAILED
-        # A fact ends it: a surface now ready, or only working on an answer (a send waits for it), is not failing.
-        if observed_consult_surface(web_home) in ('ready', 'running', 'loading'):    # consult_bridge.BUSY_STATUSES
+        # Only a hold whose recorded cause was a status the surface showed ends by that status changing (ready, or working
+        # on an answer: a send waits for it); a helper failure without one ends by its time or by a send that gets through.
+        if record.get('surface_status') and observed_consult_surface(web_home) in ('ready', 'running', 'loading'):
             return None
         return (f"the ChatGPT Web Browser surface was not ready to send ({record.get('detail') or 'no detail'}; "
                 f"{record.get('at')}, bridge {record.get('bridge_version')}); restart ChatGPT Web from the tray, or it "
                 f"clears at the next consultation that is sent or at {until.isoformat()}")
+    if record.get('code') == 'ui_surface_busy':          # consult_bridge.SURFACE_BUSY
+        if observed_consult_surface(web_home) == 'ready':
+            return None
+        return (f"the ChatGPT Web Browser surface was still working on an earlier answer ({record.get('detail') or 'busy'}; "
+                f"{record.get('at')}); the route is out until {until.isoformat()} or until the surface is observed ready")
     return (f"could not select and verify GPT-6 Pro in the ChatGPT page ({record.get('at')}, bridge "
             f"{record.get('bridge_version')}); update ChatGPT Web from the tray, or it clears at {until.isoformat()}")
 

@@ -581,11 +581,23 @@ class DiscoveryTests(unittest.TestCase):
                   'detail': 'Browser surface not ready', 'bridge_version': '6.2.1', 'blocked_until': '2999-01-01T00:00:00+00:00'}
         self.write('.codex-chatgpt-web-consult/last-consultation.json', record)
         # The hold ends by a fact: a surface observed ready, or only working on an answer (a send waits for it), is not failing.
+        record = dict(record, surface_status='error')
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', record)
         for seen, status in (('error', 'surface_failing'), (None, 'surface_failing'), ('ready', 'ready'), ('running', 'ready')):
             with patch.object(inventory, 'observed_consult_surface', return_value=seen):
                 self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], status, seen)
         with patch.object(inventory, 'observed_consult_surface', return_value='error'):
             row = self.discover()['accounts']['chatgpt-web']
+        # A hold with no recorded status (the helper failed without one) is not lifted by looking at the surface; a busy hold
+        # ends when the surface is observed ready and not before its time.
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', {k: v for k, v in record.items() if k != 'surface_status'})
+        with patch.object(inventory, 'observed_consult_surface', return_value='ready'):
+            self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'surface_failing')
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', dict(record, code='ui_surface_busy', detail='it showed running'))
+        for seen, status in (('running', 'surface_failing'), (None, 'surface_failing'), ('ready', 'ready')):
+            with patch.object(inventory, 'observed_consult_surface', return_value=seen):
+                self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], status, seen)
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', record)
         self.assertIn('Browser surface not ready', row['reason'])
         self.write('.codex-chatgpt-web-consult/last-consultation.json', dict(record, outcome='completed', code=None, blocked_until=None))
         self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'ready')

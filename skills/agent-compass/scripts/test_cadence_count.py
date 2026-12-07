@@ -190,9 +190,9 @@ class RegistryLaunchRecords(unittest.TestCase):
                 'chatgpt-web', name, f'decision-{name}', BUNDLE, brief_path=str(brief),
                 consult_out=str(folder) if stored else None, now=launched, path=self.path)
 
-        sent = ('submission_attempted', 'completed', 'unresolved', None)       # None: no record to read
+        sent = ('submission_attempted', 'completed', 'unresolved', 'incomplete', None)   # None: no record to read
         held = 0
-        for status in (*sent, 'prepared', 'ui_preflight_failed'):
+        for status in (*sent, 'prepared', 'ui_preflight_failed', 'ui_surface_busy', 'not_sent'):
             row = consult(f'stored-{status}', status)
             held += status in sent
             self.assertEqual(registry.launch_record(row, NOW)['at'] is not None, status in sent, status)

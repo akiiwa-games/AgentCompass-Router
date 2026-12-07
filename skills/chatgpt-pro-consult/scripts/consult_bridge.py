@@ -26,8 +26,11 @@ START_WAIT_SECONDS = 90
 LAST_FILE = 'last-consultation.json'
 SELECTION_FAILED = 'model_version_unavailable'   # the bridge's code when it cannot select and verify the model
 PREFLIGHT_FAILED = 'ui_preflight_failed'         # this client's code when the app's Browser surface is not ready to send
-BLOCKING = (SELECTION_FAILED, PREFLIGHT_FAILED)  # the codes that hold `ready` back
-SURFACE_BUSY = 'ui_surface_busy'                 # this client's status when the surface was still working at the wait's end
+SURFACE_BUSY = 'ui_surface_busy'                 # this client's code when the surface was still working at the wait's end
+BLOCKING = (SELECTION_FAILED, PREFLIGHT_FAILED, SURFACE_BUSY)   # the codes that hold `ready` back
+# The bridge's own failures at the composer's controls, raised before the prompt is placed: nothing was sent.
+NOT_SENT_CODES = (SELECTION_FAILED, 'chatgpt_model_controls_unavailable', 'chatgpt_effort_locked')
+BUSY_HOLD_MINUTES = 30                           # the launcher keeps a finished turn's tab this long (RETAINED_TURN_TAB_TTL_MS)
 BUSY_STATUSES = ('running', 'loading', 'active_request')   # the launcher's words (and the bridge's) for work in progress
 FAILING_STATUSES = ('error', 'signed-out')          # what the launcher shows when the page cannot take a prompt
 BUSY_WAIT_SECONDS = 600                          # how long a send waits for a surface still working on the previous answer
@@ -67,8 +70,16 @@ class Refusal(ValueError):
     """A failure the caller reads as one plain sentence saying what to do."""
 
 
+class NotSent(Refusal):
+    """A consultation the bridge failed before the page took the prompt: nothing was sent, and it may be sent again."""
+
+
 class Incomplete(Refusal):
-    """A submitted prompt whose answer the bridge could not hand over whole: not a success, and not a reason to resend."""
+    """A prompt that was, or may have been, submitted and whose answer the bridge could not hand over whole: not a
+    success, and not a reason to resend. `sent` is whether the events say the page took it."""
+    def __init__(self, text, sent):
+        super().__init__(text)
+        self.sent = sent
 
 
 def save(path, data):
@@ -115,6 +126,14 @@ def connection(home):
     return base, health
 
 
+def last_record(home):
+    try:
+        record = json.loads((home / LAST_FILE).read_text(encoding='utf-8'))
+        return record if isinstance(record, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 def blocker(home, version):
     """The sentence saying why the bridge cannot be called ready, or None. Ends by time or by a new bridge version."""
     try:
@@ -126,10 +145,15 @@ def blocker(home, version):
     if datetime.now(timezone.utc) >= until or record.get('bridge_version') != version:
         return None
     if record.get('code') == PREFLIGHT_FAILED:
-        # A fact ends it: a surface now ready, or only working on an answer, is not failing, and a send waits for it.
-        if observed_surface(home) in ('ready', *BUSY_STATUSES):
+        # Only a hold whose cause was a status the surface showed ends by that status changing; one the helper failed
+        # without a status (no control found, no answer in time) ends by its time or by a send that gets through.
+        if record.get('surface_status') and observed_surface(home) in ('ready', *BUSY_STATUSES):
             return None
-        return preflight_sentence(version, record.get('at'), record.get('detail'))
+        return preflight_sentence(version, record.get('at'), record.get('detail'), bool(record.get('surface_status')))
+    if record.get('code') == SURFACE_BUSY:
+        if observed_surface(home) == 'ready':
+            return None
+        return busy_hold_sentence(record.get('detail'), until)
     return selection_sentence(version, record.get('at'))
 
 
@@ -158,15 +182,22 @@ def surface_reason(home):
             'ChatGPT Web from the AgentCompass tray (Hosted Services); this reads again as ready once the page does.')
 
 
-def preflight_sentence(version, at, detail):
+def preflight_sentence(version, at, detail, by_status=False):
     return (f'The ChatGPT Web Browser surface was not ready to send ({detail or "no detail"}; bridge {version}, failed {at}); '
             'nothing was sent. Restart ChatGPT Web from the AgentCompass tray (Hosted Services), then retry. This clears '
-            f'on the next consultation that is sent, when the bridge version changes, or after {BLOCK_HOURS} hours.')
+            + ('when the surface is observed ready or working, ' if by_status else '')
+            + f'on the next consultation that is sent, when the bridge version changes, or after {BLOCK_HOURS} hours.')
 
 
-def busy_sentence(waited, seen):
+def busy_sentence(waited, seen, until):
     return (f'The ChatGPT Web Browser surface was still working on an earlier answer after {waited} s (it showed '
-            f'"{seen}"); nothing was sent. It is busy, not failing: run this again, or wait for it to finish.')
+            f'"{seen}"); nothing was sent. It is busy, not failing: the route is out until {until:%H:%M} UTC '
+            f'({BUSY_HOLD_MINUTES} minutes) or until the surface is observed ready; run this again then.')
+
+
+def busy_hold_sentence(detail, until):
+    return (f'The ChatGPT Web Browser surface is still working on an earlier answer ({detail or "busy"}); nothing was sent. '
+            f'The route is out until {until:%H:%M} UTC or until the surface is observed ready.')
 
 
 def selection_sentence(version, at):
@@ -176,13 +207,16 @@ def selection_sentence(version, at):
             f'changes or after {BLOCK_HOURS} hours.')
 
 
-def record_outcome(home, health, code, detail=None):
-    """Keep the last consultation's result: a failed model selection blocks `ready`, a completed answer lifts it."""
+def record_outcome(home, health, code, detail=None, status=None):
+    """Keep the last consultation's result: a failed model selection or surface blocks `ready`, a completed answer lifts
+    it. `status` is the surface status that caused a preflight failure, when it was one (the record keeps the cause)."""
     now = datetime.now(timezone.utc)
     blocked = code in BLOCKING
+    hold = timedelta(minutes=BUSY_HOLD_MINUTES) if code == SURFACE_BUSY else timedelta(hours=BLOCK_HOURS)
     record = {'at': now.isoformat(), 'outcome': 'completed' if code is None else 'failed', 'code': code,
               'bridge_version': health.get('version'), **({'detail': detail} if detail else {}),
-              'blocked_until': (now + timedelta(hours=BLOCK_HOURS)).isoformat() if blocked else None}
+              **({'surface_status': status} if status else {}),
+              'blocked_until': (now + hold).isoformat() if blocked else None}
     # Advisory: a write another consultation or a reader got in the way of is lost, never a failed consultation. Each
     # writer has its own temporary name, so two at once cannot take the same one.
     temporary = home / f'{LAST_FILE}.{os.getpid()}.tmp'
@@ -258,6 +292,7 @@ def receive(stream, directory, state):
     """Persist SSE before interpretation; EOF/deltas alone never count as success."""
     with (directory / 'events.sse').open('wb') as log:
         data = []
+        streamed = False        # an output event came before a failure: the page took the prompt
         for raw in stream:
             log.write(raw)
             log.flush()
@@ -272,6 +307,7 @@ def receive(stream, directory, state):
                 event = json.loads(payload)
                 kind = event.get('type', '')
                 response = event.get('response', {})
+                streamed = streamed or kind.startswith('response.output') or '.delta' in kind
                 if response.get('id'):
                     state['response_id'] = response['id']
                     save(directory / 'state.json', state)
@@ -279,21 +315,29 @@ def receive(stream, directory, state):
                     save(directory / 'terminal.json', event)
                     code = (response.get('error') or event.get('error') or {}).get('code')
                     state['error_code'] = code
-                    if code == SELECTION_FAILED:
-                        raise Refusal(selection_sentence(state.get('bridge_version'), state.get('created_at')))
                     message = (response.get('error') or event.get('error') or {}).get('message')
+                    if code == SELECTION_FAILED:
+                        raise NotSent(selection_sentence(state.get('bridge_version'), state.get('created_at')))
+                    if code in NOT_SENT_CODES and not streamed:
+                        raise NotSent(f'The ChatGPT Web bridge could not set up the page ({code}: {message or "no message"}); '
+                                      'nothing was sent, and the prompt may be sent again once that is fixed.')
                     kept = message_text(response, final_only=True).strip()
+                    sent = bool(kept) or streamed or code == 'chatgpt_submitted_turn_failed'
                     if kept:
                         (directory / 'partial-response.md').write_text(
                             f'INCOMPLETE: the bridge could not capture this answer whole ({code}); it stops where the '
                             f'capture failed and is not the answer.\n\n{kept}\n', encoding='utf-8')
                     raise Incomplete(
-                        f'The ChatGPT Web consultation was submitted, but its answer could not be captured whole '
-                        f'({code or kind}: {message or "no message"}). '
+                        ('The ChatGPT Web consultation was submitted, but its answer could not be captured whole '
+                         if sent else
+                         'The ChatGPT Web bridge reported a failure and its events do not say whether the page took the '
+                         'prompt: the bridge could not tell, so it may have been submitted ')
+                        + f'({code or kind}: {message or "no message"}). '
                         + (f'The text that arrived, which stops where the capture failed, is in '
                            f'{directory / "partial-response.md"}: read it as incomplete, it is not the answer. ' if kept
                            else 'No answer text was kept. ')
-                        + f'Do not resend: the prompt was already submitted (see {directory / "state.json"}).')
+                        + f'Do not resend: {"the prompt was already submitted" if sent else "it may already be submitted"} '
+                          f'(see {directory / "state.json"}).', sent)
                 if kind == 'response.completed':
                     save(directory / 'response.json', response)
                     return response
@@ -352,24 +396,27 @@ def main():
         started = time.monotonic()
         told = False
         while True:
-            preflight = subprocess.run(['node', str(helper), '--home', str(bridge_home()),
-                                        '--out', str(args.out / 'browser_surface_preflight.json'),
-                                        '--base', base],
-                                       capture_output=True, timeout=25,
-                                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            if preflight.returncode == 0:
-                break
-            # What the helper said (its `not_ready` status line and its own `Error: ...` line), so a surface is told, not guessed at.
-            seen = None
-            for line in preflight.stdout.decode('utf-8', 'replace').splitlines():
-                try:
-                    seen = json.loads(line).get('not_ready', seen)
-                except (ValueError, AttributeError):
-                    continue
-            said = [line.strip() for line in preflight.stderr.decode('utf-8', 'replace').splitlines()
-                    if line.strip().startswith('Error:')]
-            detail = said[0][len('Error:'):].strip() if said else f'the helper exited {preflight.returncode}'
             waited = int(time.monotonic() - started)
+            # The wait only looks (read-only); the preflight, which clicks the navigation control, runs when the surface
+            # does not read as working.
+            seen = observed_surface(home)
+            preflight = None
+            if seen not in BUSY_STATUSES:
+                preflight = subprocess.run(['node', str(helper), '--home', str(bridge_home()),
+                                            '--out', str(args.out / 'browser_surface_preflight.json'),
+                                            '--base', base],
+                                           capture_output=True, timeout=25,
+                                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                if preflight.returncode == 0:
+                    break
+                # What the helper said (its `not_ready` status line and its own `Error: ...` line), so a surface is told,
+                # not guessed at.
+                seen = None
+                for line in preflight.stdout.decode('utf-8', 'replace').splitlines():
+                    try:
+                        seen = json.loads(line).get('not_ready', seen)
+                    except (ValueError, AttributeError):
+                        continue
             if seen in BUSY_STATUSES:
                 # Still working on the previous answer: busy, not failing. Wait for it, within a bound the caller is told.
                 if not told:
@@ -379,17 +426,27 @@ def main():
                 if waited < args.busy_wait:
                     time.sleep(BUSY_POLL_SECONDS)
                     continue
+                until = datetime.now(timezone.utc) + timedelta(minutes=BUSY_HOLD_MINUTES)
                 save(args.out / 'state.json', {'status': SURFACE_BUSY, 'submission_attempted': False, 'UI_submitted': False,
                      'surface': seen, 'waited_seconds': waited, 'created_at': datetime.now(timezone.utc).isoformat(),
                      'recovery': 'The surface was still working on an earlier answer; no request was sent. Run again.'})
-                raise Refusal(busy_sentence(waited, seen))
+                record_outcome(home, health, SURFACE_BUSY, f'it showed "{seen}" for {waited} s')
+                raise Refusal(busy_sentence(waited, seen, until))
+            said = [line.strip() for line in preflight.stderr.decode('utf-8', 'replace').splitlines()
+                    if line.strip().startswith('Error:')]
+            detail = said[0][len('Error:'):].strip() if said else f'the helper exited {preflight.returncode}'
             save(args.out / 'state.json', {'status': PREFLIGHT_FAILED,
                  'submission_attempted': False, 'UI_submitted': False, 'detail': detail,
                  'created_at': datetime.now(timezone.utc).isoformat(),
                  'recovery': 'Inspect the observed bridge Browser surface; no request was sent.'})
-            # The surface is not working and cannot take a prompt: `ready` and the router's reading of the account say so too.
-            record_outcome(home, health, PREFLIGHT_FAILED, detail)
-            raise Refusal(preflight_sentence(health.get('version'), datetime.now(timezone.utc).isoformat(), detail))
+            # The surface is not working and cannot take a prompt: `ready` and the router's reading of the account say so
+            # too. The record keeps the cause: a status the surface showed (it ends when that changes), or a helper failure
+            # without one (it ends by its time or by a send that gets through).
+            record_outcome(home, health, PREFLIGHT_FAILED, detail, status=seen)
+            raise Refusal(preflight_sentence(health.get('version'), datetime.now(timezone.utc).isoformat(), detail,
+                                             bool(seen)))
+        if (last_record(home) or {}).get('code') in (PREFLIGHT_FAILED, SURFACE_BUSY):
+            record_outcome(home, health, None)      # a send got through the preflight: what held it back is over
     request_id = str(uuid.uuid4())
     turn_id = str(uuid.uuid4())
     payload = {'model': MODEL, 'reasoning': {'effort': 'max'}, 'instructions': (NATIVE_INSTRUCTIONS if args.native_capabilities
@@ -427,8 +484,9 @@ def main():
             (args.out / 'http-error.txt').write_bytes(exc.read(65536))
         incomplete = isinstance(exc, Incomplete)
         partial = args.out / 'partial-response.md'
-        state.update(status='incomplete' if incomplete else 'unresolved', error_type=type(exc).__name__,
-                     **({'answer_complete': False, 'do_not_resend': True,
+        state.update(status='not_sent' if isinstance(exc, NotSent) else 'incomplete' if incomplete else 'unresolved',
+                     error_type=type(exc).__name__,
+                     **({'answer_complete': False, 'do_not_resend': True, 'submission': 'sent' if exc.sent else 'unknown',
                          **({'partial_response': str(partial)} if partial.is_file() else {})} if incomplete else {}))
         save(args.out / 'state.json', state)
         if incomplete:

@@ -190,7 +190,7 @@ for automatic routing: at most `limit` dispatches on the account per `window_sec
 launches. It proves nothing about the vendor's remaining quota, and a route the user names reaches past it (**Pins**,
 the switches of automatic routing). A dispatch counts once, from its launch until the window has passed over that moment, whoever chose the route and whether
 or not it has ended (`quota_pools.cadence_dispatches`). The launches are the rows of `dispatch.sqlite3`
-(`dispatch_registry.launch_record`: `launched_at`, unless the host refused the create or the ChatGPT Web bridge's own record of that consultation (`state.json` in its `--out` folder) says nothing was sent: `prepared`, `ui_preflight_failed` or `ui_surface_busy`, read by `consult_not_sent`; a reservation still holding its
+(`dispatch_registry.launch_record`: `launched_at`, unless the host refused the create or the ChatGPT Web bridge's own record of that consultation (`state.json` in its `--out` folder) says nothing was sent: `prepared`, `ui_preflight_failed`, `ui_surface_busy` or `not_sent`, read by `consult_not_sent`; a reservation still holding its
 lease counts from its creation). A CLI, Herdr or native-handover claim (`native_tool` + `launch_fields` for a route the caller's own host tool can express) holds the workspace before its worker starts and carries
 `launched_at` only once the worker started (`dispatch_registry.host_claim_launched`, or `claim_native_handovers` when the spawn gate consumes `roll`'s one-use `native` hand-over; a Herdr send whose outcome is unknown
 counts). A `--resume` turn is a row of its own and counts, as each turn is a request the vendor counts. A `record` row
