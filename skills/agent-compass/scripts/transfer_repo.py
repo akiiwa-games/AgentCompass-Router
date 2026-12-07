@@ -315,12 +315,23 @@ def reach(workspace, commit, held_back, run=gh):
             'workflows': workflows(kept)}
 
 
-def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=None):
+def returns_place(reads, job):
+    """Where a runner that changes the workspace writes its change back (`returns_branch` of its declaration), for
+    `job`: {'branch', 'path', 'binary', 'part_lines'}, or None when it declares no return branch."""
+    if not reads.get('returns_branch'):
+        return None
+    return {'branch': reads['returns_branch'], 'path': f'{RETURNS_PREFIX}{job}', 'binary': bool(reads['returns_binary']),
+            'part_lines': reads['returns_part_lines']}
+
+
+def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=None, returns=False):
     """At the launch: build what may leave of `commit` (snapshot) in the form `reads` declares
     (workspace_access.transfer_repository) and push it as one parentless commit on the new branch agentcompass/<job> of
-    `repo`, record it, and sweep old ones. Returns {'repo', 'branch', 'commit', 'tree', 'form', 'files', 'bytes',
-    'left_out', 'parts'} ('parts' [{name, bytes, sha256, blob}] for an archive). Raises OSError or ValueError when
-    nothing was pushed."""
+    `repo`, record it, and sweep old ones. With `returns` (work that changes the workspace, by a runner that declares a
+    return branch), the place its change comes back to is recorded too, so it ends with the branch. Returns {'repo',
+    'branch', 'commit', 'tree', 'form', 'files', 'bytes', 'left_out', 'parts', 'entries', 'returns'} ('parts'
+    [{name, bytes, sha256, blob}] for an archive; 'entries' [[path, mode, blob]]; 'returns' returns_place or None).
+    Raises OSError or ValueError when nothing was pushed."""
     if not re.fullmatch(r'[A-Za-z0-9_-]+', job):
         raise ValueError('job id must be letters, digits, _ -')
     form, branch = reads['form'], BRANCH_PREFIX + job
@@ -342,7 +353,9 @@ def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=N
     # ends its record only when the branch is seen gone; otherwise the sweep removes it by its age.
     record = _record_path(repo, branch)
     record.parent.mkdir(parents=True, exist_ok=True)
-    noted = {'repo': repo, 'branch': branch, 'source_commit': commit, 'at': stamp}
+    place = returns_place(reads, job) if returns else None
+    noted = {'repo': repo, 'branch': branch, 'source_commit': commit, 'at': stamp,
+             **({'returns': {'branch': place['branch'], 'path': place['path']}} if place else {})}
     with open(record, 'x', encoding='utf-8', newline='\n') as handle:
         json.dump(noted, handle)
     try:
@@ -357,7 +370,8 @@ def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=N
         pass        # the intent stays recorded, which is all the removal reads
     sweep(now=stamp, run=run)
     return {'repo': repo, 'branch': branch, 'commit': pushed, 'tree': built['tree'], 'form': form,
-            'files': built['files'], 'bytes': built['bytes'], 'left_out': built['left_out'], 'parts': listed}
+            'files': built['files'], 'bytes': built['bytes'], 'left_out': built['left_out'], 'parts': listed,
+            'entries': [list(entry) for entry in built['entries']], 'returns': place}
 
 
 def _git_push(repo, branch, message, rows, blobs, objects):
@@ -391,19 +405,63 @@ def _git_push(repo, branch, message, rows, blobs, objects):
 
 
 GONE = ('HTTP 404', 'Not Found', 'Reference does not exist')
+# Where a runner writes back a change (returns_place): a directory of this name per job on the branch its declaration
+# names; the branch name is a plain git name.
+RETURNS_PREFIX = 'returns/'
+RETURN_BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 
 
-def remove(repo, branch, run=gh):
-    """Delete a branch this module recorded, and end its record once the branch is gone (deleted now, or answered as
-    not found: gone is gone). Anything not recorded here is left alone. True when the branch is gone."""
+def _gone(code, out, err):
+    return code == 0 or any(said in out + err for said in GONE)
+
+
+def remove_returns(repo, returns, run=gh):
+    """Delete what the runner wrote for one job on the return branch: every file under `returns['path']`
+    (returns/<job>, a name this module gave), one contents DELETE each, never forced and nothing else of that branch.
+    True when nothing is left there."""
+    branch, path = returns.get('branch'), returns.get('path')
+    if not (isinstance(branch, str) and RETURN_BRANCH.fullmatch(branch) and isinstance(path, str)
+            and re.fullmatch(re.escape(RETURNS_PREFIX) + r'[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)*', path)):
+        return False
+    code, out, err = run('api', f'repos/{repo}/contents/{path}?ref={branch}')
+    if code != 0:
+        return any(said in out + err for said in GONE)
+    try:
+        listed = json.loads(out)
+    except ValueError:
+        return False
+    done = True
+    for item in listed if isinstance(listed, list) else [listed]:
+        name = str(item.get('path', ''))
+        if not name.startswith(path + '/') and name != path:
+            continue        # not under the job's path: never this module's to remove
+        if item.get('type') == 'dir':
+            done = remove_returns(repo, {'branch': branch, 'path': name}, run) and done
+            continue
+        code, out, err = run('api', '-X', 'DELETE', f'repos/{repo}/contents/{name}', '-f',
+                             f'message=AgentCompass: remove {path} (the returned change was collected or is too old)',
+                             '-f', f'sha={item.get("sha")}', '-f', f'branch={branch}')
+        done = _gone(code, out, err) and done
+    return done
+
+
+def remove(repo, branch, run=gh, keep_returns=False):
+    """Delete a branch this module recorded, and what the runner wrote back for it on the return branch when the record
+    names that place (unless `keep_returns`: a returned change not yet read). The record ends once both are gone
+    (deleted now, or answered as not found: gone is gone). Anything not recorded here is left alone. True when the
+    branch is gone."""
     if not isinstance(repo, str) or not REPO.fullmatch(repo) or not str(branch).startswith(BRANCH_PREFIX):
         return False
     record = _record_path(repo, branch)
     if not record.exists():
         return False
-    code, out, err = run('api', '-X', 'DELETE', f'repos/{repo}/git/refs/heads/{branch}')
-    gone = code == 0 or any(said in out + err for said in GONE)
-    if gone:
+    try:
+        returns = json.loads(record.read_text(encoding='utf-8')).get('returns')
+    except (OSError, ValueError, AttributeError):
+        returns = None      # a damaged record: its branch is still known by the file's name
+    gone = _gone(*run('api', '-X', 'DELETE', f'repos/{repo}/git/refs/heads/{branch}'))
+    ended = gone and (not returns or (not keep_returns and remove_returns(repo, returns, run)))
+    if ended:
         record.unlink(missing_ok=True)
     return gone
 
@@ -414,9 +472,11 @@ def sweep(now=None, run=gh):
     return [branch for _, repo, branch, at in _records() if stamp - at > KEEP_SECONDS and remove(repo, branch, run=run)]
 
 
-def collected(manifest, run=gh):
-    """The task a transfer manifest belongs to was collected or seen failed: remove the branch it names, and sweep."""
+def collected(manifest, run=gh, keep_returns=False):
+    """The task a transfer manifest belongs to was collected or seen failed: remove the branch it names and what was
+    written back for it (unless `keep_returns`: the returned change could not be read yet, so the next collection reads
+    it, or the sweep removes it), and sweep."""
     pushed = (manifest or {}).get('transfer') or {}
     if pushed.get('repo') and pushed.get('branch'):
-        remove(pushed['repo'], pushed['branch'], run=run)
+        remove(pushed['repo'], pushed['branch'], run=run, keep_returns=keep_returns)
     sweep(run=run)

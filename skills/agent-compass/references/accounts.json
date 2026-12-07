@@ -2171,7 +2171,10 @@
      "reads_by": "its connected GitHub connector (fetch_blob by blob id; UTF-8 text only)",
      "part_bytes": 3000000,
      "files_bytes": 223827920,
-     "files_bytes_reason": "the bytes of the largest commit's files measured to arrive exactly through the transfer repository, as archive parts (2026-12-08): eight times this repository, not a limit found"
+     "files_bytes_reason": "the bytes of the largest commit's files measured to arrive exactly through the transfer repository, as archive parts (2026-12-08): eight times this repository, not a limit found",
+     "returns_branch": "dot-returns",
+     "returns_part_lines": 5200,
+     "returns_binary": true
     },
     "source": {
      "kind": "maintainer",

@@ -111,6 +111,35 @@ class WaitTests(unittest.TestCase):
                     self.assertEqual(runner.apply_workspace_reply(reply, manifest), expected, (apply, reply))
             self.assertFalse(target.exists())
 
+    def test_a_returned_change_not_yet_read_stays_for_the_next_collection_and_ends_once_read(self):
+        # Rule (apply_workspace_reply, _transfer_collected): work with a return branch is collected by return_change;
+        # when the change cannot be read now nothing is written and what the runner wrote stays; once read, it ends.
+        import tempfile
+        from pathlib import Path
+
+        runner._registry()
+        import transfer_repo
+
+        tree = "e" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            manifest.write_text(json.dumps({"root": tmp, "apply": True, "files": {}, "commit": "f" * 40, "transfer": {
+                "repo": "owner/dot-transfer", "branch": "agentcompass/j", "tree": tree, "entries": [],
+                "returns": {"branch": "dot-returns", "path": "returns/j", "binary": True}}}), encoding="utf-8")
+            holder = mock.Mock(hold_external_workspace=mock.Mock(return_value=None))
+            unread = runner.return_change.NotFetched("gh could not read it")
+            with mock.patch.object(runner, "_registry", return_value=(holder, Path(tmp) / "db")), \
+                    mock.patch.object(runner.return_change, "collect", side_effect=unread), \
+                    contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(runner.apply_workspace_reply(f"RESULT TREE {tree}\n", manifest), 1)
+            self.assertIn("nothing was written", said.getvalue())
+            for marked, kept in ((False, True), (True, False)):
+                if marked:
+                    (Path(tmp) / runner.return_change.READ_MARK).write_text("read\n", encoding="utf-8")
+                with mock.patch.object(transfer_repo, "collected") as collected:
+                    runner._transfer_collected(manifest, completed=True)
+                self.assertEqual(collected.call_args.kwargs["keep_returns"], kept)
+
     def test_submit_and_apply_to_pack_files_and_apply_returned_blocks(self):
         import hashlib
         import tempfile

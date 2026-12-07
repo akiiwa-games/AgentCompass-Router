@@ -390,8 +390,12 @@ def manifest(state, chosen, abilities, writing):
     pushed = chosen.get('pushed') or {}
     return {'schema': 'agent-compass.workspace-transfer/1', 'root': state['dir'], 'apply': bool(writing),
             'mode': chosen['mode'], 'commit': state['commit'] if chosen['mode'] in ('fetch', 'transfer') else None,
-            # The tree the runner must report (section): the return is taken only from a reply that shows it.
-            **({'transfer': {'repo': pushed['repo'], 'branch': pushed['branch'], 'tree': pushed['tree']}}
+            # The tree the runner must report (section): the return is taken only from a reply that shows it. With a
+            # return branch, the files it was given (entries) are what its change is applied to before anything is
+            # written (dot-subagent return_change).
+            **({'transfer': {'repo': pushed['repo'], 'branch': pushed['branch'], 'tree': pushed['tree'],
+                             **({'entries': pushed['entries'], 'returns': pushed['returns']}
+                                if writing and pushed.get('returns') else {})}}
                if pushed else {}),
             'runs_on': abilities.get('runs_on'),
             'files': {n: digest((root / n).read_bytes()) for n in sorted(seen)}}
@@ -459,7 +463,9 @@ def section(state, chosen, abilities, writing):
                      'receive it. Write each to its relative path.')
     lines.append('- You do not have: ' + '; '.join(not_seen(state, chosen)) + '. Say so where the work needs one of them; '
                  'do not guess its content.')
-    if writing:
+    if writing and (chosen.get('pushed') or {}).get('returns'):
+        lines += return_lines(chosen['pushed'])
+    elif writing:
         lines.append('- Return every file you create or change, complete, in the File Return Format below, with its path '
                      'relative to the workspace root; return no file you did not change. Push nothing and open no pull '
                      'request.')
@@ -469,6 +475,27 @@ def section(state, chosen, abilities, writing):
                  'the computer you worked on, and list above it the commands you ran with their outcome. What you did not '
                  'run, say you did not run.')
     return '\n'.join(lines) + '\n'
+
+
+def return_lines(pushed):
+    """How a runner that changed its copy returns the change through the return branch of the transfer repository:
+    one git patch against the tree it was given, written by its own code in parts, and two short reply lines."""
+    back, tree = pushed['returns'], pushed['tree']
+    where = f"`{back['path']}/` on branch `{back['branch']}` of `{pushed['repo']}`"
+    return ['- Return your change through the transfer repository, not in your reply. When the work is done, in `work` '
+            '(delete first any file you made only to run something, such as caches or build output): '
+            f"`git add -A -f && git diff --cached --binary --full-index --no-renames {tree} > ../change.patch && git "
+            'write-tree`, and report the tree it prints as one line `RESULT TREE <tree>`. If you changed nothing, '
+            f'report `RESULT TREE {tree}` and write nothing.',
+            '- Then, from your own code (never typed or pasted by you): `cd .. && gzip -9 -n -c change.patch | base64 -w '
+            f"76 | split -l {back['part_lines']} -d -a 3 --numeric-suffixes=1 --additional-suffix=.b64.txt - "
+            'change.patch.part`, and write each part, in order and one after the other, with your GitHub connector to '
+            f"{where} under the same name (change.patch.part001.b64.txt, ...). Write to no other path or branch: never "
+            f"`main`, never `{pushed['branch']}`. If one write has not returned after 60 seconds, stop and report which "
+            'parts were written.',
+            '- Report one line `FILE change.patch <bytes of change.patch> <sha256 of change.patch> parts=<number of '
+            'parts> gzip=yes`. Return no file blocks and do not type the change into your reply. Push nothing and open '
+            'no pull request.']
 
 
 def said(state, chosen, abilities, writing, label):
@@ -495,7 +522,19 @@ def said(state, chosen, abilities, writing, label):
                 f"{transfer_repo.KEEP_SECONDS // 3600} h")
     else:
         sees = f'the {len(sent)} file(s) git tracks here, sent in the packet ({size} bytes)'
-    arrives = ('the files it changes come back whole in its reply; next_argv checks each sha256 and writes it into '
+    back = (chosen.get('pushed') or {}).get('returns') if writing else None
+    arrives = (f"its change comes back as one git patch on branch {back['branch']} of the private transfer repository "
+               f"({back['path']}/), and its reply only names it; next_argv fetches it, checks its size and sha256, applies "
+               f"it to the files it was given and checks that this gives the tree the runner reported, and only then "
+               f"writes each changed, added or removed file into {state['dir']} where the file is still as it was sent "
+               '(a file changed here meanwhile is kept and named; a new file on a path git ignores, under a name that '
+               'starts with a dot, or a link is not written' + ('' if back['binary'] else ', nor a file that is not text')
+               + '), and commits nothing; a return that does not check out writes nothing and says why. What it wrote '
+               f"there is removed when next_argv has read it or sees the task failed, else after "
+               f"{transfer_repo.KEEP_SECONDS // 3600} h. Until its result is collected the workspace counts as having a "
+               'writer: every read of next_argv that finds the task open keeps that, a failed task ends it, and with no '
+               f'read it ends by itself after {HOLD_SECONDS // 3600} h' if back else
+               'the files it changes come back whole in its reply; next_argv checks each sha256 and writes it into '
                f"{state['dir']} only where the file is still as it was sent (a file changed here meanwhile is kept and "
                'named; a new file on a path git ignores, or under a name that starts with a dot, is not written), and '
                'commits nothing. Until its result is collected the workspace counts as having a writer: every read of '

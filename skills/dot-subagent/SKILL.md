@@ -112,14 +112,21 @@ python -I -X utf8 <skill-dir>/scripts/unpack_files.py reply.md <new empty direct
 ```
 
 Exit 0 means every file matched its hash (the runner writes CRLF; the tool normalizes it, refuses unsafe paths and never
-overwrites). A matching hash proves transfer integrity. Collect the worker's report, artifacts and checks already run.
+overwrites). A block ends at the `=== END FILE ===` line after which its content matches its hash, so a file that holds
+that line comes back whole; one whose hash no end line matches is refused as holding it. A matching hash proves transfer integrity. Collect the worker's report, artifacts and checks already run.
 The parent task and repository validation contract determine whether local review or additional tests are required.
 Bring returned files into the repository when they are the deliverable, and review them under that contract. Binary or very long
 content should be base64 (`base64 -w 76`). There is no way to edit files in the local repository, so existing files come
 back whole (`--apply-to`, or `--apply-manifest` for work on a workspace) or as a patch the parent applies. A larger
 result returns as a patch against a known commit through the transfer repository (Getting results back from Dot;
-measured 2026-12-07: `git diff` on Dot, one connector write, `github_return.py fetch`, applied cleanly); `roll` does not
-build that path, and Dot writes to no repository but the transfer repository's `dot-returns` branch.
+measured 2026-12-07: `git diff` on Dot, one connector write, `github_return.py fetch`, applied cleanly). For work on
+a workspace that reached Dot through the transfer repository and changes it, `roll` builds that path: Dot writes one
+patch against the tree it was given to `returns/<job>/` on `dot-returns` and replies `RESULT TREE <tree>` and `FILE
+change.patch ...`; `status --apply-manifest` fetches it, checks its size and sha256, applies it to the files Dot was
+given and checks the tree, and only then writes each changed, added or removed file under the manifest rule (a
+return that does not check out writes nothing, exit 1); `returns/<job>/` is removed once read or when the task is
+seen failed, else after 24 hours (the private repository's git history keeps it). Dot writes to no repository but
+the transfer repository's `dot-returns` branch.
 
 ## Remote environment preflight
 

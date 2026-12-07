@@ -759,7 +759,7 @@ def push_transfer(out, remote, provider):
     public_data.effect('transfer repository push')     # a branch on GitHub: a re-run would push another
     try:
         pushed = transfer_repo.push(state['dir'], state['commit'], state['held_back'], state['transfer']['repo'], reads,
-                                    uuid.uuid4().hex[:16])
+                                    uuid.uuid4().hex[:16], returns=remote['writing'])
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return dict(out, launched=False, dispatch_mode=provider, caller_action='check_error',
                     error='transfer_push_failed', next=(
@@ -807,8 +807,10 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
             names, manifest = workspace_transfer.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex, state, *plan)
             prompt_file.write_bytes(prompt_file.read_bytes() + b'\n'
                                     + workspace_transfer.section(state, *plan).encode('utf-8'))
+            # A change that returns through the transfer repository's return branch asks for no file blocks.
+            blocks = writing and not (remote['chosen'].get('pushed') or {}).get('returns')
             sending = [*(['--files-from', str(names), '--base-dir', state['dir']] if names else []),
-                       *(['--expect-files'] if writing else [])]
+                       *(['--expect-files'] if blocks else [])]
             apply_to, target_cwd = ['--apply-manifest', str(manifest)], state['dir'] if writing else None
             out = dict(out, assumptions=[*out.get('assumptions', []),
                                          *workspace_transfer.said(state, *plan, remote['label'])],

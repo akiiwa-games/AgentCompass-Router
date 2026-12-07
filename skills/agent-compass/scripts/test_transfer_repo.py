@@ -147,6 +147,7 @@ def built_archive(ws, state):
 
 ARCHIVE = {'form': 'archive', 'reads_by': 'its connector', 'part_bytes': 3000, 'files_bytes': 5000,
            'files_bytes_reason': 'measured'}
+RETURNS = {'returns_branch': 'dot-returns', 'returns_part_lines': 2, 'returns_binary': True}
 
 
 class NoWorkflowRunsInTheTransferRepository(Configured):
@@ -197,10 +198,78 @@ class ARunnerTakesTheTransferByItsDeclaration(unittest.TestCase):
                 **accounts['models'][holder], 'workspace_access': dict(declared, transfer_repository=reads)}}})
 
         check(ARCHIVE)
-        for broken in ({'form': 'branch', 'reads_by': 'its connector'}, dict(ARCHIVE, files_bytes=0),
+        check(dict(ARCHIVE, **RETURNS))
+        for broken in ({**ARCHIVE, **RETURNS, 'returns_branch': 'main'}, dict(ARCHIVE, returns_branch='dot-returns'),
+                       {'form': 'branch', 'reads_by': 'its connector'}, dict(ARCHIVE, files_bytes=0),
                        {k: v for k, v in ARCHIVE.items() if k != 'files_bytes_reason'}, dict(ARCHIVE, form='bundle')):
             with self.subTest(broken=broken), self.assertRaises(ValueError):
                 check(broken)
+
+
+class WhatTheRunnerWritesBackEnds(Configured):
+    def test_the_returned_change_ends_with_its_branch_once_read_and_nothing_else_of_the_return_branch_is_removed(self):
+        # Rule (transfer_repo.remove / remove_returns): a push for work that returns through the return branch records
+        # returns/<job>; removal deletes the files under that path only, keeps them while the change is not read, and
+        # the record ends when the branch and that path are both gone.
+        built = {'archive': b'x' * 100, 'tree': 'e' * 40, 'entries': [['a.py', '100644', 'b' * 40]], 'objects': '.',
+                 'files': 1, 'bytes': 100, 'left_out': {}}
+        calls = []
+
+        def run(*args):
+            calls.append(args)
+            if args[:2] == ('api', '-X'):
+                return 0, '', ''
+            listing = [{'path': 'returns/j1/change.patch.part001.b64.txt', 'type': 'file', 'sha': '1' * 40},
+                       {'path': 'returns/j1/change.patch.part002.b64.txt', 'type': 'file', 'sha': '2' * 40},
+                       {'path': 'returns/other/x.txt', 'type': 'file', 'sha': '3' * 40}]
+            return 0, json.dumps(listing), ''
+
+        with patch.object(tr, 'snapshot', return_value=built), patch.object(tr, 'permit', return_value=None):
+            pushed = tr.push('.', 'c' * 40, {}, 'owner/dot-transfer', dict(ARCHIVE, **RETURNS), 'j1', run=run,
+                             git=lambda *a: 'f' * 40, returns=True)
+        self.assertEqual(pushed['returns']['path'], 'returns/j1')
+        record = tr._record_path('owner/dot-transfer', 'agentcompass/j1')
+        calls.clear()
+        self.assertTrue(tr.remove('owner/dot-transfer', 'agentcompass/j1', run=run, keep_returns=True))
+        self.assertTrue(record.exists())
+        self.assertFalse([c for c in calls if 'contents' in ' '.join(c)])
+        tr.remove('owner/dot-transfer', 'agentcompass/j1', run=run)
+        deleted = [c[3] for c in calls if c[:2] == ('api', '-X') and 'contents' in c[3]]
+        self.assertEqual(deleted, ['repos/owner/dot-transfer/contents/returns/j1/change.patch.part001.b64.txt',
+                                   'repos/owner/dot-transfer/contents/returns/j1/change.patch.part002.b64.txt'])
+        self.assertFalse(record.exists())
+
+    def test_a_change_returning_by_the_return_branch_is_asked_for_there_and_not_as_file_blocks(self):
+        # Rule (workspace_transfer.section / return_lines, roll.dot): work through the transfer repository that changes
+        # the workspace, on a runner with a return branch, is told to write one patch there and to report the tree;
+        # no file blocks are asked for; the manifest carries what its change is applied to.
+        ws = repository(self.root / 'w', {'a.py': 'x = 1\n'})
+        state = wt.read(ws, probe=lambda address: False, reach=lambda *a: {'repo': 'owner/dot-transfer', 'files': 2,
+                                                                           'bytes': 10, 'left_out': {}, 'workflows': {}})
+        reads = dict(ARCHIVE, **RETURNS)
+        pushed = {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j', 'commit': 'f' * 40, 'tree': 'e' * 40,
+                  'form': 'archive', 'files': 2, 'bytes': 10, 'left_out': {}, 'parts': [],
+                  'entries': [['a.py', '100644', 'b' * 40]], 'returns': tr.returns_place(reads, 'j')}
+        remote = {'state': state, 'writing': True, 'label': 'a runner',
+                  'abilities': dict(ABLE, returns_files=True, transfer_repository=reads),
+                  'chosen': {'mode': 'transfer', 'overlay': False, 'form': 'archive'}}
+        prompt = self.root / 'p.md'
+        prompt.write_text('x\n', encoding='utf-8')
+        ran = []
+        args = argparse.Namespace(file=[], apply_to=None, title='t', brief=None)
+        done = argparse.Namespace(stderr='task_id=task_1\n', returncode=0)
+        with patch.object(roll.transfer_repo, 'push', return_value=pushed) as pushing, \
+                patch.object(roll.subprocess, 'run', side_effect=lambda command, **kw: ran.append(command) or done), \
+                patch.object(roll, 'WORKSPACE_TRANSFERS_DIR', self.root / 'wt'):
+            result, _ = roll.dot(args, {}, prompt, decision={'decision_id': 'd-1'}, remote=remote)
+        self.assertTrue(pushing.call_args.kwargs['returns'])
+        told = prompt.read_text(encoding='utf-8')
+        self.assertIn('RESULT TREE', told)
+        self.assertIn('`returns/j/` on branch `dot-returns`', told)
+        self.assertNotIn('--expect-files', ran[0])
+        manifest = json.loads(Path(result['remote_workspace']['manifest']).read_text(encoding='utf-8'))
+        self.assertEqual(manifest['transfer']['returns']['branch'], 'dot-returns')
+        self.assertEqual(manifest['transfer']['entries'], pushed['entries'])
 
 
 class APushHasAnEnd(Configured):
