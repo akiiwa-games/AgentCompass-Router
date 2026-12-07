@@ -500,11 +500,11 @@ class ToolMissingDegradesTests(unittest.TestCase):
                 mock.patch.object(services, "tunnel_pids", return_value=[]), \
                 mock.patch.object(services, "uv_path", return_value=Path("uv.exe")), \
                 mock.patch.object(services, "cloudflared_path", side_effect=missing), \
-                mock.patch.object(services, "hidden_popen") as popen:
+                mock.patch.object(services, "_launch_dot_server", return_value="") as launch:
             message = services.start_dot2api()
         self.assertIn("已启动 Dot2API", message)
         self.assertIn("cloudflared", message)
-        self.assertEqual(popen.call_count, 1)
+        launch.assert_called_once()
 
     def test_unbuilt_launcher_with_bun_keeps_the_install_sentence(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -532,6 +532,99 @@ class ToolMissingDegradesTests(unittest.TestCase):
         self.assertIn("deploy.py install", message)
         self.assertIn("bun", message)
         popen.assert_not_called()
+
+
+
+class DotStartIsHonestTests(unittest.TestCase):
+    """A start that did not produce a listening service is reported as a failure, never as "started"."""
+
+    def start(self, launches, repaired=True):
+        with mock.patch.object(services, "dot_ready", return_value=False), \
+                mock.patch.object(services, "tunnel_pids", return_value=[1]), \
+                mock.patch.object(services, "uv_path", return_value=Path("uv.exe")), \
+                mock.patch.object(services, "_launch_dot_server", side_effect=launches) as launch, \
+                mock.patch.object(services, "repair_dot2api_environment", return_value=repaired) as repair:
+            message = services.start_dot2api()
+        return message, launch.call_count, repair.call_count
+
+    def test_a_service_that_dies_at_start_is_reported_with_its_last_line_and_shown_by_the_label(self):
+        message, launches, repairs = self.start(["ValueError: bad port"])
+        self.assertNotIn("已启动", message)
+        self.assertIn("ValueError: bad port", message)
+        self.assertEqual((launches, repairs), (1, 0))
+        with mock.patch.object(services, "dot_ready", return_value=False):
+            self.assertIn("ValueError: bad port", services.dot_label())
+
+    def test_a_dangling_package_link_is_reinstalled_once_and_the_start_retried(self):
+        message, launches, repairs = self.start(["ModuleNotFoundError: No module named 'dot2api'", ""])
+        self.assertIn("已启动 Dot2API", message)
+        self.assertEqual((launches, repairs), (2, 1))
+        self.assertEqual(services._dot_start_failure, "")
+
+
+class DotTokenRenewalTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.log = Path(self.directory.name)
+        (self.log / "data").mkdir()
+        (self.log / "data" / "dot2api.sqlite3").write_bytes(b"")
+        (self.log / "client.json").write_text(json.dumps({"base_url": "http://127.0.0.1:1", "api_key": "old-api"}))
+        (self.log / "connect.json").write_text(json.dumps(
+            {"dot_token": "old-dot", "public_base_url": "https://t.example", "mcp_url": "https://t.example/mcp/old-dot"}))
+        patch = mock.patch.object(services, "LOG_DIR", self.log)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def renew(self, rows, issued):
+        with mock.patch("dot_health.token_row", side_effect=lambda database, key: rows[key]), \
+                mock.patch.object(services, "_dot_cli", side_effect=issued):
+            return services.renew_dot_tokens(now=1000.0)
+
+    def test_an_expired_caller_token_is_replaced_and_the_dot_token_with_its_link_only_when_it_is_due(self):
+        week = services.TOKEN_RENEW_WINDOW
+        message = self.renew({"old-api": (900.0, False), "old-dot": (1000.0 + 2 * week, False)}, ["new-api"])
+        self.assertIsNotNone(message)
+        self.assertEqual(json.loads((self.log / "client.json").read_text())["api_key"], "new-api")
+        connect = json.loads((self.log / "connect.json").read_text())
+        self.assertEqual((connect["dot_token"], connect["mcp_url"]), ("old-dot", "https://t.example/mcp/old-dot"))
+        self.renew({"new-api": (1000.0 + 2 * week, False), "old-dot": (1000.0 + week - 1, False)}, ["new-dot"])
+        connect = json.loads((self.log / "connect.json").read_text())
+        self.assertEqual((connect["dot_token"], connect["mcp_url"]), ("new-dot", "https://t.example/mcp/new-dot"))
+
+    def test_tokens_with_time_left_are_not_touched(self):
+        week = services.TOKEN_RENEW_WINDOW
+        self.assertIsNone(self.renew({"old-api": (1000.0 + 2 * week, False), "old-dot": (1000.0 + 2 * week, False)}, []))
+
+
+class TunnelRepairTests(unittest.TestCase):
+    """A tunnel process that is alive but whose public address answers nothing is replaced after five minutes."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        log = Path(directory.name)
+        (log / "connect.json").write_text(json.dumps({"public_base_url": "https://t.example"}))
+        for patch in (mock.patch.object(services, "LOG_DIR", log), mock.patch.object(services, "dot_ready", return_value=True),
+                      mock.patch.object(services, "time", mock.Mock(sleep=lambda seconds: None, monotonic=lambda: 0))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        services._tunnel_down_since = None
+
+    def repair(self, answers, now):
+        with mock.patch.object(services, "tunnel_pids", return_value=[7]),                 mock.patch.object(services, "http_ok", return_value=answers),                 mock.patch.object(services, "kill_pid") as kill,                 mock.patch.object(services, "start_tunnel", return_value="已启动隧道") as start,                 mock.patch.object(services, "capture_tunnel_url", return_value="https://new.example"):
+            return services.repair_tunnel(now), kill.call_count, start.call_count
+
+    def test_the_tunnel_is_replaced_only_after_five_silent_minutes_and_a_reply_resets_the_wait(self):
+        self.assertEqual(self.repair(False, 100.0), (None, 0, 0))
+        self.assertEqual(self.repair(False, 100.0 + services.TUNNEL_STUCK_SECONDS - 1), (None, 0, 0))
+        self.assertIsNotNone(services._tunnel_down_since)
+        message, killed, started = self.repair(False, 100.0 + services.TUNNEL_STUCK_SECONDS)
+        self.assertEqual((killed, started), (1, 1))
+        self.assertIn("已重建", message)
+        self.repair(False, 5000.0)
+        self.assertEqual(self.repair(True, 5001.0), (None, 0, 0))
+        self.assertIsNone(services._tunnel_down_since)
 
 
 if __name__ == "__main__":

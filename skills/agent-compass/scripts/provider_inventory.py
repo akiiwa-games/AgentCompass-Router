@@ -1124,6 +1124,7 @@ def _discover(home=None, environ=None, now=None):
     read_magpie(home, environ, result, bindings)
     previous = previous_inventory(state_dir / 'provider-inventory.json')
     apply_removals(result, previous)
+    _pause_unusable_dot(result, home, environ, state_dir, now)
     _pause_disabled_plugins(result, state_dir)
     _sync_launcher_status(result)
     # One subscription can be exposed through multiple launchers/products. Keep
@@ -1643,6 +1644,18 @@ def read_cc_switch(home, environ, definitions, result, bindings):
                 result['accounts'][name].update(status='paused', reason='unhealthy_in_cc_switch')
         result['saved'].append({**entry, 'bound_to': matched, 'models': models,
                                 'plan': facts.get('plan'), 'status': 'paused' if entry.get('healthy') is False else 'bound' if matched else 'saved'})
+
+
+def _pause_unusable_dot(result, home, environ, state_dir, now):
+    """Dot stays `ready` on its configuration alone; a rejected credential or a plugin that was not given the published
+    address takes it out of routing, and the account says why (dot_health reads local files only and ends by itself)."""
+    row = result['accounts'].get('dot')
+    if not row or row['status'] != 'ready':
+        return
+    import dot_health
+    reason = dot_health.credential_fault(home, environ, now.timestamp()) or dot_health.plugin_fault(home, state_dir)
+    if reason:
+        row.update(status='paused', reason=reason)
 
 
 def _pause_disabled_plugins(result, state_dir):

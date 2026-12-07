@@ -758,7 +758,7 @@ def dot(args, out, prompt_file, *, task=None, decision=None):
 # EXIT_* constants): 0 completed or submitted, 1 failed, 2 usage or configuration, 3 still open.
 DOT_EXIT_MEANING = {
     1: 'the runner reports the task, or its call to dot2api, as failed',
-    2: 'the runner refused its arguments or could not read its configuration',
+    2: 'the runner refused its arguments, could not read its configuration, or says the Dot service is not running or rejected the credential (its stderr names which)',
     3: 'the runner reports the task as still open but printed no task id',
 }
 

@@ -23,6 +23,7 @@ from pathlib import Path
 
 import owned_process
 import services
+import dot_health
 
 SCRIPT = Path(__file__).resolve().parent / "dot_plugin.mjs"
 STATE = services.STATE_DIR / "dot-plugin.json"
@@ -31,6 +32,7 @@ HOST = socket.gethostname()
 BASE_NAME = f"Dot {HOST}"
 RETRY_SECONDS = 20 * 60
 MAX_TRIES = 4
+SLOW_RETRY_SECONDS = 6 * 60 * 60   # after MAX_TRIES the attempts go on, slowly: a failure never ends by itself otherwise
 RUN_SECONDS = 300
 
 
@@ -113,7 +115,10 @@ def run_node(endpoint: str, *arguments: str) -> dict:
     return json.loads(lines[-1])
 
 
-def due(state: dict, base: str, now: float) -> bool:
+def due(state: dict, base: str, now: float, mcp: str = "") -> bool:
+    if state.get("url") == base and mcp and state.get("mcp_fp", dot_health.mcp_fingerprint(mcp)) != dot_health.mcp_fingerprint(mcp):
+        # The Dot's token was renewed: the link it was given carries the old one.
+        return not (state.get("failed_url") == base and now - state.get("failed_at", 0) < _retry_wait(state))
     if state.get("url") == base and state.get("wake_pending"):
         # Sending may have succeeded even when the UI acknowledgement was lost.
         # Recover the existing subscription/conversation rather than duplicate the wake.
@@ -121,9 +126,13 @@ def due(state: dict, base: str, now: float) -> bool:
     if state.get("url") == base and not state.get("wake_pending"):
         return False
     if state.get("failed_url") == base:
-        if state.get("tries", 0) >= MAX_TRIES or now - state.get("failed_at", 0) < RETRY_SECONDS:
+        if now - state.get("failed_at", 0) < _retry_wait(state):
             return False
     return True
+
+
+def _retry_wait(state: dict) -> float:
+    return SLOW_RETRY_SECONDS if state.get("tries", 0) >= MAX_TRIES else RETRY_SECONDS
 
 
 def reconnect(now: float | None = None) -> str | None:
@@ -134,15 +143,15 @@ def reconnect(now: float | None = None) -> str | None:
         return None
     base, mcp = address
     state = load_state()
-    if not due(state, base, now):
+    if not due(state, base, now, mcp):
         return None
     endpoint = bridge_endpoint()
     if endpoint is None or not services.chatgpt_ready() or turn_active():
         return None
     if not services.http_ok(f"{base}/readyz", timeout=10):
         return None
-    # One name per address, so a retry after a half-finished attempt finds the plugin it already added.
-    name = f"{BASE_NAME} {hashlib.sha1(base.encode()).hexdigest()[:6]}"
+    # One name per address and link, so a retry after a half-finished attempt finds the plugin it already added.
+    name = f"{BASE_NAME} {hashlib.sha1(mcp.encode()).hexdigest()[:6]}"
     with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
         url_file = Path(directory) / "url.txt"
         url_file.write_text(mcp, encoding="utf-8")
@@ -154,7 +163,7 @@ def reconnect(now: float | None = None) -> str | None:
     # Only this host's recorded names are eligible. Never scan account-wide names for deletion.
     previous = list(dict.fromkeys(n for n in [state.get("name"), *state.get("old_names", [])]
                                  if isinstance(n, str) and n.startswith(BASE_NAME + " ") and n != name))
-    current = {"host": HOST, "url": base, "name": name, "at": now, "old_names": previous, "wake_pending": True}
+    current = {"host": HOST, "url": base, "mcp_fp": dot_health.mcp_fingerprint(mcp), "name": name, "at": now, "old_names": previous, "wake_pending": True}
     save_state(current)
     with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
         message_file = Path(directory) / "message.txt"

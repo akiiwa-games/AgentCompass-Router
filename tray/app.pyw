@@ -233,9 +233,9 @@ def reconnect_dot(icon: pystray.Icon) -> None:
     if not RECONNECTING.acquire(blocking=False):
         return
     try:
-        message = dot_reconnect.reconnect()
-        if message:
-            notify(icon, message)
+        for message in (services.repair_tunnel(), dot_reconnect.reconnect()):
+            if message:
+                notify(icon, message)
     except Exception as exc:
         log_error(exc)
     finally:
@@ -256,9 +256,9 @@ def watch(icon: pystray.Icon) -> None:
                 cli_updates.maybe_trigger_auto_update(notify_fn=lambda message: notify(icon, message))
                 # A disabled Dot2API is neither renewed nor reconnected, and reports nothing.
                 if PLUGINS["dot2api"]["enabled"]:
-                    message = services.maintain_subscription()
-                    if message:
-                        notify(icon, message)
+                    for message in (services.renew_dot_tokens(), services.maintain_subscription()):
+                        if message:
+                            notify(icon, message)
                     threading.Thread(target=reconnect_dot, args=(icon,), daemon=True).start()
         except Exception as exc:
             log_error(exc)

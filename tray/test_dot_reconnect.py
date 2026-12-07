@@ -22,7 +22,16 @@ class DueTests(unittest.TestCase):
         failed = {"url": "https://old", "failed_url": BASE, "failed_at": NOW - 60, "tries": 1}
         self.assertFalse(dr.due(failed, BASE, NOW))
         self.assertTrue(dr.due(failed, BASE, NOW + dr.RETRY_SECONDS))
-        self.assertFalse(dr.due({**failed, "tries": dr.MAX_TRIES}, BASE, NOW + 10 * dr.RETRY_SECONDS))
+        self.assertFalse(dr.due({**failed, "tries": dr.MAX_TRIES}, BASE, NOW + dr.SLOW_RETRY_SECONDS - 120))
+
+    def test_after_the_last_quick_try_attempts_go_on_slowly(self):
+        failed = {"url": "https://old", "failed_url": BASE, "failed_at": NOW, "tries": dr.MAX_TRIES}
+        self.assertTrue(dr.due(failed, BASE, NOW + dr.SLOW_RETRY_SECONDS))
+
+    def test_a_renewed_dot_token_changes_the_link_and_makes_the_registered_address_due(self):
+        state = {"url": BASE, "mcp_fp": dr.dot_health.mcp_fingerprint(MCP)}
+        self.assertFalse(dr.due(state, BASE, NOW, MCP))
+        self.assertTrue(dr.due(state, BASE, NOW, BASE + "/mcp/renewed-token"))
 
     def test_a_failure_on_an_older_address_does_not_hold_back_the_new_one(self):
         state = {"url": "https://old", "failed_url": "https://older", "failed_at": NOW, "tries": dr.MAX_TRIES}
