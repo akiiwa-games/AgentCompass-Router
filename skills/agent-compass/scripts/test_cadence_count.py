@@ -3,8 +3,14 @@
 Rules, each from that statement: a dispatch counts from the moment it was launched until the window has passed over that
 moment, whoever chose the route and whether or not it has ended; one dispatch counts once whatever rows it has; a plan is
 not a dispatch; the window state and the ledger's alert read the same count."""
+import contextlib
 from datetime import datetime, timedelta, timezone
+import importlib.util
+import io
+import json
+import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
@@ -203,6 +209,48 @@ class RegistryLaunchRecords(unittest.TestCase):
         lost = registry.record_external_launch('chatgpt-web', 'lost', 'decision-lost', BUNDLE, brief_path=str(base / 'gone.md'),
                                                now=launched, path=self.path)
         self.assertIsNotNone(registry.launch_record(lost, NOW)['at'])
+
+    def test_every_prompt_the_consultation_client_submitted_holds_a_seat_whichever_entry_ran_it(self):
+        # Rule (consult_bridge.record_submission, dispatch_registry.consult_submissions): the count holds every prompt the
+        # client submitted to a route of the account, run directly or by roll's next_argv, each once; a prompt the bridge
+        # said it never sent holds none.
+        spec = Path(__file__).resolve().parents[2] / 'chatgpt-pro-consult' / 'scripts' / 'consult_bridge.py'
+        module = importlib.util.spec_from_file_location('consult_bridge_for_cadence', spec)
+        bridge = importlib.util.module_from_spec(module)
+        module.loader.exec_module(bridge)
+        home = Path(self.path).parent / 'bridge-home'
+        home.mkdir()
+        (home / 'prompt.md').write_text('question', encoding='utf-8')
+        done = {'id': 'r', 'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'ok'}]}]}
+        completed = b'data: ' + json.dumps({'type': 'response.completed', 'response': done}).encode() + b'\n\n'
+        refused = (b'data: ' + json.dumps({'type': 'response.failed', 'response': {'id': 'r', 'error': {
+            'code': 'chatgpt_effort_locked', 'message': 'locked'}}}).encode() + b'\n\n')
+
+        def run(name, wire):
+            argv = ['consult_bridge.py', '--prompt', str(home / 'prompt.md'), '--out', str(home / name)]
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(sys, 'argv', argv))
+                stack.enter_context(patch.object(bridge, 'bridge_home', return_value=home))
+                stack.enter_context(patch.object(bridge, 'ensure_connection',
+                                                 return_value=('http://127.0.0.1:1', {'version': '1'})))
+                stack.enter_context(patch.object(bridge.urllib.request, 'urlopen',
+                                                 return_value=contextlib.nullcontext(io.BytesIO(wire))))
+                stack.enter_context(patch('sys.stdout', new=io.StringIO()))
+                bridge.main()
+
+        accounts = {'accounts': {ACCOUNT: dict(SPEC, bundles={'pro_max': {
+            'provider': bridge.MODEL.split('/')[0], 'model': bridge.MODEL.split('/', 1)[1]}})}}
+        run('direct', completed)                                  # `agentcompass chatgpt-web --prompt` by hand
+        with self.assertRaises(bridge.NotSent):
+            run('refused', refused)                               # the bridge said nothing was sent
+        registry.record_external_launch('chatgpt-web', 'by-roll', 'decision-by-roll', BUNDLE,
+                                        consult_out=str(home / 'by-roll'), now=NOW - timedelta(hours=1), path=self.path)
+        run('by-roll', completed)                                 # roll's next_argv: its registry row already counts it
+        with patch.dict(os.environ, {'PRO_CONSULT_HOME': str(home)}):
+            records = registry.launch_records(accounts, datetime.now(timezone.utc), path=self.path)
+        _, state, cap = quota_pools.cadence_window_state(ACCOUNT, accounts['accounts'][ACCOUNT], records,
+                                                         datetime.now(timezone.utc))
+        self.assertEqual(round(cap * (100.0 - state['remaining']) / 100.0, 9), 2)
 
     def test_a_native_handover_counts_once_consumed_and_not_when_abandoned(self):
         fields = {'model': BUNDLE['model'], **({'reasoning_effort': BUNDLE['effort']} if BUNDLE.get('effort') else {})}

@@ -914,24 +914,76 @@ def launches(stored, accounts, now):
 
 
 def launch_records(accounts, now=None, path=None):
-    """launches() of the registry, read without writing or creating the file."""
+    """launches() of the registry, read without writing or creating the file, and the prompts the consultation client
+    submitted that no registry row stands for (consult_submissions)."""
     import quota_pools
     target = Path(path or db_path())
     horizon = quota_pools.cadence_horizon(accounts)
-    if horizon is None or not target.exists():
+    if horizon is None:
         return []
     now = now or utcnow()
     since = now - timedelta(seconds=horizon)
-    connection = _read_only(target)
+    stored = []
+    if target.exists():
+        connection = _read_only(target)
+        try:
+            stored = _cadence_candidate_rows(connection, since)
+        except sqlite3.OperationalError as exc:
+            if 'no such table' not in str(exc):
+                raise
+        finally:
+            connection.close()
+    registered = {_folder_key(r['consult_out']) for r in stored
+                  if isinstance(r, dict) and isinstance(r.get('consult_out'), str) and r['consult_out']}
+    return launches(stored, accounts, now) + consult_submissions(accounts, since, registered)
+
+
+# Appended by skills/chatgpt-pro-consult consult_bridge.record_submission before each prompt it sends.
+CONSULT_SUBMISSIONS = 'submissions.jsonl'
+
+
+def _folder_key(value):
+    return os.path.normcase(os.path.abspath(value))
+
+
+def consult_submissions(accounts, since, registered=(), home=None):
+    """Each prompt the ChatGPT Web consultation client submitted since `since`, whichever entry ran it, as a launch the
+    cadence count reads (`dispatch_id` `consult:<request_id>`), on each account of `accounts` one of whose bundles is the
+    route it was sent to (the line's `model`, `<provider>/<model>`). A request the client later recorded `not_sent` is no
+    launch; one whose folder a registry row stores (`registered`, its `consult_out`) is that row's launch already. The
+    record is in the bridge home the client uses (provider_inventory.consult_home); a line that cannot be read is none."""
+    web_home = Path(home) if home else provider_inventory.consult_home(Path.home(), os.environ)
     try:
-        stored = _cadence_candidate_rows(connection, since)
-    except sqlite3.OperationalError as exc:
-        if 'no such table' in str(exc):
-            return []
-        raise
-    finally:
-        connection.close()
-    return launches(stored, accounts, now)
+        lines = (web_home / CONSULT_SUBMISSIONS).read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return []
+    submitted, not_sent = {}, set()
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(item, dict) or not isinstance(item.get('request_id'), str):
+            continue
+        if item.get('event') == 'not_sent':
+            not_sent.add(item['request_id'])
+        elif item.get('event') == 'submitted':
+            submitted.setdefault(item['request_id'], item)
+    found = []
+    for request_id, item in submitted.items():
+        at, route, out = _stored_time(item, 'at'), item.get('model'), item.get('out')
+        if (request_id in not_sent or at is None or at < since or not isinstance(route, str) or '/' not in route
+                or (isinstance(out, str) and _folder_key(out) in registered)):
+            continue
+        provider, model = route.split('/', 1)
+        for account, spec in ((accounts or {}).get('accounts') or {}).items():
+            bundles = spec.get('bundles') if isinstance(spec, dict) else None
+            match = next((dict(b, bundle_id=name) for name, b in (bundles if isinstance(bundles, dict) else {}).items()
+                          if isinstance(b, dict) and b.get('provider') == provider and b.get('model') == model), None)
+            if match:
+                found.append({'stage': 'launch', 'dispatch_id': f'consult:{request_id}', 'decision_id': None,
+                              'bundle': dict(match, account=account), 'at': item['at']})
+    return found
 
 
 def paseo_agent_record(agent_id, paseo_home=None):

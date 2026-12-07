@@ -24,6 +24,10 @@ LAUNCHER_ARGS_ENV = 'PRO_CONSULT_LAUNCHER_ARGS'
 START_WAIT_SECONDS = 90
 # What the last consultation proved is kept in the bridge home; provider_inventory.consult_blocker reads the same file.
 LAST_FILE = 'last-consultation.json'
+# Every prompt this client hands to the bridge is appended here before it is sent, whichever entry ran the client (roll's
+# next_argv or `agentcompass chatgpt-web --prompt` directly); dispatch_registry.consult_submissions counts the account's
+# cadence from it. A `not_sent` line for the same request takes the seat back when the bridge says nothing was sent.
+SUBMISSIONS_FILE = 'submissions.jsonl'
 SELECTION_FAILED = 'model_version_unavailable'   # the bridge's code when it cannot select and verify the model
 PREFLIGHT_FAILED = 'ui_preflight_failed'         # this client's code when the app's Browser surface is not ready to send
 SURFACE_BUSY = 'ui_surface_busy'                 # this client's code when the surface was still working at the wait's end
@@ -228,6 +232,15 @@ def record_outcome(home, health, code, detail=None, status=None):
             temporary.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def record_submission(home, event, request_id, out=None):
+    """Append one line to the bridge home's submissions record. `submitted` is written before the request leaves, so the
+    count is true at the moment of sending; an OSError is the caller's: a prompt that cannot be recorded is not sent."""
+    line = {'event': event, 'at': datetime.now(timezone.utc).isoformat(), 'request_id': request_id,
+            **({'model': MODEL, 'out': os.path.abspath(out)} if event == 'submitted' else {})}
+    with open(home / SUBMISSIONS_FILE, 'a', encoding='utf-8', newline='\n') as record:
+        record.write(json.dumps(line, ensure_ascii=False) + '\n')
 
 
 def launcher_command():
@@ -469,6 +482,11 @@ def main():
     save(args.out / 'state.json', state)
     req = urllib.request.Request(base + '/v1/responses', data=json.dumps(payload).encode(),
                                  headers={'Content-Type': 'application/json', 'Accept': 'text/event-stream'})
+    try:
+        record_submission(home, 'submitted', request_id, args.out)
+    except OSError as exc:
+        raise Refusal(f'The submission could not be recorded in {home / SUBMISSIONS_FILE} ({exc}), so the account\'s '
+                      'allowance would be read wrong; nothing was sent.') from None
     state['status'] = 'submission_attempted'
     save(args.out / 'state.json', state)
     print(json.dumps({'status': state['status'], 'out': str(args.out)}), flush=True)
@@ -489,6 +507,11 @@ def main():
                      **({'answer_complete': False, 'do_not_resend': True, 'submission': 'sent' if exc.sent else 'unknown',
                          **({'partial_response': str(partial)} if partial.is_file() else {})} if incomplete else {}))
         save(args.out / 'state.json', state)
+        if isinstance(exc, NotSent):
+            try:
+                record_submission(home, 'not_sent', request_id)
+            except OSError:
+                pass        # the seat stays counted: held rather than guessed free
         if incomplete:
             print(json.dumps({'status': 'incomplete', 'do_not_resend': True, 'state': str(args.out / 'state.json'),
                               **({'partial_response': str(partial)} if partial.is_file() else {})}), flush=True)
