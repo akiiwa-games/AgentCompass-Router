@@ -824,13 +824,17 @@ CONSULT_LAST_FILE = 'last-consultation.json'   # written by skills/chatgpt-pro-c
 
 
 def consult_blocker(web_home):
-    """Why the bridge cannot select and verify its model, or None: the last consultation failed that way, on this bridge
-    version, and its hold (`blocked_until`) has not lapsed. A new bridge version or the time ends it; nobody clears it."""
+    """Why the bridge cannot send, or None: the last consultation failed to select and verify its model, or found the
+    Browser surface not ready, on this bridge version, and its hold (`blocked_until`) has not lapsed. A new bridge version or the time ends it; nobody clears it."""
     record, error = read_json(web_home / CONSULT_LAST_FILE)
     config, _ = read_json(web_home / 'config.json')
     until = account_state._time(record.get('blocked_until')) if not error else None
     if until is None or datetime.now(timezone.utc) >= until or record.get('bridge_version') != config.get('releaseVersion'):
         return None
+    if record.get('code') == 'ui_preflight_failed':      # consult_bridge.PREFLIGHT_FAILED
+        return (f"the ChatGPT Web Browser surface was not ready to send ({record.get('detail') or 'no detail'}; "
+                f"{record.get('at')}, bridge {record.get('bridge_version')}); restart ChatGPT Web from the tray, or it "
+                f"clears at the next consultation that is sent or at {until.isoformat()}")
     return (f"could not select and verify GPT-6 Pro in the ChatGPT page ({record.get('at')}, bridge "
             f"{record.get('bridge_version')}); update ChatGPT Web from the tray, or it clears at {until.isoformat()}")
 

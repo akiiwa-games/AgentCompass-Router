@@ -706,6 +706,16 @@ def prepare_worker_prompt(text, parent, host='paseo', address=None, watched=Fals
     return prompt, path
 
 
+def prepare_consult_prompt(text):
+    """A consultation's prompt: the brief alone. A consultant is not a worker: it has no parent to message and no report
+    to send, so it gets neither the worker-communication contract nor the parent's address."""
+    prompt = strip_injected_contract(text).rstrip() + '\n'
+    WORKER_PROMPTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = WORKER_PROMPTS_DIR / f'{uuid.uuid4()}.md'
+    path.write_bytes(prompt.encode('utf-8'))
+    return prompt, path
+
+
 def prepare_resume_prompt(text, parent, host='paseo', address=None):
     """Resumed turns already received worker-communication.md in turn 1; send only the brief and parent address footer."""
     base = strip_injected_contract(text)
@@ -847,7 +857,7 @@ def dot_failure_next(code):
 
 def consult(args, out, prompt_file, *, task=None, decision=None, remote=None):
     base = args.brief if args.brief is not None else prompt_file
-    target = base.with_name(f'{base.stem}-consult-{time.strftime("%Y%m%d-%H%M%S")}')
+    target = registry.consult_folder(base)
     given = ['--prompt', str(prompt_file), '--out', str(target)]
     if remote:
         # Work on --workspace: the consultation reads the commit by its own connector (and only then is given that
@@ -882,6 +892,7 @@ def consult(args, out, prompt_file, *, task=None, decision=None, remote=None):
                 profile=decision.get('task_profile') or (task or {}).get('profile'),
                 brief_path=(task or {}).get('brief_path'),
                 cwd=None,
+                consult_out=str(target),
             )
         except OSError:
             pass
@@ -2121,7 +2132,8 @@ def _run(args, judge):
             return placement_refused(out, provider, placed)
     out = files_not_sent(out, args, provider)
     if provider in ('dot', 'chatgpt-web', 'grok-bot'):
-        text, prompt_file = prepare_worker_prompt(text, parent, parent_host, parent_address, watched=False)
+        text, prompt_file = (prepare_consult_prompt(text) if provider == 'chatgpt-web'
+                             else prepare_worker_prompt(text, parent, parent_host, parent_address, watched=False))
         out['worker_prompt_file'] = str(prompt_file)
         if provider == 'dot':
             return dot(args, out, prompt_file, task=task, decision=decision, remote=remote)

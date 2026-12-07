@@ -222,6 +222,27 @@ class CaptureTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 consult_bridge.main()
 
+    def test_a_browser_surface_that_is_not_ready_holds_ready_back_and_says_what_the_helper_said(self):
+        # Rule (consult_bridge.main, record_outcome, blocker): a failed preflight sends nothing, saves `ui_preflight_failed`
+        # with the helper's own `Error:` line, and holds `--check` (and the router's reading) back like a failed model
+        # selection; a consultation that is then sent lifts it.
+        done = {'id': 'r', 'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'ok'}]}]}
+        completed = b'data: ' + json.dumps({'type': 'response.completed', 'response': done}).encode() + b'\n\n'
+        said = ['file:///x.mjs:38', ' if(...)throw Error(1)', '', 'Error: Browser surface not ready', '    at file:///x.mjs']
+        failed = mock.Mock(returncode=1, stderr='\n'.join(said).encode())
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'runtime').mkdir()
+            (root / 'runtime' / 'launcher-browser.json').write_text('{}', encoding='utf-8')
+            with mock.patch.object(consult_bridge.os, 'name', 'nt'), mock.patch.object(consult_bridge.subprocess, 'run',
+                                                                                    side_effect=[failed, mock.Mock(returncode=0, stderr=b'')]):
+                with self.assertRaisesRegex(consult_bridge.Refusal, 'not ready to send .Browser surface not ready'):
+                    self.run_main(root, 'first', completed)
+                self.assertEqual(json.loads((root / 'first' / 'state.json').read_text())['status'], 'ui_preflight_failed')
+                self.assertIn('Browser surface not ready', consult_bridge.blocker(root, '6.1.18'))
+                self.run_main(root, 'second', completed)
+                self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
+
     def test_tools_are_never_accepted_as_advice(self):
         with self.assertRaisesRegex(ValueError, 'non-advisory'):
             answer_text({'status': 'completed', 'output': [{'type': 'function_call'}]})

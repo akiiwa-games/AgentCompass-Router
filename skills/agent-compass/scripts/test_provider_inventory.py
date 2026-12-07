@@ -570,6 +570,22 @@ class DiscoveryTests(unittest.TestCase):
         self.write('.codex-chatgpt-web-consult/config.json', {**config, 'releaseVersion': '6.2.1'})
         self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'ready')
 
+    def test_chatgpt_web_whose_browser_surface_was_not_ready_to_send_is_surface_failing_with_the_helper_saying_why(self):
+        # Rule: readiness agrees with a real send. A consultation that found the Browser surface not ready (the bridge
+        # records `ui_preflight_failed` with the helper's own words) holds the account out until a send succeeds, the
+        # bridge version changes or its hold lapses: the same rule as a failed model selection.
+        config = {'mode': 'browser-only', 'browserInteractionMode': 'automatic', 'host': '127.0.0.1', 'port': 8790,
+                  'proAvailable': True, 'releaseVersion': '6.2.1'}
+        self.write('.codex-chatgpt-web-consult/config.json', config)
+        record = {'at': '2026-12-07T13:19:01+00:00', 'outcome': 'failed', 'code': 'ui_preflight_failed',
+                  'detail': 'Browser surface not ready', 'bridge_version': '6.2.1', 'blocked_until': '2999-01-01T00:00:00+00:00'}
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', record)
+        row = self.discover()['accounts']['chatgpt-web']
+        self.assertEqual(row['status'], 'surface_failing')
+        self.assertIn('Browser surface not ready', row['reason'])
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', dict(record, outcome='completed', code=None, blocked_until=None))
+        self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'ready')
+
     def test_cc_switch_identity_overrides_stale_current_flag_without_writing_products(self):
         db = self.cc([('a', 'codex', 'A', {'auth': self.codex_auth('account-A')}, 1),
                       ('b', 'codex', 'B', {'auth': self.codex_auth('account-B')}, 0)])

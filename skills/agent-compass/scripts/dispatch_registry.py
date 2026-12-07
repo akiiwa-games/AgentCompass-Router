@@ -13,6 +13,7 @@ import os
 import re
 from pathlib import Path
 import sqlite3
+import time
 from typing import NamedTuple
 import uuid
 from host_placement import canonical_dir
@@ -817,6 +818,61 @@ def _stored_time(row, key):
         return None
 
 
+CONSULT_STAMP = '%Y%m%d-%H%M%S'
+# What the bridge's own `state.json` (skills/chatgpt-pro-consult consult_bridge.main) says of a consultation whose prompt
+# was never sent: written before the send is attempted, or when the Browser surface was not ready. Any other status
+# (`submission_attempted`, `completed`, `unresolved`) is a prompt that was submitted.
+CONSULT_NOT_SENT = ('prepared', 'ui_preflight_failed')
+CONSULT_FOLDER_SECONDS = 120    # how long before a row's launch roll named the folder, for a row that stored no folder
+
+
+def consult_folder(brief, when=None):
+    """The folder a consultation's bridge writes into, next to its brief: the one name roll gives it and the registry
+    finds it by."""
+    brief = Path(brief)
+    return brief.with_name(f'{brief.stem}-consult-{time.strftime(CONSULT_STAMP, when or time.localtime())}')
+
+
+def _consult_state(row):
+    """The bridge's record of this consultation (its `state.json`), or None when it cannot be read: the folder the row
+    stored, else, for a row written before it did, the folder roll named at the row's launch next to its brief."""
+    out = row.get('consult_out')
+    if not (isinstance(out, str) and out):
+        brief, launched = row.get('brief_path'), _stored_time(row, 'launched_at')
+        if not isinstance(brief, str) or launched is None:
+            return None
+        brief = Path(brief)
+        try:
+            names = [p for p in brief.parent.iterdir() if p.is_dir() and p.name.startswith(f'{brief.stem}-consult-')]
+        except OSError:
+            return None
+        gaps = {}
+        for folder in names:
+            try:
+                named = datetime.strptime(folder.name[len(brief.stem) + len('-consult-'):], CONSULT_STAMP).astimezone()
+            except ValueError:
+                continue
+            if 0 <= (launched - named).total_seconds() <= CONSULT_FOLDER_SECONDS:
+                gaps[folder] = (launched - named).total_seconds()
+        if not gaps:
+            return None
+        out = str(min(gaps, key=gaps.get))
+    try:
+        state = json.loads((Path(out) / 'state.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def consult_not_sent(row):
+    """True when the bridge's own record says this consultation's prompt was never submitted. A consultation whose record
+    cannot be read counts as sent: its seat is held rather than guessed free."""
+    if row.get('dispatch_mode') != 'chatgpt-web':
+        return False
+    state = _consult_state(row)
+    return bool(state) and state.get('status') in CONSULT_NOT_SENT
+
+
 def launch_record(row, now, since=None):
     """One stored dispatch as the cadence count reads it (quota_pools.cadence_dispatches), whatever its surface or state:
     `at` is when it was launched, or None when it never was. A dispatch is launched from `launched_at` (the Paseo claim,
@@ -835,7 +891,7 @@ def launch_record(row, now, since=None):
     lease = _stored_time(row, 'lease_until')
     if not row.get('dispatch_id') or bundle is None or (row.get('launched_at') and launched is None):
         at = None
-    elif launched and row.get('state') != 'create_failed' and not row.get('not_sent'):
+    elif launched and row.get('state') != 'create_failed' and not row.get('not_sent') and not consult_not_sent(row):
         at = row['launched_at']
     elif row.get('state') in ACTIVE and not row.get('native_handover') and created and lease is not None and lease > now:
         at = row['created_at']
@@ -3583,9 +3639,12 @@ def release_external_claim(claim, *, path=None):
 
 
 def record_external_launch(dispatch_mode, external_id, decision_id, bundle, *, parent_id=None, task_id=None,
-                           profile=None, brief_path=None, cwd=None, completed=False, claim=None, now=None, path=None):
+                           profile=None, brief_path=None, cwd=None, completed=False, claim=None, consult_out=None,
+                           now=None, path=None):
     """Persist an external non-Paseo runner dispatch (`grok-bot`, `dot`) in `dispatches` without holding Paseo budget.
-    `claim` (claim_external_workspace) is the workspace this task writes into: the task's row takes the claim over."""
+    `claim` (claim_external_workspace) is the workspace this task writes into: the task's row takes the claim over.
+    `consult_out` is the folder a ChatGPT Web consultation's bridge writes into: its `state.json` says whether the prompt
+    was sent, and a dispatch that was not sent holds no seat of the account's cadence (launch_record)."""
     if not external_id or not decision_id:
         return None
     import dispatch_ground_truth
@@ -3621,6 +3680,7 @@ def record_external_launch(dispatch_mode, external_id, decision_id, bundle, *, p
                 **launch_git,
                 **({'profile': profile} if isinstance(profile, dict) else {}),
                 **({'brief_path': brief_path} if brief_path else {}),
+                **({'consult_out': consult_out} if consult_out else {}),
                 **({'workspace': claim['workspace'], 'lease_until': claim['lease_until'],
                     'hold_seconds': claim.get('hold_seconds'), 'request': claim.get('request') or {}} if claim else {}),
             }

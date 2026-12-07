@@ -25,6 +25,8 @@ START_WAIT_SECONDS = 90
 # What the last consultation proved is kept in the bridge home; provider_inventory.consult_blocker reads the same file.
 LAST_FILE = 'last-consultation.json'
 SELECTION_FAILED = 'model_version_unavailable'   # the bridge's code when it cannot select and verify the model
+PREFLIGHT_FAILED = 'ui_preflight_failed'         # this client's code when the app's Browser surface is not ready to send
+BLOCKING = (SELECTION_FAILED, PREFLIGHT_FAILED)  # the codes that hold `ready` back
 # A failed selection holds `ready` back until the bridge version changes or this long has passed: the declared cadence
 # of consultations is 5 per 12 hours, so one window.
 BLOCK_HOURS = 12
@@ -114,7 +116,15 @@ def blocker(home, version):
         return None
     if datetime.now(timezone.utc) >= until or record.get('bridge_version') != version:
         return None
+    if record.get('code') == PREFLIGHT_FAILED:
+        return preflight_sentence(version, record.get('at'), record.get('detail'))
     return selection_sentence(version, record.get('at'))
+
+
+def preflight_sentence(version, at, detail):
+    return (f'The ChatGPT Web Browser surface was not ready to send ({detail or "no detail"}; bridge {version}, failed {at}); '
+            'nothing was sent. Restart ChatGPT Web from the AgentCompass tray (Hosted Services), then retry. This clears '
+            f'on the next consultation that is sent, when the bridge version changes, or after {BLOCK_HOURS} hours.')
 
 
 def selection_sentence(version, at):
@@ -124,12 +134,12 @@ def selection_sentence(version, at):
             f'changes or after {BLOCK_HOURS} hours.')
 
 
-def record_outcome(home, health, code):
+def record_outcome(home, health, code, detail=None):
     """Keep the last consultation's result: a failed model selection blocks `ready`, a completed answer lifts it."""
     now = datetime.now(timezone.utc)
-    blocked = code == SELECTION_FAILED
+    blocked = code in BLOCKING
     record = {'at': now.isoformat(), 'outcome': 'completed' if code is None else 'failed', 'code': code,
-              'bridge_version': health.get('version'),
+              'bridge_version': health.get('version'), **({'detail': detail} if detail else {}),
               'blocked_until': (now + timedelta(hours=BLOCK_HOURS)).isoformat() if blocked else None}
     # Advisory: a write another consultation or a reader got in the way of is lost, never a failed consultation. Each
     # writer has its own temporary name, so two at once cannot take the same one.
@@ -280,12 +290,17 @@ def main():
                                    capture_output=True, timeout=25,
                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if preflight.returncode != 0:
-            save(args.out / 'state.json', {'status': 'ui_preflight_failed',
-                 'submission_attempted': False, 'UI_submitted': False,
+            # What the helper said (its own `Error: ...` line), so a failed surface is told, not guessed at.
+            said = [line.strip() for line in preflight.stderr.decode('utf-8', 'replace').splitlines()
+                    if line.strip().startswith('Error:')]
+            detail = said[0][len('Error:'):].strip() if said else f'the helper exited {preflight.returncode}'
+            save(args.out / 'state.json', {'status': PREFLIGHT_FAILED,
+                 'submission_attempted': False, 'UI_submitted': False, 'detail': detail,
                  'created_at': datetime.now(timezone.utc).isoformat(),
                  'recovery': 'Inspect the observed bridge Browser surface; no request was sent.'})
-            raise ValueError('Browser surface restoration failed before submission; inspect the UI. '
-                             'No login, model substitution or automatic retry was attempted.')
+            # The surface is not ready now, so `ready` and the router's reading of the account say so too.
+            record_outcome(home, health, PREFLIGHT_FAILED, detail)
+            raise Refusal(preflight_sentence(health.get('version'), datetime.now(timezone.utc).isoformat(), detail))
     request_id = str(uuid.uuid4())
     turn_id = str(uuid.uuid4())
     payload = {'model': MODEL, 'reasoning': {'effort': 'max'}, 'instructions': (NATIVE_INSTRUCTIONS if args.native_capabilities

@@ -38,8 +38,12 @@ The check does not exercise page selectors, but it remembers the last consultati
 could not select and verify GPT-6 Pro (`model_version_unavailable`, nothing sent) it answers
 `"ready": false` with the reason and exits 1, `agentcompass providers` lists the account as
 `surface_failing` and the tray shows "Running, model cannot be selected". Fix: update ChatGPT Web
-from the tray (the page's model picker changed). The mark is `last-consultation.json` in the bridge
+from the tray (the page's model picker changed). The same mark and listing follow a failed browser-surface
+preflight (`ui_preflight_failed`, nothing sent): the answer carries the helper's own words (for example "Browser
+surface not ready" while the previous turn's tab still shows "ChatGPT is working"), so `--check` no longer says ready
+for a send that would fail. The mark is `last-consultation.json` in the bridge
 home; it ends by itself when the bridge version changes, 12 hours pass, or a consultation completes.
+The consultation's prompt is the brief and the consultation's own section only; the worker contract is not sent.
 Every failure of `agentcompass chatgpt-web` (model not selectable, bridge not running, `--out`
 exists, bridge stopped answering) ends in one plain sentence on stderr, not a traceback. An actual consultation must also return a
 completed answer. For the 6.1.0 Chinese UI, the original Stop selector recognizes only English
