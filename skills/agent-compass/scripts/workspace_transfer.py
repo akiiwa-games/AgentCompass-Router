@@ -383,6 +383,74 @@ def said(state, chosen, abilities, writing, label):
             '(`Verified on:`).']
 
 
+RAN_NOTHING = ('Advice from a reader that ran nothing: no test was run, no command was run on any computer, and '
+               'nothing was verified on any machine. What it says it read, it read through the access it names.')
+
+
+def packet_text(state, chosen):
+    """The files of the `chosen` transfer as text a prompt carries (a consultation has no file channel): each file whole
+    between two lines that name it, in the order of `packet`."""
+    root = Path(state['dir'])
+    blocks = []
+    for name in packet(state, chosen):
+        data = (root / name).read_bytes().replace(b'\r\n', b'\n')
+        blocks.append(f'=== FILE: {name} ({len(data)} bytes, UTF-8) ===\n{data.decode("utf-8")}'
+                      + ('' if data.endswith(b'\n') else '\n') + f'=== END FILE: {name} ===\n')
+    return '\n'.join(blocks)
+
+
+def consult_section(state, chosen, abilities):
+    """What a consultation (a runner that only reads and answers) is told beside the brief: which commit of which
+    repository to read and how, which files ride in the prompt, what it cannot see, that it runs nothing, and to say which
+    access each fact came from and what it could not read. The files themselves follow as `packet_text`."""
+    sent = packet(state, chosen)
+    by = abilities.get('reads_repository_by') or 'a way of your own to read a public repository'
+    lines = ['## Workspace (added by AgentCompass)', '',
+             'You are a reader of code, not a runner: you run nothing and change nothing, and no test was or will be run '
+             'for you. The brief speaks of a workspace; this is what of it you have.', '']
+    if chosen['mode'] == 'fetch':
+        fetch = state['fetch']
+        lines += [f"- Repository: {fetch['url']}", f"- Commit: {fetch['commit']}",
+                  f'- Read it through {by}, at exactly that commit (not the default branch, not another commit). A file '
+                  'you cannot read there is "not read": say so.']
+        if sent:
+            lines.append(f'- The {len(sent)} file(s) under "Files" below are the workspace\'s own versions, changed since '
+                         'that commit and not pushed: they replace the commit\'s file at the same path.')
+        else:
+            lines.append('- The workspace holds no change since that commit.')
+        if state['deleted']:
+            lines.append('- Deleted in the workspace since that commit (treat them as absent): ' + ', '.join(state['deleted']) + '.')
+    else:
+        lines.append(f'- The {len(sent)} file(s) under "Files" below are the whole workspace as git tracks or would track '
+                     'it. Nothing else of it reaches you: do not read a repository, a web page or your memory in its place.')
+    lines += ['- You cannot see: ' + '; '.join(not_seen(state, chosen)) + '. Say so where the review needs one of them; '
+              'do not guess its content.',
+              '- For each finding or statement about the code say which access you used: the commit read through your '
+              'connector, the text in this prompt, or none (then mark it "not read" and do not answer from memory). End '
+              'with a list of everything you could not read.',
+              '- Report only: no file is returned or written, and nothing you say was run. Do not claim a test passes or '
+              'fails; say what you would run and why.']
+    return '\n'.join(lines) + '\n' + (f'\n## Files\n\n{packet_text(state, chosen)}' if sent else '')
+
+
+def consult_said(state, chosen, abilities, label):
+    """What the parent is told of a consultation on a workspace: what the consultant reads and how, what it does not
+    see, and that its answer is advice from a reader that ran nothing."""
+    sent = packet(state, chosen)
+    size = _packed(state, sent)
+    if chosen['mode'] == 'fetch':
+        fetch = state['fetch']
+        sees = (f"commit {fetch['commit'][:10]} of {fetch['url']}, which it reads through "
+                f"{abilities.get('reads_repository_by') or 'its own access'}"
+                + (f', and the {len(sent)} file(s) changed here since that commit, sent in the prompt ({size} bytes)' if sent else '')
+                + (f"; it is told the {len(state['deleted'])} file(s) deleted here are absent" if state['deleted'] else ''))
+    else:
+        sees = f'the {len(sent)} file(s) git tracks or would track here, sent in the prompt ({size} bytes)'
+    return [f"Read-only consultation on workspace {state['dir']}: {label} is a consultation, not a worker on a computer of "
+            f"its own. It sees: {sees}. It does not see: {'; '.join(not_seen(state, chosen))}.",
+            f'Its answer: {RAN_NOTHING} It writes nothing into the workspace.']
+
+
 def write_plan(directory, state, chosen, abilities, writing):
     """Write the transfer's two files under `directory`: the names to send and the manifest of what the runner saw.
     Returns (names file or None, manifest file)."""

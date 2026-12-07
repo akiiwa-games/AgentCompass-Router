@@ -45,6 +45,15 @@ NATIVE_INSTRUCTIONS = ('Provide consultation and planning advice. You may use th
                        'refused, say so and do not substitute memory or a guess. Separate supplied facts, '
                        'assumptions and inferences, compare meaningful alternatives, and identify failure cases. The '
                        'parent agent owns implementation and decisions.')
+# --read-repository: the narrower of the two. ChatGPT may read the repository the prompt names through its own connector
+# (and the web) and nothing else: its code sandbox is not used, so the answer is advice from a reader that ran nothing.
+READ_INSTRUCTIONS = ('Provide consultation and code-review advice. You may use the ChatGPT-native capabilities of this '
+                     'conversation (a connected GitHub connector, web browsing) only to read the repository the prompt '
+                     'names, at the commit it names. Do not run code, tests or commands in any sandbox, and change '
+                     'nothing outside this conversation. State exactly which access you used for each fact and what any '
+                     'attempt returned; when a file or a capability is unavailable or refused, mark it "not read" and do '
+                     'not substitute memory or a guess. Separate supplied facts, assumptions and inferences, and '
+                     'identify failure cases. The parent agent owns implementation and decisions.')
 
 
 class Refusal(ValueError):
@@ -231,7 +240,13 @@ def main():
     parser.add_argument('--timeout', type=int, default=1800)
     parser.add_argument('--native-capabilities', action='store_true',
                         help="let ChatGPT use its own browsing, connectors and code sandbox (default: advice only)")
+    parser.add_argument('--read-repository', action='store_true',
+                        help="let ChatGPT read the repository the prompt names through its own connector, and run nothing")
+    parser.add_argument('--answer-note',
+                        help='text appended to the saved answer (response.md), so the parent who collects it reads it')
     args = parser.parse_args()
+    if args.read_repository and args.native_capabilities:
+        parser.error('--read-repository and --native-capabilities are two different grants: give one')
     home = bridge_home()
     base, health = ensure_connection(home)
     if args.check:
@@ -273,7 +288,8 @@ def main():
                              'No login, model substitution or automatic retry was attempted.')
     request_id = str(uuid.uuid4())
     turn_id = str(uuid.uuid4())
-    payload = {'model': MODEL, 'reasoning': {'effort': 'max'}, 'instructions': NATIVE_INSTRUCTIONS if args.native_capabilities else INSTRUCTIONS,
+    payload = {'model': MODEL, 'reasoning': {'effort': 'max'}, 'instructions': (NATIVE_INSTRUCTIONS if args.native_capabilities
+                                else READ_INSTRUCTIONS if args.read_repository else INSTRUCTIONS),
                'input': [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': prompt}],
                           'internal_chat_message_metadata_passthrough': {'turn_id': turn_id}}],
                'tools': [], 'tool_choice': 'none', 'stream': True,
@@ -287,7 +303,8 @@ def main():
              'prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest(),
              'created_at': datetime.now(timezone.utc).isoformat(),
              'requested_model': MODEL, 'observed_model': None, 'bridge_version': health.get('version'),
-             'native_capabilities': args.native_capabilities}
+             'native_capabilities': args.native_capabilities, 'read_repository': args.read_repository,
+             'answer_note': args.answer_note}
     save(args.out / 'state.json', state)
     req = urllib.request.Request(base + '/v1/responses', data=json.dumps(payload).encode(),
                                  headers={'Content-Type': 'application/json', 'Accept': 'text/event-stream'})
@@ -298,7 +315,8 @@ def main():
         with urllib.request.urlopen(req, timeout=args.timeout) as stream:
             result = receive(stream, args.out, state)
         text = answer_text(result)
-        (args.out / 'response.md').write_text(text, encoding='utf-8')
+        note = f'\n\n---\n{args.answer_note}\n' if args.answer_note else ''
+        (args.out / 'response.md').write_text(text + note, encoding='utf-8')
         state.update(status='completed', response_id=result.get('id'), returned_model=result.get('model'))
     except BaseException as exc:
         if isinstance(exc, urllib.error.HTTPError):

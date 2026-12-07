@@ -365,8 +365,12 @@ def _validate_model_data(model, spec):
         # measured facts, so a dated maintainer statement; a packet bound comes with its reason.
         access = spec['workspace_access']
         flags = ('fetches_public_repository', 'receives_files', 'returns_files')
-        ok = (isinstance(access, dict) and set(access) <= {*flags, 'packet_bytes', 'packet_bytes_reason', 'runs_on', 'source'}
+        ok = (isinstance(access, dict)
+              and set(access) <= {*flags, 'packet_bytes', 'packet_bytes_reason', 'reads_repository_by', 'runs_on', 'source'}
               and all(isinstance(access.get(k), bool) for k in flags)
+              and ('reads_repository_by' not in access
+                   or (access['fetches_public_repository'] and isinstance(access['reads_repository_by'], str)
+                       and bool(access['reads_repository_by'].strip())))
               and isinstance(access.get('runs_on'), str) and bool(access['runs_on'].strip())
               and valid_public_declaration(access.get('source')) and bool(str(access['source'].get('statement') or '').strip())
               and (not access.get('receives_files')
@@ -375,7 +379,8 @@ def _validate_model_data(model, spec):
         if not ok:
             raise ValueError(f'models[{model!r}].workspace_access needs fetches_public_repository, receives_files and '
                              'returns_files (true or false), runs_on, a cited or dated maintainer source with its '
-                             'statement, and with receives_files a positive packet_bytes and its packet_bytes_reason')
+                             'statement, reads_repository_by (how it reads a public commit when not by git; only with '
+                             'fetches_public_repository), and with receives_files a positive packet_bytes and its packet_bytes_reason')
 
 
 def _validate_catalog_tables(doc):

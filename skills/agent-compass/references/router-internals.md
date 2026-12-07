@@ -334,7 +334,7 @@ Always pass the explicit permission mode from `selected_bundle.modeId` (never re
 | **`dot`** | [`dot-subagent`](../../dot-subagent/SKILL.md) | `run_dot_task.py` | Remote worker (`dot2api`); receives the brief's full text, and for work on `--workspace` the workspace's files that git tracks, as its `workspace_access` declares; `--local-only` keeps material that must not leave this machine off it. |
 | **`grok-bot`** | [Grok Bot adapter](grok-bot.md) | `run_grok_bot.py` | Automatic remote text candidate; no local file transfer; receives the brief's full text, so `--local-only` keeps material that must not leave this machine off it. |
 | **`grok`** | Grok CLI | No `modeId` (its bundles carry none); the CLI is started with `--always-approve` | Grok Build harness (`grok-4.7`). |
-| **`chatgpt-web`** | [`chatgpt-pro-consult`](../../chatgpt-pro-consult/SKILL.md) | Browser bridge | `gpt-6-pro` read-only advisor for `architecture_reasoning` and `creative_ideation`; receives the brief's full text, so `--local-only` keeps material that must not leave this machine off it. |
+| **`chatgpt-web`** | [`chatgpt-pro-consult`](../../chatgpt-pro-consult/SKILL.md) | Browser bridge | `gpt-6-pro` read-only advisor for `architecture_reasoning`, `creative_ideation` and `code_audit` (a read-only review of a `--workspace`: it reads the pushed commit through its connector, local changes ride in the prompt, it runs nothing and returns no file); receives the brief's full text, so `--local-only` keeps material that must not leave this machine off it. |
 
 ---
 

@@ -192,6 +192,36 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual({k: v for k, v in sent[0].items() if k not in ('instructions', 'prompt_cache_key', 'client_metadata', 'input')},
                          {k: v for k, v in sent[1].items() if k not in ('instructions', 'prompt_cache_key', 'client_metadata', 'input')})
 
+    def test_reading_a_repository_grants_reading_only_and_the_note_ends_the_saved_answer(self):
+        # Rule (consult_bridge.main): --read-repository swaps the advice-only instruction for the one that lets ChatGPT read
+        # the named repository and run nothing (and cannot be given with the wider native grant); --answer-note text ends
+        # response.md, so the parent who collects the answer reads what kind of answer it is. Neither is on by default.
+        sent = []
+        done = {'id': 'r', 'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'the review'}]}]}
+        wire = b'data: ' + json.dumps({'type': 'response.completed', 'response': done}).encode() + b'\n\n'
+
+        def capture(request, timeout):
+            sent.append(json.loads(request.data))
+            return contextlib.nullcontext(io.BytesIO(wire))
+
+        for flags in ([], ['--read-repository', '--answer-note', 'ran nothing']):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'prompt.md').write_text('question', encoding='utf-8')
+                argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / 'run'), *flags]
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(consult_bridge, 'bridge_home', return_value=root):
+                    with mock.patch.object(consult_bridge, 'ensure_connection', return_value=('http://127.0.0.1:1', {})):
+                        with mock.patch.object(consult_bridge.urllib.request, 'urlopen', side_effect=capture):
+                            consult_bridge.main()
+                self.assertEqual((root / 'run' / 'response.md').read_text(encoding='utf-8'),
+                                 'the review' + ('\n\n---\nran nothing\n' if flags else ''))
+        self.assertEqual(sent[0]['instructions'], consult_bridge.INSTRUCTIONS)
+        self.assertEqual(sent[1]['instructions'], consult_bridge.READ_INSTRUCTIONS)
+        self.assertIn('Do not run code', consult_bridge.READ_INSTRUCTIONS)
+        with mock.patch.object(sys, 'argv', ['consult_bridge.py', '--read-repository', '--native-capabilities']):
+            with self.assertRaises(SystemExit):
+                consult_bridge.main()
+
     def test_tools_are_never_accepted_as_advice(self):
         with self.assertRaisesRegex(ValueError, 'non-advisory'):
             answer_text({'status': 'completed', 'output': [{'type': 'function_call'}]})

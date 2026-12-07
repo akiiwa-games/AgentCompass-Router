@@ -845,10 +845,28 @@ def dot_failure_next(code):
             'accepted, then roll the brief again.')
 
 
-def consult(args, out, prompt_file, *, task=None, decision=None):
+def consult(args, out, prompt_file, *, task=None, decision=None, remote=None):
     base = args.brief if args.brief is not None else prompt_file
     target = base.with_name(f'{base.stem}-consult-{time.strftime("%Y%m%d-%H%M%S")}')
     given = ['--prompt', str(prompt_file), '--out', str(target)]
+    if remote:
+        # Work on --workspace: the consultation reads the commit by its own connector (and only then is given that
+        # read-only grant) and receives the rest as text in the prompt. It writes nothing, and its answer says that it
+        # ran nothing (workspace_transfer.RAN_NOTHING).
+        state, chosen, abilities = remote['state'], remote['chosen'], remote['abilities']
+        prompt_file.write_bytes(prompt_file.read_bytes() + b'\n'
+                                + workspace_transfer.consult_section(state, chosen, abilities).encode('utf-8'))
+        given += [*(['--read-repository'] if chosen['mode'] == 'fetch' else []),
+                  '--answer-note', workspace_transfer.RAN_NOTHING]
+        out = dict(out, assumptions=[*out.get('assumptions', []),
+                                     *workspace_transfer.consult_said(state, chosen, abilities, remote['label'])],
+                   remote_workspace={'mode': chosen['mode'], 'sent': workspace_transfer.packet(state, chosen),
+                                     'held_back': state['held_back'], 'runs_on': abilities.get('runs_on'),
+                                     'writes': False})
+        if args.file or args.apply_to:
+            out['warnings'] = [*out.get('warnings', []),
+                               '--file/--apply-to were not used: for work on --workspace the workspace\'s own files are '
+                               'read or sent (assumptions says which).']
     command = entry.argv('chatgpt-web', *given)
     if isinstance(decision, dict) and decision.get('decision_id'):
         # The one command that sends this consultation is handed over here and roll sees no later step, so the registry
@@ -2108,7 +2126,7 @@ def _run(args, judge):
         if provider == 'dot':
             return dot(args, out, prompt_file, task=task, decision=decision, remote=remote)
         if provider == 'chatgpt-web':
-            return consult(args, out, prompt_file, task=task, decision=decision)
+            return consult(args, out, prompt_file, task=task, decision=decision, remote=remote)
         return grok_bot(args, out, prompt_file, task, bundle, decision=decision)
     import account_fleet
     fleet = account_fleet.load_accounts()
