@@ -26,8 +26,10 @@ import host_policy
 import launch_values
 import provider_inventory
 import caller_input
+import host_job
 import public_data
 import scorer_client
+import second_opinion
 import subscription_cli
 import turn_refusal
 import usage_reading
@@ -732,6 +734,11 @@ def dry_run_answer(out, args, decision, workspace):
     if bundle.get('provider') in host_placement.REMOTE_SURFACES and (
             remote := remote_workspace(args, decision, bundle, workspace)):
         out = dict(out, remote_workspace=workspace_transfer.preview(remote['state'], remote['chosen']))
+    if (found := second_opinion.route(decision)) is not None:
+        out = dict(out, second_opinion={'sent': False, 'said': (
+            second_opinion.DECLINED if getattr(args, 'no_second_opinion', False) else
+            second_opinion.held_line(found) if found['why'] else
+            f"A launch would also send this brief to {found['label']} as a second opinion beside the worker.")})
     return dict(out, launched=False, dispatch_mode='dry_run', caller_action='none',
                 next='Dry run: nothing recorded, pushed or launched.')
 
@@ -971,29 +978,39 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
                       'Running it again never sends the brief twice. Do NOT also launch another worker for this brief.')), 0
 
 
+def consult_reading(prompt_file, remote, before=''):
+    """Work on --workspace for a consultation: the consultation reads the commit (public, or pushed to the transfer
+    repository) by its own connector (and only then is given that read-only grant) and receives the rest as text in the
+    prompt. It writes nothing, and its answer says that it ran nothing (workspace_transfer.RAN_NOTHING). Appends `before`
+    and what the reader is told of the workspace to the prompt; returns (the client's arguments for it, the chosen
+    transfer as the reader is told it)."""
+    state, chosen, abilities = remote['state'], remote['chosen'], remote['abilities']
+    given = []
+    if chosen['mode'] == 'transfer':
+        # The push happens in the consultation's own command, right before it sends (transfer_repo.push_planned):
+        # a consultation that is never run pushes nothing.
+        job = uuid.uuid4().hex[:16]
+        plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
+                                        state['dir'], state['commit'], state['held_back'], state['transfer']['repo'],
+                                        abilities['transfer_repository'], job)
+        chosen = dict(chosen, planned={'repo': state['transfer']['repo'],
+                                       'branch': transfer_repo.BRANCH_PREFIX + job})
+        given += ['--transfer-plan', str(plan)]
+    prompt_file.write_bytes(prompt_file.read_bytes() + b'\n' + (before + (before and '\n')).encode('utf-8')
+                            + workspace_transfer.consult_section(state, chosen, abilities).encode('utf-8'))
+    given += [*(['--read-repository'] if chosen['mode'] in ('fetch', 'transfer') else []),
+              '--answer-note', workspace_transfer.RAN_NOTHING]
+    return given, chosen
+
+
 def consult(args, out, prompt_file, *, task=None, decision=None, remote=None):
     base = args.brief if args.brief is not None else prompt_file
     target = registry.consult_folder(base)
     given = ['--prompt', str(prompt_file), '--out', str(target)]
     if remote:
-        # Work on --workspace: the consultation reads the commit (public, or pushed to the transfer repository) by its own
-        # connector (and only then is given that read-only grant) and receives the rest as text in the prompt. It writes nothing, and its answer says that it
-        # ran nothing (workspace_transfer.RAN_NOTHING).
-        state, chosen, abilities = remote['state'], remote['chosen'], remote['abilities']
-        if chosen['mode'] == 'transfer':
-            # The push happens in the consultation's own command, right before it sends (transfer_repo.push_planned):
-            # a consultation that is never run pushes nothing.
-            job = uuid.uuid4().hex[:16]
-            plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
-                                            state['dir'], state['commit'], state['held_back'], state['transfer']['repo'],
-                                            abilities['transfer_repository'], job)
-            chosen = dict(chosen, planned={'repo': state['transfer']['repo'],
-                                           'branch': transfer_repo.BRANCH_PREFIX + job})
-            given += ['--transfer-plan', str(plan)]
-        prompt_file.write_bytes(prompt_file.read_bytes() + b'\n'
-                                + workspace_transfer.consult_section(state, chosen, abilities).encode('utf-8'))
-        given += [*(['--read-repository'] if chosen['mode'] in ('fetch', 'transfer') else []),
-                  '--answer-note', workspace_transfer.RAN_NOTHING]
+        state, abilities = remote['state'], remote['abilities']
+        reading, chosen = consult_reading(prompt_file, remote)
+        given += reading
         out = dict(out, assumptions=[*out.get('assumptions', []),
                                      *workspace_transfer.consult_said(state, chosen, abilities, remote['label'])],
                    remote_workspace={'mode': chosen['mode'], 'sent': workspace_transfer.packet(state, chosen),
@@ -1025,6 +1042,79 @@ def consult(args, out, prompt_file, *, task=None, decision=None, remote=None):
     # A browser consultation blocks for up to 30 minutes; hand over the one command instead of backgrounding it.
     return dict(out, launched=False, dispatch_mode='chatgpt-web', caller_action='run_next_argv', next_argv=command,
                 next='Run next_argv (blocks until the answer is in <out>/response.md).'), 0
+
+
+def with_second_opinion(args, res, code, decision, task, text, parent, parent_host, workspace):
+    """`res` with the second opinion of a read-only review (second_opinion): sent beside the worker when the advisor of
+    its kind is open for the brief, else the one line saying why not. The worker's launch is done before this and never
+    depends on it: whatever happens here, `res` and `code` stand."""
+    if status_of(res, code) not in ('launched', 'pending', 'native'):
+        return res, code        # no worker was launched: nothing to give a second opinion beside
+    try:
+        found = second_opinion.route(decision)
+        if found is None:
+            return res, code
+        if getattr(args, 'no_second_opinion', False):
+            return dict(res, second_opinion={'sent': False, 'said': second_opinion.DECLINED}), code
+        if found['why']:
+            return dict(res, second_opinion={'sent': False, 'said': second_opinion.held_line(found)}), code
+        sent = send_second_opinion(args, found, decision, task, text, parent, parent_host, workspace)
+    except Exception as exc:    # noqa: BLE001 - the worker is launched; a second opinion that fails is only said
+        sent = {'sent': False, 'said': f'No second opinion: it could not be prepared ({type(exc).__name__}: '
+                                       f'{str(exc)[:200]}); the worker is not affected.'}
+    return dict(res, second_opinion=sent), code
+
+
+def send_second_opinion(args, found, decision, task, text, parent, parent_host, workspace):
+    """Compose the advisor's prompt (the brief, what a second reader is asked for, the change and how to read it, the
+    workspace as a consultation reads it), record the seat it takes and start, or hand over, the one command that sends
+    it (second_opinion.run)."""
+    bundle = found['bundle']
+    remote = remote_workspace(args, decision, bundle, workspace)
+    _, prompt_file = prepare_consult_prompt(text)
+    target = registry.consult_folder(args.brief if args.brief is not None else prompt_file)
+    before = second_opinion.SECTION
+    given = ['--prompt', str(prompt_file), '--out', str(target)]
+    if remote:
+        if (change := workspace_transfer.review_change(remote['state'])) is not None:
+            before += '\n' + workspace_transfer.review_section(change, remote['chosen'])
+        reading, chosen = consult_reading(prompt_file, remote, before)
+        given += reading
+    else:
+        prompt_file.write_bytes(prompt_file.read_bytes() + b'\n' + before.encode('utf-8'))
+        given += ['--answer-note', workspace_transfer.RAN_NOTHING]
+        chosen = None
+    job_id = uuid.uuid4().hex[:16]
+    public_data.effect('chatgpt-web second opinion')    # its seat is recorded and its command started: never repeated
+    if decision.get('decision_id'):
+        # The seat is held from now; the client's own submission line later sets its time, and a prompt the client
+        # records as not sent frees it (dispatch_registry.launch_records, consult_not_sent).
+        registry.record_external_launch('chatgpt-web', job_id, f"{decision['decision_id']}/second-opinion", bundle,
+                                        parent_id=parent, task_id=f"{task.get('task_id')}/second-opinion",
+                                        profile=decision.get('task_profile'), brief_path=task.get('brief_path'),
+                                        consult_out=str(target))
+    notify = parent_host == 'paseo' and bool(parent)
+    job = second_opinion.write_job(job_id, entry.argv('chatgpt-web', *given), target, parent_id=parent, notify=notify,
+                                   label=found['label'], title=getattr(args, 'title', None) or title_of(text))
+    argv = entry.argv('second-opinion', '--job', str(job))
+    reads = (f" and commit {remote['state']['commit'][:10]}" + (
+        f" through branch {chosen['planned']['branch']} of the private transfer repository {chosen['planned']['repo']} "
+        '(pushed right before it sends, removed when the answer is complete)' if chosen.get('mode') == 'transfer' else
+        f" of {remote['state']['fetch']['url']}" if chosen.get('mode') == 'fetch' else ' as files in its prompt')
+             if remote else '')
+    head = f"Second opinion: {found['label']} reads this brief{reads}."
+    out = {'sent': None, 'job': str(job), 'out': str(target), 'prompt_file': str(prompt_file)}
+    if notify and not host_job.ends_children():
+        pid = second_opinion.start(argv)
+        return dict(out, sent=True, pid=pid, said=(
+            f'{head} Sent in the background (pid {pid}); its answer comes to you as a message when it is complete '
+            f'(GPT-6 Pro takes about 10 minutes or more). {second_opinion.ADVICE}'))
+    why = ('this host ends the processes of a command when it returns' if notify
+           else 'nothing can message this parent when it ends')
+    return dict(out, next_argv=argv, said=(
+        f'{head} Not started ({why}): run second_opinion_argv once, in the background; it sends the brief once, waits '
+        f'for the complete answer and prints where it is ({target / "response.md"}). Running it again sends nothing. '
+        f'{second_opinion.ADVICE}'))
 
 
 def grok_bot(args, out, prompt_file, task, bundle, *, decision=None):
@@ -1922,6 +2012,10 @@ def compact(result, status, detail_path):
         out['warnings'] = [*out.get('warnings', []), *result['warnings']]
     if result.get('continuation'):
         out['continuation'] = result['continuation']
+    if (opinion := result.get('second_opinion')):
+        out['second_opinion'] = opinion.get('said')
+        if opinion.get('next_argv'):
+            out['second_opinion_argv'] = opinion['next_argv']
     out['details'] = detail_path
     return {k: v for k, v in out.items() if v is not None}
 
@@ -2249,6 +2343,16 @@ def _run(args, judge):
         wait = (decision.get('decision') or {}).get('start_after_hours')
         return dict(out, launched=False, dispatch_mode='defer', caller_action='wait_for_reset',
                     start_after_hours=wait, next=defer_next(decision, wait, named=bool(named_route_given(args)))), 2
+    brief_text = text
+    res, code = _launch(args, judge, out, decision, task, text, parent, parent_host, parent_address, canonical_ws,
+                        parent_model)
+    return with_second_opinion(args, res, code, decision, task, brief_text, parent, parent_host, canonical_ws)
+
+
+def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_address, canonical_ws, parent_model):
+    """The worker's launch on the route `decision` chose (`_run` decided that it launches)."""
+    bundle = decision.get('selected_bundle') or {}
+    provider = bundle.get('provider')
     remote = None
     if provider in host_placement.REMOTE_SURFACES:
         remote = remote_workspace(args, decision, bundle, canonical_ws)

@@ -418,13 +418,38 @@ class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
                                         needs_repo_files=True)[model] for model, size in bound.items()}
         for model, spec in rows.items():
             with self.subTest(model=model):
-                # The test host allows only some accounts: that exclusion is the setting's, not this task's.
-                self.assertEqual([r for r in reviewing[model] if r != candidate_eval.OUT_OF_AUTOMATIC_ROUTING], [])
+                # The test host allows only some accounts: that exclusion is the setting's, not this task's. The review
+                # reaches it as its second opinion (candidate_eval.SECOND_OPINION), not as its worker.
+                self.assertEqual([r for r in reviewing[model] if r != candidate_eval.OUT_OF_AUTOMATIC_ROUTING],
+                                 [candidate_eval.SECOND_OPINION])
                 self.assertIn('advisor only; cannot execute', running[model])
                 self.assertIn('advisor only; cannot execute', changing[model])
                 self.assertIn('cannot return files', ' '.join(changing[model]))
                 self.assertTrue(spec['workspace_access']['receives_files'])
                 self.assertIn('do not fit', ' '.join(dirty[model]))
+
+    def test_automatic_routing_never_makes_an_advisor_the_worker_of_a_read_only_review_it_advises_and_a_named_route_does(self):
+        # Rule (candidate_eval.SECOND_OPINION): a row that declares itself an advisor for the kind of a read-only review
+        # is not chosen as its worker by automatic routing; read-only work of its kinds that is not a review keeps it as a
+        # candidate, and a route that names its model still reaches it.
+        rows = self.reader()
+        needs = {'workspace': dict(PUBLIC, changed=0, changed_bytes=0)}
+        thinking = self.exclusions(needs, self.accounts, work_kind='architecture_reasoning', access='read-only',
+                                   needs_repo_files=True)
+        reviewing = self.exclusions(needs, self.accounts, work_kind='code_audit', access='read-only', read_only_review=True,
+                                    needs_repo_files=True)
+        for model in rows:
+            with self.subTest(model=model):
+                self.assertIn(candidate_eval.SECOND_OPINION, reviewing[model])
+                self.assertNotIn(candidate_eval.SECOND_OPINION, thinking[model])
+                task = dict(tra.with_profile({'work_kind': 'code_audit', 'difficulty': 'hard', 'expected_hours': 0.5}),
+                            needs=needs, constraints={'model': model})
+                task['profile'] = dict(task['profile'], work_kind='code_audit', access='read-only',
+                                       read_only_review=True, needs_repo_files=True)
+                plan = allocator.plan(task, self.usage, self.now, accounts=self.accounts)
+                named = [c for c in plan['ranking'] if c['bundle']['model'] == model]
+                self.assertTrue(named)
+                self.assertFalse([c for c in named if candidate_eval.SECOND_OPINION in c['excluded']])
 
     def test_a_remote_route_keeps_work_that_needs_files_only_when_its_launcher_carries_them(self):
         # Rule (account_fleet.HARNESS_CAPABILITIES, candidate_eval): `--file` lifts the "needs the repository's files"

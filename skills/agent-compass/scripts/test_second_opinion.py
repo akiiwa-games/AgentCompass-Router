@@ -1,0 +1,212 @@
+"""A read-only review's second opinion (second_opinion, roll.with_second_opinion, workspace_transfer.review_change)."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import account_fleet
+import candidate_eval
+import dispatch_registry as registry
+import host_job
+import roll
+import second_opinion
+import workspace_transfer as wt
+from router_test_support import isolated_router_state
+
+
+def setUpModule():
+    isolated_router_state(unittest.addModuleCleanup, policy=False)
+
+
+WORKER = {'provider': 'claude', 'account': 'claude-lab', 'model': 'claude-opus-5-5', 'effort': 'high'}
+
+
+def advisor_bundle():
+    """A bundle of a row that declares itself an advisor of code audits, whatever its name."""
+    accounts = account_fleet.load_accounts()
+    for account, spec in accounts['accounts'].items():
+        for bundle_id, bundle in (spec.get('bundles') or {}).items():
+            info = account_fleet.model_spec(accounts, bundle.get('model'))
+            if info.get('advisor_only') and 'code_audit' in (info.get('advisor_for') or ()):
+                return bundle_id, dict(bundle, account=account)
+    raise AssertionError('the fleet fixture declares no advisor of code audits')
+
+
+def plan(excluded=(candidate_eval.SECOND_OPINION,), wait=None, review=True, selected=None):
+    bundle_id, bundle = advisor_bundle()
+    return {'decision_id': 'd-test', 'observed_at': '2026-12-08T00:00:00+00:00', 'selected_bundle': selected or WORKER,
+            'decision': {'task': {'kind': 'code_audit', 'read_only_review': review}},
+            'task_profile': {'work_kind': 'code_audit', 'access': 'read-only', 'read_only_review': review},
+            'ranking': [{'id': 'worker', 'bundle': WORKER, 'excluded': []},
+                        {'id': bundle_id, 'bundle': bundle, 'excluded': list(excluded), 'available_in_hours': wait,
+                         'waiting_on': 'cadence' if wait else None}]}
+
+
+def git(directory, *args):
+    subprocess.run(['git', '-C', str(directory), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                    '-c', 'commit.gpgsign=false', *args], check=True, capture_output=True)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='second-opinion-')))
+        self.enterContext(patch.object(second_opinion, 'JOBS_DIR', self.root / 'jobs'))
+        self.enterContext(patch.object(roll, 'WORKER_PROMPTS_DIR', self.root / 'prompts'))
+        self.brief = self.root / 'review.md'
+        self.brief.write_text('# Review the change\n\nRead the diff and report defects.\n', encoding='utf-8')
+
+    def args(self, **over):
+        return argparse.Namespace(**{'brief': self.brief, 'title': None, 'no_second_opinion': False, 'access': None,
+                                     'workspace': None, **over})
+
+
+class TheAdvisorIsAskedOnlyWhenItsGatesAreOpen(Base):
+    def test_the_advisor_takes_the_brief_only_when_nothing_but_the_worker_choice_holds_it_and_a_seat_is_free(self):
+        # Rule (second_opinion.route): the advisor of a read-only review's kind is open when no exclusion but those that
+        # choose the worker (candidate_eval.WORKER_CHOICE) holds it and it can start now; otherwise the line says why
+        # (the exclusion in its words, or when the seat frees). Not a review, or the worker itself an advisor: nothing.
+        self.assertIsNone(second_opinion.route(plan())['why'])
+        self.assertIsNone(second_opinion.route(plan(excluded=candidate_eval.WORKER_CHOICE))['why'])
+        held = second_opinion.route(plan(excluded=(candidate_eval.SECOND_OPINION, 'held: provider says no')))
+        self.assertEqual(held['why'], 'held: provider says no')
+        self.assertIn('held: provider says no', second_opinion.held_line(held))
+        waiting = second_opinion.route(plan(wait=2.5))
+        self.assertIn('no seat is free until 2026-12-08 02:30 UTC', waiting['why'])
+        self.assertIsNone(second_opinion.route(plan(review=False)))
+        self.assertIsNone(second_opinion.route(plan(selected=advisor_bundle()[1])))
+
+
+class RollSendsItBesideTheWorker(Base):
+    LAUNCHED = {'launched': True, 'dispatch_mode': 'paseo', 'caller_action': 'wait_for_notification',
+                'worker': {'agent_id': 'w-1'}}
+
+    def send(self, ends_children=False, parent_host='paseo', **over):
+        started = []
+        with patch.object(host_job, 'ends_children', return_value=ends_children), \
+                patch.object(second_opinion, 'start', side_effect=lambda argv: started.append(argv) or 4242):
+            res, code = roll.with_second_opinion(self.args(**over), dict(self.LAUNCHED), 0, plan(), {'task_id': 't-1'},
+                                                 self.brief.read_text(encoding='utf-8'), 'parent-a', parent_host, None)
+        self.assertEqual(code, 0)
+        self.assertEqual({k: v for k, v in res.items() if k != 'second_opinion'}, self.LAUNCHED)
+        return res.get('second_opinion'), started
+
+    def test_the_brief_goes_to_the_advisor_in_the_background_or_as_the_one_command_and_holds_one_seat(self):
+        # Rule (roll.send_second_opinion): beside a launched worker, the advisor gets the brief with what a second reader
+        # is asked for and no worker contract; its seat is recorded with the folder the client writes to; the job runs
+        # in the background only for a Paseo parent on a host that leaves a command's processes running, and is
+        # otherwise handed over as the one command (second_opinion_argv) that finishes it.
+        sent, started = self.send()
+        self.assertTrue(sent['sent'])
+        self.assertEqual(started, [roll.entry.argv('second-opinion', '--job', sent['job'])])
+        self.assertIn(second_opinion.ADVICE, sent['said'])
+        job = json.loads(Path(sent['job']).read_text(encoding='utf-8'))
+        self.assertEqual((job['parent_id'], job['notify'], job['out']), ('parent-a', True, sent['out']))
+        self.assertEqual(job['command'][job['command'].index('--out') + 1], sent['out'])
+        self.assertIn(wt.RAN_NOTHING, job['command'])
+        prompt = Path(sent['prompt_file']).read_text(encoding='utf-8')
+        self.assertIn('Read the diff and report defects.', prompt)
+        self.assertIn(second_opinion.SECTION, prompt)
+        self.assertNotIn('Parent session agent ID', prompt)
+        rows = [r for r in registry.read_dispatches() if r.get('consult_out') == sent['out']]
+        self.assertEqual([r['dispatch_mode'] for r in rows], ['chatgpt-web'])
+        for ends_children, parent_host in ((True, 'paseo'), (False, 'cli')):
+            with self.subTest(ends_children=ends_children, parent_host=parent_host):
+                handed, started = self.send(ends_children=ends_children, parent_host=parent_host)
+                self.assertEqual(started, [])
+                self.assertEqual(handed['next_argv'], roll.entry.argv('second-opinion', '--job', handed['job']))
+                self.assertEqual(json.loads(Path(handed['job']).read_text(encoding='utf-8'))['notify'],
+                                 parent_host == 'paseo')
+                shown = roll.compact(dict(self.LAUNCHED, second_opinion=handed), 'launched', None)
+                self.assertEqual(shown['second_opinion_argv'], handed['next_argv'])
+
+    def test_it_never_changes_the_workers_answer_and_the_caller_can_decline_it(self):
+        # Rule (roll.with_second_opinion): no worker, no second opinion; --no-second-opinion declines it for one roll; a
+        # second opinion that fails to be prepared is one line, and the worker's answer and exit code stand.
+        declined, started = self.send(no_second_opinion=True)
+        self.assertEqual((declined['said'], started), (second_opinion.DECLINED, []))
+        failed = {'launched': False, 'dispatch_mode': 'paseo', 'caller_action': 'check_error', 'error': 'x'}
+        self.assertEqual(roll.with_second_opinion(self.args(), failed, 1, plan(), {}, 'b', 'parent-a', 'paseo', None),
+                         (failed, 1))
+        with patch.object(roll, 'send_second_opinion', side_effect=OSError('disk full')):
+            broken, _ = self.send()
+        self.assertFalse(broken['sent'])
+        self.assertIn('disk full', broken['said'])
+
+
+class TheRunnerSendsOnceAndTellsTheParent(Base):
+    CLIENT = ('import json, pathlib, sys\n'
+              'out = pathlib.Path(sys.argv[1])\n'
+              'if sys.argv[2] == "refuse":\n'
+              '    print("The ChatGPT Web bridge is not running; nothing was sent.", file=sys.stderr); sys.exit(1)\n'
+              'out.mkdir()\n'
+              '(out / "response.md").write_text("Defect: calc.py line 3 divides by zero.", encoding="utf-8")\n'
+              '(out / "state.json").write_text(json.dumps({"status": "completed"}), encoding="utf-8")\n')
+
+    def job(self, name, how):
+        out = self.root / f'{name}-out'
+        return second_opinion.write_job(name, [sys.executable, '-c', self.CLIENT, str(out), how], out,
+                                        parent_id='parent-a', notify=True, label='chatgpt-web/advisor', title='Review')
+
+    def test_the_answer_reaches_the_parent_once_as_advice_and_a_second_run_sends_nothing(self):
+        # Rule (second_opinion.run): the client runs once (the job's start marker refuses a second run), the parent gets
+        # one message under an id derived from the job with the answer and the advice note; a prompt that was not sent
+        # is told as such.
+        sent = []
+        answer = lambda payload: sent.append(payload) or {'ok': True, 'sent': True}     # noqa: E731
+        job = self.job('j1', 'answer')
+        result, code = second_opinion.run(job, send=answer)
+        self.assertEqual((result['status'], code, result['notice']['sent']), ('completed', 0, True))
+        [payload] = sent
+        self.assertEqual((payload['operation'], payload['parent_id']), ('send_notice', 'parent-a'))
+        self.assertEqual(payload['message_id'], hashlib.sha256(b'agentcompass-second-opinion:j1').hexdigest())
+        self.assertIn('divides by zero', payload['text'])
+        self.assertIn(second_opinion.ADVICE, payload['text'])
+        again, _ = second_opinion.run(job, send=answer)
+        self.assertEqual((again['status'], len(sent)), ('already_started', 1))
+        refused, code = second_opinion.run(self.job('j2', 'refuse'), send=answer)
+        self.assertEqual((refused['status'], code), ('not_sent', 1))
+        self.assertIn('nothing was sent', sent[-1]['text'])
+        self.assertIn('bridge is not running', sent[-1]['text'])
+
+
+class TheSecondReaderIsToldTheChange(Base):
+    def test_it_is_told_the_base_the_commits_and_files_between_and_that_a_comparison_gives_counts_only(self):
+        # Rule (workspace_transfer.review_change, review_section): the base is the newest commit of the workspace's
+        # history a public remote holds; the commits after it and the sendable files that differ are named with their
+        # counts; the reader is told that its comparison of two commits gives counts and no patch text. A base no
+        # stranger can read is said, not guessed.
+        ws = self.root / 'r'
+        ws.mkdir()
+        git(ws, 'init', '-q')
+        (ws / 'calc.py').write_text('x = 1\n', encoding='utf-8')
+        git(ws, 'add', '-A')
+        git(ws, 'commit', '-q', '-m', 'base')
+        git(ws, 'remote', 'add', 'origin', 'https://git.example.org/o/r.git')
+        git(ws, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+        base = subprocess.run(['git', '-C', str(ws), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        (ws / 'calc.py').write_text('x = 1\ny = 2\n', encoding='utf-8')
+        git(ws, 'commit', '-q', '-am', 'add y')
+        (ws / '.env').write_text('KEY=1\n', encoding='utf-8')
+        git(ws, 'add', '-f', '.env')
+        git(ws, 'commit', '-q', '-m', 'add env')
+        state = wt.read(roll.host_placement.canonical_dir(ws), probe=lambda address: False)
+        change = wt.review_change(state, probe=lambda address: True)
+        self.assertEqual((change['base']['commit'], change['base']['url']), (base, 'https://git.example.org/o/r.git'))
+        self.assertEqual([subject for _, subject in change['commits']], ['add env', 'add y'])
+        self.assertEqual(change['files'], [('calc.py', '1', '0')])
+        text = wt.review_section(change, {'mode': 'transfer'})
+        for fact in (base, state['commit'], 'add y', 'calc.py +1 -0', 'counts per file and no patch text'):
+            self.assertIn(fact, text)
+        self.assertNotIn('.env', text)
+        unread = wt.review_change(state, probe=lambda address: False)
+        self.assertIsNone(unread['base'])
+        self.assertIn('No base you can read', wt.review_section(unread, {'mode': 'transfer'}))
+
+
+if __name__ == '__main__':
+    unittest.main()

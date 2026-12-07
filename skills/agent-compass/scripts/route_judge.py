@@ -1198,6 +1198,7 @@ def build_parser():
     parser.add_argument('--task-id', help='roll: stable id for this task (default: derived from the brief).')
     parser.add_argument('--resume', metavar='AGENT_ID', help='roll: resume this specific idle worker owned by the parent session, on its own route and in its own directory; when it cannot take the turn, nothing else is started.')
     parser.add_argument('--new-worker', action='store_true', help='roll: always create a new dispatch and worker: no resume, and no handing back an open dispatch of the same brief.')
+    parser.add_argument('--no-second-opinion', action='store_true', help='roll: do not send a read-only review to the advisor of its kind as a second opinion beside the worker (sent by default when that advisor is open).')
     parser.add_argument('--access', choices=('read-only', 'write'), help='roll: explicit override for whether this brief only reads or writes its workspace (default: classified by System-One, else write). Only a writer is held to one per --workspace.')
     parser.add_argument('--score', action='store_true',
                         help='plan/roll: profile the task first with the System-One scorer (default when objective is present; with --dry-run only when given).')
