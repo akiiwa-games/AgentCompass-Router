@@ -89,6 +89,70 @@ def unpack(reply, out, keep_unverified=False, allow_existing=False):
     return results
 
 
+# What became of each returned file of workspace work (apply), in the words the collector prints.
+APPLY_SAYS = {
+    'ok': 'written',
+    'mismatch': 'NOT written: its sha256 is missing or does not match its content',
+    'unsafe': 'NOT written: its name is not a plain relative path inside the workspace',
+    'changed_locally': 'NOT written: the file here is not what the runner was shown (changed, created or deleted here '
+                       'since the work was sent, or never sent); its returned text is in the saved reply',
+    'duplicate': 'NOT written: the reply returned this file twice',
+    'not_applied': 'NOT written: this work was sent as a report only',
+}
+
+
+def digest(data):
+    """A file as the runner and this machine both read it: its bytes with CRLF as LF (agent-compass
+    workspace_transfer.digest computes the same when it writes the manifest)."""
+    return hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest()
+
+
+def apply(reply, manifest):
+    """Write the files a runner returned from work on a copy of a workspace into that workspace. `manifest` is what the
+    runner was shown (agent-compass workspace_transfer.manifest: `root`, `apply`, `files` {name: digest}). Returns
+    [(name, status)], a key of APPLY_SAYS. A file is written only when its sha256 matches its content, its name is a
+    plain relative path that stays inside `root` (links followed), and the file here is still what the runner was shown:
+    listed in the manifest with the same digest, or absent from both. Nothing else is touched and nothing is committed."""
+    root = Path(manifest['root']).resolve()
+    shown = manifest.get('files') or {}
+    results, done = [], set()
+    for name, claimed, candidates in parse(reply, require_sha=False):
+        if not manifest.get('apply'):
+            results.append((name, 'not_applied'))
+            continue
+        try:
+            parts = safe_parts(name)
+        except ValueError:
+            results.append((name, 'unsafe'))
+            continue
+        key = '/'.join(parts)
+        target = root.joinpath(*parts)
+        if root not in target.resolve().parents:
+            results.append((name, 'unsafe'))
+            continue
+        content = next((c for c in candidates if claimed and hashlib.sha256(c.encode('utf-8')).hexdigest() == claimed), None)
+        if content is None:
+            results.append((name, 'mismatch'))
+            continue
+        if key in done:
+            results.append((name, 'duplicate'))
+            continue
+        done.add(key)
+        data = content.encode('utf-8')
+        if target.is_symlink() or target.exists():
+            here = digest(target.read_bytes()) if target.is_file() and not target.is_symlink() else None
+            as_shown = here is not None and here in (shown.get(key), digest(data))    # or already as returned
+        else:
+            as_shown = key not in shown
+        if not as_shown:
+            results.append((name, 'changed_locally'))
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        results.append((name, 'ok'))
+    return results
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('reply')

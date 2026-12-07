@@ -33,6 +33,7 @@ import turn_refusal
 import usage_reading
 import worker_context
 import worker_sessions
+import workspace_transfer
 from worker_context import NATIVE_HOSTS, harness_session, require_parent_id, resolve_parent
 
 # Launcher families a configured Paseo provider may use: the dispatch adapter's own table, so a ready Grok/ACP
@@ -44,6 +45,7 @@ STATE_DIR = Path(os.environ.get('ROUTER_STATE_DIR') or Path.home() / '.agent-com
 CLI_RUNS_DIR = STATE_DIR / 'cli-workers'
 WORKER_PROMPTS_DIR = STATE_DIR / 'worker-prompts'
 RESULTS_DIR = STATE_DIR / 'roll-results'
+WORKSPACE_TRANSFERS_DIR = STATE_DIR / 'workspace-transfers'
 WORKER_COMMUNICATION = SKILLS / 'agent-compass' / 'references' / 'worker-communication.md'
 # Without Paseo, each CLI family runs one routed bundle unattended with full tool access, as Paseo would launch it:
 # executable and flags for (model, effort, cwd). agy takes its prompt only as the argument after --print; the
@@ -124,15 +126,12 @@ def build_task(args, text, parent, said=None):
         if not local_only_reason:
             raise ValueError('--local-only requires a non-empty reason.')
         task['needs'] = {'local_only': True, 'local_only_reason': local_only_reason, 'local_only_by': '--local-only'}
-    elif getattr(args, 'workspace', None):
-        ws = host_placement.canonical_dir(args.workspace)
-        if ws:
-            task['needs'] = {'local_only': True, 'local_only_reason': f'inferred from --workspace {ws}',
-                             'local_only_by': '--workspace'}
-            if said is not None:
-                said.append(f'--workspace {ws} places this work on this machine, so it is local-only: remote runners '
-                            '(which work on a computer of their own) were not considered. Roll without --workspace if a '
-                            'remote runner may take it.')
+    elif getattr(args, 'workspace', None) and (ws := host_placement.canonical_dir(args.workspace)):
+        # --workspace says where the work is, not that it must run here: a runner on a computer of its own may take it
+        # when the workspace can reach it (workspace_transfer.transfer reads these facts in candidate_eval). What git
+        # says is read once; the launch sends from the same reading (args._workspace_state).
+        args._workspace_state = workspace_transfer.read(ws)
+        task['needs'] = {'workspace': workspace_transfer.facts(args._workspace_state, getattr(args, 'access', None))}
     if getattr(args, 'file', None) or getattr(args, 'apply_to', None):
         task.setdefault('needs', {})['file_transfer'] = True
     if getattr(args, 'fast', False):
@@ -714,17 +713,64 @@ def prepare_resume_prompt(text, parent, host='paseo', address=None):
     return base + '\n\n---\n\n' + recipient + '\n'
 
 
-def dot(args, out, prompt_file, *, task=None, decision=None):
+def remote_workspace(args, decision, bundle, workspace):
+    """How the `--workspace` work reaches the remote runner the route chose: the rule the plan read
+    (workspace_transfer.transfer), on the same reading of the workspace (build_task). None without that reading:
+    no `--workspace`, or `--local-only`."""
+    state = getattr(args, '_workspace_state', None)
+    if not workspace or state is None:
+        return None
+    abilities = account_fleet.model_spec(account_fleet.load_accounts(), bundle.get('model')).get('workspace_access')
+    found = workspace_transfer.facts(state, getattr(args, 'access', None))
+    writing = workspace_transfer.writes(found, decision.get('task_profile'))
+    return {'state': state, 'abilities': abilities or {}, 'writing': writing,
+            'label': bundle.get('model') or bundle.get('provider'),
+            'chosen': workspace_transfer.transfer(abilities, found, writing)}
+
+
+def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     files = [str(f) for f in args.file]
     target_cwd = str(args.apply_to or Path.cwd()) if files else None
     apply_to = ['--apply-to', target_cwd] if target_cwd else []
-    command = python(DOT_RUNNER, 'run', '--prompt-file', str(prompt_file),
-                     *[x for f in files for x in ('--file', f)], *apply_to, '--no-wait')
+    sending = [x for f in files for x in ('--file', f)]
+    claim = None
+    if remote:
+        # Work on --workspace: what is sent is what git says may be (workspace_transfer), never a list the caller
+        # wrote; the result returns against the manifest of what the runner saw.
+        state, writing = remote['state'], remote['writing']
+        plan = (remote['chosen'], remote['abilities'], writing)
+        names, manifest = workspace_transfer.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex, state, *plan)
+        prompt_file.write_bytes(prompt_file.read_bytes() + b'\n' + workspace_transfer.section(state, *plan).encode('utf-8'))
+        sending = [*(['--files-from', str(names), '--base-dir', state['dir']] if names else []),
+                   *(['--expect-files'] if writing else [])]
+        apply_to, target_cwd = ['--apply-manifest', str(manifest)], state['dir'] if writing else None
+        out = dict(out, assumptions=[*out.get('assumptions', []), *workspace_transfer.said(state, *plan, remote['label'])],
+                   remote_workspace={'mode': remote['chosen']['mode'], 'manifest': str(manifest),
+                                     'sent': workspace_transfer.packet(state, remote['chosen']),
+                                     'held_back': state['held_back'], 'runs_on': remote['abilities'].get('runs_on'),
+                                     'writes': writing})
+        if files or args.apply_to:
+            out['warnings'] = [*out.get('warnings', []),
+                               '--file/--apply-to were not used: for work on --workspace the workspace\'s own files are '
+                               'sent and returned (assumptions says which).']
+        if writing:
+            try:
+                claim = registry.claim_external_workspace(
+                    'dot', (decision or {}).get('decision_id'), state['dir'], workspace_transfer.HOLD_SECONDS,
+                    parent_id=out.get('parent_id'), task_id=(task or {}).get('task_id'),
+                    bundle=(decision or {}).get('selected_bundle'), label=getattr(args, 'title', None))
+            except registry.WorkspaceBusy as busy:
+                return workspace_blocked(out, busy.workspace, busy.holders, dispatch_mode='dot')
+    command = python(DOT_RUNNER, 'run', '--prompt-file', str(prompt_file), *sending,
+                     *([] if remote else apply_to), '--no-wait')
     public_data.effect('dot worker launch')     # marked before the runner starts: a launch is never repeated
     proc = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace',
                           timeout=180)
     found = re.search(r'task_id=(\S+)', proc.stderr)
     launched = bool(found) or proc.returncode == 0
+    if claim and not found:
+        registry.release_external_claim(claim)
+        claim = None
     if launched and found and isinstance(decision, dict) and decision.get('decision_id'):
         try:
             registry.record_external_launch(
@@ -737,6 +783,7 @@ def dot(args, out, prompt_file, *, task=None, decision=None):
                 profile=decision.get('task_profile') or (task or {}).get('profile'),
                 brief_path=(task or {}).get('brief_path'),
                 cwd=target_cwd,
+                claim=claim,
             )
         except OSError:
             pass
@@ -897,6 +944,9 @@ def same_cwd_warning(out, cwd, parent):
 
 def workspace_blocked(out, workspace, holders, dispatch_mode='paseo', resumable_ids=None):
     named = '; '.join(
+        # A remote runner's write work holds the workspace until its result is collected, or its hold ends by itself.
+        f"remote task {h['dispatch_id']} writes there: its result is collected by the next_argv its roll returned, and its "
+        f"hold ends by itself at {h['held_until']}" if h.get('held_until') else
         # A worker sent a follow-up after its dispatch ended is a writer by what Paseo shows now, not by that dispatch's state.
         f"agent {h['agent_id']} is {h['agent_status']} there now (its dispatch {h.get('dispatch_id')} is {h.get('state')})"
         if h.get('agent_status') and h.get('agent_id') else
@@ -2021,8 +2071,10 @@ def _run(args, judge):
         wait = (decision.get('decision') or {}).get('start_after_hours')
         return dict(out, launched=False, dispatch_mode='defer', caller_action='wait_for_reset',
                     start_after_hours=wait, next=defer_next(decision, wait, named=bool(named_route_given(args)))), 2
+    remote = None
     if provider in host_placement.REMOTE_SURFACES:
-        placed = host_placement.place(provider, canonical_ws)
+        remote = remote_workspace(args, decision, bundle, canonical_ws)
+        placed = host_placement.place(provider, canonical_ws, transfer=remote and remote['chosen'])
         if not placed['ok']:
             return placement_refused(out, provider, placed)
     out = files_not_sent(out, args, provider)
@@ -2030,7 +2082,7 @@ def _run(args, judge):
         text, prompt_file = prepare_worker_prompt(text, parent, parent_host, parent_address, watched=False)
         out['worker_prompt_file'] = str(prompt_file)
         if provider == 'dot':
-            return dot(args, out, prompt_file, task=task, decision=decision)
+            return dot(args, out, prompt_file, task=task, decision=decision, remote=remote)
         if provider == 'chatgpt-web':
             return consult(args, out, prompt_file, task=task, decision=decision)
         return grok_bot(args, out, prompt_file, task, bundle, decision=decision)

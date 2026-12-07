@@ -50,8 +50,9 @@ class Base(tra.Plain):
         return allocator.plan(task, self.usage, self.now, accounts=self.accounts, **kw)
 
 
-class WorkspaceMakesTheWorkLocal(Base):
-    """Finding 5: --workspace marks the work local-only; the caller reads that its own flag removed the remote routes."""
+class LocalOnlyKeepsTheWorkHere(Base):
+    """Finding 5: the caller reads which input marked the work local-only. `--workspace` is not one of them: it says where
+    the work is (test_workspace_transfer)."""
 
     def build(self, **over):
         import roll
@@ -59,40 +60,15 @@ class WorkspaceMakesTheWorkLocal(Base):
         task = roll.build_task(self.args(self.brief_file(), **over), '# Task\n', 'parent-a', said)
         return task, said
 
-    def test_the_roll_answer_says_workspace_made_the_work_local_only(self):
-        # Rule (roll.build_task): --workspace without --local-only sets needs.local_only; the answer says so, names the flag
-        # and the way out.
-        ws = self.root / 'ws'
-        ws.mkdir()
-        res, _ = self.run_roll(workspace=str(ws), access='read-only', task_id='t-ws')
-        said = [a for a in res.get('assumptions') or () if '--workspace' in a]
-        self.assertEqual(len(said), 1, res)
-        self.assertIn(host_placement.canonical_dir(str(ws)), said[0])
-        for fact in ('local-only', 'remote', 'without --workspace'):
-            self.assertIn(fact, said[0])
-
-    def test_no_workspace_assumption_without_workspace_or_with_local_only(self):
-        # Rule: the note belongs to --workspace's inference only; an explicit --local-only is the caller's own statement.
-        ws = self.root / 'ws'
-        ws.mkdir()
-        for over in ({}, {'workspace': str(ws), 'local_only': 'needs this repo'}):
-            with self.subTest(over=over):
-                self.assertEqual(self.build(**over)[1], [])
-
     def test_a_remote_runner_exclusion_names_the_input_that_marked_the_work_local(self):
         # Rule (candidate_eval, task_intake.LOCAL_ONLY_BY): the exclusion of a remote runner names the input that set
-        # needs.local_only, so --workspace and --local-only read differently, and it carries no free text of the task.
+        # needs.local_only, and it carries no free text of the task.
         import task_intake
-        ws = self.root / 'ws'
-        ws.mkdir()
-        for over, by in (({'workspace': str(ws)}, '--workspace'), ({'local_only': 'needs this repo'}, '--local-only')):
-            with self.subTest(by=by):
-                said = remote_exclusions(self.plan(task_with_profile(needs=self.build(**over)[0]['needs'])))
-                self.assertTrue(said)
-                for reason in said:
-                    self.assertIn(task_intake.LOCAL_ONLY_BY[by], reason)
-                    self.assertNotIn('needs this repo', reason)
-                    self.assertNotIn(str(ws.name), reason)
+        said = remote_exclusions(self.plan(task_with_profile(needs=self.build(local_only='needs this repo')[0]['needs'])))
+        self.assertTrue(said)
+        for reason in said:
+            self.assertIn(task_intake.LOCAL_ONLY_BY['--local-only'], reason)
+            self.assertNotIn('needs this repo', reason)
 
     def test_local_only_work_is_kept_off_every_surface_that_receives_the_brief_off_this_machine(self):
         # Rule (references/accounts.json `excluded_when`, host_placement.REMOTE_SURFACES; owner 2026-12-04): a surface that
@@ -569,11 +545,9 @@ class LocalOnlyByIsValidated(Base):
 
     def test_roll_keeps_the_flag_it_read(self):
         import roll
-        ws = self.root / 'ws'
-        ws.mkdir()
-        task = roll.build_task(self.args(self.brief_file(), workspace=str(ws)), '# Task\n', 'parent-a', [])
+        task = roll.build_task(self.args(self.brief_file(), local_only='needs this repo'), '# Task\n', 'parent-a', [])
         kept = route_judge._plan_input_task({'task': task}, argparse.Namespace(stage='roll', hours=None, can_wait_hours=None))
-        self.assertEqual(kept['needs']['local_only_by'], '--workspace')
+        self.assertEqual(kept['needs']['local_only_by'], '--local-only')
 
     def test_a_record_input_document_reads_as_the_callers_own_mark_and_rolls_task_keeps_its_flag(self):
         # Rule (task_intake.own_local_only_mark): a token that names a flag is set only by the code that read the flag.

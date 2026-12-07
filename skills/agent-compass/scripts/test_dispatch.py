@@ -4496,7 +4496,7 @@ class RollLifecycleTests(unittest.TestCase):
         self.assertEqual(result['blocked_by'][0]['agent_id'], 'old-worker')
         self.assertEqual(self.creates, [])
 
-    def test_read_only_flag_gets_through_and_workspace_infers_local_only_reason(self):
+    def test_read_only_flag_gets_through_and_only_local_only_marks_the_work_local(self):
         import host_placement
         import roll
         ws = self.ws_dir('W')
@@ -4508,9 +4508,10 @@ class RollLifecycleTests(unittest.TestCase):
         args = SimpleNamespace(hours=0.5, task_id='t-ws', local_only=None, workspace=canon, keep_whole=None,
                                file=[], provider=None, account=None, model=None, effort=None, basis=None,
                                fast=False, can_wait_hours=None)
+        # Rule (roll.build_task; owner 2026-12-07): --workspace says where the work is and marks nothing local-only.
         task = roll.build_task(args, 'implement feature', 'parent-a')
-        self.assertEqual(task['needs'], {'local_only': True, 'local_only_reason': f'inferred from --workspace {canon}',
-                                         'local_only_by': '--workspace'})
+        self.assertNotIn('local_only', task['needs'])
+        self.assertEqual(task['needs']['workspace']['dir'], canon)
         explicit = SimpleNamespace(**{**vars(args), 'local_only': 'needs local DB'})
         self.assertEqual(roll.build_task(explicit, 'implement feature', 'parent-a')['needs'],
                          {'local_only': True, 'local_only_reason': 'needs local DB', 'local_only_by': '--local-only'})

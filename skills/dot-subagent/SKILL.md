@@ -45,6 +45,19 @@ in this skill's directory. It reads `~/.dot2api/client.json` unless `DOT2API_BAS
 - `submit` (or `run --no-wait`) creates the task via `POST /v1/tasks`, prints `task_id=<id>` immediately (<10ms), and exits 0 without blocking.
 - `status --task-id <id>` reads the task once without waiting (or waits up to `--wait <seconds>` if given) and prints `status`, `attempts` and the ages; pass `--apply-to <workspace_dir>` or `--output <reply.md>` to apply returned files as soon as `status` sees `completed`.
 
+**Work on a workspace (`agentcompass roll --workspace <dir>` chose Dot).** The parent names no file and writes no
+transfer command. `roll` reads from git what the workspace holds and sends only what git tracks or would track (never an
+ignored file, one named as credentials or keys, or one that is not text): Dot fetches a public, pushed commit itself
+(`git fetch --depth=1 <https address> <commit>`, no credential) and the uncommitted files ride in the packet, or, for a
+private repository, an unpushed commit or no remote, every file rides in the packet (`--files-from <list> --base-dir
+<dir>`), each only within one packet (45,000 bytes). `roll` writes a manifest of what Dot was shown; its `next_argv` is
+`status --task-id <id> --wait 120 --apply-manifest <manifest.json>`, which prints the reply, saves it beside the
+manifest, writes each returned file into the workspace only when its sha256 matches, its path stays inside the workspace
+and the file there is still as it was sent, commits nothing, and prints `verified on:` (the reply's own `Verified on:`
+line; Dot runs Linux, so nothing Windows-specific is verified there) and that nothing was verified on this machine.
+Exit 1 when a returned file was not written; stderr names each and why. A returned name is a plain relative path: one
+that starts with a dot (`.github/...`) is not written.
+
 **Calling it from another harness's shell**:
 - **One-command file edit / code task**:
   `python -X utf8 ~/.codex/skills/dot-subagent/scripts/run_dot_task.py run --prompt-file <packet.md> --file <path1> --file <path2> --apply-to . --wait 600`
@@ -102,7 +115,10 @@ overwrites). A matching hash proves transfer integrity. Collect the worker's rep
 The parent task and repository validation contract determine whether local review or additional tests are required.
 Bring returned files into the repository when they are the deliverable, and review them under that contract. Binary or very long
 content should be base64 (`base64 -w 76`). There is no way to edit files in the local repository, so existing files come
-back whole or as a patch the parent applies.
+back whole (`--apply-to`, or `--apply-manifest` for work on a workspace) or as a patch the parent applies. A larger
+result returns as a patch against a known commit through the transfer repository (Getting results back from Dot;
+measured 2026-12-07: `git diff` on Dot, one connector write, `github_return.py fetch`, applied cleanly); `roll` does not
+build that path, and Dot writes to no repository but the transfer repository's `dot-returns` branch.
 
 ## Remote environment preflight
 

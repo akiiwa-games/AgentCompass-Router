@@ -336,21 +336,26 @@ def native_next(host, bundle, address, workspace=None, *, native_spec=None):
             'the live coordinator inbox, parent session ID and injected worker preamble; do not switch hosts.')
 
 
-def place(surface, workspace, *, default_cwd=None, bundle=None, address=None, paseo_probe=None, native_spec=None):
+def place(surface, workspace, *, default_cwd=None, bundle=None, address=None, paseo_probe=None, native_spec=None,
+          transfer=None):
     """Map canonical `workspace` (or None) to host-native placement for `surface`: a remote runner
-    (REMOTE_SURFACES), `paseo`, `herdr`, `cli` or a native host (worker_context.NATIVE_HOSTS), the surfaces roll builds."""
+    (REMOTE_SURFACES), `paseo`, `herdr`, `cli` or a native host (worker_context.NATIVE_HOSTS), the surfaces roll builds.
+    A remote runner is never placed in a directory of this machine: it takes work on `workspace` only through a
+    `transfer` (workspace_transfer.transfer) that says how the workspace reaches it."""
     if surface in REMOTE_SURFACES:
-        if workspace:
+        if workspace and not (transfer or {}).get('mode'):
+            why = (transfer or {}).get('refused') or 'no transfer of the workspace was read for it'
             return {
                 'ok': False,
                 'surface': surface,
                 'workspace': workspace,
                 'error': 'host_cannot_place_directory',
                 'caller_action': 'check_error',
-                'next': (f'Nothing was launched: {surface} runs remotely and cannot place a worker in local directory '
-                         f'{workspace}. Omit --workspace for remote work, or route to a local provider.'),
+                'next': (f'Nothing was launched: {surface} works on a computer of its own and cannot take the work on '
+                         f'{workspace}: {why}. Route to a local provider, or roll without --workspace when the brief '
+                         'itself carries all the work needs.'),
             }
-        return {'ok': True, 'surface': surface, 'workspace': None, 'cwd': None}
+        return {'ok': True, 'surface': surface, 'workspace': workspace, 'cwd': None}
     if surface == 'paseo':
         if workspace and isinstance(paseo_probe, dict) and paseo_probe.get('placeable') is False:
             err = paseo_probe.get('error') or 'paseo_workspace_not_found_for_directory'

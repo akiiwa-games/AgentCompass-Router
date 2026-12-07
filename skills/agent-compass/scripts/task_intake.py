@@ -438,14 +438,18 @@ def router_fields(task):
     return [k for k in NOT_CALLER_INPUT if k in task] + [f'needs.{k}' for k in ('force_fast',) if k in needs]
 
 
+ROLL_READ_NEEDS = ('local_only_by', 'workspace')
+
+
 def own_local_only_mark(task):
     """A caller's document (plan --input) that marks local-only marks it as the caller, whatever its local_only_by says:
     the tokens that name a flag are set only by the code that read the flag (roll.build_task), the classifier's by
-    route_judge.plan_stage."""
+    route_judge.plan_stage. The same holds for `needs.workspace`: what git says of a workspace is read by roll
+    (workspace_transfer.read), never taken from a document."""
     needs = task.get('needs') if isinstance(task.get('needs'), dict) else None
-    if not needs or 'local_only_by' not in needs:
+    if not needs or not any(k in needs for k in ROLL_READ_NEEDS):
         return task
-    return {**task, 'needs': {k: v for k, v in needs.items() if k != 'local_only_by'}}
+    return {**task, 'needs': {k: v for k, v in needs.items() if k not in ROLL_READ_NEEDS}}
 
 
 def check_caller_task(task):
@@ -474,9 +478,9 @@ def check_caller_task(task):
 COUPLINGS = ('low', 'medium', 'high')       # chain.coupling; high is a related task that continues its worker
 # The inputs that mark work local-only (`needs.local_only_by`, written where each sets `needs.local_only`: roll.build_task,
 # route_judge.plan_stage), in the words the exclusion of a remote runner says them (candidate_eval). A fixed set, never the
-# reason's text: the plan reads no free text of the task. Unset: the caller's own needs.local_only.
+# reason's text: the plan reads no free text of the task. Unset: the caller's own needs.local_only. `--workspace` is not
+# among them: it says where the work is, and a remote runner takes it or not by workspace_transfer.transfer.
 LOCAL_ONLY_BY = {'--local-only': 'the parent marked this work local-only (--local-only)',
-                 '--workspace': '--workspace places this work on this machine, so it is local-only',
                  'classifier': 'the classifier judged this work local-only (its profile)'}
 
 
@@ -580,6 +584,8 @@ def normalize_task(raw, policy, capabilities, accounts, route=None):
             # Which input marked the work local (LOCAL_ONLY_BY): the exclusion of a remote runner says it.
             'local_only_by': needs.get('local_only_by') if needs.get('local_only_by') in LOCAL_ONLY_BY else None,
             'file_transfer': bool(needs.get('file_transfer')), 'outbound_ok': needs.get('outbound_ok'),
+            # What git says of the --workspace the work is on (roll.build_task): a remote runner's candidacy reads it.
+            'workspace': needs.get('workspace') if isinstance(needs.get('workspace'), dict) else None,
             'constraint_bundle': constraints.get('bundle') if isinstance(constraints.get('bundle'), str) else None,
             'constraint_raw_model': constraint_raw_model,
             'constraint_model': constraint_model, 'constraint_effort': constraint_effort,

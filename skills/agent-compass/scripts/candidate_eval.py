@@ -19,6 +19,7 @@ import quota_overrides
 import quota_pools
 import task_intake
 import worker_sessions
+import workspace_transfer
 from model_resolution import model_pin_problem, split_model_effort
 
 
@@ -374,6 +375,13 @@ def evaluate_bundle(bundle, task, ctx):
         by = task_intake.LOCAL_ONLY_BY.get(task.get('local_only_by'), "the caller marked this work local-only (needs.local_only)")
         task_exclude(f'{by}: it must run on this machine (in-place edits, local tools, secrets or live accounts), and this '
                      'worker runs remotely')
+    elif info.get('excluded_when') == 'local_only' and task.get('workspace'):
+        # Work on a workspace of this machine reaches a runner on a computer of its own only as its declared abilities
+        # and what git says of the workspace allow (workspace_transfer.transfer); never by the runner's name.
+        chosen = workspace_transfer.transfer(info.get('workspace_access'), task['workspace'],
+                                             workspace_transfer.writes(task['workspace'], task.get('profile')))
+        if chosen.get('refused'):
+            task_exclude(chosen['refused'])
     if info.get('excluded_when') == 'local_only' and task.get('outbound_ok') is False:
         task_exclude('the parent disallowed outbound work; this worker runs remotely')
     # Harness input limits apply to every bundle on the harness, manual or auto (HARNESS_CAPABILITIES).
