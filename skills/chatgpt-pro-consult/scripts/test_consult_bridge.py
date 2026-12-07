@@ -143,6 +143,24 @@ class CaptureTests(unittest.TestCase):
             self.assertIsNone(json.loads((root / consult_bridge.LAST_FILE).read_text(encoding='utf-8'))['blocked_until'])
             self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
 
+    def test_a_pushed_transfer_ends_when_nothing_is_sent(self):
+        # Rule (main): after the transfer push, every way out before the request is sent removes the branch.
+        pushed = {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j'}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'prompt.md').write_text('question', encoding='utf-8')
+            argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / 'run'),
+                    '--transfer-plan', str(root / 'plan.json')]
+            with mock.patch.object(sys, 'argv', argv), mock.patch.object(consult_bridge, 'bridge_home', return_value=root), \
+                    mock.patch.object(consult_bridge, 'ensure_connection', return_value=('http://127.0.0.1:1', {'version': '1'})), \
+                    mock.patch.object(consult_bridge, 'push_transfer', return_value=pushed), \
+                    mock.patch.object(consult_bridge, 'record_submission', side_effect=OSError('locked')), \
+                    mock.patch.object(consult_bridge, 'transfer_done') as done, \
+                    mock.patch.object(consult_bridge.urllib.request, 'urlopen', side_effect=AssertionError('sent')):
+                with self.assertRaisesRegex(consult_bridge.Refusal, 'nothing was sent'):
+                    consult_bridge.main()
+            done.assert_called_once_with(pushed)
+
     def test_an_unreadable_or_contended_record_never_fails_the_client(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
