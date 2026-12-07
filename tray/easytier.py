@@ -8,7 +8,7 @@ for status, the bundled easytier-cli talking to the loopback RPC portal.
 """
 from __future__ import annotations
 
-from i18n import translate as _tr
+from i18n import Status, translate as _tr
 
 import csv
 import io
@@ -139,15 +139,16 @@ def remote_peers(table: list[dict] | None) -> list[dict]:
     return [peer for peer in table or [] if peer.get("cost") != "Local"]
 
 
-def label(reading: dict) -> str:
+def label(reading: dict) -> Status:
     state = reading["state"]
     if state == RUNNING:
         count = len(remote_peers(reading["peers"]))
-        return _tr('运行中（{0} 个对端）').format(f'{count}') if count else _tr("运行中（无对端）")
-    return {
-        MISSING: _tr("未安装"), STOPPED: _tr("已停止"), STARTING: _tr("启动中"), DISABLED: _tr("任务已禁用"),
-        FOREIGN: _tr("外部实例在运行"),
+        return Status(_tr('运行中（{0} 个对端）').format(f'{count}') if count else _tr("运行中（无对端）"), "ok")
+    text, kind = {
+        MISSING: ("未安装", "idle"), STOPPED: ("已停止", "idle"), STARTING: ("启动中", "warn"),
+        DISABLED: ("任务已禁用", "idle"), FOREIGN: ("外部实例在运行", "idle"),
     }[state]
+    return Status(_tr(text), kind)
 
 
 def start() -> str:

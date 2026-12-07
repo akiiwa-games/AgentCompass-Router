@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from i18n import translate as _tr
+from i18n import Status, translate as _tr
 
 import csv
 from datetime import datetime, timedelta, timezone
@@ -625,63 +625,75 @@ def stop_muse2api() -> str:
     return _tr("已停止 Muse2API")
 
 
-def muse_label() -> str:
+def muse_label() -> Status:
     if "muse2api" in UPDATING_COMPONENTS:
-        return _tr("更新中")
+        return Status(_tr("更新中"), "warn")
     if not gateways.muse_built():
-        return _tr("未安装")
+        return Status(_tr("未安装"), "idle")
     if muse_ready():
-        return _tr("运行中")
-    return _tr("启动中") if listener_pid(gateways.MUSE_PORT) is not None else _tr("已停止")
+        return Status(_tr("运行中"), "ok")
+    if listener_pid(gateways.MUSE_PORT) is not None:
+        return Status(_tr("启动中"), "warn")
+    return Status(_tr("已停止"), "idle")
 
 
+# A fault takes the Dot out of dispatch: "error" needs the user's repair, "warn" ends by the tray or one click.
 DOT_FAULT_LABELS = {
-    "dot_credential_expired": "凭据已过期，等待自动续期",
-    "dot_credential_revoked": "凭据已被撤销",
-    "dot_credential_unknown": "凭据不在数据库中",
-    "dot_plugin_not_connected": "Dot 未连接到当前地址",
-    "dot_paused_in_chatgpt": "Dot 在 ChatGPT 中已暂停",
+    "dot_credential_expired": ("凭据已过期，等待自动续期", "warn"),
+    "dot_credential_revoked": ("凭据已被撤销", "error"),
+    "dot_credential_unknown": ("凭据不在数据库中", "error"),
+    "dot_plugin_not_connected": ("Dot 未连接到当前地址", "warn"),
+    "dot_paused_in_chatgpt": ("Dot 在 ChatGPT 中已暂停", "warn"),
 }
 
 
-def dot_label() -> str:
+def dot_label() -> Status:
     if not dot_ready():
-        return _tr("启动失败：{0}").format(_dot_start_failure) if _dot_start_failure else _tr("已停止")
+        if _dot_start_failure:
+            return Status(_tr("启动失败：{0}").format(_dot_start_failure), "error")
+        return Status(_tr("已停止"), "idle")
     import dot_health
     fault = dot_health.credential_fault(Path.home(), os.environ) or dot_health.plugin_fault(
         Path.home(), STATE_DIR, bridge_installed=(bridge_home() / "config.json").is_file())
     if fault:
-        return _tr(DOT_FAULT_LABELS[fault])
+        text, kind = DOT_FAULT_LABELS[fault]
+        return Status(_tr(text), kind)
     if not tunnel_pids():
-        return _tr("服务已开，隧道未开")
-    return _tr("隧道无响应，将自动重建") if _tunnel_down_since is not None else _tr("运行中")
+        return Status(_tr("服务已开，隧道未开"), "warn")
+    if _tunnel_down_since is not None:
+        return Status(_tr("隧道无响应，将自动重建"), "warn")
+    return Status(_tr("运行中"), "ok")
 
 
-def chatgpt_label() -> str:
+def chatgpt_label() -> Status:
     if chatgpt_ready():
         import provider_inventory
         if provider_inventory.consult_blocker(bridge_home()):
-            return _tr("运行中，模型选不上")
-        return _tr("运行中")
-    return _tr("启动中") if chatgpt_main_pid() is not None else _tr("已停止")
+            return Status(_tr("运行中，模型选不上"), "warn")
+        return Status(_tr("运行中"), "ok")
+    if chatgpt_main_pid() is not None:
+        return Status(_tr("启动中"), "warn")
+    return Status(_tr("已停止"), "idle")
 
 
 def node_path() -> Path:
     return runtime_paths.node_path()
 
 
-def usage_float_label() -> str:
+def usage_float_label() -> Status:
     try:
         directory = Path(os.environ.get("ROUTER_STATE_DIR") or STATE_DIR)
         status = json.loads((directory / "mpv-provision-status.json").read_text(encoding="utf-8"))
         if status.get("status") in ("warning", "interrupted"):
-            return status["message"]
+            return Status(status["message"], "warn")
     except (OSError, ValueError, KeyError):
         pass
     if local_controls.read_snapshot("usage-float"):
-        return _tr("运行中")
+        return Status(_tr("运行中"), "ok")
     child = _component_children.get("usage-float")
-    return _tr("启动中") if child and child.poll() is None else _tr("已停止")
+    if child and child.poll() is None:
+        return Status(_tr("启动中"), "warn")
+    return Status(_tr("已停止"), "idle")
 
 
 def stop_component_ui(component: str, timeout: float = 15) -> str:

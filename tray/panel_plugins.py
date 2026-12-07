@@ -4,7 +4,7 @@ A mixin of router_window.Panel; methods run on the panel instance.
 """
 from __future__ import annotations
 
-from i18n import translate as _tr
+from i18n import Status, translate as _tr
 
 import os
 import threading
@@ -341,7 +341,7 @@ class PluginsPage:
                         return easytier.label(reading), peer_count
                     return services.plugin_label(plugin_id), None
                 except Exception as exc:
-                    return _tr('状态异常：{0}').format(f'{exc}')[:30], None
+                    return Status(_tr('状态异常：{0}').format(f'{exc}')[:30], "error"), None
             found = {}
             threads = []
             for pid in plugins.BY_ID:
@@ -400,8 +400,8 @@ class PluginsPage:
             deployed = not plugin.repo or (plugins.plugin_root(plugin.id) / ".git").exists()
             raw_label = labels[plugin.id]
             if not deployed and raw_label == _tr("已停止"):
-                raw_label = _tr("未安装")
-            raw_kind = theme.status_kind(raw_label)
+                raw_label = Status(_tr("未安装"), "idle")
+            raw_kind = raw_label.kind
             if row["enabled"]:
                 enabled_count += 1
                 if raw_kind == "ok":

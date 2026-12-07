@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import i18n
 import plugins
 import services
 import updates
@@ -325,11 +326,15 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
         fake_data = mock.Mock()
         fake_data.dot_details.return_value = {"tunnel_url": tunnel_url}
         fake_data.subscription_text.return_value = subscription
+        kinds = {"运行中": "ok", "运行中（2 个对端）": "ok", "Server running, tunnel stopped": "warn"}
+
+        def status(text):
+            return i18n.Status(text, kinds.get(text, "idle"))
 
         for patcher in (
-            mock.patch.object(services, "plugin_label", side_effect=lambda pid: label_map[pid]),
+            mock.patch.object(services, "plugin_label", side_effect=lambda pid: status(label_map[pid])),
             mock.patch.object(self.easytier, "snapshot", return_value=et_snap),
-            mock.patch.object(self.easytier, "label", side_effect=lambda r=None: (
+            mock.patch.object(self.easytier, "label", side_effect=lambda r=None: status(
                 "未安装" if (r or et_snap)["state"] == "missing"
                 else "已停止" if (r or et_snap)["state"] == "stopped"
                 else "运行中（2 个对端）"

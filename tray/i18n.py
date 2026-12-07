@@ -88,6 +88,15 @@ def translate(text: str) -> str:
     return english(text) if is_en() else text
 
 
+class Status(str):
+    """A status line that carries the colour class of its state (ok / warn / error / idle), the same in every language."""
+
+    def __new__(cls, text: str, kind: str):
+        status = super().__new__(cls, text)
+        status.kind = kind
+        return status
+
+
 def localized(value):
     if isinstance(value, str):
         return translate(value)

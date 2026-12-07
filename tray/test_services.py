@@ -345,14 +345,11 @@ class ChatGPTWebTests(unittest.TestCase):
             self.assertEqual(services.chatgpt_label(), "已停止")
 
     def test_a_running_bridge_that_cannot_select_its_model_is_a_warning_not_green(self):
-        import ui_theme
         import provider_inventory
         with mock.patch.object(services, "chatgpt_ready", return_value=True), \
                 mock.patch.object(provider_inventory, "consult_blocker", return_value="could not select"):
             label = services.chatgpt_label()
-        self.assertEqual(ui_theme.status_kind(label), "warn")
-        self.assertEqual(ui_theme.status_kind("Running, model cannot be selected"), "warn")
-        self.assertEqual(ui_theme.status_kind("运行中"), "ok")
+        self.assertEqual(label.kind, "warn")
 
 
 class CompositeActionTests(unittest.TestCase):
@@ -570,6 +567,32 @@ class DotStartIsHonestTests(unittest.TestCase):
         self.assertIn("已启动 Dot2API", message)
         self.assertEqual((launches, repairs), (2, 1))
         self.assertEqual(services._dot_start_failure, "")
+
+
+class DotStatusClassTests(unittest.TestCase):
+    """The colour of a status comes from its state: a Dot out of dispatch is never a stopped service's grey."""
+
+    def test_a_dot_out_of_dispatch_is_not_the_grey_of_a_stopped_one_in_either_language(self):
+        import dot_health
+        import i18n
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(i18n, "settings_path", return_value=Path(directory) / "ui-settings.json"), \
+                mock.patch.object(services, "_dot_start_failure", ""):
+            self.addCleanup(setattr, i18n, "_cache_key", None)
+            kinds = {}
+            for language in ("zh", "en"):
+                i18n.set_language(language)
+                with mock.patch.object(services, "dot_ready", return_value=False):
+                    self.assertEqual(services.dot_label().kind, "idle")
+                    with mock.patch.object(services, "_dot_start_failure", "exit 1"):
+                        found = [services.dot_label().kind]
+                for fault in services.DOT_FAULT_LABELS:
+                    with mock.patch.object(services, "dot_ready", return_value=True), \
+                            mock.patch.object(dot_health, "credential_fault", return_value=fault):
+                        found.append(services.dot_label().kind)
+                kinds[language] = found
+        self.assertEqual(kinds["zh"], kinds["en"])
+        self.assertLessEqual(set(kinds["zh"]), {"warn", "error"})
 
 
 class DotTokenRenewalTests(unittest.TestCase):
