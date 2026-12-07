@@ -1135,6 +1135,7 @@ def _discover(home=None, environ=None, now=None):
     result['source_paths']['chatgpt-web'] = str(web_home)
     _merge(result, bindings, accounts=_web_bridges(home, environ, web_home))
     _merge(result, bindings, **_discover_grok_bot(state_dir, environ))
+    _merge(result, bindings, **_discover_gemini_app(home, environ, cache.rows))
     read_cc_switch(home, environ, definitions, result, bindings)
     read_magpie(home, environ, result, bindings)
     previous = previous_inventory(state_dir / 'provider-inventory.json')
@@ -1627,6 +1628,33 @@ def _discover_grok_bot(state_dir, environ):
     return {'accounts': {'grok-bot': row}, 'launchers': {'grok-bot': {'family': 'grok-bot', 'status': bot_status}}}
 
 
+def _discover_gemini_app(home, environ, cache_rows):
+    """The Gemini app's Task mode through the gemini-web tool (gemini_task): one account per bridge account the usage
+    collector has read. Where the tool is and which accounts it has are read at run time; whether an account is signed
+    in is its last usage reading. Without the tool the launcher says why, and the route is not there."""
+    import gemini_task
+    why = gemini_task.missing(home, environ)
+    accounts = {}
+    for name, cached in cache_rows.items():
+        if not gemini_task.is_account(name) or not isinstance(cached, dict):
+            continue
+        row = {'family': gemini_task.SURFACE, 'provider': gemini_task.SURFACE, 'sources': ['gemini-web', 'usage-cache'],
+               'status': 'missing_client' if why else 'ready', 'billing': 'subscription', 'execution': 'remote',
+               'dispatch': 'automatic', **({'plan': cached['plan_label']} if cached.get('plan_label') else {})}
+        if why:
+            row['reason'] = why
+        elif cached.get('error_code') == 'login_required':
+            row.update(status=account_state.AUTH_FAILED, reason=(
+                'signed out of gemini.google.com in its gemini-web bridge profile; the owner signs in once with '
+                f'`python -X utf8 gemini_web.py show gemini --account {gemini_task.account_name(name)}` in the gemini-web folder'))
+        accounts[name] = row
+    launcher = {'family': gemini_task.SURFACE,
+                'status': 'missing_client' if why else 'ready' if accounts else 'no_reading',
+                **({'reason': why} if why else {} if accounts else {
+                    'reason': 'the gemini-web tool is here but no Gemini app usage reading is: run `agentcompass usage`'})}
+    return {'accounts': accounts, 'launchers': {gemini_task.SURFACE: launcher}}
+
+
 def read_cc_switch(home, environ, definitions, result, bindings):
     """CC Switch records bind to the accounts already found; unbound records are listed as saved."""
     _, _, grok_enabled = resolve_definition('grok', definitions)
@@ -1771,6 +1799,8 @@ def _reads_usage(name, row, override_doc=None):
         return sign_in_proven(row) or verified
     if family == 'omp':
         return row.get('quota_account') not in (None, name)   # a login of its own has no collector
+    if family == 'gemini-app':
+        return True
     return family == 'grok' and bool(row.get('usage_windows') or row.get('usage_read_failed'))
 
 
@@ -2012,7 +2042,7 @@ def current():
     return result
 
 
-INDEPENDENT_HARNESSES = ('claude', 'codex', 'pi', 'omp', 'opencode', 'grok', 'dot', 'chatgpt-web', 'grok-bot')
+INDEPENDENT_HARNESSES = ('claude', 'codex', 'pi', 'omp', 'opencode', 'grok', 'dot', 'chatgpt-web', 'grok-bot', 'gemini-app')
 # Paseo names the Antigravity launcher `antigravity-resilient` while its discovered/template family is `antigravity` (_discover_antigravity).
 LAUNCHER_PRODUCT_FAMILIES = {'antigravity-resilient': 'antigravity'}
 
@@ -2386,6 +2416,13 @@ def _discovered_spec(name, row, templates, accounts):
             'unmetered': True, 'windows': {},
             'bundles': {'grok47_high': {'provider': name, 'harness': 'grok', 'model': 'grok-4.7', 'effort': 'high'}},
         })
+    if family == 'gemini-app':
+        # The windows every plan of the family declares (plan-templates.json); _settle_plan fills a read plan's own.
+        table = plan_table(accounts, family)
+        windows = {wid: w for plan in table.values() if isinstance(plan, dict)
+                   for wid, w in obj(plan.get('windows')).items()}
+        return {'plan': row.get('plan') or 'unknown', 'billing': 'subscription', 'windows': copy.deepcopy(windows),
+                'bundles': {f'{name}__task': {'provider': 'gemini-app', 'harness': 'gemini-app', 'model': 'gemini-task'}}}
     if family == 'grok-bot':
         return {'plan': 'unknown', 'billing': 'unknown',
             'windows': {}, 'bundles': {

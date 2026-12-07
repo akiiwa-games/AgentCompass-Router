@@ -35,6 +35,7 @@ _KNOWN_HARNESSES = frozenset({
     'omp',
     'grok',
     'chatgpt-web',
+    'gemini-app',
 })
 
 
@@ -402,7 +403,7 @@ def _normalize_harness_name(raw: str | None) -> str | None:
 
 def _resolve_harness(row: dict, agent_doc: dict | None, paseo_home: Path) -> tuple[str | None, dict[str, str]]:
     mode = row.get('dispatch_mode')
-    if mode in ('grok-bot', 'dot', 'chatgpt-web'):
+    if mode in ('grok-bot', 'dot', 'chatgpt-web', 'gemini-app'):
         return str(mode), {}
     providers = _read_paseo_providers(paseo_home)
     bundle = row.get('bundle') if isinstance(row.get('bundle'), dict) else {}

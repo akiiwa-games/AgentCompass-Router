@@ -887,6 +887,20 @@
    "as_of": "2026-09-29",
    "not_carried": "tool_operation: Dot takes no image or screenshot input through its packet channel (owner, 2026-10-09) and its per-turn speed is the packet channel's, so tool operation is the channel's own and stays missing, not Astra's."
   },
+  "gemini-task": {
+   "model": "gemini-4-hydrogen-high",
+   "carries": [
+    "creativity",
+    "coding",
+    "aesthetics",
+    "duration",
+    "usd_per_hour"
+   ],
+   "kind": "maintainer",
+   "as_of": "2026-12-07",
+   "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
+   "not_carried": "tool_operation: the task's per-turn speed and what it sees are the Task channel's own (a cloud computer driven through the Gemini app page), so tool operation stays missing, not Hydrogen's."
+  },
   "glm-5.3-flash": {
    "model": "glm-5.3-flash-free",
    "carries": [
@@ -2162,6 +2176,23 @@
     "kind": "maintainer",
     "statement": "maintainer: dot accepts image input",
     "as_of": "2026-11-12"
+   }
+  },
+  "gemini-task": {
+   "label": "Gemini Task",
+   "excluded_when": "local_only",
+   "workspace_access": {
+    "fetches_public_repository": true,
+    "receives_files": true,
+    "returns_files": false,
+    "packet_bytes": 2285,
+    "packet_bytes_reason": "the largest prompt with a file packet measured to reach a Gemini Task intact (2026-12-07)",
+    "runs_on": "Linux x86_64 (kernel 6.12), Python 3.11.2 as python3 (no python command)",
+    "source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-07",
+     "statement": "maintainer measurements. 2026-12-07, real Gemini Task runs (gemini.google.com, Task mode, the account's 'Network access for remote computer' on): `uname -a` gave Linux x86_64 6.12, `python` was missing and `python3` was 3.11.2; it cloned a public GitHub repository at a named commit, ran `pip install -e \".[dev]\"` and pytest (3 passed) with no approval prompt; with the network setting off the clone failed (cannot resolve github.com). It received two source files as file blocks in a 2285-byte prompt, fixed one and returned it as a file block whose sha256 matched the correctly indented file."
+    }
    }
   },
   "gpt-6-pro": {

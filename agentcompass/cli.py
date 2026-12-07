@@ -22,7 +22,7 @@ STAGES = ("roll", "plan", "providers", "score", "scorer", "record", "override", 
 
 RUNNERS = {"continuation-verdict": ("agent-compass", "worker_sessions.py"),
            "dot": ("dot-subagent", "run_dot_task.py"), "grok-bot": ("agent-compass", "run_grok_bot.py"),
-           "herdr": ("agent-compass", "host_herdr.py"),
+           "herdr": ("agent-compass", "host_herdr.py"), "gemini-task": ("agent-compass", "gemini_task.py"),
            "chatgpt-web": ("chatgpt-pro-consult", "consult_bridge.py")}
 
 HELP = """usage: agentcompass <command> [arguments]
@@ -44,7 +44,7 @@ install and health:
   data        which reference data routing reads (shipped, or published between releases); `data --refresh` checks now; maintainers: `data publish [--check]`, `data refresh [--no-fetch] [--accept-panel-change] [--model ID]` in a checkout
 
 other stages: score, scorer, dispatch, launch
-follow-up of a roll result (its next_argv already spells these): dot status, grok-bot status, chatgpt-web, herdr status
+follow-up of a roll result (its next_argv already spells these): dot status, grok-bot status, chatgpt-web, gemini-task run, herdr status
 Options of one command: agentcompass <command> -h   (every option: --help-all)
 """
 

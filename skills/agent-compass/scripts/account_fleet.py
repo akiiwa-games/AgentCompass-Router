@@ -478,7 +478,7 @@ def bundle_harness(bundle, account=None, bundle_id=None, *, family=None):
         return 'pi'
     if launch_m.startswith('opencode/'):
         return 'opencode'
-    if prov in ('dot', 'chatgpt-web'):
+    if prov in ('dot', 'chatgpt-web', 'gemini-app'):
         return prov
     if 'claude' in model:
         return 'claude'
@@ -557,7 +557,7 @@ def dispatch_allowed_efforts(bundle, accounts, model=None):
 # The account families whose bundles the launch code can start (roll.CLI_RUNS, Paseo providers, the Dot and ChatGPT Web
 # runners). A reference row of another family, or an effort the family's launch contract does not offer, needs a release.
 CLI_FAMILIES = ('claude', 'codex', 'pi', 'omp', 'opencode', 'grok', 'grok-bot', 'antigravity')
-LAUNCH_FAMILIES = (*CLI_FAMILIES, 'dot', 'chatgpt-web')
+LAUNCH_FAMILIES = (*CLI_FAMILIES, 'dot', 'chatgpt-web', 'gemini-app')
 LAUNCH_HARNESSES = (*(f for f in LAUNCH_FAMILIES if f != 'antigravity'), 'antigravity-resilient')
 
 

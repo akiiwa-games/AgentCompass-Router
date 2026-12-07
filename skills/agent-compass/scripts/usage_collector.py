@@ -30,12 +30,14 @@ RECOLLECT_SECONDS = 30   # the longest a plan waits for the collection of rows o
 
 
 def discovered_subscriptions() -> list[str]:
-    """Every account the core can read on this machine: Claude and Codex homes, Pi, metered USD accounts, Grok, agy."""
+    """Every account the core can read on this machine: Claude and Codex homes, Pi, metered USD accounts, Grok, agy and
+    the Gemini app accounts of the gemini-web tool."""
     usage = usage_core
     items: list[str] = []
     extra_pi = ('pi',) if usage.read_pi_codex_auth()[0] is not None and usage.pi_linked_codex_provider() is None else ()
     for pid in (*usage.discover_claude_homes().keys(), *usage.discover_codex_accounts().keys(), *extra_pi,
-                *usage.discover_metered_usd_accounts().keys(), 'grok', 'antigravity'):
+                *usage.discover_metered_usd_accounts().keys(), 'grok', 'antigravity',
+                *usage.discover_gemini_app_accounts()):
         if pid not in items:
             items.append(pid)
     return items
