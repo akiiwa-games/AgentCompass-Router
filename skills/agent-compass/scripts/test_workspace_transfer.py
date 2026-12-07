@@ -2,13 +2,17 @@
 
 Rules, each stated once: `--workspace` marks nothing local-only, and local-only work still stays here; a remote runner
 takes workspace work by its declared abilities and what git says of the workspace, never by its name; only files git
-tracks or would track leave this machine, and never one named as credentials; the remote writer holds the workspace
-until its result is collected or its hold ends. No test says which route wins.
+tracks or would track leave this machine, and never one named as credentials or reached through a link that leaves the
+workspace; a runner fetches only from an address outside this machine's own network that answers as git; the remote
+writer holds the workspace while its task is seen open and until its result is collected, and a result is written only
+while it does. No test says which route wins.
 """
 import argparse
 import copy
+import os
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -190,18 +194,70 @@ class OnlyWhatGitTracksLeavesThisMachine(unittest.TestCase):
         asked = []
         self.assertIsNone(wt.read(ws, probe=asked.append)['fetch'])
         self.assertEqual(asked, [])
-        git(ws, 'remote', 'add', 'origin', 'https://someone:tok3n@example.invalid/o/r.git')
+        git(ws, 'remote', 'add', 'origin', 'https://someone:tok3n@git.example.org/o/r.git')
         git(ws, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
         self.assertIsNone(wt.read(ws, probe=lambda address: False)['fetch'])
         fetch = wt.read(ws, probe=lambda address: asked.append(address) or True)['fetch']
         self.assertEqual(fetch['url'], asked[0])
-        for address in (fetch['url'], wt.public_address('ssh://git:tok3n@example.invalid:22/o/r'), wt.public_address('someone@example.invalid:o/r')):
-            self.assertEqual(address.removesuffix('.git'), 'https://example.invalid/o/r')
+        for address in (fetch['url'], wt.public_address('ssh://git:tok3n@git.example.org/o/r'), wt.public_address('someone@git.example.org:o/r')):
+            self.assertEqual(address.removesuffix('.git'), 'https://git.example.org/o/r')
         self.assertIsNone(wt.public_address('D:/work/elsewhere'))
+
+    def test_a_runner_is_told_to_fetch_only_from_an_address_outside_this_machines_own_network_that_answers_as_git(self):
+        # Rule (workspace_transfer.public_address, answers_a_stranger; OWN_NETWORKS, PRIVATE_SUFFIXES): a host in this
+        # machine's own network or with a private name is no address for a runner, a port is kept or the address is
+        # refused, and only a git advertisement counts as an answer (a page served with status 200 does not).
+        for own in ('git@10.0.0.5:team/repo.git', 'https://localhost/team/repo', 'https://192.168.1.2/team/repo',
+                    'https://100.64.0.7/team/repo', 'https://[::1]/team/repo', 'https://buildhost/team/repo',
+                    'ssh://git@git.corp.internal:2222/team/repo.git', 'https://git.example.org.lan/team/repo'):
+            with self.subTest(own=own):
+                self.assertIsNone(wt.public_address(own))
+        self.assertEqual(wt.public_address('https://git.example.org:8443/o/r'), 'https://git.example.org:8443/o/r')
+        self.assertIsNone(wt.public_address('ssh://git@git.example.org:2222/o/r'))      # the https port is not guessed
+        self.assertTrue(wt.is_advertisement(200, wt.ADVERTISEMENT, b'001e# service=git-upload-pack\n0000'))
+        self.assertFalse(wt.is_advertisement(200, 'text/html; charset=utf-8', b'<!DOCTYPE html><title>Sign in</title>'))
+        self.assertFalse(wt.is_advertisement(200, wt.ADVERTISEMENT, b'<html>'))
+        # A public-looking name that resolves into this machine's own network is not asked at all.
+        with patch.object(wt.socket, 'getaddrinfo', return_value=[(2, 1, 6, '', ('100.64.0.7', 443))]), \
+                patch.object(wt.urllib.request, 'build_opener', side_effect=AssertionError('asked')):
+            self.assertFalse(wt.answers_a_stranger('https://git.example.org/o/r'))
+
+    def test_a_file_whose_real_path_is_outside_the_workspace_is_held_back_and_named(self):
+        # Rule (workspace_transfer._held_back, OUTSIDE): git walks a linked directory (an NTFS junction) as its own, so
+        # every file to send resolves inside the workspace root, or is held back with the reason.
+        ws = repository(self.root / 'r', {'calc.py': 'x = 1\n'})
+        outside = self.root / 'elsewhere'
+        outside.mkdir()
+        (outside / 'private-notes.txt').write_text('not of this workspace\n', encoding='utf-8')
+        link = Path(ws) / 'linked'
+        if sys.platform == 'win32':
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(link))
+        else:
+            os.symlink(outside, link, target_is_directory=True)
+        state = wt.read(ws, probe=lambda address: False)
+        real = Path(ws).resolve()
+        self.assertEqual([n for n in state['files'] if real not in (Path(ws) / n).resolve().parents], [])
+        held = {n: why for n, why in state['held_back'].items() if n.startswith('linked')}
+        self.assertTrue(held)
+        self.assertEqual(list(wt.packet(state, {'mode': 'packet'})), ['.gitignore', 'calc.py'])
+        self.assertIn(next(iter(held)), ' '.join(wt.not_seen(state, {'mode': 'packet'})))
+
+    def test_a_submodule_is_named_as_not_seen_also_when_the_commit_is_fetched(self):
+        # Rule (workspace_transfer.read, not_seen; SUBMODULE): a fetch of the commit does not bring a submodule's files,
+        # so the answer names it although it is unchanged here.
+        ws = repository(self.root / 'r', {'calc.py': 'x = 1\n'})
+        (Path(ws) / 'vendor' / 'lib').mkdir(parents=True)
+        git(ws, 'update-index', '--add', '--cacheinfo', f"160000,{'a' * 40},vendor/lib")
+        git(ws, 'commit', '-q', '-m', 'a submodule')
+        state = wt.read(ws, probe=lambda address: False)
+        self.assertEqual(state['held_back'].get('vendor/lib'), wt.SUBMODULE)
+        self.assertNotIn('vendor/lib', state['changed'])
+        self.assertIn('vendor/lib', ' '.join(wt.not_seen(state, {'mode': 'fetch', 'overlay': False})))
 
 
 class TheRemoteWriterHoldsTheWorkspace(Base):
-    def send(self, ws, access, task_id='task_1'):
+    def send(self, ws, access, task_id='task_1', runner=None):
         args = self.args(self.brief_file(), workspace=ws, access=access)
         task = roll.build_task(args, 'x', 'parent-a', [])
         decision = {'decision_id': f'd-{task_id}', 'selected_bundle': {'provider': 'dot', 'account': 'dot', 'model': 'dot'}}
@@ -210,7 +266,7 @@ class TheRemoteWriterHoldsTheWorkspace(Base):
         prompt.write_text('x\n', encoding='utf-8')
         ran = []
         done = argparse.Namespace(stderr=f'task_id={task_id}\n', returncode=0)
-        with patch.object(roll.subprocess, 'run', side_effect=lambda command, **kw: ran.append(command) or done), \
+        with patch.object(roll.subprocess, 'run', side_effect=runner or (lambda command, **kw: ran.append(command) or done)), \
                 patch.object(roll, 'WORKSPACE_TRANSFERS_DIR', self.root / 'wt'):
             result, _ = roll.dot(args, {'parent_id': 'parent-a'}, prompt, task=task, decision=decision, remote=remote)
         return result, ran, prompt.read_text(encoding='utf-8')
@@ -239,12 +295,57 @@ class TheRemoteWriterHoldsTheWorkspace(Base):
         registry.complete_external('dot', 'task_1')
         self.assertEqual(registry.writers_at(ws), [])
 
-    def test_a_remote_surface_takes_a_workspace_only_with_a_transfer(self):
-        # Rule (host_placement.place): a remote runner is never placed in a directory; it takes the work by a transfer.
+    def test_a_result_is_written_only_while_its_task_holds_the_workspace_or_can_take_it_again(self):
+        # Rule (registry.hold_external_workspace): before returned files are written the task's row holds the workspace;
+        # once its hold has ended the workspace is taken again by the writer rule, and with another writer there it is
+        # refused, so nothing is written over that writer's work.
+        ws = repository(self.root / 'r', {'calc.py': 'x = 1\n'})
+        self.send(ws, 'write')
+        self.assertIsNone(registry.hold_external_workspace('dot', 'task_1', ws))
+        later = registry.utcnow() + registry.timedelta(seconds=wt.HOLD_SECONDS + 60)
+        entered = registry.claim_external_workspace('dot', 'd-other', ws, 600, now=later)
+        with self.assertRaises(registry.WorkspaceBusy) as busy:
+            registry.hold_external_workspace('dot', 'task_1', ws, now=later)
+        self.assertEqual([h['dispatch_id'] for h in busy.exception.holders], [entered['dispatch_id']])
+        registry.release_external_claim(entered)
+        again = registry.hold_external_workspace('dot', 'task_1', ws, now=later)
+        self.assertEqual([h['dispatch_id'] for h in registry.writers_at(ws, now=later)], [again['dispatch_id']])
+        registry.release_external_claim(again)
+        self.assertEqual(registry.writers_at(ws, now=later), [])
+
+    def test_the_hold_follows_what_is_seen_of_the_task_and_time_is_the_last_resort(self):
+        # Rules (registry.external_task_runs, settle_host_claim, roll.dot): a task seen open holds the workspace for
+        # another hold from then; a task seen failed ends the hold at once; a runner that did not answer and named no
+        # task leaves no hold, since no result can be collected without an id.
+        ws = repository(self.root / 'r', {'calc.py': 'x = 1\n'})
+        self.send(ws, 'write')
+        seen = registry.utcnow() + registry.timedelta(seconds=wt.HOLD_SECONDS - 60)
+        registry.external_task_runs('dot', 'task_1', now=seen)
+        still = seen + registry.timedelta(seconds=wt.HOLD_SECONDS - 60)
+        self.assertEqual([h['dispatch_id'] for h in registry.writers_at(ws, now=still)], ['dot:task_1'])
+        registry.settle_host_claim('dot:task_1', 'failed', 'dot_task_failed')
+        self.assertEqual(registry.writers_at(ws), [])
+
+        def unanswered(command, **kw):
+            raise subprocess.TimeoutExpired(command, kw['timeout'], stderr='')
+        result, _, _ = self.send(ws, 'write', 'task_3', runner=unanswered)
+        self.assertEqual(roll.status_of(result, 0), 'pending')
+        self.assertEqual((result['launched'], result['error']), (None, 'dot_runner_timeout'))
+        self.assertNotIn('continuation_argv', result)
+        self.assertEqual(registry.writers_at(ws), [])
+
+    def test_a_remote_surface_takes_a_workspace_only_with_a_transfer_its_launcher_carries(self):
+        # Rule (host_placement.place, TRANSFER_SURFACES): a remote runner is never placed in a directory; it takes the
+        # work by a transfer, and only on a surface whose launcher carries one, whatever a row declares.
         self.assertTrue(host_placement.place('dot', 'D:/work/repo', transfer={'mode': 'packet'})['ok'])
         refused = host_placement.place('dot', 'D:/work/repo', transfer={'refused': 'it does not fit'})
         self.assertEqual(refused['error'], 'host_cannot_place_directory')
         self.assertIn('it does not fit', refused['next'])
+        for surface in set(host_placement.REMOTE_SURFACES) - set(host_placement.TRANSFER_SURFACES):
+            with self.subTest(surface=surface):
+                briefed = host_placement.place(surface, 'D:/work/repo', transfer={'mode': 'packet'})
+                self.assertEqual(briefed['error'], 'host_cannot_place_directory')
+                self.assertTrue(host_placement.place(surface, None)['ok'])
 
 
 if __name__ == '__main__':

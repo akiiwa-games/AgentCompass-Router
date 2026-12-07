@@ -226,13 +226,14 @@ def handle_completed_reply(
     unpack_to: str | Path | None = None,
     apply_to: str | Path | None = None,
     apply_manifest: str | Path | None = None,
+    task_id: str | None = None,
 ) -> int:
     if output:
         out_path = Path(output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(message, encoding="utf-8")
     if apply_manifest:
-        return apply_workspace_reply(message, Path(apply_manifest))
+        return apply_workspace_reply(message, Path(apply_manifest), task_id)
     if unpack_to:
         results = unpack_files.unpack(message, unpack_to, keep_unverified=False, allow_existing=False)
         for name, st in results:
@@ -250,14 +251,35 @@ def handle_completed_reply(
     return EXIT_OK
 
 
-def apply_workspace_reply(message: str, manifest_path: Path) -> int:
+def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None = None) -> int:
     """The return of work on a copy of a workspace (roll --workspace on a remote route): keep the reply beside the
     manifest, write each returned file the manifest admits (unpack_files.apply) and say what became of every one, and
-    say where the work was verified. Exit 1 when a returned file was not written."""
+    say where the work was verified. Files are written only while the task holds the workspace in the dispatch
+    registry, or after taking it again by the writer rule (dispatch_registry.hold_external_workspace): with another
+    writer there, or a registry that cannot say, nothing is written and the reply is kept. Exit 1 when a returned file
+    was not written."""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     saved = manifest_path.with_name("reply.md")
     saved.write_text(message, encoding="utf-8", newline="\n")
-    results = unpack_files.apply(message, manifest)
+    registry = claim = db = None
+    if manifest.get("apply"):
+        try:
+            registry, db = _registry()
+            claim = registry.hold_external_workspace("dot", task_id, manifest["root"], path=db)
+        except Exception as exc:
+            holders = getattr(exc, "holders", None)
+            why = ("another writer has it now (" + "; ".join(
+                f"{h.get('state')} dispatch {h.get('dispatch_id')}" for h in holders) + ")" if holders
+                else f"the dispatch registry could not say who holds it ({type(exc).__name__})")
+            print(f"returned files NOT written: this task no longer holds workspace {manifest['root']}, and it could "
+                  f"not be taken again: {why}. Nothing was written; the reply, with every returned file, is kept at "
+                  f"{saved}", file=sys.stderr)
+            return EXIT_FAILED
+    try:
+        results = unpack_files.apply(message, manifest)
+    finally:
+        if claim:
+            registry.release_external_claim(claim, path=db)
     for name, state in results:
         print(f"returned {name}: {unpack_files.APPLY_SAYS[state]}", file=sys.stderr)
     if manifest.get("apply") and not results:
@@ -308,10 +330,12 @@ def wait_task(config: dict, task_id: str, deadline: float) -> tuple[int, str]:
         if status == "completed":
             return EXIT_OK, reply_text(task.get("result"))
         if status not in ("queued", "running"):
+            _record_observed_task(task_id, status)
             print(f"task_id={task_id}", file=sys.stderr)
             print(f"FAILED {describe(task)}", file=sys.stderr)
             return EXIT_FAILED, str(task.get("error") or f"Dot task {status}")
         if time.monotonic() >= deadline:
+            _record_observed_task(task_id, status)
             print(f"task_id={task_id}", file=sys.stderr)
             print(f"OPEN {describe(task)}", file=sys.stderr)
             return EXIT_PENDING, "Dot has not finished; read this task id later (run --task-id, or status --task-id)."
@@ -347,19 +371,42 @@ def doctor(config: dict) -> int:
     return EXIT_OK if ready and status == 200 else EXIT_FAILED
 
 
+def _registry():
+    """(AgentCompass's dispatch registry module, its database): where a roll recorded this task and the workspace it
+    writes into."""
+    db = Path(os.environ.get("ROUTER_DISPATCH_DB") or Path.home() / ".agent-compass/dispatch.sqlite3")
+    compass_scripts = str(Path(__file__).resolve().parents[2] / "agent-compass" / "scripts")
+    if compass_scripts not in sys.path:
+        sys.path.insert(0, compass_scripts)
+    import dispatch_registry
+
+    return dispatch_registry, db
+
+
 def _record_completed_dispatch(task_id: str | None) -> None:
     if not task_id:
         return
     try:
-        db = Path(os.environ.get("ROUTER_DISPATCH_DB") or Path.home() / ".agent-compass/dispatch.sqlite3")
+        registry, db = _registry()
+        if db.exists():
+            registry.complete_external("dot", task_id, path=db)
+    except Exception:
+        pass
+
+
+def _record_observed_task(task_id: str | None, status) -> None:
+    """Tell the registry what was just seen of a task that is not completed: one still open keeps the hold it has on a
+    workspace, any other state is a task that ended without a result and ends the hold."""
+    if not task_id:
+        return
+    try:
+        registry, db = _registry()
         if not db.exists():
             return
-        compass_scripts = str(Path(__file__).resolve().parents[2] / "agent-compass" / "scripts")
-        if compass_scripts not in sys.path:
-            sys.path.insert(0, compass_scripts)
-        import dispatch_registry
-
-        dispatch_registry.complete_external("dot", task_id, path=db)
+        if status in ("queued", "running"):
+            registry.external_task_runs("dot", task_id, path=db)
+        else:
+            registry.settle_host_claim(f"dot:{task_id}", "failed", f"dot_task_{status}", path=db)
     except Exception:
         pass
 
@@ -379,7 +426,7 @@ def status_command(
         if code == EXIT_OK:
             print(message)
             rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest)
+                                            apply_manifest=apply_manifest, task_id=task_id)
             if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(task_id)
             return rc
@@ -393,15 +440,17 @@ def status_command(
         if output or unpack_to or apply_to or apply_manifest:
             message = reply_text(task.get("result"))
             rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest)
+                                            apply_manifest=apply_manifest, task_id=task_id)
             if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(task_id)
             return rc
         _record_completed_dispatch(task_id)
         return EXIT_OK
     if state in ("queued", "running"):
+        _record_observed_task(task_id, state)
         print("No heartbeat: running does not prove progress. Dot's reply is the only proof.")
         return EXIT_PENDING
+    _record_observed_task(task_id, state)
     print(str(task.get("error") or f"Dot task {state}"))
     return EXIT_FAILED
 
@@ -425,7 +474,7 @@ def run_task(
         if code == EXIT_OK:
             print(message)
             rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest)
+                                            apply_manifest=apply_manifest, task_id=task_id)
             if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(task_id)
             return rc
@@ -445,7 +494,7 @@ def run_task(
         if code == EXIT_OK:
             print(message)
             rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest)
+                                            apply_manifest=apply_manifest, task_id=created_id)
             if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(created_id)
             return rc
@@ -468,7 +517,7 @@ def run_task(
                     if code == EXIT_OK:
                         print(message)
                         rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest)
+                                            apply_manifest=apply_manifest, task_id=found_id)
                         if rc == EXIT_OK or apply_manifest:
                             _record_completed_dispatch(found_id)
                         return rc
@@ -478,7 +527,7 @@ def run_task(
                 return EXIT_FAILED
             print(reply)
             rc = handle_completed_reply(reply, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest)
+                                            apply_manifest=apply_manifest, task_id=found_id)
             if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(found_id)
             return rc
@@ -495,7 +544,7 @@ def run_task(
         if code == EXIT_OK:
             print(pending)
             rc = handle_completed_reply(pending, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest)
+                                            apply_manifest=apply_manifest, task_id=found)
             if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(found)
             return rc

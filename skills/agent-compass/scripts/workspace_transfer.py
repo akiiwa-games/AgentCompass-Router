@@ -13,17 +13,21 @@ would work on is what the workspace holds, and that is read here, from git, neve
   are checked against it), `section` what the worker is told, `said` what the parent is told.
 
 Only files git tracks or would track are ever sent; a file git ignores never is, nor one named as credentials or keys
-(NEVER_SENT), nor a symbolic link, nor one that is not text. No token of this machine goes to a runner: the address a
-runner fetches from is rebuilt from the host and path alone.
+(NEVER_SENT), nor a symbolic link, nor one whose real path is outside the workspace, nor one that is not text. No token
+of this machine goes to a runner: the address a runner fetches from is rebuilt from the host, port and path alone, and
+only an address outside this machine's own network that answers with a git advertisement is one.
 """
 import fnmatch
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # Names by which credentials and keys are conventionally kept. A file so named is not sent even when git tracks it: git
@@ -37,8 +41,21 @@ GIT_SECONDS = 30
 TEXT_PROBE_BYTES = 8192     # as git decides it: a NUL in the first block is not text
 TEXT_CHECK_BYTES = 1 << 20  # a file up to this size is decoded whole; a larger one fits no packet measured so far
 PER_FILE_OVERHEAD = 120     # the block lines a file costs in a packet beside its name and its text
-# How long a remote writer holds the workspace when nobody collects its result: the claim ends by this time by itself.
+# How long a remote writer holds the workspace from the last time its task was seen open (at the launch, and at every
+# read of its status): the last resort when nobody reads it. A failed task ends the hold at once, a collected one too.
 HOLD_SECONDS = 7200
+# Address ranges that are a machine's own place in a network, never a place a stranger reaches: this host, loopback,
+# private (RFC 1918, RFC 4193), link-local, and the shared range carrier and mesh networks use (RFC 6598).
+OWN_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16',
+    '::/127', 'fc00::/7', 'fe80::/10'))
+# Last labels of host names that are never public: reserved for private or special use (RFC 6761, RFC 6762, RFC 8375,
+# ICANN's .internal and its deferred .home and .corp) or not delegated at all and common inside networks.
+PRIVATE_SUFFIXES = ('local', 'localhost', 'internal', 'lan', 'home', 'corp', 'intranet', 'private', 'test', 'invalid',
+                    'example', 'arpa')
+ADVERTISEMENT = 'application/x-git-upload-pack-advertisement'
+SUBMODULE = 'a submodule: its files are another repository, neither fetched with this one nor sent'
+OUTSIDE = 'its real path is outside the workspace (reached through a link)'
 
 
 def _git(workspace, *args):
@@ -49,28 +66,58 @@ def _git(workspace, *args):
     return proc.stdout.decode('utf-8', 'replace')
 
 
+def own_network(address):
+    """Whether an IP address is in one of OWN_NETWORKS (an IPv4 address mapped into IPv6 is read as itself)."""
+    ip = ipaddress.ip_address(address)
+    ip = getattr(ip, 'ipv4_mapped', None) or ip
+    return any(ip.version == net.version and ip in net for net in OWN_NETWORKS)
+
+
 def public_address(url):
-    """The https address of a git remote, rebuilt from its host and path alone: no user, password or token of the
-    remote's own address survives. None when the remote is not a network address a runner can use."""
+    """The https address of a git remote, rebuilt from its host, port and path alone: no user, password or token of the
+    remote's own address survives. None when the remote is not an address a stranger could fetch from: a path of this
+    machine, a host in this machine's own network (OWN_NETWORKS) or with a private name (PRIVATE_SUFFIXES, a bare
+    name), or an ssh or git address with a port of its own, where the https port is not known and is not guessed."""
     url = (url or '').strip()
-    found = (re.match(r'^(?:https|ssh|git)://(?:[^@/]*@)?(?P<host>[^/:@]+)(?::\d+)?/(?P<path>[^?#]+)$', url)
+    found = (re.match(r'^https://(?:[^@/]*@)?(?P<host>[^/:@]+)(?::(?P<port>\d+))?/(?P<path>[^?#]+)$', url)
+             or re.match(r'^(?:ssh|git)://(?:[^@/]*@)?(?P<host>[^/:@]+)/(?P<path>[^?#]+)$', url)
              or re.match(r'^(?:[^@/:]+@)?(?P<host>[^/:@]+\.[^/:@]+):(?P<path>[^/][^?#]*)$', url))
     if not found:
         return None
-    path = found['path'].strip('/')
-    if not re.fullmatch(r'[A-Za-z0-9._~/-]+', path) or not re.fullmatch(r'[A-Za-z0-9.-]+', found['host']):
+    host, path = found['host'].lower().rstrip('.'), found['path'].strip('/')
+    if not re.fullmatch(r'[A-Za-z0-9._~/-]+', path) or not re.fullmatch(r'[a-z0-9.-]+', host):
         return None
-    return f"https://{found['host']}/{path}"
+    try:
+        if own_network(host):
+            return None
+    except ValueError:      # a name, not an address
+        if '.' not in host or host.rsplit('.', 1)[-1] in PRIVATE_SUFFIXES or host.rsplit('.', 1)[-1].isdigit():
+            return None
+    port = found.groupdict().get('port')
+    return f"https://{host}{':' + port if port else ''}/{path}"
+
+
+def is_advertisement(status, content_type, head):
+    """Whether an answer is git's smart-HTTP reference advertisement, not merely a page served with status 200."""
+    return (status == 200 and (content_type or '').split(';')[0].strip().lower() == ADVERTISEMENT
+            and re.match(rb'[0-9a-f]{4}# service=git-upload-pack', head or b'') is not None)
 
 
 def answers_a_stranger(address):
-    """Whether a git remote answers a request that carries no credential: the smart-HTTP reference listing, asked with
-    plain urllib (no git configuration, no credential helper, proxies from the environment)."""
-    request = urllib.request.Request(address + '/info/refs?service=git-upload-pack',
-                                     headers={'User-Agent': 'git/2.0 (AgentCompass)'})
+    """Whether a git remote answers a stranger: its host resolves, on this machine, to no address of this machine's own
+    network (OWN_NETWORKS), and it answers the smart-HTTP reference listing with a git advertisement to a request that
+    carries no credential and goes through no configured proxy (plain urllib: no git configuration, no credential
+    helper). A resolver that answers every name with a placeholder of a transparent proxy cannot be read for this; the
+    name rules of public_address and the advertisement still hold there."""
+    parts = urllib.parse.urlsplit(address)
     try:
-        with urllib.request.urlopen(request, timeout=PROBE_SECONDS) as response:
-            return response.status == 200
+        resolved = {info[4][0] for info in socket.getaddrinfo(parts.hostname, parts.port or 443, proto=socket.IPPROTO_TCP)}
+        if not resolved or any(own_network(a.split('%')[0]) for a in resolved):
+            return False
+        request = urllib.request.Request(address + '/info/refs?service=git-upload-pack',
+                                         headers={'User-Agent': 'git/2.0 (AgentCompass)'})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=PROBE_SECONDS) as response:
+            return is_advertisement(response.status, response.headers.get('Content-Type'), response.read(64))
     except (urllib.error.URLError, OSError, ValueError):
         return False
 
@@ -81,11 +128,19 @@ def digest(data):
     return hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest()
 
 
-def _held_back(path, name):
+def _held_back(path, name, root):
+    """Why a file git lists is not sent, or None. `root` is the workspace's real path: a file reached through a link
+    (a junction, a linked directory) whose real path is outside it is not the workspace's (as unpack_files.apply reads
+    a returned file's path)."""
     if path.is_symlink():
         return 'a symbolic link'
     if not path.is_file():
         return 'not a regular file'
+    try:
+        if root not in path.resolve().parents:
+            return OUTSIDE
+    except OSError:
+        return 'not readable'
     if any(fnmatch.fnmatchcase(name.rsplit('/', 1)[-1].lower(), pattern) for pattern in NEVER_SENT):
         return 'named as a credential or key file'
     try:
@@ -139,6 +194,7 @@ def read(workspace, probe=answers_a_stranger):
         return dict(state, unreadable=f'it is a directory inside the repository {top}, not the repository itself')
     try:
         listed = [n for n in _git(workspace, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0') if n]
+        staged = [e.split('\t', 1) for e in _git(workspace, 'ls-files', '-z', '--stage').split('\0') if '\t' in e]
         status = [e for e in _git(workspace, 'status', '--porcelain=v1', '-z', '--no-renames',
                                   '--untracked-files=all').split('\0') if e]
         try:
@@ -148,13 +204,14 @@ def read(workspace, probe=answers_a_stranger):
         fetch, no_fetch = _fetchable(workspace, commit, probe) if commit else (None, 'the workspace has no commit yet')
     except (OSError, subprocess.TimeoutExpired) as exc:
         return dict(state, unreadable=f'git could not read it ({exc})')
-    root = Path(workspace)
+    root, real_root = Path(workspace), Path(workspace).resolve()
+    submodules = {name for entry, name in staged if entry.startswith('160000 ')}
     files, held_back = {}, {}
     for name in dict.fromkeys(listed):
         path = root / name
         if not path.exists() and not path.is_symlink():
             continue        # deleted here: `status` names it
-        why = _held_back(path, name)
+        why = SUBMODULE if name in submodules else _held_back(path, name, real_root)
         if why:
             held_back[name] = why
         else:
@@ -260,7 +317,8 @@ def not_seen(state, chosen):
     out = ['files git ignores (never sent)']
     held = state['held_back']
     if chosen['mode'] == 'fetch':
-        held = {n: why for n, why in held.items() if n in state['changed']}     # the others are in the public commit
+        # The others are in the public commit; a submodule's files are not, and the fetch does not bring them.
+        held = {n: why for n, why in held.items() if n in state['changed'] or why == SUBMODULE}
     if held:
         out.append(f'{len(held)} file(s) held back: ' + _names(f'{n} ({why})' for n, why in held.items()))
     return out
@@ -313,8 +371,11 @@ def said(state, chosen, abilities, writing, label):
         sees = f'the {len(sent)} file(s) git tracks or would track here, sent in the packet ({size} bytes)'
     arrives = ('the files it changes come back whole in its reply; next_argv checks each sha256 and writes it into '
                f"{state['dir']} only where the file is still as it was sent (a file changed here meanwhile is kept and "
-               f'named), and commits nothing. Until then, at most {HOLD_SECONDS // 3600} h, the workspace counts as having '
-               'a writer' if writing else 'a report only: no file is written here')
+               'named; a new file on a path git ignores, or under a name that starts with a dot, is not written), and '
+               'commits nothing. Until its result is collected the workspace counts as having a writer: every read of '
+               'next_argv that finds the task open keeps that, a failed task ends it, and with no read it ends by itself '
+               f'after {HOLD_SECONDS // 3600} h; a result that arrives after that is written only if no other writer has '
+               'the workspace then' if writing else 'a report only: no file is written here')
     return [f"Remote work on workspace {state['dir']}: {label} works on a computer of its own "
             f"({abilities.get('runs_on') or 'environment not declared'}), not in this directory. It sees: {sees}. "
             f"It does not see: {'; '.join(not_seen(state, chosen))}.",

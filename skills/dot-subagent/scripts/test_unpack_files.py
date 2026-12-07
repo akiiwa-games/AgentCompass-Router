@@ -2,7 +2,10 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -84,6 +87,8 @@ class WorkspaceReturnTests(unittest.TestCase):
         self.base = Path(directory.name)
         self.root = self.base / 'ws'
         self.root.mkdir()
+        subprocess.run(['git', '-C', str(self.root), 'init', '-q'], check=True, capture_output=True)
+        (self.root / '.gitignore').write_bytes(b'build/\n')
         (self.root / 'a.py').write_bytes(b'x = 1\r\n')
         (self.root / 'b.py').write_bytes(b'y = 1\n')
         self.manifest = {'root': str(self.root), 'apply': True, 'runs_on': 'Linux (Debian 13), Python 3.12',
@@ -91,21 +96,70 @@ class WorkspaceReturnTests(unittest.TestCase):
 
     def test_a_returned_file_lands_only_inside_the_workspace_and_only_over_what_the_runner_was_shown(self):
         # Rule (unpack_files.apply): written only with a matching sha256, inside the root, over a file still as it was
-        # sent or where none exists; a file changed here since, one never sent, and a name that leaves the root are kept
-        # as they are and named.
+        # sent or where none exists; a file changed here since, one never sent, a name that leaves the root and a name
+        # whose real path leaves it through a link are kept as they are and named.
         (self.root / 'b.py').write_bytes(b'y = 2  # edited here after the work was sent\n')
         (self.root / 'unsent.py').write_bytes(b'mine\n')
+        elsewhere = self.base / 'elsewhere'
+        elsewhere.mkdir()
+        if sys.platform == 'win32':
+            import _winapi
+            _winapi.CreateJunction(str(elsewhere), str(self.root / 'linked'))
+        else:
+            os.symlink(elsewhere, self.root / 'linked', target_is_directory=True)
         reply = (block('a.py', 'x = 2\n') + block('b.py', 'y = 3\n') + block('unsent.py', 'theirs\n')
-                 + block('new/c.py', 'z = 1\n') + block('../out.py', 'o\n') + block('d.py', 'd\n', claimed='1' * 64))
+                 + block('new/c.py', 'z = 1\n') + block('../out.py', 'o\n') + block('linked/e.py', 'e\n')
+                 + block('d.py', 'd\n', claimed='1' * 64))
         self.assertEqual(unpack_files.apply(reply, self.manifest),
                          [('a.py', 'ok'), ('b.py', 'changed_locally'), ('unsent.py', 'changed_locally'), ('new/c.py', 'ok'),
-                          ('../out.py', 'unsafe'), ('d.py', 'mismatch')])
+                          ('../out.py', 'unsafe'), ('linked/e.py', 'unsafe'), ('d.py', 'mismatch')])
         self.assertEqual((self.root / 'a.py').read_bytes(), b'x = 2\n')
         self.assertEqual((self.root / 'b.py').read_bytes(), b'y = 2  # edited here after the work was sent\n')
         self.assertEqual((self.root / 'unsent.py').read_bytes(), b'mine\n')
-        self.assertEqual({p.name for p in self.base.iterdir()}, {'ws'})
+        self.assertEqual({p.name for p in self.base.iterdir()}, {'ws', 'elsewhere'})
+        self.assertEqual(list(elsewhere.iterdir()), [])
         self.assertFalse((self.root / 'd.py').exists())
         self.assertEqual(unpack_files.apply(block('a.py', 'x = 2\n'), self.manifest), [('a.py', 'ok')])   # collected twice
+
+    def test_a_new_file_git_would_not_show_and_a_dot_named_file_are_not_written_and_each_refusal_says_what_it_is(self):
+        # Rule (unpack_files.apply, git_ignores, DOT_PART): a new file lands only where `git status` shows it; a name
+        # that starts with a dot is refused as that, not as a path outside the workspace.
+        reply = (block('build/sitecustomize.py', 'import os\n') + block('.gitignore', '\n')
+                 + block('.github/workflows/ci.yml', 'on: push\n') + block('.git/hooks/pre-commit', '#!/bin/sh\n'))
+        self.assertEqual([status for _, status in unpack_files.apply(reply, self.manifest)],
+                         ['ignored', 'dot_name', 'dot_name', 'dot_name'])
+        self.assertFalse((self.root / 'build').exists())
+        self.assertEqual((self.root / '.gitignore').read_bytes(), b'build/\n')
+        self.assertFalse((self.root / '.github').exists())
+        self.assertFalse((self.root / '.git' / 'hooks' / 'pre-commit').exists())
+        self.assertNotIn('inside the workspace', unpack_files.APPLY_SAYS['dot_name'])
+
+    def test_returned_files_are_written_only_while_the_task_holds_the_workspace(self):
+        # Rules (run_dot_task.apply_workspace_reply, _record_observed_task; dispatch_registry.hold_external_workspace):
+        # with another writer in the workspace and this task's hold gone, nothing is written, the reason is said and
+        # the reply is kept; without one the workspace is taken for the writing and released; a task seen failed ends
+        # the hold its row had.
+        import run_dot_task
+        registry, db = run_dot_task._registry()
+        plan = self.base / 'manifest.json'
+        plan.write_text(json.dumps(self.manifest), encoding='utf-8')
+        reply = block('a.py', 'x = 2\n')
+        entered = registry.claim_external_workspace('dot', 'd-other', str(self.root), 600, path=db)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(run_dot_task.apply_workspace_reply(reply, plan, 'task_lapsed'), 1)
+        self.assertEqual((self.root / 'a.py').read_bytes(), b'x = 1\r\n')
+        self.assertEqual((self.base / 'reply.md').read_text(encoding='utf-8'), reply)
+        self.assertIn(entered['dispatch_id'], said.getvalue())
+        registry.release_external_claim(entered, path=db)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(run_dot_task.apply_workspace_reply(reply, plan, 'task_lapsed'), 0)
+        self.assertEqual((self.root / 'a.py').read_bytes(), b'x = 2\n')
+        self.assertEqual(registry.writers_at(str(self.root), path=db), [])
+        held = registry.claim_external_workspace('dot', 'd-held', str(self.root), 600, path=db)
+        registry.record_external_launch('dot', 'task_held', 'd-held', {}, cwd=str(self.root), claim=held, path=db)
+        self.assertTrue(registry.writers_at(str(self.root), path=db))
+        run_dot_task._record_observed_task('task_held', 'failed')
+        self.assertEqual(registry.writers_at(str(self.root), path=db), [])
 
     def test_report_only_work_writes_nothing_and_the_collector_says_where_the_work_was_verified(self):
         # Rules (unpack_files.apply, run_dot_task.apply_workspace_reply): work sent as a report writes no file; the

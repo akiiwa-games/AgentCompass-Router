@@ -764,16 +764,24 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     command = python(DOT_RUNNER, 'run', '--prompt-file', str(prompt_file), *sending,
                      *([] if remote else apply_to), '--no-wait')
     public_data.effect('dot worker launch')     # marked before the runner starts: a launch is never repeated
-    proc = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                          timeout=180)
-    found = re.search(r'task_id=(\S+)', proc.stderr)
-    launched = bool(found) or proc.returncode == 0
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                              timeout=DOT_SUBMIT_SECONDS)
+        code, said = proc.returncode, proc.stderr
+    except subprocess.TimeoutExpired as late:
+        # The runner was stopped unanswered. What it printed before that still says whether a task exists.
+        code, said = None, late.stderr or ''
+        said = said.decode('utf-8', 'replace') if isinstance(said, bytes) else said
+    found = re.search(r'task_id=(\S+)', said)
+    launched = True if found or code == 0 else None if code is None else False
     if claim and not found:
+        # Without a task id no result can ever be collected, so nothing will be written: the workspace is not held.
         registry.release_external_claim(claim)
         claim = None
+    recorded = None
     if launched and found and isinstance(decision, dict) and decision.get('decision_id'):
         try:
-            registry.record_external_launch(
+            recorded = registry.record_external_launch(
                 'dot',
                 found.group(1),
                 decision['decision_id'],
@@ -787,20 +795,36 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
             )
         except OSError:
             pass
+    if claim and (recorded or {}).get('workspace') != claim['workspace']:
+        # No row of the task took the claim over, so nothing would ever end it but its clock: drop it. The collector
+        # takes the workspace by the writer rule when it writes the result (hold_external_workspace).
+        try:
+            registry.release_external_claim(claim)
+        except OSError:
+            pass
     result = dict(out, launched=launched, dispatch_mode='dot',
-                  caller_action='already_launched_do_not_respawn' if launched else 'check_error',
-                  worker={'provider': 'dot', 'task_id': found.group(1) if found else None, 'exit': proc.returncode,
-                          'reply': None, 'stderr': proc.stderr[-1500:] or None})
-    if not launched:
-        result.update(error=f'dot_runner_exit_{proc.returncode}', next=dot_failure_next(proc.returncode))
+                  caller_action=('already_launched_do_not_respawn' if launched else
+                                 'check_delivery_do_not_resend' if launched is None else 'check_error'),
+                  worker={'provider': 'dot', 'task_id': found.group(1) if found else None, 'exit': code,
+                          'reply': None, 'stderr': said[-1500:] or None})
+    if launched is None:
+        result.update(error='dot_runner_timeout', next=(
+            f'The Dot runner did not answer within {DOT_SUBMIT_SECONDS} s and printed no task id, so it is not known '
+            'whether Dot received the task, and no result can be collected without an id. Do not send the brief again '
+            'before checking: run the doctor command of the dot-subagent skill (scripts/dot-subagent.cmd doctor) and '
+            'look at the tasks the Dot service lists.'
+            + (' The workspace is not held for it.' if remote and remote['writing'] else '')))
+    elif not launched:
+        result.update(error=f'dot_runner_exit_{code}', next=dot_failure_next(code))
     if launched:
         result['next'] = ('Worker is ALREADY launched on Dot by roll. Do NOT call create_agent, Agent, '
                           'spawn_agent, or invoke_subagent; use continuation_argv or read worker.reply.')
     if found:
         result['continuation_argv'] = entry.argv('dot', 'status', '--task-id', found.group(1), '--wait', '120', *apply_to)
-    return result, 0 if launched and proc.returncode in (0, 3) else 1
+    return result, 0 if launched is None or (launched and code in (0, 3)) else 1
 
 
+DOT_SUBMIT_SECONDS = 180    # the runner submits and returns (--no-wait); unanswered after this it is stopped
 # What the Dot runner's exit codes mean, by the runner's own documentation (skills/dot-subagent/SKILL.md, Outcomes; its
 # EXIT_* constants): 0 completed or submitted, 1 failed, 2 usage or configuration, 3 still open.
 DOT_EXIT_MEANING = {

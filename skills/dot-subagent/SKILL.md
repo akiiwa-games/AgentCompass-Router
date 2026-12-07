@@ -52,11 +52,12 @@ ignored file, one named as credentials or keys, or one that is not text): Dot fe
 private repository, an unpushed commit or no remote, every file rides in the packet (`--files-from <list> --base-dir
 <dir>`), each only within one packet (45,000 bytes). `roll` writes a manifest of what Dot was shown; its `next_argv` is
 `status --task-id <id> --wait 120 --apply-manifest <manifest.json>`, which prints the reply, saves it beside the
-manifest, writes each returned file into the workspace only when its sha256 matches, its path stays inside the workspace
+manifest, writes each returned file into the workspace only while the task holds it (another writer there after the
+hold ended: nothing is written, the reply is kept) and only when its sha256 matches, its path stays inside the workspace
 and the file there is still as it was sent, commits nothing, and prints `verified on:` (the reply's own `Verified on:`
 line; Dot runs Linux, so nothing Windows-specific is verified there) and that nothing was verified on this machine.
 Exit 1 when a returned file was not written; stderr names each and why. A returned name is a plain relative path: one
-that starts with a dot (`.github/...`) is not written.
+that starts with a dot (`.github/...`) is not written, and neither is a new file on a path git ignores.
 
 **Calling it from another harness's shell**:
 - **One-command file edit / code task**:

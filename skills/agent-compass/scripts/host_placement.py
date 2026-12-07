@@ -13,6 +13,9 @@ from pathlib import Path
 import launch_values
 
 REMOTE_SURFACES = ('dot', 'chatgpt-web', 'grok-bot')
+# The remote surfaces whose launcher carries a workspace transfer (roll.dot): the packet out, the manifest and the
+# return. Another remote surface receives the brief alone, whatever its row declares.
+TRANSFER_SURFACES = ('dot',)
 
 
 def _wire_model(bundle):
@@ -343,8 +346,9 @@ def place(surface, workspace, *, default_cwd=None, bundle=None, address=None, pa
     A remote runner is never placed in a directory of this machine: it takes work on `workspace` only through a
     `transfer` (workspace_transfer.transfer) that says how the workspace reaches it."""
     if surface in REMOTE_SURFACES:
-        if workspace and not (transfer or {}).get('mode'):
-            why = (transfer or {}).get('refused') or 'no transfer of the workspace was read for it'
+        if workspace and (surface not in TRANSFER_SURFACES or not (transfer or {}).get('mode')):
+            why = ('its launcher sends the brief alone and carries no transfer of a workspace' if surface not in TRANSFER_SURFACES
+                   else (transfer or {}).get('refused') or 'no transfer of the workspace was read for it')
             return {
                 'ok': False,
                 'surface': surface,
