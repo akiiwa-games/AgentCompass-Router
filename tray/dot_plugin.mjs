@@ -42,6 +42,9 @@ async function connect() {
     if (reply.result?.exceptionDetails) throw new Error(reply.result.exceptionDetails.exception?.description?.split("\n")[0] ?? "script error");
     return reply.result?.result?.value;
   };
+  // The bridge window is off-screen, so the page counts as hidden and does not finish loading. Emulating focus
+  // makes it run as a focused page without bringing any window forward or taking the keyboard.
+  await call("Emulation.setFocusEmulationEnabled", { enabled: true });
   return { call, evaluate, close: () => ws.close() };
 }
 
@@ -102,6 +105,7 @@ const actions = {
   cancel: [["button[data-testid=cancel]", "button[data-action=cancel]"] , ["Cancel", "取消"]],
   create: [["button[type=submit]", "button[data-testid=create-plugin]"], ["Create plugin", "Create as plugin", "创建为插件"]],
   confirmDelete: [["button[type=submit]", "button[data-testid=confirm-delete]", "button[data-action=delete-plugin]"], ["Delete", "Remove", "删除", "删除应用"]],
+  resume: [[], ["继续运行 你的 dot", "继续运行", "Resume your dot"]],
   send: [["button[data-testid=send-button]", "button[data-testid=fruitjuice-send-button]"], ["Send", "Send message", "发送"]],
 };
 
@@ -223,8 +227,10 @@ async function remove(page, names) {
 async function wake(page, text) {
   const composer = `document.querySelector('#prompt-textarea[contenteditable=true], [data-testid=dot-composer][contenteditable=true], [role=textbox][contenteditable=true], div[contenteditable=true][aria-label=Message], div[contenteditable=true][aria-label="消息"]')`;
   // The Dot's page loads the whole thread first; on a slow connection that takes over a minute.
-  await go(page, "https://chatgpt.com/dots/home", `!!${composer}`, 150);
+  await go(page, "https://chatgpt.com/dots/home", `!!${composer} || ${hasAction("resume")}`, 150);
   await sleep(2500);
+  // A paused Dot has a read-only composer. Resuming it is the account owner's decision, never this script's.
+  if (await page.evaluate(hasAction("resume"))) throw new Step("paused", "the Dot is paused in ChatGPT; the account owner resumes it with 继续运行 你的 dot");
   const typed = await page.evaluate(`(() => {
     const el = ${composer};
     el.focus();

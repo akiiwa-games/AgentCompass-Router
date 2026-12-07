@@ -433,6 +433,8 @@ EN = {
     '凭据已被撤销': 'Credential revoked',
     '凭据不在数据库中': 'Credential not in the database',
     'Dot 未连接到当前地址': 'Dot is not connected to the current address',
+    'Dot 在 ChatGPT 中已暂停': 'Dot is paused in ChatGPT, resume it there',
+    'Dot 在 ChatGPT 中已暂停：请在 Dot 页面点“继续运行 你的 dot”，之后自动重发连接消息': 'Dot is paused in ChatGPT: press “继续运行 你的 dot” on the Dot page; the connection message is resent afterwards',
     '{0}；隧道 {1}': '{0}; tunnel {1}',
     '操作失败，详见日志': 'Action failed; see logs',
     '优先状态异常': 'Priority status error',

@@ -577,6 +577,7 @@ DOT_FAULT_LABELS = {
     "dot_credential_revoked": "凭据已被撤销",
     "dot_credential_unknown": "凭据不在数据库中",
     "dot_plugin_not_connected": "Dot 未连接到当前地址",
+    "dot_paused_in_chatgpt": "Dot 在 ChatGPT 中已暂停",
 }
 
 

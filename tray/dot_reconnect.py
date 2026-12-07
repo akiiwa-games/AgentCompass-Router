@@ -176,8 +176,11 @@ def reconnect(now: float | None = None) -> str | None:
         message_file.write_text(wake_message(name), encoding="utf-8")
         woke = run_node(endpoint, "wake", str(message_file))
     if not woke.get("ok"):
+        paused = woke.get("step") == "paused"
         save_state({**current, "failed_url": base, "failed_at": now, "tries": state.get("tries", 0) + 1,
-                    "last_error": "wake did not complete; it is sent again later"})
+                    "last_error": ("paused: " if paused else "wake did not complete; it is sent again later: ") + str(woke.get("step"))})
+        if paused:
+            return _tr("Dot 在 ChatGPT 中已暂停：请在 Dot 页面点“继续运行 你的 dot”，之后自动重发连接消息") if not resuming else None
         return _tr("Dot 本机插件已连接；但没能给 Dot 发消息，稍后自动重发；其他主机连接未更改") if not resuming else None
     current["wake_pending"] = False
     save_state(current)

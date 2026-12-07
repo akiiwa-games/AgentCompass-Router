@@ -21,6 +21,7 @@ CREDENTIAL_EXPIRED = 'dot_credential_expired'
 CREDENTIAL_REVOKED = 'dot_credential_revoked'
 CREDENTIAL_UNKNOWN = 'dot_credential_unknown'
 PLUGIN_NOT_CONNECTED = 'dot_plugin_not_connected'
+DOT_PAUSED = 'dot_paused_in_chatgpt'
 LOOPBACK = ('127.0.0.1', 'localhost', '::1')
 
 
@@ -79,6 +80,8 @@ def plugin_fault(home, state_dir):
     state = _json(Path(state_dir) / 'dot-plugin.json')
     if not state:
         return None   # no record: the plugin was connected by hand, and the tray does not manage it
+    if state.get('wake_pending') and str(state.get('last_error') or '').startswith('paused:'):
+        return DOT_PAUSED   # the Dot is paused in ChatGPT; its account owner resumes it, and the next resent wake ends this
     if state.get('url') != base or state.get('wake_pending') or state.get('mcp_fp', mcp_fingerprint(mcp)) != mcp_fingerprint(mcp):
         return PLUGIN_NOT_CONNECTED
     return None

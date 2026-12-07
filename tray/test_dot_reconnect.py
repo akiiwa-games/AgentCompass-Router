@@ -166,6 +166,16 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual([call[0] for call in self.calls], ["wake", "remove"])
         self.assertFalse(dr.load_state()["wake_pending"])
 
+    def test_a_dot_paused_in_chatgpt_is_named_and_read_as_that_by_the_router_side(self):
+        dr.save_state({"url": "https://old", "name": "old"})
+        with self.node({"register": {"ok": True}, "wake": {"ok": False, "step": "paused", "error": "x"}}):
+            message = dr.reconnect(NOW)
+        self.assertIn("暂停", message)
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / ".dot2api").mkdir()
+            (Path(home) / ".dot2api/connect.json").write_text(json.dumps({"public_base_url": BASE, "mcp_url": MCP}))
+            self.assertEqual(dr.dot_health.plugin_fault(home, dr.STATE.parent), dr.dot_health.DOT_PAUSED)
+
     def test_dead_plugins_stay_on_the_list_when_removing_them_fails(self):
         old = dr.BASE_NAME + " old"
         dr.save_state({"url": "https://old", "name": old})
