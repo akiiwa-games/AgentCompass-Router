@@ -949,8 +949,8 @@ def _dot_cli(*arguments: str) -> str:
     done = run_hidden([str(uv_path()), "run", "--directory", str(DOT_ROOT), "--no-sync", "dot2api",
                       "--data-dir", str(LOG_DIR / "data"), *arguments])
     if done.returncode != 0:
-        raise RuntimeError((done.stderr or done.stdout).strip().splitlines()[-1][:200] if (done.stderr or done.stdout).strip()
-                           else f"exit {done.returncode}")
+        lines = done.stderr.strip().splitlines()    # never stdout: token-issue prints the token there
+        raise RuntimeError(lines[-1][:200] if lines else f"exit {done.returncode}")
     return done.stdout.strip()
 
 
@@ -966,8 +966,7 @@ def renew_dot_tokens(now: float | None = None) -> str | None:
     The caller token goes to client.json, only when that file names this machine's service (a remote service's key is
     not in this database). The Dot token goes to connect.json with its MCP link, which the reconnect (dot_reconnect)
     then gives to the Dot. Each token is issued and saved on its own, so one that cannot be issued never costs the
-    other. A failure that lasts is said
-    again every day. The old tokens run to their own end. Tokens are written by the files that own them and never
+    other. The message names each token renewed or failed; a failure that lasts is said again every day. The old tokens run to their own end. Tokens are written by the files that own them and never
     printed or logged."""
     import dot_health
     now = time.time() if now is None else now
@@ -976,7 +975,8 @@ def renew_dot_tokens(now: float | None = None) -> str | None:
     if not (database.is_file() and client_path.is_file() and connect_path.is_file()):
         return None
     renewed, to_tell = [], []
-    for principal, path, field in (("api", client_path, "api_key"), ("dot", connect_path, "dot_token")):
+    for principal, name, path, field in (("api", "调用方令牌", client_path, "api_key"),
+                                         ("dot", "Dot 令牌", connect_path, "dot_token")):
         try:
             holder = json.loads(path.read_text(encoding="utf-8"))
             if principal != "api" or dot_health.is_local_service(holder.get("base_url")):
@@ -986,18 +986,20 @@ def renew_dot_tokens(now: float | None = None) -> str | None:
                     if field == "dot_token" and holder.get("public_base_url"):
                         holder["mcp_url"] = f"{holder['public_base_url']}/mcp/{holder[field]}"
                     _write_json(path, holder)
-                    renewed.append(principal)
+                    renewed.append(_tr(name))
         except Exception as error:    # whatever stops one token must not stop the other
             failure = str(error)[:200]
             told, told_at = _token_renewal_failures.get(principal, ("", 0.0))
             if failure != told or now - told_at >= TOKEN_FAILURE_REPEAT:
                 _token_renewal_failures[principal] = (failure, now)
-                to_tell.append(failure)
+                to_tell.append((_tr(name), failure))
         else:
             _token_renewal_failures.pop(principal, None)
-    if to_tell:
-        return _tr("Dot2API 凭据续期失败：{0}").format("；".join(dict.fromkeys(to_tell)))
-    return _tr("Dot2API 凭据已续期") if renewed else None
+    said = [_tr("Dot2API 已续期：{0}").format(_tr("、").join(renewed))] if renewed else []
+    if to_tell:    # shortened so that both names fit in one notification
+        said.append(_tr("Dot2API 凭据续期失败：{0}").format(
+            "；".join(_tr("{0}：{1}").format(name, failure[:160 // len(to_tell)]) for name, failure in to_tell)))
+    return "；".join(said) or None
 
 
 def maintain_subscription() -> str | None:

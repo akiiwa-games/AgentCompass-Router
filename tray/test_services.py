@@ -657,6 +657,24 @@ class DotTokenRenewalTests(unittest.TestCase):
         self.assertIn("database is locked", self.renew(rows, issue, now=repeat))
 
 
+    def test_one_renewed_and_one_failed_are_both_said_by_name(self):
+        later = 1000.0 + 2 * services.TOKEN_RENEW_WINDOW
+        message = self.renew({"old-api": (1.0, False), "old-dot": (1.0, False), "new-api": (later, False)},
+                             ["new-api", RuntimeError("database is locked")])
+        self.assertIn("已续期：调用方令牌", message)
+        self.assertIn("续期失败：Dot 令牌：database is locked", message)
+        for value in ("old-api", "new-api", "old-dot"):
+            self.assertNotIn(value, message)
+
+    def test_the_error_of_a_failed_token_command_never_comes_from_its_output(self):
+        done = SimpleNamespace(returncode=1, stdout="secret-token\n", stderr="")
+        with mock.patch.object(services, "uv_path", return_value=Path("uv.exe")), \
+                mock.patch.object(services, "run_hidden", return_value=done), \
+                self.assertRaises(RuntimeError) as raised:
+            services._dot_cli("token-issue", "--principal", "api")
+        self.assertEqual(str(raised.exception), "exit 1")
+
+
 class DotServerLaunchTests(unittest.TestCase):
     def test_a_start_that_times_out_reports_only_what_this_start_logged_and_stops_what_it_started(self):
         with tempfile.TemporaryDirectory() as directory:
