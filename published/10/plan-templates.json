@@ -379,5 +379,39 @@
       "windows": {},
       "basis": "OpenCode's free models need no sign-in and draw one allowance whose size the vendor does not publish (`capacity_unpublished`). Its capacity is this account's spend in the period its limit error ends (quota_exhaustion.observation), else a dated maintainer measurement shipped here as `capacity_measured`, else unknown and out of automatic routing (axis_scores.free_allowance_period); the limit error holds the allowance until the reset it states. No window is declared here: the allowance window is the free pool's own (axis_scores.five_axis_overlay). `allowance_launch_prefix`: the free models are OpenCode's own provider `opencode` (launch ids `opencode/<model>`, models.dev catalog `opencode`); OpenCode Go models connected on the same account launch as `opencode-go/<model>`, a paid subscription, and do not draw the free allowance."
     }
+  },
+  "gemini-app": {
+    "ultra": {
+      "provenance": "vendor",
+      "tiers": [
+        "ULTRA",
+        "Google AI Ultra"
+      ],
+      "basis": "The Gemini app's usage limits (Settings -> Usage limits, https://gemini.google.com/usage) show two windows: Current usage (resets every 5 hours) and Weekly limit. Google: \"Your limit refreshes every 5 hours until you reach your weekly limit\" (https://support.google.com/gemini/answer/16275805, read 2026-12-07). The page's plan badge is the tier read here. Capacity per window comes only from public data (references/five-axis-scores.json); none is stated here, and Google publishes multiples only (AI Pro 4x standard, AI Ultra 5x or 20x AI Pro). The badge reads ULTRA for both Ultra 5x and Ultra 20x, so this plan does not say which.",
+      "windows": {
+        "current": {
+          "hours": 5
+        },
+        "weekly": {
+          "hours": 168
+        }
+      }
+    },
+    "pro": {
+      "provenance": "vendor",
+      "tiers": [
+        "PRO",
+        "Google AI Pro"
+      ],
+      "basis": "The Gemini app's usage limits (Settings -> Usage limits, https://gemini.google.com/usage) show two windows: Current usage (resets every 5 hours) and Weekly limit. Google: \"Your limit refreshes every 5 hours until you reach your weekly limit\" (https://support.google.com/gemini/answer/16275805, read 2026-12-07). The page's plan badge is the tier read here. Capacity per window comes only from public data (references/five-axis-scores.json); none is stated here, and Google publishes multiples only (AI Pro 4x standard, AI Ultra 5x or 20x AI Pro).",
+      "windows": {
+        "current": {
+          "hours": 5
+        },
+        "weekly": {
+          "hours": 168
+        }
+      }
+    }
   }
 }
