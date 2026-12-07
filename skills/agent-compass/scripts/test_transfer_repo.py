@@ -149,6 +149,26 @@ ARCHIVE = {'form': 'archive', 'reads_by': 'its connector', 'part_bytes': 3000, '
            'files_bytes_reason': 'measured'}
 
 
+class NoWorkflowRunsInTheTransferRepository(Configured):
+    def test_the_branch_form_leaves_out_github_actions_workflows_and_says_so(self):
+        # Rule (transfer_repo.workflows): a workflow file at its path on a pushed branch would run in the transfer
+        # repository and need the workflow scope, so the branch form leaves it out and the runner is told; inside the
+        # archive form's parts nothing runs, so that form keeps it.
+        ws = repository(self.root / 'w', {'a.py': 'x = 1\n', '.github/workflows/ci.yml': 'on: push\n'})
+        commit = subprocess.run(['git', '-C', str(ws), 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                                check=True).stdout.strip()
+        branch = tr.snapshot(ws, commit, {}, 'branch')
+        self.assertNotIn('.github/workflows/ci.yml', [e[0] for e in branch['entries']])
+        self.assertIn('.github/workflows/ci.yml', branch['left_out'])
+        archive = tr.snapshot(ws, commit, {}, 'archive')
+        self.assertIn('.github/workflows/ci.yml', [e[0] for e in archive['entries']])
+        self.configure()
+        state = wt.read(ws, probe=lambda address: False, reach=lambda w, c, h: tr.reach(w, c, h, run=private))
+        told = ' '.join(wt.not_seen(state, {'mode': 'transfer', 'form': 'branch'}))
+        self.assertIn('.github/workflows/ci.yml', told)
+        self.assertNotIn('ci.yml', ' '.join(wt.not_seen(state, {'mode': 'transfer', 'form': 'archive'})))
+
+
 class ARunnerTakesTheTransferByItsDeclaration(unittest.TestCase):
     def test_the_form_and_bound_it_declares_decide_and_the_reason_is_said(self):
         # Rule (workspace_transfer.transfer): the transfer repository is read only by a runner that declares how, an
@@ -263,7 +283,7 @@ class ABranchIsPushedOnlyForALaunchThatHappens(Configured):
     def remote(self, writing=True):
         ws = repository(self.root / f'ws{writing}', {'a.py': 'x = 1\n'})
         state = wt.read(ws, probe=lambda address: False, reach=lambda *a: {'repo': 'owner/dot-transfer', 'files': 2,
-                                                                           'bytes': 10, 'left_out': {}})
+                                                                           'bytes': 10, 'left_out': {}, 'workflows': {}})
         return {'state': state, 'writing': writing, 'label': 'a runner',
                 'abilities': dict(ABLE, returns_files=writing, transfer_repository=ARCHIVE if writing else
                                   {'form': 'branch', 'reads_by': 'its connector'}),

@@ -407,7 +407,8 @@ def not_seen(state, chosen):
     out = ['files git ignores (never sent)']
     held = state['held_back']
     if chosen['mode'] == 'transfer':     # and what the commit itself holds that never leaves
-        held = {**held, **(chosen.get('pushed') or state['transfer'])['left_out']}
+        held = {**held, **(chosen.get('pushed') or state['transfer'])['left_out'],
+                **(state['transfer']['workflows'] if chosen['form'] == 'branch' else {})}
     if chosen['mode'] == 'fetch':
         # The others are in the public commit; a submodule's files are not, and the fetch does not bring them.
         held = {n: why for n, why in held.items() if n in state['changed'] or why == SUBMODULE}

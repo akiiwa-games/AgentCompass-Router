@@ -219,11 +219,26 @@ def listing(workspace, commit):
     return out
 
 
-def _candidates(entries, held_back):
-    """(entries that may leave by name and mode, {path: why} of the others)."""
+# A file here, at its path on a branch of the transfer repository (the `branch` form), is a GitHub Actions workflow of
+# that repository: GitHub would start it on the push, and a login without the `workflow` scope may not push it. So it
+# stays out of that form; the `archive` form holds files only inside its parts, where nothing runs. Nothing else of
+# the repository's settings is read or changed.
+WORKFLOWS = '.github/workflows/'
+WORKFLOW_WHY = ('a GitHub Actions workflow: at its path in the transfer repository it would run there, so the branch '
+                'form leaves it out')
+
+
+def workflows(entries):
+    """{path: why} of the entries the `branch` form leaves out as GitHub Actions workflows."""
+    return {path: WORKFLOW_WHY for path, *_ in entries if path.startswith(WORKFLOWS)}
+
+
+def _candidates(entries, held_back, form=None):
+    """(entries that may leave in `form` by name and mode, {path: why} of the others)."""
     kept, left = [], {}
+    running = workflows(entries) if form == 'branch' else {}
     for path, mode, blob, size in entries:
-        why = workspace_transfer.entry_held_back(path, mode) or held_back.get(path)
+        why = workspace_transfer.entry_held_back(path, mode) or held_back.get(path) or running.get(path)
         if why:
             left[path] = why
         else:
@@ -240,7 +255,7 @@ def snapshot(workspace, commit, held_back, form, bound=None):
     reading) is added to what each entry of the commit says (workspace_transfer.entry_held_back), and the files' bytes
     are checked against `bound` before any is read (TooLarge). {'entries': [(path, mode, blob id)], 'tree', 'files',
     'bytes', 'archive' (gzip tar bytes, for an archive), 'left_out': {path: why}, 'objects': the object directory}."""
-    kept, left = _candidates(listing(workspace, commit), held_back)
+    kept, left = _candidates(listing(workspace, commit), held_back, form)
     total = sum(size or 0 for _, _, _, size in kept)
     if bound is not None and total > bound:
         raise TooLarge(f"the commit's {len(kept)} file(s) that may leave hold {total} bytes, more than the {bound} the "
@@ -283,9 +298,9 @@ def blob_id(data):
 
 def reach(workspace, commit, held_back, run=gh):
     """For routing: whether the configured transfer repository can carry `commit` of `workspace`. None when none is
-    configured, {'why': ...} when it cannot, else {'repo', 'files', 'bytes', 'left_out'}: the files that may leave by
-    name and mode and their sizes (an upper bound: a file found not to be text at the launch stays out too), and the
-    others with why. No file is read."""
+    configured, {'why': ...} when it cannot, else {'repo', 'files', 'bytes', 'left_out', 'workflows'}: the files that
+    may leave by name and mode and their sizes (an upper bound: a file found not to be text at the launch stays out too,
+    and the `branch` form leaves out `workflows`), and the others with why. No file is read."""
     repo = configured()
     if not repo:
         return None
@@ -296,7 +311,8 @@ def reach(workspace, commit, held_back, run=gh):
         kept, left = _candidates(listing(workspace, commit), held_back)
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         return {'why': f'the files of commit {commit[:10]} could not be listed for the transfer repository ({exc})'}
-    return {'repo': repo, 'files': len(kept), 'bytes': sum(size or 0 for _, _, _, size in kept), 'left_out': left}
+    return {'repo': repo, 'files': len(kept), 'bytes': sum(size or 0 for _, _, _, size in kept), 'left_out': left,
+            'workflows': workflows(kept)}
 
 
 def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=None):
