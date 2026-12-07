@@ -724,6 +724,18 @@ def prepare_resume_prompt(text, parent, host='paseo', address=None):
     return base + '\n\n---\n\n' + recipient + '\n'
 
 
+def dry_run_answer(out, args, decision, workspace):
+    """A dry run's answer: nothing recorded or launched; for a remote runner on --workspace, what its launch would carry
+    (workspace_transfer.preview): what would be pushed to the transfer repository and in which form, or why it is
+    refused."""
+    bundle = decision.get('selected_bundle') or {}
+    if bundle.get('provider') in host_placement.REMOTE_SURFACES and (
+            remote := remote_workspace(args, decision, bundle, workspace)):
+        out = dict(out, remote_workspace=workspace_transfer.preview(remote['state'], remote['chosen']))
+    return dict(out, launched=False, dispatch_mode='dry_run', caller_action='none',
+                next='Dry run: nothing recorded, pushed or launched.')
+
+
 def remote_workspace(args, decision, bundle, workspace):
     """How the `--workspace` work reaches the remote runner the route chose: the rule the plan read
     (workspace_transfer.transfer), on the same reading of the workspace (build_task). None without that reading:
@@ -2227,8 +2239,7 @@ def _run(args, judge):
             'The task profile notes high urgency without wants_fast: fast mode uses task_profile.wants_fast or --fast, '
             'and is enabled only when quota allows.')
     if args.dry_run:
-        return dict(out, launched=False, dispatch_mode='dry_run', caller_action='none',
-                    next='Dry run: nothing recorded or launched.'), 0
+        return dry_run_answer(out, args, decision, canonical_ws), 0
     bundle = decision.get('selected_bundle') or {}
     provider = bundle.get('provider')
     if decision.get('choice') in (None, 'none') or not bundle:

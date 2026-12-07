@@ -362,6 +362,20 @@ def packet(state, chosen):
     return [n for n in state['changed'] if n in state['files']] if chosen.get('overlay') else []
 
 
+def preview(state, chosen):
+    """What a launch would carry, said by a dry run before anything is pushed or sent: the chosen way and the packet,
+    and for a transfer what would be pushed, where and in which form; or why the runner does not take the work."""
+    if chosen.get('refused'):
+        return {'refused': chosen['refused']}
+    out = {'mode': chosen['mode'], 'packet_files': len(packet(state, chosen))}
+    if chosen['mode'] == 'transfer':
+        carried = state['transfer']
+        out.update(repo=carried['repo'], form=chosen['form'], commit=state['commit'], files=carried['files'],
+                   bytes=carried['bytes'], left_out=carried['left_out'],
+                   branch=f'{transfer_repo.BRANCH_PREFIX}<job>, named and pushed only by the launch')
+    return out
+
+
 def manifest(state, chosen, abilities, writing):
     """What the runner was shown, for the return: `files` holds the digest of every file it saw as the workspace holds it
     (the packet's files; with a fetch, also every file of the commit unchanged here). A returned file replaces only a

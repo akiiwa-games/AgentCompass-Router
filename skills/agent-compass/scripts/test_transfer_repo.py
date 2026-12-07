@@ -301,6 +301,14 @@ class ABranchIsPushedOnlyForALaunchThatHappens(Configured):
         argv = out['next_argv']
         plan = json.loads(Path(argv[argv.index('--transfer-plan') + 1]).read_text(encoding='utf-8'))
         self.assertIn(tr.BRANCH_PREFIX + plan['job'], prompt.read_text(encoding='utf-8'))
+        # A dry run says what the launch would push, where and in which form, and pushes nothing (roll.dry_run_answer).
+        dry = argparse.Namespace(_workspace_state=remote['state'], access='write')
+        bundle = {'provider': 'dot', 'account': 'dot', 'model': 'dot'}
+        declared = {'workspace_access': dict(ABLE, packet_bytes=1, returns_files=True, transfer_repository=ARCHIVE)}
+        with patch.object(roll.transfer_repo, 'push', side_effect=AssertionError('pushed')), \
+                patch.object(roll.account_fleet, 'model_spec', return_value=declared):
+            shown = roll.dry_run_answer({}, dry, {'selected_bundle': bundle}, remote['state']['dir'])['remote_workspace']
+        self.assertEqual((shown['mode'], shown['form'], shown['repo']), ('transfer', 'archive', 'owner/dot-transfer'))
         # A surface whose launcher pushes nothing (host_placement.TRANSFER_REPOSITORY_SURFACES) takes no transfer.
         self.assertFalse(roll.host_placement.place('gemini-app', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
         self.assertTrue(roll.host_placement.place('chatgpt-web', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
