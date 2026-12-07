@@ -366,7 +366,8 @@ def _validate_model_data(model, spec):
         access = spec['workspace_access']
         flags = ('fetches_public_repository', 'receives_files', 'returns_files')
         ok = (isinstance(access, dict)
-              and set(access) <= {*flags, 'packet_bytes', 'packet_bytes_reason', 'reads_repository_by', 'runs_on', 'source'}
+              and set(access) <= {*flags, 'packet_bytes', 'packet_bytes_reason', 'reads_repository_by', 'runs_on', 'source',
+                                  'transfer_repository'}
               and all(isinstance(access.get(k), bool) for k in flags)
               and ('reads_repository_by' not in access
                    or (access['fetches_public_repository'] and isinstance(access['reads_repository_by'], str)
@@ -375,12 +376,32 @@ def _validate_model_data(model, spec):
               and valid_public_declaration(access.get('source')) and bool(str(access['source'].get('statement') or '').strip())
               and (not access.get('receives_files')
                    or (isinstance(access.get('packet_bytes'), int) and not isinstance(access['packet_bytes'], bool)
-                       and access['packet_bytes'] > 0 and bool(str(access.get('packet_bytes_reason') or '').strip()))))
+                       and access['packet_bytes'] > 0 and bool(str(access.get('packet_bytes_reason') or '').strip())))
+              and ('transfer_repository' not in access or _transfer_reading(access['transfer_repository'], access)))
         if not ok:
             raise ValueError(f'models[{model!r}].workspace_access needs fetches_public_repository, receives_files and '
                              'returns_files (true or false), runs_on, a cited or dated maintainer source with its '
                              'statement, reads_repository_by (how it reads a public commit when not by git; only with '
-                             'fetches_public_repository), and with receives_files a positive packet_bytes and its packet_bytes_reason')
+                             'fetches_public_repository), with receives_files a positive packet_bytes and its packet_bytes_reason, '
+                             'and transfer_repository (how it reads the private transfer repository: form branch with reads_by, for '
+                             'a runner that returns no files; or form archive with reads_by, a positive part_bytes and '
+                             'archive_bytes and archive_bytes_reason, for one that returns files)')
+
+
+def _transfer_reading(reads, access):
+    """workspace_access.transfer_repository: how a runner reads what transfer_repo pushes. `branch`: a reader that reads
+    files at a branch through its connector and returns none (it takes no copy). `archive`: a runner that rebuilds the
+    files on its own computer from whole text parts and returns files, with the part size and the archive text it is
+    measured to read."""
+    count = lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0      # noqa: E731
+    if not isinstance(reads, dict) or not (isinstance(reads.get('reads_by'), str) and reads['reads_by'].strip()):
+        return False
+    if reads.get('form') == 'branch':
+        return set(reads) == {'form', 'reads_by'} and not access['returns_files']
+    return (reads.get('form') == 'archive' and access['returns_files']
+            and set(reads) == {'form', 'reads_by', 'part_bytes', 'archive_bytes', 'archive_bytes_reason'}
+            and count(reads['part_bytes']) and count(reads['archive_bytes'])
+            and isinstance(reads['archive_bytes_reason'], str) and bool(reads['archive_bytes_reason'].strip()))
 
 
 def _validate_catalog_tables(doc):

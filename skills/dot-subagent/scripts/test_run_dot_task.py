@@ -66,6 +66,28 @@ class WaitTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(runner.status_command({}, "task_x"), expected)
 
+    def test_a_failed_or_collected_transfer_task_removes_its_branch_and_an_open_one_does_not(self):
+        # Rule (status_command, _transfer_collected): the transfer repository branch roll pushed for a task is removed
+        # when the task is seen failed or its result is collected; a task still open keeps it.
+        import tempfile
+        from pathlib import Path
+
+        runner._registry()
+        import transfer_repo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            manifest.write_text(json.dumps({"root": tmp, "apply": False, "files": {}, "transfer": {
+                "repo": "owner/dot-transfer", "branch": "agentcompass/j"}}), encoding="utf-8")
+            for state, removed in (("running", 0), ("failed", 1), ("completed", 1)):
+                runner.task_view = lambda config, task_id, state=state: {"status": state, "result": {"content": "ok"}}
+                quiet = contextlib.ExitStack()
+                quiet.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                quiet.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                with quiet, mock.patch.object(transfer_repo, "collected") as collected:
+                    runner.status_command({}, "task_x", apply_manifest=manifest)
+                self.assertEqual(collected.call_count, removed, state)
+
     def test_submit_and_apply_to_pack_files_and_apply_returned_blocks(self):
         import hashlib
         import tempfile

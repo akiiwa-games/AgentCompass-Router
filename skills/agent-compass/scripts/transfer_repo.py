@@ -1,0 +1,313 @@
+"""The user's private transfer repository as a way for a commit of this machine to reach a runner on a computer of its own.
+
+The transfer repository is the user's local setting (the tray's "Dot transfer repository": `transfer_repo` of
+`dot-plugin.json` in the state directory, or `DOT_TRANSFER_REPO`), a GitHub repository `owner/name`. Without it nothing
+here runs. With it, a commit that no stranger can fetch reaches a runner whose declared abilities read that repository
+(`workspace_access.transfer_repository` in accounts.json; workspace_transfer.transfer is the rule):
+
+- `reach` says whether it can: the repository is private (asked of GitHub with the user's own `gh` login; a public one,
+  or one whose visibility cannot be read, is refused), it is not one of the workspace's own remotes, and what would be
+  pushed is built: the commit's files that may leave this machine (every name `workspace_transfer.read` holds back stays
+  out, so a file named as credentials, a binary, a link or a submodule is never pushed), and the git tree id those
+  files make. The commit itself, its history and its other files are never pushed.
+- `push` writes one commit with no parent on a new branch `agentcompass/<job>` of the transfer repository, never forced
+  and never on another branch, in the form the runner declares it reads (`form`): `branch`, a tree of exactly those
+  files, for a reader that reads files at a branch through its connector; `archive`, the files as one gzip tar archive in
+  base64 text parts, for a runner whose connector returns whole text blobs and that rebuilds the tree on its own computer
+  (it checks the tree id to show it holds exactly those files). It records the branch; `remove` deletes such a branch, and only one this module
+  recorded. The push and the deletion use the user's own `gh` login on this machine; no credential goes to a runner.
+- `collected` removes the branch a transfer manifest names (the result was collected, or the task was seen failed);
+  `sweep` removes every recorded branch older than KEEP_SECONDS, at each push and each collection, so a branch whose
+  task nobody collects ends by its age.
+"""
+import base64
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import time
+
+import override_store
+
+REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+')
+BRANCH_PREFIX = 'agentcompass/'
+# How long a pushed branch stays when its task is never collected. A Dot task holds a lease of about an hour and is
+# retried up to three times (dot-subagent SKILL.md, Outcomes), each attempt fetching the parts again; a day covers that
+# with a queue in front of it.
+KEEP_SECONDS = 24 * 3600
+LINE = 76                   # base64 line length, as `base64 -w 76` writes it
+GH_SECONDS = 60
+PUSH_SECONDS = 600
+# What the runner's git is told so that `git add` stores each file byte for byte (no line-ending or filter conversion
+# from the repository's own .gitattributes): $GIT_DIR/info/attributes outranks every other attributes file.
+VERBATIM = '* -text -eol -crlf -filter -ident'
+COMMITTER = ('-c', 'user.name=AgentCompass transfer', '-c', 'user.email=transfer@agentcompass.invalid')
+
+
+def state_dir():
+    return Path(os.environ.get('ROUTER_STATE_DIR') or Path.home() / '.agent-compass').expanduser()
+
+
+def pushes_file():
+    return state_dir() / 'transfer-pushes.json'
+
+
+def configured():
+    """The configured transfer repository `owner/name`, or None. A value that is not a GitHub `owner/name` is None."""
+    value = os.environ.get('DOT_TRANSFER_REPO')
+    if not value:
+        try:
+            value = json.loads((state_dir() / 'dot-plugin.json').read_text(encoding='utf-8')).get('transfer_repo')
+        except (OSError, ValueError, AttributeError):
+            value = None
+    value = value.strip() if isinstance(value, str) else ''
+    return value if REPO.fullmatch(value) else None
+
+
+def gh(*args, timeout=GH_SECONDS):
+    """Run the gh CLI (the user's own login): (exit code, stdout, stderr). A missing gh is exit 127."""
+    executable = shutil.which('gh')
+    if not executable:
+        return 127, '', 'gh is not installed'
+    try:
+        proc = subprocess.run([executable, *args], capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, '', str(exc)
+    return proc.returncode, proc.stdout.decode('utf-8', 'replace'), proc.stderr.decode('utf-8', 'replace')
+
+
+def visibility(repo, run=gh):
+    """'private' or 'public' as GitHub answers the user's own login, else why it could not be read."""
+    code, out, err = run('api', f'repos/{repo}', '--jq', '.private')
+    if code == 0 and out.strip() in ('true', 'false'):
+        return 'private' if out.strip() == 'true' else 'public'
+    return f'GitHub did not say whether {repo} is private ({(err or out).strip()[:160] or f"gh exit {code}"})'
+
+
+def own_remote(workspace, repo):
+    """Whether `repo` is one of the workspace's own remotes (any URL form of github.com/<repo>)."""
+    try:
+        proc = subprocess.run(['git', '-C', workspace, 'remote', '-v'], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    wanted = repo.lower()
+    for line in proc.stdout.decode('utf-8', 'replace').splitlines():
+        url = (line.split() + ['', ''])[1].lower()
+        found = re.search(r'github\.com[:/]+([^/]+/[^/]+?)(?:\.git)?/?$', url)
+        if found and found.group(1) == wanted:
+            return True
+    return False
+
+
+def tree_id(entries):
+    """The git tree id of `entries` [(path, mode, blob id)], as `git write-tree` computes it."""
+    root = {}
+    for path, mode, blob in entries:
+        node, parts = root, path.split('/')
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+        node[parts[-1]] = (mode, blob)
+
+    def write(node):
+        items = []
+        for name, value in node.items():
+            if isinstance(value, dict):
+                items.append((name.encode() + b'/', b'40000 ' + name.encode() + b'\0' + bytes.fromhex(write(value))))
+            else:
+                items.append((name.encode(), value[0].encode() + b' ' + name.encode() + b'\0' + bytes.fromhex(value[1])))
+        body = b''.join(entry for _, entry in sorted(items))
+        return hashlib.sha1(b'tree %d\0' % len(body) + body).hexdigest()
+
+    return write(root)
+
+
+def _blobs(workspace, ids):
+    """{blob id: bytes} read from the workspace's object store."""
+    proc = subprocess.run(['git', '-C', workspace, 'cat-file', '--batch'], input=''.join(f'{i}\n' for i in ids).encode(),
+                          capture_output=True, timeout=300)
+    if proc.returncode != 0:
+        raise OSError(proc.stderr.decode('utf-8', 'replace').strip()[:200] or 'git cat-file failed')
+    data, at, out = proc.stdout, 0, {}
+    for _ in ids:
+        end = data.index(b'\n', at)
+        blob, kind, size = data[at:end].decode().split(' ')
+        at = end + 1
+        out[blob] = data[at:at + int(size)]
+        at += int(size) + 1
+    return out
+
+
+def snapshot(workspace, commit, held_back):
+    """What would be pushed for `commit`: its regular files except the names held back (symbolic links and submodules
+    are never regular files). {'entries': [(path, mode, blob id)], 'tree': their tree id, 'files': count, 'archive':
+    their gzip tar bytes, 'left_out': names of the commit not pushed, 'objects': the workspace's object directory}."""
+    listed = subprocess.run(['git', '-C', workspace, '-c', 'core.quotepath=off', 'ls-tree', '-r', '-z', '--full-tree',
+                             commit], capture_output=True, timeout=60)
+    if listed.returncode != 0:
+        raise OSError(listed.stderr.decode('utf-8', 'replace').strip()[:200] or 'git ls-tree failed')
+    entries, left_out = [], []
+    for item in listed.stdout.decode('utf-8', 'replace').split('\0'):
+        if not item:
+            continue
+        meta, path = item.split('\t', 1)
+        mode, kind, blob = meta.split(' ')
+        if kind == 'blob' and mode in ('100644', '100755') and path not in held_back:
+            entries.append((path, mode, blob))
+        else:
+            left_out.append(path)
+    contents = _blobs(workspace, sorted({blob for _, _, blob in entries}))
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode='wb', mtime=0, compresslevel=6) as zipped:
+        with tarfile.open(fileobj=zipped, mode='w', format=tarfile.PAX_FORMAT) as tar:
+            for path, mode, blob in sorted(entries):
+                info = tarfile.TarInfo(path)
+                info.size, info.mode, info.mtime = len(contents[blob]), 0o755 if mode == '100755' else 0o644, 0
+                tar.addfile(info, io.BytesIO(contents[blob]))
+    common = subprocess.run(['git', '-C', workspace, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                            capture_output=True, timeout=30).stdout.decode('utf-8', 'replace').strip()
+    return {'entries': entries, 'tree': tree_id(entries), 'files': len(entries), 'archive': buffer.getvalue(),
+            'left_out': left_out, 'objects': str(Path(common) / 'objects')}
+
+
+def parts_of(archive, part_bytes):
+    """The archive as base64 text parts of whole LINE-character lines, each at most `part_bytes` bytes."""
+    lines = base64.encodebytes(archive).splitlines(keepends=True)
+    per = max(1, part_bytes // (LINE + 1))
+    return [b''.join(lines[i:i + per]) for i in range(0, len(lines), per)] or [b'']
+
+
+def text_bytes(archive):
+    """The size of the archive as base64 text: what the runner reads through its channel."""
+    return len(base64.encodebytes(archive))
+
+
+def blob_id(data):
+    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+def reach(workspace, commit, held_back, run=gh):
+    """Whether the configured transfer repository can carry `commit` of `workspace`: None when none is configured,
+    {'why': ...} when it cannot, else {'repo', 'tree', 'files', 'archive', 'text_bytes', 'left_out'}."""
+    repo = configured()
+    if not repo:
+        return None
+    if own_remote(workspace, repo):
+        return {'why': f'the configured transfer repository {repo} is a remote of this workspace itself; work is pushed '
+                       'only to a separate private transfer repository'}
+    seen = visibility(repo, run)
+    if seen != 'private':
+        return {'why': (f'the configured transfer repository {repo} is public, and work is pushed only to a private one'
+                        if seen == 'public' else seen + '; work is pushed only to a repository seen to be private')}
+    try:
+        made = snapshot(workspace, commit, held_back)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        return {'why': f'the files of commit {commit[:10]} could not be read for the transfer repository ({exc})'}
+    return {'repo': repo, **made, 'text_bytes': text_bytes(made['archive'])}
+
+
+def _record(change):
+    path = pushes_file()
+    with override_store.locked(path):
+        try:
+            records = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            records = []
+        records = change([r for r in records if isinstance(r, dict)])
+        override_store.write(path, records)
+
+
+def push(reached, reads, job, source_commit, now=None, run=gh, git=None):
+    """Push `reached` (reach) in the form `reads` declares (workspace_access.transfer_repository) as one parentless
+    commit on the new branch agentcompass/<job> of the transfer repository, record it, and sweep old ones. Returns
+    {'repo', 'branch', 'commit', 'tree', 'form', 'parts'} ('parts' [{name, bytes, sha256, blob}] for an archive).
+    Raises OSError when the push did not happen."""
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', job):
+        raise ValueError('job id must be letters, digits, _ -')
+    form, branch = reads['form'], BRANCH_PREFIX + job
+    parts = parts_of(reached['archive'], reads['part_bytes']) if form == 'archive' else []
+    listed = [{'name': f'part_{n:03d}.b64.txt', 'bytes': len(p), 'sha256': hashlib.sha256(p).hexdigest(),
+               'blob': blob_id(p)} for n, p in enumerate(parts, 1)]
+    message = (f'AgentCompass transfer {job}: the files of commit {source_commit} that may leave the machine it was made '
+               f'on (git tree {reached["tree"]})'
+               + (f', as a gzip tar archive in {len(parts)} base64 part(s)' if form == 'archive' else '')
+               + f'. Removed when the work is collected, or after {KEEP_SECONDS // 3600} h.')
+    rows = ([f'100644 blob {p["blob"]}\t{p["name"]}' for p in listed] if form == 'archive'
+            else [f'{mode} blob {blob}\t{path}' for path, mode, blob in reached['entries']])
+    commit = (git or _git_push)(reached['repo'], branch, message, rows,
+                                {p['blob']: data for p, data in zip(listed, parts)}, reached['objects'])
+    stamp = time.time() if now is None else now
+    _record(lambda records: [*records, {'repo': reached['repo'], 'branch': branch, 'commit': commit,
+                                        'source_commit': source_commit, 'at': stamp}])
+    sweep(now=stamp, run=run)
+    return {'repo': reached['repo'], 'branch': branch, 'commit': commit, 'tree': reached['tree'], 'form': form,
+            'parts': listed}
+
+
+def _git_push(repo, branch, message, rows, blobs, objects):
+    """Build the commit in a temporary bare repository and push it to the new branch, without force, with the user's
+    gh login as git's credential. `rows` are index entries (`<mode> blob <id>\t<path>`); `blobs` the contents written
+    here, and any other blob is read from the workspace's `objects` (git alternates: read only, nothing of the
+    workspace's repository is written, and none of its hooks runs)."""
+    with tempfile.TemporaryDirectory(prefix='agentcompass-transfer-') as scratch:
+        index = str(Path(scratch) / 'transfer-index')
+
+        def git(*args, data=None):
+            proc = subprocess.run(['git', '--git-dir', scratch, *COMMITTER, *args], input=data, capture_output=True,
+                                  timeout=PUSH_SECONDS, env={**os.environ, 'GIT_INDEX_FILE': index})
+            if proc.returncode != 0:
+                raise OSError(f'git {args[0]} failed: ' + proc.stderr.decode('utf-8', 'replace').strip()[:300])
+            return proc.stdout.decode('utf-8', 'replace').strip()
+
+        subprocess.run(['git', 'init', '-q', '--bare', scratch], check=True, capture_output=True, timeout=60)
+        (Path(scratch) / 'objects' / 'info' / 'alternates').write_text(objects + '\n', encoding='utf-8', newline='\n')
+        for data in blobs.values():
+            git('hash-object', '-w', '--no-filters', '--stdin', data=data)
+        git('update-index', '--index-info', data=('\n'.join(rows) + '\n').encode())
+        commit = git('commit-tree', git('write-tree'), '-m', message)
+        git('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push', '--no-verify',
+            f'https://github.com/{repo}.git', f'{commit}:refs/heads/{branch}')
+        return commit
+
+
+def remove(repo, branch, run=gh):
+    """Delete a branch this module pushed and recorded, and drop its record. Anything else is left alone. True when the
+    branch is gone (deleted now, or already absent)."""
+    mine = lambda r: r.get('repo') == repo and r.get('branch') == branch      # noqa: E731
+    try:
+        records = json.loads(pushes_file().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        records = []
+    if not str(branch).startswith(BRANCH_PREFIX) or not any(isinstance(r, dict) and mine(r) for r in records):
+        return False
+    code, out, err = run('api', '-X', 'DELETE', f'repos/{repo}/git/refs/heads/{branch}')
+    gone = code == 0 or 'Reference does not exist' in (out + err)
+    if gone:
+        _record(lambda kept: [r for r in kept if not mine(r)])
+    return gone
+
+
+def sweep(now=None, run=gh):
+    """Remove every recorded branch pushed more than KEEP_SECONDS ago. Returns the branches removed."""
+    stamp = time.time() if now is None else now
+    try:
+        records = json.loads(pushes_file().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    old = [r for r in records if isinstance(r, dict) and isinstance(r.get('at'), (int, float))
+           and stamp - r['at'] > KEEP_SECONDS]
+    return [r['branch'] for r in old if remove(r.get('repo'), r.get('branch'), run=run)]
+
+
+def collected(manifest, run=gh):
+    """The task a transfer manifest belongs to was collected or seen failed: remove the branch it names, and sweep."""
+    pushed = (manifest or {}).get('transfer') or {}
+    if pushed.get('repo') and pushed.get('branch'):
+        remove(pushed['repo'], pushed['branch'], run=run)
+    sweep(run=run)

@@ -412,6 +412,20 @@ def _record_observed_task(task_id: str | None, status) -> None:
         pass
 
 
+def _transfer_collected(apply_manifest) -> None:
+    """The task of a workspace transfer was collected or seen failed: the branch roll pushed for it to the user's
+    transfer repository is no longer read, so it is removed (agent-compass transfer_repo.collected)."""
+    try:
+        manifest = json.loads(Path(apply_manifest).read_text(encoding="utf-8")) if apply_manifest else {}
+        if manifest.get("transfer"):
+            _registry()     # puts agent-compass's scripts on the path
+            import transfer_repo
+
+            transfer_repo.collected(manifest)
+    except Exception:
+        pass
+
+
 def status_command(
     config: dict,
     task_id: str,
@@ -430,8 +444,11 @@ def status_command(
                                             apply_manifest=apply_manifest, task_id=task_id)
             if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(task_id)
+            _transfer_collected(apply_manifest)
             return rc
         print(message, file=sys.stderr)
+        if code == EXIT_FAILED:
+            _transfer_collected(apply_manifest)
         return code
     task = task_view(config, task_id)
     print(f"task_id={task_id}")
@@ -444,6 +461,7 @@ def status_command(
                                             apply_manifest=apply_manifest, task_id=task_id)
             if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(task_id)
+            _transfer_collected(apply_manifest)
             return rc
         _record_completed_dispatch(task_id)
         return EXIT_OK
@@ -453,6 +471,7 @@ def status_command(
         return EXIT_PENDING
     _record_observed_task(task_id, state)
     print(str(task.get("error") or f"Dot task {state}"))
+    _transfer_collected(apply_manifest)
     return EXIT_FAILED
 
 

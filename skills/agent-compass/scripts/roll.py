@@ -33,6 +33,7 @@ import turn_refusal
 import usage_reading
 import worker_context
 import worker_sessions
+import transfer_repo
 import workspace_transfer
 from worker_context import NATIVE_HOSTS, harness_session, require_parent_id, resolve_parent
 
@@ -738,6 +739,24 @@ def remote_workspace(args, decision, bundle, workspace):
             'chosen': workspace_transfer.transfer(abilities, found, writing)}
 
 
+def push_transfer(out, remote, provider):
+    """For a `transfer` (workspace_transfer.transfer): push the commit's files that may leave this machine to the user's
+    private transfer repository (transfer_repo.push) before the launch, and add what was pushed to the chosen transfer
+    the launcher reads. Returns None, or the answer when nothing was pushed (and so nothing is launched)."""
+    state, reads = remote['state'], remote['abilities']['transfer_repository']
+    public_data.effect('transfer repository push')     # a branch on GitHub: a re-run would push another
+    try:
+        pushed = transfer_repo.push(state['transfer'], reads, uuid.uuid4().hex[:16], state['commit'])
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return dict(out, launched=False, dispatch_mode=provider, caller_action='check_error',
+                    error='transfer_push_failed', next=(
+                        f"Nothing was launched: the work on {state['dir']} was to reach {provider} through the private "
+                        f"transfer repository {state['transfer']['repo']}, and the push did not happen ({exc}). Check "
+                        '`gh auth status` and that this login can push to that repository, then roll again.'))
+    remote['chosen'] = dict(remote['chosen'], pushed=pushed)
+    return None
+
+
 def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     files = [str(f) for f in args.file]
     target_cwd = str(args.apply_to or Path.cwd()) if files else None
@@ -788,6 +807,9 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
         # Without a task id no result can ever be collected, so nothing will be written: the workspace is not held.
         registry.release_external_claim(claim)
         claim = None
+    pushed = (remote or {}).get('chosen', {}).get('pushed')
+    if pushed and launched is False:
+        transfer_repo.remove(pushed['repo'], pushed['branch'])     # no task will read it
     recorded = None
     if launched and found and isinstance(decision, dict) and decision.get('decision_id'):
         try:
@@ -923,13 +945,13 @@ def consult(args, out, prompt_file, *, task=None, decision=None, remote=None):
     target = registry.consult_folder(base)
     given = ['--prompt', str(prompt_file), '--out', str(target)]
     if remote:
-        # Work on --workspace: the consultation reads the commit by its own connector (and only then is given that
-        # read-only grant) and receives the rest as text in the prompt. It writes nothing, and its answer says that it
+        # Work on --workspace: the consultation reads the commit (public, or pushed to the transfer repository) by its own
+        # connector (and only then is given that read-only grant) and receives the rest as text in the prompt. It writes nothing, and its answer says that it
         # ran nothing (workspace_transfer.RAN_NOTHING).
         state, chosen, abilities = remote['state'], remote['chosen'], remote['abilities']
         prompt_file.write_bytes(prompt_file.read_bytes() + b'\n'
                                 + workspace_transfer.consult_section(state, chosen, abilities).encode('utf-8'))
-        given += [*(['--read-repository'] if chosen['mode'] == 'fetch' else []),
+        given += [*(['--read-repository'] if chosen['mode'] in ('fetch', 'transfer') else []),
                   '--answer-note', workspace_transfer.RAN_NOTHING]
         out = dict(out, assumptions=[*out.get('assumptions', []),
                                      *workspace_transfer.consult_said(state, chosen, abilities, remote['label'])],
@@ -2193,6 +2215,8 @@ def _run(args, judge):
         placed = host_placement.place(provider, canonical_ws, transfer=remote and remote['chosen'])
         if not placed['ok']:
             return placement_refused(out, provider, placed)
+        if remote and remote['chosen'].get('mode') == 'transfer' and (unpushed := push_transfer(out, remote, provider)):
+            return unpushed, 1
     out = files_not_sent(out, args, provider)
     if provider in ('dot', 'chatgpt-web', 'grok-bot', 'gemini-app'):
         text, prompt_file = (prepare_consult_prompt(text) if provider == 'chatgpt-web'
