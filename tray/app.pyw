@@ -228,16 +228,29 @@ def act(icon: pystray.Icon, work) -> None:
 RECONNECTING = threading.Lock()
 
 
+def attempt(step):
+    """Run one step of the watcher; one that raises is logged and never stops the steps after it."""
+    try:
+        return step()
+    except Exception as exc:
+        log_error(exc)
+        return None
+
+
+def say(icon: pystray.Icon, step) -> None:
+    """Run a step and show the message it returns, if any."""
+    message = attempt(step)
+    if message:
+        attempt(lambda: notify(icon, message))
+
+
 def reconnect_dot(icon: pystray.Icon) -> None:
     """Give the Dot the new tunnel address when it changed; takes a minute or two, so it runs off the watcher thread."""
     if not RECONNECTING.acquire(blocking=False):
         return
     try:
-        for message in (services.repair_tunnel(), dot_reconnect.reconnect()):
-            if message:
-                notify(icon, message)
-    except Exception as exc:
-        log_error(exc)
+        say(icon, services.repair_tunnel)
+        say(icon, dot_reconnect.reconnect)
     finally:
         RECONNECTING.release()
 
@@ -245,23 +258,18 @@ def reconnect_dot(icon: pystray.Icon) -> None:
 def watch(icon: pystray.Icon) -> None:
     checked = 0.0
     while True:
-        try:
-            services.usage_collect_tick()
-            services.capacity_tick()
-            services.dispatch_notice_tick()
-            refresh(icon)
-            now = time.monotonic()
-            if now - checked >= 60:
-                checked = now
-                cli_updates.maybe_trigger_auto_update(notify_fn=lambda message: notify(icon, message))
-                # A disabled Dot2API is neither renewed nor reconnected, and reports nothing.
-                if PLUGINS["dot2api"]["enabled"]:
-                    for message in (services.renew_dot_tokens(), services.maintain_subscription()):
-                        if message:
-                            notify(icon, message)
-                    threading.Thread(target=reconnect_dot, args=(icon,), daemon=True).start()
-        except Exception as exc:
-            log_error(exc)
+        for step in (services.usage_collect_tick, services.capacity_tick, services.dispatch_notice_tick,
+                     lambda: refresh(icon)):
+            attempt(step)
+        now = time.monotonic()
+        if now - checked >= 60:
+            checked = now
+            attempt(lambda: cli_updates.maybe_trigger_auto_update(notify_fn=lambda message: notify(icon, message)))
+            # A disabled Dot2API is neither renewed nor reconnected, and reports nothing.
+            if PLUGINS["dot2api"]["enabled"]:
+                say(icon, services.renew_dot_tokens)
+                say(icon, services.maintain_subscription)
+                attempt(lambda: threading.Thread(target=reconnect_dot, args=(icon,), daemon=True).start())
         threading.Event().wait(REFRESH_SECONDS)
 
 

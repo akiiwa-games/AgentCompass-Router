@@ -457,6 +457,19 @@ class WatchTests(TrayTestCase):
         renew.assert_not_called()
         thread.assert_not_called()
 
+    def test_a_step_that_raises_is_logged_and_never_stops_the_steps_after_it(self):
+        broken = mock.Mock(side_effect=TypeError("broke"))
+        with mock.patch.object(app, "log_error") as logged, \
+                mock.patch.object(app.services, "renew_dot_tokens", broken):
+            renew, thread = self.run_watch_once()
+        renew.assert_called_once_with()
+        self.assertIs(thread.call_args.kwargs["target"], app.reconnect_dot)
+        logged.assert_called_once_with(broken.side_effect)
+        with mock.patch.object(app, "log_error"), mock.patch.object(app.services, "repair_tunnel", broken), \
+                mock.patch.object(app.dot_reconnect, "reconnect", return_value=None) as reconnect:
+            app.reconnect_dot(mock.Mock())
+        reconnect.assert_called_once_with()
+
     def test_every_main_exit_stops_periodic_children_including_wm_stop_and_icon_error(self):
         for outcome in (lambda _setup: None, RuntimeError("icon loop crashed")):
             with self.subTest(outcome=type(outcome).__name__):
