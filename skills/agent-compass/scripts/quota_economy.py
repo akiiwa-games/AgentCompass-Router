@@ -392,7 +392,7 @@ class FiveAxisEconomy:
             spend = float(w_spend) if w_spend is not None else float(c.get('expected_usd') or 0.0)
             hours = 0.0 if c.get('_five_cadence_instant') else float(c.get('_five_econ_hours') or c.get('expected_hours') or 0.0)
             entry = {'cand': c, 'qsrc': qsrc, 'startable': not c.get('_five_long_wait'),
-                     'unmetered': bool(c.get('_five_unmetered')), 'metered': bool(c.get('_five_metered')),
+                     'unmetered': bool(c.get('unmetered')), 'metered': bool(c.get('_five_metered')),
                      'spend': spend, 'states': states, 'hours': hours,
                      'fits': fit_cache[key] + (float(c['components'].get('fit') or 0.0),),
                      'unit': (qsrc, frozenset(states))}
@@ -761,7 +761,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
     for c in candidates:
         for priv in ('_five_axis_windows', '_five_window_states', '_five_econ_hours', '_five_chain_hours',
                      '_five_context_burn', '_five_fast_candidate', '_five_values', '_five_short_reasons',
-                     '_five_long_wait', '_five_unmetered', '_five_metered',
+                     '_five_long_wait', '_five_metered',
                      '_five_window_spend', '_five_cadence_instant', '_five_blind_msg'):
             c.pop(priv, None)
     return report

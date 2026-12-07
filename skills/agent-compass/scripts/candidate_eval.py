@@ -569,8 +569,9 @@ def evaluate_bundle(bundle, task, ctx):
     if boost:
         result['components']['boost'] = round(boost, 3)
         result['notes'].append(f'temporary boost {boost:+.2f} from a user override')
-    # Purpose-limited unmetered channels (Dot, ChatGPT Web) have no quota to relieve: never another window's substitute.
-    result['_five_unmetered'] = bool(spec.get('unmetered') or spec.get('unlimited'))
+    # A route with no quota window to draw on has no quota to relieve: never another window's substitute, and first
+    # among equal net scores and waits (`candidate_ranking.five_axis_order`).
+    result['unmetered'] = bool(spec.get('unmetered') or spec.get('unlimited'))
     # A metered (API) account is a last resort: it has a ladder of its own but is never another window's substitute.
     result['_five_metered'] = billing == 'metered'
     # The full-capacity rule does not refuse a route the user named in this request (`user_override`: prepare sets

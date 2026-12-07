@@ -16,18 +16,20 @@ def five_axis_order(candidate):
     """Lexicographic order on the five-axis path (quota economy v3, owner decision of round 13b + R2-F4), in tuple order:
     1. Net score N = F - cost descending (exact float, never rounded: the quota economy C is a term of N, never a tie-break)
     2. Wait before the start ascending (a candidate that waits for a reset trails one that starts now at equal N)
-    3. Faster completion time (wait_hours + expected_hours) ascending; speed breaks exact ties on N (including C ≈ 0 near reset)
-    4. Fewer list-price USD spent ascending
-    5. Demand-weighted category level descending (five_axis_level), then sibling harness place ascending."""
+    3. A route with no quota window to draw on (`unmetered`) before one that draws on a window (owner decision
+       d-e990011be6, 2026-12-07: at equal N and wait the bounded allowance is the one to keep)
+    4. Faster completion time (wait_hours + expected_hours) ascending; speed breaks exact ties on N (including C ≈ 0 near reset)
+    5. Fewer list-price USD spent ascending
+    6. Demand-weighted category level descending (five_axis_level), then sibling harness place ascending."""
     k = candidate['components']
     wait_h = float(candidate.get('available_in_hours') or 0.0)
     done_key = round(wait_h + float(candidate['duration_hours']), 4)
     usd = float(candidate.get('expected_usd') if candidate.get('expected_usd') is not None else float('inf'))
-    return (-float(candidate['score']), round(wait_h, 4), done_key,
+    return (-float(candidate['score']), round(wait_h, 4), 0 if candidate.get('unmetered') else 1, done_key,
             round(usd, 4), -round(float(k.get('five_axis_level', 0.0)), 4), k.get('harness_place', 0))
 
 
-FIVE_AXIS_ORDER_KEYS = ('net_score', 'wait_hours', 'completion_hours', 'usd', 'axis_level', 'harness_place')
+FIVE_AXIS_ORDER_KEYS = ('net_score', 'wait_hours', 'unmetered', 'completion_hours', 'usd', 'axis_level', 'harness_place')
 
 
 def five_axis_deciding_key(first, second):
@@ -118,7 +120,8 @@ def rank(task, usage, policy, accounts, capabilities, now, unavailable=(), overr
                      - c['components']['opportunity_cost'])
         # Evaluate at IEEE-754 unit scale so F = 0 has the same ~2.2e-16 float64 resolution as F > 0 (shift invariance).
         c['score'] = float((1.0 + raw_score) - 1.0)
-    # Equal scores go to the candidate with no wait, then faster completion, then fewer USD,
+    # Equal scores go to the candidate with no wait, then the one that draws on no quota window, then faster completion,
+    # then fewer USD,
     # then higher level; the harness order only separates siblings of one model, account and effort.
     harness_places(eligible, kind, policy, capabilities)
     eligible.sort(key=five_axis_order)
