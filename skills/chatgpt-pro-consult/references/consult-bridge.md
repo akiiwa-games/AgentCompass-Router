@@ -34,7 +34,14 @@ Browser-only and setup has observed Pro. Account capability is not a live model 
 explicit version in the bridge's browser before claiming it, because the returned alias or
 self-report is insufficient. Never accept a lower tier.
 
-The check does not exercise page selectors. An actual consultation must also return a
+The check does not exercise page selectors, but it remembers the last consultation: when the bridge
+could not select and verify GPT-6 Pro (`model_version_unavailable`, nothing sent) it answers
+`"ready": false` with the reason and exits 1, `agentcompass providers` lists the account as
+`surface_failing` and the tray shows "Running, model cannot be selected". Fix: update ChatGPT Web
+from the tray (the page's model picker changed). The mark is `last-consultation.json` in the bridge
+home; it ends by itself when the bridge version changes, 12 hours pass, or a consultation completes.
+Every failure of `agentcompass chatgpt-web` (model not selectable, bridge not running, `--out`
+exists, bridge stopped answering) ends in one plain sentence on stderr, not a traceback. An actual consultation must also return a
 completed answer. For the 6.1.0 Chinese UI, the original Stop selector recognizes only English
 `Stop`; while the page shows `停止`, long Pro reasoning can be misreported as a missing
 assistant turn. The local 2026-09-25 repair adds the composer-scoped Chinese Stop selector
@@ -77,7 +84,11 @@ python -X utf8 <skill-dir>/scripts/consult_bridge.py --prompt <task-dir>/questio
 ```
 
 The client adds a short advice-only instruction (review it in the script when accounting for
-outbound scope) and sends no tools, project files or ambient history. It records `request.json`,
+outbound scope) and sends no tools, project files or ambient history. The advice-only instruction,
+not `tools: []`, is what keeps ChatGPT from using its own browsing, connectors and code sandbox: the
+bridge's read-only transport already tells the model to use them. `--native-capabilities` swaps in an
+instruction that allows them for reading and computing only and asks the model to report which access
+it used and what each attempt returned; it is off by default and recorded in `state.json`. It records `request.json`,
 the prompt digest and the submission attempt in `state.json` before sending once, and keeps
 `events.sse`, `response.json` and `response.md`. Only a completed response with answer text counts.
 There is no automatic retry or answer-now action. Keep polling and update the user while Pro works.

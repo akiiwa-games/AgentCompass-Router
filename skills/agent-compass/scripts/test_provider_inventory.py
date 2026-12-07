@@ -539,6 +539,20 @@ class DiscoveryTests(unittest.TestCase):
         self.write('.agent-compass/plugins.json', {'v': 1, 'plugins': {'dot2api': {'enabled': True}}})
         self.assertEqual(self.discover()['accounts']['dot']['status'], 'ready')
 
+    def test_chatgpt_web_failed_model_selection_is_surface_failing_until_the_bridge_version_changes(self):
+        # A bridge that could not select and verify its model is not `ready`; a new bridge version ends it by itself.
+        config = {'mode': 'browser-only', 'browserInteractionMode': 'automatic', 'host': '127.0.0.1', 'port': 8790,
+                  'proAvailable': True, 'releaseVersion': '6.1.18'}
+        self.write('.codex-chatgpt-web-consult/config.json', config)
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', {
+            'at': '2026-12-07T10:13:00+00:00', 'outcome': 'failed', 'code': 'model_version_unavailable',
+            'bridge_version': '6.1.18', 'blocked_until': '2999-01-01T00:00:00+00:00'})
+        row = self.discover()['accounts']['chatgpt-web']
+        self.assertEqual(row['status'], 'surface_failing')
+        self.assertIn('6.1.18', row['reason'])
+        self.write('.codex-chatgpt-web-consult/config.json', {**config, 'releaseVersion': '6.2.1'})
+        self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'ready')
+
     def test_cc_switch_identity_overrides_stale_current_flag_without_writing_products(self):
         db = self.cc([('a', 'codex', 'A', {'auth': self.codex_auth('account-A')}, 1),
                       ('b', 'codex', 'B', {'auth': self.codex_auth('account-B')}, 0)])

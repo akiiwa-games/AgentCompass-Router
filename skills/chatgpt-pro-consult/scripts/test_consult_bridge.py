@@ -1,3 +1,4 @@
+import contextlib
 import io
 import http.server
 import json
@@ -8,6 +9,8 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
+import urllib.error
 
 import pytest
 import consult_bridge
@@ -97,6 +100,97 @@ class CaptureTests(unittest.TestCase):
                 receive(io.BytesIO(wire), Path(folder), state)
             self.assertEqual(state['response_id'], 'resp_failed')
             self.assertTrue((Path(folder) / 'terminal.json').exists())
+
+    def test_failed_model_selection_reads_as_one_sentence_and_blocks_ready_for_that_bridge_version(self):
+        wire = (b'data: {"type":"response.failed","response":{"id":"r","error":{"code":"model_version_unavailable"}}}'
+                + b'\n\n')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state = {'bridge_version': '6.1.18', 'created_at': 'then'}
+            with self.assertRaises(consult_bridge.Refusal) as caught:
+                receive(io.BytesIO(wire), root, state)
+            self.assertIn('update ChatGPT Web', str(caught.exception))
+            self.assertNotIn('Traceback', str(caught.exception))
+            consult_bridge.record_outcome(root, {'version': '6.1.18'}, state['error_code'])
+            self.assertIsNotNone(consult_bridge.blocker(root, '6.1.18'))
+            self.assertIsNone(consult_bridge.blocker(root, '6.2.1'))
+            consult_bridge.record_outcome(root, {'version': '6.1.18'}, None)
+            self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
+
+    def run_main(self, root, name, wire, version='6.1.18'):
+        (root / 'prompt.md').write_text('question', encoding='utf-8')
+        argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / name)]
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(consult_bridge, 'bridge_home', return_value=root):
+            with mock.patch.object(consult_bridge, 'ensure_connection', return_value=('http://127.0.0.1:1', {'version': version})):
+                with mock.patch.object(consult_bridge.urllib.request, 'urlopen', return_value=contextlib.nullcontext(io.BytesIO(wire))):
+                    consult_bridge.main()
+
+    def test_main_records_a_failed_selection_and_a_completed_run_clears_it(self):
+        failed = (b'data: {"type":"response.failed","response":{"id":"r","error":{"code":"model_version_unavailable"}}}'
+                  + b'\n\n')
+        done = {'id': 'r2', 'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'ok'}]}]}
+        completed = b'data: ' + json.dumps({'type': 'response.completed', 'response': done}).encode() + b'\n\n'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with self.assertRaises(consult_bridge.Refusal):
+                self.run_main(root, 'first', failed)
+            record = json.loads((root / consult_bridge.LAST_FILE).read_text(encoding='utf-8'))
+            self.assertTrue(record['blocked_until'])
+            self.assertIsNotNone(consult_bridge.blocker(root, '6.1.18'))
+            self.run_main(root, 'second', completed)
+            self.assertIsNone(json.loads((root / consult_bridge.LAST_FILE).read_text(encoding='utf-8'))['blocked_until'])
+            self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
+
+    def test_an_unreadable_or_contended_record_never_fails_the_client(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            # A time without a zone reads as UTC (like account_state._time); any other record reads as none; none raises.
+            for text, blocked in (('{"blocked_until": "2999-01-01T00:00:00", "bridge_version": "1"}', True),
+                                  ('{"blocked_until": 5, "bridge_version": "1"}', False), ('[]', False), ('not json', False)):
+                (root / consult_bridge.LAST_FILE).write_text(text, encoding='utf-8')
+                self.assertEqual(consult_bridge.blocker(root, '1') is not None, blocked, text)
+            with mock.patch.object(consult_bridge.os, 'replace', side_effect=PermissionError('busy')):
+                consult_bridge.record_outcome(root, {'version': '1'}, consult_bridge.SELECTION_FAILED)
+            self.assertEqual([p.name for p in root.iterdir()], [consult_bridge.LAST_FILE])
+
+    def test_existing_out_folder_and_stopped_bridge_are_plain_refusals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'prompt.md').write_text('question', encoding='utf-8')
+            (root / 'run').mkdir()
+            argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / 'run')]
+            with mock.patch.object(sys, 'argv', argv):
+                with mock.patch.object(consult_bridge, 'bridge_home', return_value=root):
+                    with mock.patch.object(consult_bridge, 'ensure_connection', return_value=('http://127.0.0.1:1', {})):
+                        with self.assertRaisesRegex(consult_bridge.Refusal, 'already exists'):
+                            consult_bridge.main()
+            with mock.patch.object(consult_bridge, 'connection', side_effect=urllib.error.URLError('refused')):
+                with mock.patch.object(consult_bridge, 'launcher_command', return_value=None):
+                    with self.assertRaisesRegex(consult_bridge.Refusal, 'not running'):
+                        consult_bridge.ensure_connection(root)
+
+    def test_native_capabilities_option_changes_only_the_instructions_and_is_off_by_default(self):
+        sent = []
+
+        def capture(request, timeout):
+            sent.append(json.loads(request.data))
+            raise urllib.error.URLError('stop here')
+
+        for flags in ([], ['--native-capabilities']):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'prompt.md').write_text('question', encoding='utf-8')
+                argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / 'run'), *flags]
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(consult_bridge, 'bridge_home', return_value=root):
+                    with mock.patch.object(consult_bridge, 'ensure_connection', return_value=('http://127.0.0.1:1', {})):
+                        with mock.patch.object(consult_bridge.urllib.request, 'urlopen', side_effect=capture):
+                            with self.assertRaises(consult_bridge.Refusal):
+                                consult_bridge.main()
+                self.assertEqual(json.loads((root / 'run' / 'state.json').read_text())['native_capabilities'], bool(flags))
+        self.assertEqual(sent[0]['instructions'], consult_bridge.INSTRUCTIONS)
+        self.assertEqual(sent[1]['instructions'], consult_bridge.NATIVE_INSTRUCTIONS)
+        self.assertEqual({k: v for k, v in sent[0].items() if k not in ('instructions', 'prompt_cache_key', 'client_metadata', 'input')},
+                         {k: v for k, v in sent[1].items() if k not in ('instructions', 'prompt_cache_key', 'client_metadata', 'input')})
 
     def test_tools_are_never_accepted_as_advice(self):
         with self.assertRaisesRegex(ValueError, 'non-advisory'):

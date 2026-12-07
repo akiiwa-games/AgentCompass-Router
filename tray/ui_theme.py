@@ -57,11 +57,12 @@ STATUS_COLORS = {"ok": (GREEN, GREEN_SOFT), "warn": (AMBER, AMBER_SOFT), "error"
 def status_kind(label: str) -> str:
     """Colour class of a service label such as 运行中 / 已停止 / 未安装."""
     text = label or ""
+    if any(word in text for word in ("启动中", "更新中", "检测中", "隧道未开", "暂停", "模型选不上",
+                                     "Starting", "Updating", "Checking", "tunnel stopped", "Paused",
+                                     "model cannot be selected")):
+        return "warn"
     if text.startswith(("运行中", "Running")) or text in ("就绪", "已启用", "Ready", "Enabled"):
         return "ok"
-    if any(word in text for word in ("启动中", "更新中", "检测中", "隧道未开", "暂停",
-                                     "Starting", "Updating", "Checking", "tunnel stopped", "Paused")):
-        return "warn"
     if any(word in text for word in ("失败", "异常", "错误", "failed", "error", "Error")):
         return "error"
     return "idle"
