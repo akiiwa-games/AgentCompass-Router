@@ -238,7 +238,20 @@ MAINTAINER_READINGS = [
      'source': 'maintainer.antigravity.ultra20',
      'method': f'Maintainer measurement on {_AGY_ULTRA20}; one run from 2026-11-11 to 2026-11-13 that ended at 100%, 94.65 '
                'points and 767 turns, 45.03 usd; the readings of the 5-hour and the weekly window rise 2.0 to 1 together'},
-]
+] + [
+    # A maintainer estimate, not a measurement (`estimate`: its source row and every entry built from it say so): the
+    # owner's decision d-76fb7e7607 (2026-12-07). Google does not size the Gemini app's windows; it says the app and
+    # Antigravity each have their own limit, not that they are equal.
+    {'family': 'gemini-app', 'plan': 'ultra', 'window': window, 'value': value, 'as_of': '2026-12-07',
+     'source': 'maintainer.gemini-app.ultra', 'estimate': True,
+     'method': f'Maintainer estimate, not a measurement: the cited Antigravity Gemini-track figure on Google AI Pro '
+               f'(community.eneasf.antigravity: {pro:g} usd per {span}) times 5, Google\'s "Ultra is 5x Pro" '
+               '(vendor.google.ultra), assuming the Gemini app\'s window is the size of Antigravity\'s Gemini track on the '
+               'same plan, which Google does not state (it says only that each has its own limit). The app\'s page shows '
+               '"ULTRA" for both Ultra 5x and Ultra 20x, so an account read as Ultra gets the 5x figure; for an Ultra 20x '
+               'account it is a lower bound. The usage page\'s percentages and a limit_reached correct the route as for '
+               'any account'}
+    for window, value, pro, span in (('current', 100.0, 20.0, '5 hours'), ('weekly', 645.0, 129.0, 'week'))]
 # Windows that no public source measures and no vendor multiplier covers: dated maintainer declarations. Their
 # capacity is unknown by declaration, so the refresh lists them (yellow) instead of failing, and the bundles drawing
 # them stay out of automatic routing until a measurement is published.
@@ -248,13 +261,13 @@ UNMEASURED = [
                   'track measured on Ultra 20x (maintainer.antigravity.ultra20) is far below 20x the Pro figure, so no '
                   'multiplier sizes it on Ultra 5x'}
     for window in ('3p-5h', '3p-weekly')] + [
-    {'family': 'gemini-app', 'plan': plan, 'window': window, 'kind': 'maintainer', 'as_of': '2026-12-07',
+    {'family': 'gemini-app', 'plan': 'pro', 'window': window, 'kind': 'maintainer', 'as_of': '2026-12-07',
      'statement': 'Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra '
                   '5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no '
                   'absolute size; no community measurement in tokens, dollars or time to exhaustion was found '
                   '(2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity '
-                  'measurements do not size it'}
-    for plan in ('ultra', 'pro') for window in ('current', 'weekly')]
+                  'measurements do not size it; the maintainer estimate covers Google AI Ultra only'}
+    for window in ('current', 'weekly')]
 NOT_FOUND = {
     'claude/max5 (rung 1)': 'wokey is still collecting Max 5x accounts; finops measures a weekly lower bound and two '
                             'full sessions (used), so rung 3 is a cross-check only',
@@ -266,7 +279,8 @@ NOT_FOUND = {
     'pi/*': 'Pi spends a Codex account allowance; the plan behind it is not known',
     'gemini-app/* (rungs 1-3)': 'Google publishes multiples only (Pro 4x standard, Ultra 5x or 20x Pro) and no absolute '
                                 'size; madrobot.blog (2026-12-07) and whizi.io (2026-11) state that no size is published; '
-                                'pre-May-2026 daily prompt counts predate the 5-hour and weekly windows',
+                                'pre-May-2026 daily prompt counts predate the 5-hour and weekly windows; Ultra carries a '
+                                'maintainer estimate (MAINTAINER_READINGS), Pro stays UNMEASURED',
 }
 
 
@@ -302,13 +316,16 @@ def maintainer_observations():
     """(sources {id: row}, observations) of MAINTAINER_READINGS, in the shape `extract` gives a community reading."""
     rows, obs = {}, []
     for reading in MAINTAINER_READINGS:
+        what = 'estimate' if reading.get('estimate') else 'measurement'
         rows[reading['source']] = {
             'file': None, 'url': None, 'fetched_at': None, 'sha256': None, 'as_of': reading['as_of'],
-            'as_of_kind': 'measurement date', 'kind': 'maintainer', 'models_listed': None,
-            'method': 'maintainer measurement of subscription window capacity (calibration/community.py)'}
+            'as_of_kind': f'{what} date', 'kind': 'maintainer', 'models_listed': None,
+            'method': f'maintainer {what} of subscription window capacity (calibration/community.py)',
+            **({'estimate': True} if reading.get('estimate') else {})}
         obs.append({'family': reading['family'], 'plan': reading['plan'], 'window': reading['window'],
                     'value': reading['value'], 'rung': 1, 'source': reading['source'], 'kind': 'maintainer', 'url': None,
-                    'as_of': reading['as_of'], 'fetched_at': None, 'method': reading['method']})
+                    'as_of': reading['as_of'], 'fetched_at': None, 'method': reading['method'],
+                    **({'estimate': True} if reading.get('estimate') else {})})
     return rows, obs
 
 

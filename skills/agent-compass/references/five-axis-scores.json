@@ -1,7 +1,7 @@
 {
  "schema": "agent-compass.five-axis-scores/12",
  "generated_at": "2026-12-07T00:00:00+00:00",
- "measurements_sha256": "7ef7bfc810338baf7f6bb91260a0b56ab76a6d9d64c46ee1c257e0c808164434",
+ "measurements_sha256": "1b37e164ca2ef046301cadcd60115d58b0b233ea84ee9e8930bc7f833080fe18",
  "distrusted_sources": [],
  "method": "Category scores, usd_per_hour, duration and plan capacity from `references/public-measurements.json`.",
  "estimate_fits": {
@@ -918,23 +918,51 @@
    "ultra": {
     "current": {
      "unit": "usd",
-     "capacity_usd": null,
-     "status": "error",
-     "rung": null,
-     "sources": [],
+     "capacity_usd": 100.0,
+     "status": "ok",
+     "rung": 1,
+     "as_of": "2026-12-07",
+     "merge": "median of 1 value(s), rung 1",
+     "sources": [
+      {
+       "source": "maintainer.gemini-app.ultra",
+       "kind": "maintainer",
+       "value": 100.0,
+       "url": null,
+       "as_of": "2026-12-07",
+       "fetched_at": null,
+       "method": "Maintainer estimate, not a measurement: the cited Antigravity Gemini-track figure on Google AI Pro (community.eneasf.antigravity: 20 usd per 5 hours) times 5, Google's \"Ultra is 5x Pro\" (vendor.google.ultra), assuming the Gemini app's window is the size of Antigravity's Gemini track on the same plan, which Google does not state (it says only that each has its own limit). The app's page shows \"ULTRA\" for both Ultra 5x and Ultra 20x, so an account read as Ultra gets the 5x figure; for an Ultra 20x account it is a lower bound. The usage page's percentages and a limit_reached correct the route as for any account",
+       "estimate": true,
+       "rung": 1
+      }
+     ],
      "reference_model": null,
      "ref_hours": null,
-     "as_of": null
+     "estimate": true
     },
     "weekly": {
      "unit": "usd",
-     "capacity_usd": null,
-     "status": "error",
-     "rung": null,
-     "sources": [],
+     "capacity_usd": 645.0,
+     "status": "ok",
+     "rung": 1,
+     "as_of": "2026-12-07",
+     "merge": "median of 1 value(s), rung 1",
+     "sources": [
+      {
+       "source": "maintainer.gemini-app.ultra",
+       "kind": "maintainer",
+       "value": 645.0,
+       "url": null,
+       "as_of": "2026-12-07",
+       "fetched_at": null,
+       "method": "Maintainer estimate, not a measurement: the cited Antigravity Gemini-track figure on Google AI Pro (community.eneasf.antigravity: 129 usd per week) times 5, Google's \"Ultra is 5x Pro\" (vendor.google.ultra), assuming the Gemini app's window is the size of Antigravity's Gemini track on the same plan, which Google does not state (it says only that each has its own limit). The app's page shows \"ULTRA\" for both Ultra 5x and Ultra 20x, so an account read as Ultra gets the 5x figure; for an Ultra 20x account it is a lower bound. The usage page's percentages and a limit_reached correct the route as for any account",
+       "estimate": true,
+       "rung": 1
+      }
+     ],
      "reference_model": null,
      "ref_hours": null,
-     "as_of": null
+     "estimate": true
     }
    },
    "pro": {
@@ -965,7 +993,7 @@
   "claude/max5 (rung 1)": "wokey is still collecting Max 5x accounts; finops measures a weekly lower bound and two full sessions (used), so rung 3 is a cross-check only",
   "antigravity/ultra5, ultra20 (rungs 1-2)": "only Google AI Pro is measured (eneasf telemetry, September 2026; its Ultra 5x figures are 5x Pro by assumption, ADR-041); time-to-exhaust reports are set aside (EXHAUST_REJECTED); rung 3 (Google 5x / 20x Pro) applies to the Gemini track; the Claude / GPT track is a maintainer measurement on Ultra 20x and UNMEASURED on Ultra 5x",
   "pi/*": "Pi spends a Codex account allowance; the plan behind it is not known",
-  "gemini-app/* (rungs 1-3)": "Google publishes multiples only (Pro 4x standard, Ultra 5x or 20x Pro) and no absolute size; madrobot.blog (2026-12-07) and whizi.io (2026-11) state that no size is published; pre-May-2026 daily prompt counts predate the 5-hour and weekly windows"
+  "gemini-app/* (rungs 1-3)": "Google publishes multiples only (Pro 4x standard, Ultra 5x or 20x Pro) and no absolute size; madrobot.blog (2026-12-07) and whizi.io (2026-11) state that no size is published; pre-May-2026 daily prompt counts predate the 5-hour and weekly windows; Ultra carries a maintainer estimate (MAINTAINER_READINGS), Pro stays UNMEASURED"
  },
  "capacity_errors": [
   {
@@ -993,34 +1021,12 @@
   {
    "field": "capacity",
    "family": "gemini-app",
-   "plan": "ultra",
-   "window": "current",
-   "level": "yellow",
-   "reason": "capacity_unmeasured",
-   "as_of": "2026-12-07",
-   "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it",
-   "effect": "the bundles drawing this window stay out of automatic routing (name the model to dispatch it)"
-  },
-  {
-   "field": "capacity",
-   "family": "gemini-app",
-   "plan": "ultra",
-   "window": "weekly",
-   "level": "yellow",
-   "reason": "capacity_unmeasured",
-   "as_of": "2026-12-07",
-   "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it",
-   "effect": "the bundles drawing this window stay out of automatic routing (name the model to dispatch it)"
-  },
-  {
-   "field": "capacity",
-   "family": "gemini-app",
    "plan": "pro",
    "window": "current",
    "level": "yellow",
    "reason": "capacity_unmeasured",
    "as_of": "2026-12-07",
-   "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it",
+   "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it; the maintainer estimate covers Google AI Ultra only",
    "effect": "the bundles drawing this window stay out of automatic routing (name the model to dispatch it)"
   },
   {
@@ -1031,7 +1037,7 @@
    "level": "yellow",
    "reason": "capacity_unmeasured",
    "as_of": "2026-12-07",
-   "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it",
+   "statement": "Google sizes the Gemini app usage windows only as multiples (AI Pro 4x the standard limits, AI Ultra 5x or 20x AI Pro; https://support.google.com/gemini/answer/16275805, read 2026-12-07) and states no absolute size; no community measurement in tokens, dollars or time to exhaustion was found (2026-12-07). The Gemini app has its own allowance apart from that of Antigravity, so the Antigravity measurements do not size it; the maintainer estimate covers Google AI Ultra only",
    "effect": "the bundles drawing this window stay out of automatic routing (name the model to dispatch it)"
   }
  ],
@@ -1184,6 +1190,12 @@
    "kind": "maintainer",
    "as_of": "2026-11-13",
    "as_of_kind": "measurement date",
+   "fetched_at": null
+  },
+  "maintainer.gemini-app.ultra": {
+   "kind": "maintainer",
+   "as_of": "2026-12-07",
+   "as_of_kind": "estimate date",
    "fetched_at": null
   },
   "openrouter.modality": {

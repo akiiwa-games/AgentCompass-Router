@@ -400,3 +400,24 @@ class EstimationOrderTests(unittest.TestCase):
                     {**doc, 'speed_cross_line_before_fit': 'yes'}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 fa.estimation_order({'estimation_order': bad})
+
+
+class MaintainerEstimateTests(unittest.TestCase):
+    def test_a_capacity_resting_on_a_maintainer_estimate_reads_as_an_estimate(self):
+        # Rule (community.maintainer_observations, five_axis.cite / window_capacity): a declared estimate says so in its
+        # source row, in each capacity entry and in the capacity row; a maintainer measurement says nothing of the kind.
+        import community
+        rows, obs = community.maintainer_observations()
+        ctx = {'usd': {}, 'ratios': {}, 'exhaust': {}, 'mults': {}, 'obs': {}}
+        for o in obs:
+            ctx['obs'].setdefault((o['family'], o['plan'], o['window']), []).append(o)
+        declared = {(r['family'], r['plan'], r['window']): bool(r.get('estimate')) for r in community.MAINTAINER_READINGS}
+        self.assertIn(True, declared.values())
+        self.assertIn(False, declared.values())
+        for (fam, plan, wid), estimate in declared.items():
+            with self.subTest(window=(fam, plan, wid)):
+                row = fa.window_capacity(fam, plan, wid, ctx)
+                self.assertEqual(bool(row.get('estimate')), estimate)
+                self.assertEqual({bool(e.get('estimate')) for e in row['sources']}, {estimate})
+                source = rows[row['sources'][0]['source']]
+                self.assertEqual(source['as_of_kind'], 'estimate date' if estimate else 'measurement date')

@@ -178,9 +178,11 @@ A discovered plan supplies its window structure; its capacity comes only from co
 (`five-axis-scores.json`). A plan or window without a cited capacity is unknown, and the bundles that draw it stay out of
 automatic routing until the data has it (a named model still launches). A vendor plan multiplier sizes only the windows its
 statement covers. A window that no public source measures takes a dated maintainer measurement when there is one (the
-Claude / GPT track `3p-5h` and `3p-weekly` of Antigravity Ultra 20x); otherwise it is declared unmeasured
-(`capacity_unmeasured` in `capacity_errors`; the same track on Ultra 5x, where only the Gemini bundles are routed
-automatically). Antigravity and Grok have no default plan: when their subscription tier cannot be read or is
+Claude / GPT track `3p-5h` and `3p-weekly` of Antigravity Ultra 20x), or a dated maintainer estimate the owner decided
+on, marked `estimate` in its capacity row and entries (the Gemini app on Google AI Ultra: 5x the Antigravity Gemini-track
+Pro figure, assuming the app's window is that size, which Google does not state; a lower bound for an Ultra 20x account,
+whose page also reads "ULTRA"); otherwise it is declared unmeasured (`capacity_unmeasured` in `capacity_errors`; the
+same Antigravity track on Ultra 5x, where only the Gemini bundles are routed automatically, and the Gemini app on Pro). Antigravity and Grok have no default plan: when their subscription tier cannot be read or is
 not in `plan-templates.json`, the account enters Mode B (`capacity_unknown` with `plan_unknown_reason`, surfaced in routing
 notes and on the tray quota card). An unrecognized Claude or Codex plan is priced at that family's smallest paid plan with a
 warning (`plan_unknown`, `plan_priced_as`). Unknown quota is distinct from unlimited access. Intrinsically unmetered services (Dot, the

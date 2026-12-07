@@ -2425,7 +2425,8 @@ def between_usd(usd, scorer):
 
 def cite(o, **extra):
     """An entry of a capacity row: the fact with its date (`as_of`); its age is the reader's (data_age), never stored."""
-    return {k: o.get(k) for k in ('source', 'kind', 'value', 'url', 'as_of', 'fetched_at', 'method')} | extra
+    return ({k: o.get(k) for k in ('source', 'kind', 'value', 'url', 'as_of', 'fetched_at', 'method')}
+            | ({'estimate': True} if o.get('estimate') else {}) | extra)
 
 
 def entry_date(e):
@@ -2486,6 +2487,8 @@ def window_capacity(fam, plan, wid, ctx, rung_max=3):
     row = {'unit': 'usd', 'capacity_usd': value, 'status': 'ok', 'rung': rung,
            'as_of': max(dated)[1] if dated else None, 'merge': f'median of {len(entries)} value(s), rung {rung}', 'sources': entries,
            'reference_model': ref, 'ref_hours': round(value / ref_usd, 1) if ref_usd else None}
+    if any(e.get('estimate') for e in entries):
+        row['estimate'] = True          # rests on a maintainer estimate, not a measurement
     if sibling:
         row['cross_check'] = {'rung': 3, 'value': sibling['value'], 'method': sibling['method'],
                               'ratio_to_value': round(sibling['value'] / value, 2) if value else None}
