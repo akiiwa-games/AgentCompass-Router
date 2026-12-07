@@ -479,6 +479,54 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(waits, {30.0})
 
 
+class TurnTests(unittest.TestCase):
+    """Owner 2026-12-07: a pool member can take a turn only while every one of its own general windows has room; a
+    member that cannot adds nothing to the pool's room in any window until the window that stops it resets
+    (quota_pools.turn_holds, turn_windows). Members 1 and 2 are each stopped by a different window; member 3 is not."""
+    FIVE = {'id': 'five_hour', 'hours': 5.0}
+    WEEK = [(25.0, 100.0), (100.0, 1.0)]        # member 2's week is used up for 1h
+    SHORT = [(100.0, 3.0), (29.0, 4.0)]         # member 1's 5 hours are used up for 3h
+    ABLE = ((40.0, 90.0), (10.0, 2.0))          # member 3's week and 5 hours
+
+    def states(self, week, five):
+        spec = {'windows': {'seven_day': SPEC, 'five_hour': self.FIVE}}
+        row = {'status': 'fresh', 'fetched_at': NOW.isoformat(), 'windows': [
+            usage_reading.window_state(raw_pool(week), NOW), usage_reading.window_state(raw_pool(five, 'five_hour'), NOW)]}
+        return {wid: quota_pools.window_state(wid, wspec, observed, spec, NOW, 24)
+                for wid, wspec, observed in quota_pools.applicable_windows(
+                    spec, '', row, bundle={'account': 'pool', 'draws': ['seven_day', 'five_hour']})}
+
+    def test_a_member_stopped_by_one_window_adds_no_room_in_any_window(self):
+        none = self.states(self.WEEK, self.SHORT)
+        self.assertEqual({wid: st['remaining'] for wid, st in none.items()}, {'seven_day': 0.0, 'five_hour': 0.0})
+        beside = self.states(self.WEEK + [self.ABLE[0]], self.SHORT + [self.ABLE[1]])
+        self.assertEqual(beside['seven_day']['remaining'], single_state(*self.ABLE[0])['remaining'])
+        self.assertEqual(beside['five_hour']['remaining'], single_state(*self.ABLE[1], spec=self.FIVE)['remaining'])
+        # Only a general window whose reset is still ahead stops a member: not a model-scoped one, not a passed one.
+        used_up = lambda **more: [usage_reading.window_state({**raw_pool([(100.0, 3.0), (100.0, -1.0)]), **more}, NOW)]
+        self.assertEqual(set(quota_pools.turn_holds(None, used_up())), {1})
+        self.assertEqual(quota_pools.turn_holds(None, used_up(models=['fable'])), {})
+
+    def test_the_split_the_price_and_the_reservations_read_only_the_members_that_can_take_a_turn(self):
+        week = self.states(self.WEEK + [self.ABLE[0]], self.SHORT + [self.ABLE[1]])['seven_day']
+        for amount in (None, 4.0, 500.0):       # 500: beyond every member's room
+            self.assertEqual([m['position'] for m, _ in quota_pools.shares(week, amount)], [3])
+        for a, b in zip(term(week), term(single_state(*self.ABLE[0]))):
+            self.assertAlmostEqual(a, b, places=12)
+        drawn = quota_pools._draw(week, 20.0, CAP)
+        self.assertEqual([m['remaining'] for m in drawn], [0.0, 0.0, week['members'][2]['remaining'] - 20.0])
+
+    def test_a_pool_no_member_of_which_can_take_a_turn_waits_for_the_first_that_can(self):
+        states = self.states(self.WEEK, self.SHORT)
+        back = {wid: quota_pools.after_reset(st, st['hours']) for wid, st in states.items()}
+        self.assertEqual({r['deferred_hours'] for r in back.values()}, {1.0})
+        # Member 2 comes back with what its own 5 hours have left, member 1 stays held.
+        self.assertEqual(back['five_hour']['remaining'], single_state(*self.SHORT[1], spec=self.FIVE)['remaining'])
+        rows = rows_of(plan_with(raw_pool(self.WEEK), raw_pool(self.SHORT, 'five_hour')), 'claude-2')
+        self.assertTrue(rows)
+        self.assertEqual({wait for _, excluded, wait, *_ in rows if not excluded}, {1.0})
+
+
 class ShownTests(unittest.TestCase):
     def test_the_capacity_rows_name_the_member_windows_by_position_and_carry_no_label(self):
         # Rule 6 (brief): the candidate's economy rows name the member windows; owner 2026-11-24: by position only, so

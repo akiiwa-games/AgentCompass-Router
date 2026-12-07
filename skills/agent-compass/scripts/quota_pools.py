@@ -149,7 +149,7 @@ def applicable_windows(account_spec, model, usage_row, bundle=None, accounts=Non
     `accounts` is the catalogue the model name resolves against (its models, aliases and families).
     """
     observed = {}
-    for w in (usage_row or {}).get('windows', []):
+    for w in turn_windows(account_spec, (usage_row or {}).get('windows', [])):
         wid = w.get('id')
         if wid:
             observed.setdefault(canonical_window_id(account_spec, wid), w)
@@ -169,6 +169,73 @@ def applicable_windows(account_spec, model, usage_row, bundle=None, accounts=Non
                 bundle = {**(bundle or {}), 'account': acct}
         ids = bundle_pools(bundle, accounts, observed)
     return [(wid, windows[wid], observed.get(wid)) for wid in ids if wid in windows]
+
+
+def _general_pooled(account_spec, windows):
+    """The pooled readings among `windows` that no source scopes to a model (window_scope: the reading's own scope and
+    the account spec's)."""
+    return [w for w in windows or () if isinstance(w, dict) and isinstance(w.get('members'), list)
+            and not window_scope.declares_scope(w)
+            and not window_scope.declares_scope(usage_reading.window_spec(account_spec, w.get('id')))]
+
+
+def turn_holds(account_spec, windows):
+    """{member position: hold} for the pool members that cannot take a turn now. The rule (owner 2026-12-07): a pool
+    member can take a turn only while every one of its own general windows (those not scoped to a model) has room.
+    `windows` is one account's readings (usage_reading.window_state; members are matched across windows by position).
+    A member's window stops it while its reading shows nothing left and its reset has not passed (as `used_up_in_cycle`
+    reads one account's window). The hold names the window that ends it, the one of those that resets last, and that
+    reset (`resets_at`, `seconds_until_reset`): None when a window that stops the member shows no reset."""
+    stops = {}
+    for w in _general_pooled(account_spec, windows):
+        for m in w['members']:
+            left = m.get('observed_remaining_pct')
+            if isinstance(left, (int, float)) and left <= 0 and m.get('reset_time_passed') is not True:
+                stops.setdefault(m.get('position'), []).append((parse_time(m.get('resets_at')), w.get('id'), m))
+    holds = {}
+    for position, found in stops.items():
+        unknown = [f for f in found if f[0] is None]
+        _, wid, last = unknown[0] if unknown else max(found, key=lambda f: f[0])
+        holds[position] = {'window': wid, 'resets_at': None if unknown else last.get('resets_at'),
+                           'seconds_until_reset': None if unknown else last.get('seconds_until_reset'),
+                           'current': last.get('remaining_pct_before_reset') is not None}
+    return holds
+
+
+def pool_stopped(account_spec, windows):
+    """True when the account is a pool none of whose members can take a turn (`turn_holds`)."""
+    positions = {m.get('position') for w in _general_pooled(account_spec, windows) for m in w['members']}
+    return bool(positions) and positions <= set(turn_holds(account_spec, windows))
+
+
+def _held_reading(member, hold):
+    """One window of a member that cannot take a turn: nothing left until the member can (its own reading under `held`,
+    which comes back then: after_reset). A window the member has no reading of stays unread."""
+    if member.get('observed_remaining_pct') is None:
+        return member
+    return {**member, 'used_pct': 100.0, 'observed_remaining_pct': 0.0,
+            'remaining_pct_before_reset': 0.0 if hold['current'] else None,
+            'resets_at': hold['resets_at'], 'seconds_until_reset': hold['seconds_until_reset'],
+            'reset_time_passed': None if hold['resets_at'] is None else False,
+            'held': {'window': hold['window'], 'own': member}}
+
+
+def turn_windows(account_spec, windows):
+    """One account's readings as every routing reader takes them (`applicable_windows`): a pool member that cannot take a
+    turn (`turn_holds`) adds nothing to the pool's room in any window, scoped ones included, until the window that
+    stops it resets, so each of its windows reads as used up until then and the pooled reading is pooled again
+    (usage_reading.pooled_reading). The price, the need, the gates, the reservations and the wait all read these
+    members. One account's own windows, and a pool every member of which can take a turn, are returned as they are."""
+    holds = turn_holds(account_spec, windows)
+    if not holds:
+        return windows
+    out = []
+    for w in windows:
+        if isinstance(w, dict) and isinstance(w.get('members'), list) and any(m.get('position') in holds for m in w['members']):
+            members = [_held_reading(m, holds[m['position']]) if m.get('position') in holds else m for m in w['members']]
+            w = {**w, **usage_reading.pooled_reading(w.get('id'), members, w.get('models'))}
+        out.append(w)
+    return out
 
 
 def observed_reset(observed, now):
@@ -468,8 +535,10 @@ def shares(state, amount=None):
     hold goes to the others in equal parts. Work beyond every member's room is split evenly over all known members, as
     one window prices the work past its remaining. `amount` is the work in percent of one account; None (or 0) is the
     limit of a small work: equal shares among the members with quota left, or among all known ones when none has. A
-    member whose state is not known takes no share. Members in step get equal shares."""
+    member whose state is not known takes no share, and neither does one that cannot take a turn (`held`, turn_windows)
+    while another can. Members in step get equal shares."""
     known = [m for m in state['members'] if m.get('known')]
+    known = [m for m in known if not m.get('held')] or known
     if not known:
         return []
     if amount is None or amount <= 1e-12:
@@ -567,6 +636,11 @@ def window_state(wid, spec, observed, account_spec, now, short_hours, account_st
     row.update({'known': True, 'remaining': remaining, 'reset_hours': seconds / 3600, 'end_hours': end_hours,
                 'expiry_hours': expiry_hours, 'target_remaining': full * min(1.0, end_hours / hours),
                 'reset_at': observed.get('resets_at')})
+    if observed.get('held'):
+        # A pool member that cannot take a turn (turn_windows): its own window's state is what comes back (after_reset).
+        row['held'] = {'window': observed['held']['window'],
+                       'own': window_state(wid, spec, observed['held']['own'], account_spec, now, short_hours,
+                                           account_stale, expected_reset_at)}
     return row
 
 
@@ -576,7 +650,8 @@ def after_reset(state, hours, *, start_hours=None, holds=None):
     the reading is stale or predicted, or the plan ends first.
 
     A pool renews member by member: at each member's own reset that member comes back as one account's window does and
-    the others stay as they are (their start deferred to then). The answer is the next partial refill that gives some
+    the others stay as they are (their start deferred to then); a member that cannot take a turn (`held`) comes back
+    when the window that stops it resets, with what its own window has left then. The answer is the next partial refill that gives some
     quota back and, with `holds` (the caller's test of a renewed state: does it hold the work), the first that holds it;
     when none does, the last. Members in step renew together, as the merged window did."""
     if state.get('members'):
@@ -593,12 +668,18 @@ def after_reset(state, hours, *, start_hours=None, holds=None):
     left = None if expiry is None else expiry - at
     if left is not None and left <= 0:
         return None
+    own = (state.get('held') or {}).get('own')
+    if own and own.get('known') and own['remaining'] > 0 and own['reset_hours'] > at:
+        # A pool member held by another of its windows comes back with what this one has left, its reset still ahead.
+        return dict(own, deferred_hours=at)
     end = state['hours'] if left is None else min(state['hours'], left)
     full = state.get('full', 100.0)
     # A rolling limit gives back only what has left it by then (`renews_to`, cadence_window_state).
-    return dict(state, remaining=state.get('renews_to', full), reset_hours=at + state['hours'], end_hours=end,
-                target_remaining=full * min(1.0, end / state['hours']), deferred_hours=at,
-                expiry_hours=left)
+    renewed = dict(state, remaining=state.get('renews_to', full), reset_hours=at + state['hours'], end_hours=end,
+                   target_remaining=full * min(1.0, end / state['hours']), deferred_hours=at,
+                   expiry_hours=left)
+    renewed.pop('held', None)
+    return renewed
 
 
 def _pool_after_reset(state, hours, start_hours, holds):
