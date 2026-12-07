@@ -1912,6 +1912,8 @@ def compact(result, status, detail_path):
         out['retry_at'] = result['retry_at']
     if result.get('workspace'):
         out['workspace'] = result['workspace']
+    if status == 'dry_run' and result.get('remote_workspace'):
+        out['remote_workspace'] = result['remote_workspace']     # what the launch would carry (dry_run_answer)
     if result.get('blocked_by'):
         out['blocked_by'] = result['blocked_by']
     if result.get('attempts'):
