@@ -317,11 +317,12 @@ def reach(workspace, commit, held_back, run=gh):
 
 def returns_place(reads, job):
     """Where a runner that changes the workspace writes its change back (`returns_branch` of its declaration), for
-    `job`: {'branch', 'path', 'binary', 'part_lines'}, or None when it declares no return branch."""
+    `job`: {'branch', 'path', 'binary', 'part_lines', 'bound'}, or None when it declares no return branch. 'bound'
+    is the most it is declared to carry (files_bytes): a returned change is never expanded beyond it."""
     if not reads.get('returns_branch'):
         return None
     return {'branch': reads['returns_branch'], 'path': f'{RETURNS_PREFIX}{job}', 'binary': bool(reads['returns_binary']),
-            'part_lines': reads['returns_part_lines']}
+            'part_lines': reads['returns_part_lines'], 'bound': reads['files_bytes']}
 
 
 def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=None, returns=False):

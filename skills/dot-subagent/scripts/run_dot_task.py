@@ -298,11 +298,16 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
               + ("; the next run of this command reads the returned change again" if isinstance(exc, return_change.NotFetched)
                  else ""), file=sys.stderr)
         return EXIT_FAILED
+    except OSError as exc:
+        # Each file is written by itself and says its own failure (return_change.write); this is a failure before
+        # any file was written (the reply's change could not be saved or checked here).
+        print(f"ERROR: nothing was written: {type(exc).__name__}: {exc}. The reply is kept at {saved}", file=sys.stderr)
+        return EXIT_FAILED
     finally:
         if claim:
             registry.release_external_claim(claim, path=db)
-    for name, state in results:
-        print(f"returned {name}: {unpack_files.APPLY_SAYS[state]}", file=sys.stderr)
+    for name, state, *why in results:
+        print(f"returned {name}: {unpack_files.APPLY_SAYS[state]}" + "".join(f" ({w})" for w in why), file=sys.stderr)
     if manifest.get("apply") and not results:
         print("returned no files: nothing was written into the workspace", file=sys.stderr)
     said = [line.strip() for line in message.splitlines() if line.strip().lower().startswith("verified on:")]
@@ -311,7 +316,7 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     print(f"verified on: {where} (as the reply says)" if where else
           f"verified on: the reply does not say; the runner is declared as {declared}", file=sys.stderr)
     print(f"not verified on this machine; workspace {manifest['root']}; reply saved to {saved}", file=sys.stderr)
-    held = [name for name, state in results if state not in ("ok", "removed", "same") and manifest.get("apply")]
+    held = [name for name, state, *_ in results if state not in ("ok", "removed", "same") and manifest.get("apply")]
     if held:
         print(f"ERROR: {len(held)} returned file(s) were not written: {', '.join(held)}", file=sys.stderr)
         return EXIT_FAILED

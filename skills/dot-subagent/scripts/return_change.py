@@ -15,13 +15,13 @@ runner reported. Only then is each changed, added or removed file written under 
 """
 
 import base64
-import gzip
 import hashlib
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+import zlib
 
 import github_return
 import unpack_files
@@ -49,8 +49,11 @@ def reported(message):
 
 
 def fetch(repo, returns, line, get=github_return.gh_get):
-    """The patch the FILE `line` names, read from returns['path'] on returns['branch'] and checked by size and sha256."""
+    """The patch the FILE `line` names, read from returns['path'] on returns['branch'] and checked by size and sha256.
+    It is never expanded beyond returns['bound'], the most this runner is declared to carry (a bound from this side,
+    not the runner's own number): beyond it, Refused. What does not decode or match is NotFetched: read again later."""
     _, size, digest, parts, zipped = line
+    bound = returns['bound']
     try:
         joined = b''.join(get(repo, returns['branch'], f"{returns['path']}/{PATCH}.part{n:03d}.b64.txt")
                           for n in range(1, int(parts) + 1))
@@ -59,12 +62,20 @@ def fetch(repo, returns, line, get=github_return.gh_get):
                          f"{returns['branch']} of {repo} ({exc})") from None
     try:
         data = base64.b64decode(joined)
-        data = gzip.decompress(data) if zipped == 'yes' else data
-    except (ValueError, OSError, EOFError) as exc:
-        raise Refused(f'the {parts} part(s) of the returned change do not decode ({exc})') from None
+        if zipped == 'yes':
+            unzip = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            data = unzip.decompress(data, bound + 1)
+            if len(data) <= bound and not unzip.eof:
+                raise ValueError('the gzip stream ends early')
+    except (ValueError, zlib.error) as exc:
+        raise NotFetched(f'the {parts} part(s) of the returned change do not decode ({exc})') from None
+    if len(data) > bound:
+        raise Refused(f'the returned change expands beyond {bound} bytes, the most this runner is declared to carry '
+                      '(files_bytes), so it is not read further')
     if len(data) != int(size) or hashlib.sha256(data).hexdigest() != digest.lower():
-        raise Refused(f'the returned change is {len(data)} bytes with sha256 {hashlib.sha256(data).hexdigest()}, not '
-                      f'the {size} bytes with sha256 {digest.lower()} the reply reports')
+        raise NotFetched(f'the returned change is {len(data)} bytes with sha256 {hashlib.sha256(data).hexdigest()}, not '
+                         f'the {size} bytes with sha256 {digest.lower()} the reply reports (the runner may still have been '
+                         'writing it)')
     return data
 
 
@@ -95,8 +106,9 @@ def _not_text(data):
 
 def changes(root, transfer, patch, tree):
     """Apply `patch` to the files the runner was given, in a scratch repository that reads the workspace's objects, and
-    check that it gives `tree`. Yields (path, new mode or None when removed, bytes as git keeps them or None, bytes as
-    they would be checked out here or None) for each file the change touches."""
+    check that it gives `tree`. Returns [(path, new mode or None when removed, bytes as git keeps them or None, bytes
+    as they would be checked out here or None, problem or None)] for each file the change touches; `problem`
+    'not_utf8_name' for a name that is not UTF-8 (nothing of it is read)."""
     objects = Path(_git('-C', str(root), 'rev-parse', '--path-format=absolute', '--git-common-dir', env=_env())
                    .decode('utf-8', 'replace').strip()) / 'objects'
     with tempfile.TemporaryDirectory(prefix='agentcompass-return-') as scratch:
@@ -128,15 +140,19 @@ def changes(root, transfer, patch, tree):
             if not meta:
                 continue
             _, new_mode, _, new_blob, status = meta.decode().lstrip(':').split(' ')
-            name = path.decode('utf-8')
+            try:
+                name = path.decode('utf-8')
+            except UnicodeDecodeError:
+                out.append((path.decode('utf-8', 'backslashreplace'), None, None, None, 'not_utf8_name'))
+                continue
             if status == 'D':
-                out.append((name, None, None, None))
+                out.append((name, None, None, None, None))
                 continue
             kept = _git('cat-file', 'blob', new_blob, env=env, cwd=scratch)
             here = (_git('-C', str(root), 'cat-file', '--filters', f'--path={name}', new_blob, env=reading,
                          own_config=True)
                     if new_mode in ('100644', '100755') else None)
-            out.append((name, new_mode, kept, here))
+            out.append((name, new_mode, kept, here, None))
         return out
 
 
@@ -155,13 +171,22 @@ def collect(message, manifest, saved_dir, get=github_return.gh_get):
                           f'`FILE {PATCH} ...` line naming the returned change')
         _mark(saved_dir)
         return []
-    patch = fetch(transfer['repo'], returns, line, get)
+    try:
+        patch = fetch(transfer['repo'], returns, line, get)
+    except NotFetched:
+        raise
+    except Refused:
+        _mark(saved_dir)        # read, and refused for good: what the runner wrote may go
+        raise
     _mark(saved_dir)
     (Path(saved_dir) / PATCH).write_bytes(patch)
     root = Path(manifest['root']).resolve()
     shown = manifest.get('files') or {}
-    planned = []
-    for name, mode, kept, here in changes(root, transfer, patch, tree):
+    planned, seen = [], set()
+    for name, mode, kept, here, problem in changes(root, transfer, patch, tree):
+        if problem:
+            planned.append((name, problem, None, None))
+            continue
         if mode is not None and here is None:
             planned.append((name, 'not_a_file', None, None))
             continue
@@ -169,23 +194,53 @@ def collect(message, manifest, saved_dir, get=github_return.gh_get):
             planned.append((name, 'binary', None, None))
             continue
         status, target = unpack_files.admit(root, shown, name, here)
+        if target is not None and unpack_files.taken(seen, target):
+            status = 'duplicate'
+        elif status is None:
+            status = blocked(root, target, here is None)
         planned.append((name, status, target, here))
-    results = []
-    for name, status, target, here in planned:
-        if status is None and here is None:
+    if any(status == 'blocked' for _, status, _, _ in planned):
+        # What can be known before writing says not every admitted file can be written: none is.
+        return [(name, 'held' if status is None else status) for name, status, _, _ in planned]
+    return [write(root, name, status, target, here) for name, status, target, here in planned]
+
+
+def blocked(root, target, removing):
+    """'blocked' when an admitted file cannot be written (or removed) here, as far as can be known before writing: a
+    file stands where one of its directories would be, or the file there is read-only; else None."""
+    if target.exists() and not (target.is_file() and os.access(target, os.W_OK)):
+        return 'blocked'
+    if removing:
+        return None
+    parent = target.parent
+    while parent != root and not parent.exists():
+        parent = parent.parent
+    return None if parent.is_dir() else 'blocked'
+
+
+def write(root, name, status, target, here):
+    """Write (or remove) one admitted file: (name, outcome) and, when the file system refuses, its error. A file is
+    replaced whole (written beside it, then moved over it), so a failed write leaves it as it was."""
+    if status is not None:
+        return name, status
+    try:
+        if here is None:
             target.unlink()
             parent = target.parent
             while parent != root and parent.is_dir() and not any(parent.iterdir()):
                 parent.rmdir()
                 parent = parent.parent
-            results.append((name, 'removed'))
-        elif status is None:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(here)
-            results.append((name, 'ok'))
-        else:
-            results.append((name, status))
-    return results
+            return name, 'removed'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        beside = target.with_name(target.name + '.agentcompass-return')
+        try:
+            beside.write_bytes(here)
+            os.replace(beside, target)
+        finally:
+            beside.unlink(missing_ok=True)
+        return name, 'ok'
+    except OSError as exc:
+        return name, 'write_failed', f'{type(exc).__name__}: {exc}'
 
 
 def _mark(saved_dir):

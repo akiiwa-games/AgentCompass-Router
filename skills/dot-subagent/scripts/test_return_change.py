@@ -38,8 +38,9 @@ class Runner:
         git(self.dir, 'checkout-index', '-a', '-f')
         self.tree = tree
 
-    def reply(self, part_lines=2):
-        git(self.dir, 'add', '-A', '-f')
+    def reply(self, part_lines=2, add=True):
+        if add:
+            git(self.dir, 'add', '-A', '-f')
         patch = git(self.dir, 'diff', '--cached', '--binary', '--full-index', '--no-renames', self.tree)
         made = git(self.dir, 'write-tree').decode().strip()
         lines = base64.encodebytes(gzip.compress(patch, mtime=0)).splitlines(keepends=True)
@@ -77,7 +78,8 @@ class ACollectedChangeIsTheRunnersChangeToTheCommitItWasGiven(unittest.TestCase)
                          'files': {n: unpack_files.digest(d) for n, d in files.items()},
                          'transfer': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j', 'tree': self.tree,
                                       'entries': entries,
-                                      'returns': {'branch': 'dot-returns', 'path': 'returns/j', 'binary': True}}}
+                                      'returns': {'branch': 'dot-returns', 'path': 'returns/j', 'binary': True,
+                                                  'bound': 10 ** 6}}}
         self.runner = Runner(self.root / 'runner', entries, self.tree, self.ws)
         self.saved = self.root / 'saved'
         self.saved.mkdir()
@@ -122,6 +124,9 @@ class ACollectedChangeIsTheRunnersChangeToTheCommitItWasGiven(unittest.TestCase)
                             (message.replace(claimed, '1' * 64), 'sha256')):
             with self.subTest(why=why), self.assertRaisesRegex(return_change.Refused, why):
                 self.collect(broken, served)
+        # A patch that does not match the reply may be one the runner is still writing: read again, never ended.
+        with self.assertRaises(return_change.NotFetched):
+            self.collect(message.replace(claimed, '1' * 64), served)
         after = {p: p.read_bytes() for p in self.ws.rglob('*') if p.is_file() and '.git' not in p.parts}
         self.assertEqual(before, after)
 
@@ -134,6 +139,69 @@ class ACollectedChangeIsTheRunnersChangeToTheCommitItWasGiven(unittest.TestCase)
             self.manifest['transfer']['returns'], binary=False)))
         self.assertEqual(self.collect(message, served, manifest), [('img.bin', 'binary')])
         self.assertFalse((self.ws / 'img.bin').exists())
+
+    def test_nothing_is_written_unless_every_admitted_file_can_be_and_a_refused_write_is_named(self):
+        # Rule (return_change.collect, blocked): when what can be known before writing says an admitted file cannot be
+        # written (here: read-only), no file is written; a write the file system refuses anyway is named per file
+        # and leaves that file as it was.
+        self.change()
+        message, served, _ = self.runner.reply()
+        before = {p: p.read_bytes() for p in self.ws.rglob('*') if p.is_file() and '.git' not in p.parts}
+        os.chmod(self.ws / 'doc.md', 0o444)
+        self.addCleanup(os.chmod, self.ws / 'doc.md', 0o644)
+        said = dict(self.collect(message, served))
+        self.assertEqual(said['doc.md'], 'blocked')
+        self.assertEqual({said[n] for n in ('crlf.txt', 'old.txt', 'new.txt', 'pkg/img.bin')}, {'held'})
+        after = {p: p.read_bytes() for p in self.ws.rglob('*') if p.is_file() and '.git' not in p.parts}
+        self.assertEqual(before, after)
+        os.chmod(self.ws / 'doc.md', 0o644)
+        real = os.replace
+
+        def refuse(src, dst):
+            if Path(dst).name == 'crlf.txt':
+                raise PermissionError(13, 'in use')
+            real(src, dst)
+        with mock.patch.object(return_change.os, 'replace', refuse):
+            said = {row[0]: row[1:] for row in self.collect(message, served)}
+        self.assertEqual(said['crlf.txt'][0], 'write_failed')
+        self.assertIn('in use', said['crlf.txt'][1])
+        self.assertEqual((self.ws / 'crlf.txt').read_bytes(), b'a\r\nb\r\n')
+        self.assertEqual(said['doc.md'], ('ok',))
+        self.assertEqual(sorted(p.name for p in self.ws.iterdir()), ['.git', 'crlf.txt', 'doc.md', 'kept.txt', 'new.txt',
+                                                                     'pkg'])
+
+    def test_a_name_that_is_not_utf8_is_refused_by_that_reason(self):
+        # Rule (return_change.changes): a returned file whose name is not UTF-8 is refused as that, not a crash.
+        blob = git(self.runner.dir, 'hash-object', '-w', '--stdin', data=b'odd\n').decode().strip()
+        git(self.runner.dir, 'update-index', '--add', '--index-info', data=f'100644 {blob}\t'.encode() + b'\xffodd.txt\n')
+        message, served, _ = self.runner.reply(add=False)
+        self.assertEqual(self.collect(message, served), [('\\xffodd.txt', 'not_utf8_name')])
+
+    def test_a_return_is_never_expanded_beyond_what_the_runner_is_declared_to_carry(self):
+        # Rule (return_change.fetch, bound): the patch is decompressed only up to the declared bound (files_bytes),
+        # whatever size the reply claims; beyond it the return is refused for good (and marked read, so it is removed).
+        bomb = gzip.compress(b'\0' * (8 * 10 ** 6), mtime=0)
+        served = {'returns/j/change.patch.part001.b64.txt': base64.encodebytes(bomb)}
+        message = (f'RESULT TREE {self.tree}\nFILE change.patch 10 {"0" * 64} parts=1 gzip=yes\n')
+        manifest = dict(self.manifest, transfer=dict(self.manifest['transfer'], returns=dict(
+            self.manifest['transfer']['returns'], bound=1000)))
+        produced, real = [], return_change.zlib.decompressobj
+
+        class Counted:
+            def __init__(self, *args):
+                self.inner = real(*args)
+
+            def decompress(self, *args):
+                produced.append(self.inner.decompress(*args))
+                return produced[-1]
+
+            eof = property(lambda self: self.inner.eof)
+        with mock.patch.object(return_change.zlib, 'decompressobj', Counted):
+            with self.assertRaisesRegex(return_change.Refused, 'beyond 1000') as caught:
+                self.collect(message, served, manifest)
+        self.assertNotIsInstance(caught.exception, return_change.NotFetched)
+        self.assertLessEqual(sum(map(len, produced)), 1001)
+        self.assertTrue(return_change.read(self.saved / 'manifest.json'))
 
 
 if __name__ == '__main__':
