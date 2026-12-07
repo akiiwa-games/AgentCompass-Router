@@ -1641,8 +1641,13 @@ def _discover_gemini_app(home, environ, cache_rows):
         row = {'family': gemini_task.SURFACE, 'provider': gemini_task.SURFACE, 'sources': ['gemini-web', 'usage-cache'],
                'status': 'missing_client' if why else 'ready', 'billing': 'subscription', 'execution': 'remote',
                'dispatch': 'automatic', **({'plan': cached['plan_label']} if cached.get('plan_label') else {})}
+        hold = gemini_task.owner_hold(name)
         if why:
             row['reason'] = why
+        elif hold:
+            # An owner stop of a run, out of routing until a run or a reading gets past that page (gemini_task).
+            row.update(status=account_state.AUTH_FAILED if hold['status'] == 'login_required' else
+                       account_state.SURFACE_FAILING, reason=gemini_task.owner_step(name, hold['status'], environ))
         elif cached.get('error_code') == 'login_required':
             row.update(status=account_state.AUTH_FAILED, reason=(
                 'signed out of gemini.google.com in its gemini-web bridge profile; the owner signs in once with '

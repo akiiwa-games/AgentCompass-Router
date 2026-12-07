@@ -874,10 +874,15 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
                     label=getattr(args, 'title', None))
             except registry.WorkspaceBusy as busy:
                 return workspace_blocked(out, busy.workspace, busy.holders, dispatch_mode='gemini-app')
-    composed = gemini_task.compose(text, names, base_dir, expect_files=writing)
-    run_id, run_dir = gemini_task.prepare(bundle.get('account'), composed, manifest=manifest,
-                                          runs_on=(remote or {}).get('abilities', {}).get('runs_on'),
-                                          decision_id=decision.get('decision_id'))
+    try:
+        composed = gemini_task.compose(text, names, base_dir, expect_files=writing)
+        run_id, run_dir = gemini_task.prepare(bundle.get('account'), composed, manifest=manifest,
+                                              runs_on=(remote or {}).get('abilities', {}).get('runs_on'),
+                                              decision_id=decision.get('decision_id'), writes=writing)
+    except BaseException:
+        if claim:
+            registry.release_external_claim(claim)      # nothing was prepared, so nothing can be sent
+        raise
     public_data.effect('gemini-task worker launch')     # the run is recorded before the parent sends it: never repeated
     recorded = None
     if decision.get('decision_id'):

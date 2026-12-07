@@ -2523,8 +2523,8 @@ def fetch_antigravity_usage() -> ProviderUsage:
     return result
 
 
-# The Gemini app's allowance page (gemini_task): each reading opens a background tab of the gemini-web tool's Chrome
-# (started minimized when stopped, and stopped again), so it is read hourly, as Antigravity is.
+# The Gemini app's allowance page (gemini_task): a reading opens a background tab of the gemini-web tool's Chrome when it
+# is running and never starts it, read hourly, as Antigravity is.
 GEMINI_APP_REFRESH_SECONDS = 3600
 
 
@@ -2533,26 +2533,47 @@ def _gemini_task():
     return gemini_task
 
 
+def gemini_app_reading(provider_id: str, answer: dict[str, Any]) -> ProviderUsage | None:
+    """A good `usage` answer of the gemini-web tool as a reading of the account, at the time the tool read it."""
+    task = _gemini_task()
+    plan, windows = task.usage_windows(answer)
+    if answer.get("status") != "ok" or not windows:
+        return None
+    return ProviderUsage(
+        provider_id, f"Gemini app {task.account_name(provider_id)}", plan_label=plan, plan_source="usage_api",
+        windows=[UsageWindow(w["id"], w["label"], w["used_pct"], w["resets_at"]) for w in windows],
+        fetched_at=answer.get("read_at") or datetime.now(timezone.utc).isoformat(),
+    )
+
+
+def put_gemini_app_reading(provider_id: str, answer: dict[str, Any]) -> None:
+    """The allowance a Gemini Task run read while its bridge was up (gemini_task.run), cached as any reading is."""
+    result = gemini_app_reading(provider_id, answer)
+    if result is not None:
+        cache_put_provider(result)
+
+
 def fetch_gemini_app_usage(provider_id: str) -> ProviderUsage:
-    """The Gemini app's usage windows of one gemini-web bridge account (gemini_task.read_usage). A signed-out profile
-    is kept as the error code `login_required`; no page text is stored."""
+    """The Gemini app's usage windows of one gemini-web bridge account (gemini_task.read_usage). A stopped bridge is not
+    started: the last reading is kept with its own time. A signed-out profile is kept as the error code
+    `login_required`; no page text is stored."""
     task = _gemini_task()
     try:
         answer = task.read_usage(provider_id)
     except Exception:
         return stale_provider_usage(provider_id, _tr("更新失败", "Update failed"))
+    task.observe_reading(provider_id, answer)
     status = answer.get("status")
+    if status == "bridge_stopped":
+        kept = cache_get_provider(provider_id)
+        if kept is not None:
+            return kept
     if status != "ok":
         code = status if isinstance(status, str) and re.fullmatch(r"[a-z_]{1,40}", status) else "read_failed"
         return stale_provider_usage(provider_id, _tr("更新失败", "Update failed"), code=code)
-    plan, windows = task.usage_windows(answer)
-    if not windows:
+    result = gemini_app_reading(provider_id, answer)
+    if result is None:
         return stale_provider_usage(provider_id, _tr("更新失败", "Update failed"), code="usage_unreadable")
-    result = ProviderUsage(
-        provider_id, f"Gemini app {task.account_name(provider_id)}", plan_label=plan, plan_source="usage_api",
-        windows=[UsageWindow(w["id"], w["label"], w["used_pct"], w["resets_at"]) for w in windows],
-        fetched_at=datetime.now(timezone.utc).isoformat(),
-    )
     cache_put_provider(result)
     return result
 

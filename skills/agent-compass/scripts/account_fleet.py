@@ -554,8 +554,8 @@ def dispatch_allowed_efforts(bundle, accounts, model=None):
     return tuple(own) if isinstance(own, (list, tuple)) else ()
 
 
-# The account families whose bundles the launch code can start (roll.CLI_RUNS, Paseo providers, the Dot and ChatGPT Web
-# runners). A reference row of another family, or an effort the family's launch contract does not offer, needs a release.
+# The account families whose bundles the launch code can start (roll.CLI_RUNS, Paseo providers, the Dot, ChatGPT Web and
+# Gemini Task runners). A reference row of another family, or an effort the family's launch contract does not offer, needs a release.
 CLI_FAMILIES = ('claude', 'codex', 'pi', 'omp', 'opencode', 'grok', 'grok-bot', 'antigravity')
 LAUNCH_FAMILIES = (*CLI_FAMILIES, 'dot', 'chatgpt-web', 'gemini-app')
 LAUNCH_HARNESSES = (*(f for f in LAUNCH_FAMILIES if f != 'antigravity'), 'antigravity-resilient')

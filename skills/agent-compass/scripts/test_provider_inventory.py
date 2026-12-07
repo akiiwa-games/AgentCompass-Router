@@ -217,6 +217,17 @@ class DiscoveryTests(unittest.TestCase):
         applied = self.apply(snap)
         self.assertTrue(applied['accounts']['gemini-app-b']['bundles']['gemini-app-b__task'].get('discovery_unavailable'))
         self.assertFalse(applied['accounts']['gemini-app-a']['bundles']['gemini-app-a__task'].get('discovery_unavailable'))
+        # Rule (gemini_task.owner_hold): an owner stop of a run takes a ready account out at once, with the owner step,
+        # until a reading gets past that page.
+        import gemini_task
+        gemini_task.hold_for_owner('gemini-app-a', 'dialog_required', 'after_send')
+        held = self.discover()['accounts']['gemini-app-a']
+        self.assertEqual(held['status'], 'surface_failing')
+        self.assertIn('owner', held['reason'])
+        gemini_task.observe_reading('gemini-app-a', {'status': 'ok', 'dialog_probe': {'dialog': True}})
+        self.assertEqual(self.discover()['accounts']['gemini-app-a']['status'], 'surface_failing')
+        gemini_task.observe_reading('gemini-app-a', {'status': 'ok', 'dialog_probe': {'dialog': False}})
+        self.assertEqual(self.discover()['accounts']['gemini-app-a']['status'], 'ready')
         self.env = {'PATH': ''}
         gone = self.discover()
         self.assertEqual(gone['accounts']['gemini-app-a']['status'], 'missing_client')

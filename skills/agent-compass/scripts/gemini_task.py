@@ -9,14 +9,18 @@ The tool stays in its own repository and is found here at run time, never config
   own interpreter may not have).
 - `list_accounts`: the tool's `accounts` command (bridge account names only). A bridge account `<name>` is the router
   account `gemini-app-<name>` (ACCOUNT_PREFIX); whether it is signed in is learned from its usage reading.
-- `read_usage` / `usage_windows`: the tool's `usage` command, the allowance page's two windows (`current`, `weekly`) in
-  percent with their reset times, read like any other account's windows by the usage collector.
+- `read_usage` / `usage_windows`: the tool's background `usage --if-running`, the allowance page's two windows
+  (`current`, `weekly`) in percent with their reset times, read like any other account's windows by the usage
+  collector. It never starts a stopped bridge (Chrome shows a window while it starts), so the collector keeps the
+  last reading with its time until a bridge is up; a task run reads the allowance at its end (`run`).
 
 A launch (`prepare`, from roll) writes the prompt and the run's facts into a run directory and hands the parent one
 command (`agentcompass gemini-task run --run <dir>`), which sends the prompt once, waits for the task, applies the files
 it returns against the workspace manifest and says what became of everything (`run`). A sent prompt is never sent again:
 an attempt whose `state.json` says `submitted` is only ever collected (the tool's `collect`, by the conversation's
-address), never re-run. Statuses that need the owner (OWNER_ACTIONS) reach the parent as that, with what to do.
+address), never re-run; nor is any attempt whose runner did not end by itself before sending (the tool writes
+`send_started` before it clicks Send and `final` when it ends). Statuses that need the owner (OWNER_ACTIONS) reach
+the parent as that, and take the account out of routing until a fact clears them (`owner_hold`).
 """
 import argparse
 import json
@@ -43,10 +47,12 @@ WINDOWS = {'current-usage': ('current', 'Current'), 'weekly-usage': ('weekly', '
 CONVERSATION = re.compile(r'^https://gemini\.google\.com/app/[0-9a-f]{8,}$')
 LIST_SECONDS = 60
 USAGE_SECONDS = 180         # a stopped bridge is started (minimized), the page read, the bridge stopped again
-WAIT_SECONDS = 1800         # how long `run` waits for the task after sending
+# How long `run` waits for the task after sending: with the grace below it ends within the 30 minutes a host's background
+# command commonly gets, so its own timeout, and the bridge's release, happen before the host kills it.
+WAIT_SECONDS = 1380
 RUN_GRACE_SECONDS = 300     # beyond the wait: page load, Task switch, send and the closing reads
-STATE_DIR = Path(os.environ.get('ROUTER_STATE_DIR') or Path.home() / '.agent-compass').expanduser()
-RUNS_DIR = STATE_DIR / 'gemini-task-runs'
+RELEASE_SECONDS = 60
+HOLDS_FILE = 'gemini-task-holds.json'
 DOT_SCRIPTS = Path(__file__).resolve().parents[2] / 'dot-subagent' / 'scripts'
 
 # What the owner does for each status the tool stops on for them. These reach the parent as owner actions, never as
@@ -68,6 +74,10 @@ CHANNEL_NOTE = ('\n## Reply format on this channel\n'
                 'Your reply is read as rendered text, where indentation survives only inside code blocks. Put each file '
                 'block, from its `=== FILE:` line to its `=== END FILE ===` line, inside a code block of its own (a line '
                 'of three backticks before and after it). Compute each sha256 over the file exactly as you wrote it.\n')
+
+
+def state_dir():
+    return Path(os.environ.get('ROUTER_STATE_DIR') or Path.home() / '.agent-compass').expanduser()
 
 
 def _home(home=None, environ=None):
@@ -141,9 +151,72 @@ def list_accounts(environ=None, home=None):
 
 
 def read_usage(account, environ=None, home=None):
-    """The tool's reading of the account's allowance page; a bridge it starts for the reading is stopped again."""
-    answer, _ = _tool(['usage', '--account', account_name(account), '--stop-started'], USAGE_SECONDS, environ, home)
+    """The tool's background reading of the account's allowance page: `bridge_stopped` when its bridge is not running
+    (none is started), and with a dialog hold on the account also whether a dialog still stops the page (`--probe-task`)."""
+    probe = ['--probe-task'] if (owner_hold(account) or {}).get('status') == 'dialog_required' else []
+    answer, _ = _tool(['usage', '--account', account_name(account), '--if-running', *probe], USAGE_SECONDS, environ, home)
     return answer
+
+
+# ---- owner holds ---------------------------------------------------------------------------------------------------
+# An owner stop (`login_required`, `dialog_required`) takes the account out of routing at once, with the owner step as the
+# reason, until a fact clears it: a run that got past that page, or a reading that did (a good allowance reading after a
+# sign-in stop; a dialog probe that found none after a dialog stop). No person clears it and no time ends it.
+
+def _holds_path():
+    return state_dir() / HOLDS_FILE
+
+
+def _holds():
+    try:
+        doc = json.loads(_holds_path().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _write_holds(change):
+    import override_store
+    path = _holds_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with override_store.locked(path):
+        doc = _holds()
+        change(doc)
+        override_store.write(path, doc)
+
+
+def owner_hold(account):
+    """The account's owner hold ({status, at, where}), or None."""
+    hold = _holds().get(account)
+    return hold if isinstance(hold, dict) and hold.get('status') in ('login_required', 'dialog_required') else None
+
+
+def hold_for_owner(account, status, where=None):
+    from datetime import datetime, timezone
+    _write_holds(lambda doc: doc.__setitem__(account, {'status': status, 'where': where,
+                                                       'at': datetime.now(timezone.utc).isoformat()}))
+
+
+def clear_owner_hold(account):
+    if owner_hold(account):
+        _write_holds(lambda doc: doc.pop(account, None))
+
+
+def observe_reading(account, answer):
+    """A reading clears the hold it got past: a good allowance reading a sign-in hold, a probe with no dialog a dialog
+    hold. The first-use consent opens only when a task is sent, so a probe clears what it can see and a run that meets
+    the consent again holds the account again."""
+    hold = owner_hold(account)
+    if not hold or not isinstance(answer, dict) or answer.get('status') != 'ok':
+        return
+    if hold['status'] == 'login_required' or (answer.get('dialog_probe') or {}).get('dialog') is False:
+        clear_owner_hold(account)
+
+
+def owner_step(account, status, environ=None):
+    """The owner action of an owner hold, in the words a person acts on."""
+    return OWNER_ACTIONS[status].format(tool=tool_dir(environ=environ) or '<gemini-web>', account=account_name(account),
+                                        url='its conversation')
 
 
 def usage_windows(answer):
@@ -171,14 +244,15 @@ def compose(prompt_text, files=None, base_dir=None, expect_files=False):
     return text.rstrip() + '\n' + (CHANNEL_NOTE if expect_files else '')
 
 
-def prepare(account, text, *, manifest=None, runs_on=None, decision_id=None, runs_dir=None):
+def prepare(account, text, *, manifest=None, runs_on=None, decision_id=None, writes=False, runs_dir=None):
     """A new run directory holding the prompt and the run's facts; returns (run id, run directory)."""
     run_id = uuid.uuid4().hex
-    run_dir = Path(runs_dir or RUNS_DIR) / run_id
+    run_dir = Path(runs_dir or state_dir() / 'gemini-task-runs') / run_id
     run_dir.mkdir(parents=True)
     (run_dir / 'prompt.md').write_bytes(text.encode('utf-8'))
     facts = {'schema': 'agent-compass.gemini-task-run.v1', 'run_id': run_id, 'account': account,
-             'manifest': str(manifest) if manifest else None, 'runs_on': runs_on, 'decision_id': decision_id}
+             'manifest': str(manifest) if manifest else None, 'runs_on': runs_on, 'decision_id': decision_id,
+             'writes': bool(writes)}
     (run_dir / 'run.json').write_text(json.dumps(facts, indent=1) + '\n', encoding='utf-8', newline='\n')
     return run_id, run_dir
 
@@ -200,15 +274,58 @@ def _registry():
 
 
 def _registry_note(how, run_id, note=None):
-    """Tell the dispatch registry what became of the run (a missing or unreadable registry is not this run's fault)."""
+    """Tell the dispatch registry what became of the run (a missing or unreadable registry is not this run's fault):
+    completed, seen open, not sent (its workspace hold ends now; the row stays open for a later send) or failed."""
     try:
         registry = _registry()
         if how == 'completed':
             registry.complete_external(SURFACE, run_id)
         elif how == 'open':
             registry.external_task_runs(SURFACE, run_id)
+        elif how == 'not_sent':
+            registry.end_external_hold(SURFACE, run_id)
         else:
             registry.settle_host_claim(f'{SURFACE}:{run_id}', 'failed', note)
+    except Exception:
+        pass
+
+
+def _take_workspace(facts, run_id):
+    """Before a send of writing work: the run's row holds its workspace again (a hold an earlier unsent attempt ended),
+    or another writer has it and nothing may be sent. None when the send may go ahead."""
+    if not facts.get('writes'):
+        return None
+    try:
+        registry = _registry()
+        row = registry.external_task_runs(SURFACE, run_id)
+        busy = bool(row and row.get('state') == registry.EXTERNAL_LAUNCHED and row.get('workspace')
+                    and registry.parse(row['lease_until']) <= registry.utcnow())
+    except Exception:
+        return None
+    return ({'status': 'workspace_has_active_writer', 'do_not_resend': False,
+             'next': 'Another writer holds the workspace now; nothing was sent. Run this command again once it is free.'}
+            if busy else None)
+
+
+def not_sent(state):
+    """True only for an attempt whose runner ended by itself (`final`) before it started sending: the one attempt
+    that may be followed by a new send. A missing, unfinished or killed attempt may have been sent."""
+    return bool(state) and bool(state.get('final')) and not state.get('send_started') and not state.get('submitted')
+
+
+def _applied(attempt):
+    try:
+        return json.loads((attempt / 'applied.json').read_text(encoding='utf-8')).get('code')
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _keep_reading(account, answer):
+    """The allowance a task run read while its bridge was up, into the usage cache as any reading is."""
+    observe_reading(account, answer)
+    try:
+        import usage_core
+        usage_core.put_gemini_app_reading(account, answer)
     except Exception:
         pass
 
@@ -251,39 +368,66 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None):
     attempts = _attempts(run_dir)
     last = attempts[-1] if attempts else None
     state = _state(last) if last else None
+    url = str((state or {}).get('conversation_url') or '')
+    sending = False
     try:
         if state and state.get('status') == 'completed':
-            pass                                    # collected before: settle again from what is on disk
-        elif state and state.get('submitted'):
-            # Sent before: never again. Collect it by its conversation's address when the page gave one.
-            if not CONVERSATION.match(str(state.get('conversation_url') or '')):
-                return ({'status': state.get('status'), 'run': str(run_dir), 'do_not_resend': True,
-                         'next': 'The prompt was sent, but its conversation has no address to collect it by. Do not '
-                                 'send it again: the owner finds it among the Gemini app\'s recent tasks.'}, EXIT_FAILED)
+            # Collected before. When its files could not all be written (a reply whose formatting broke a hash), the
+            # answer is read again from the conversation; it is never sent again.
+            if facts.get('manifest') and _applied(last) not in (None, EXIT_OK) and CONVERSATION.match(url):
+                _tool(['collect', '--out', str(last), '--wait', str(wait), '--again', '--stop-started'],
+                      wait + RUN_GRACE_SECONDS, environ)
+        elif last is not None and not not_sent(state):
+            # Sent, or may have been: never again. Collected by its conversation's address when the page gave one.
+            if not CONVERSATION.match(url):
+                return ({'status': (state or {}).get('status') or 'unknown', 'run': str(run_dir), 'do_not_resend': True,
+                         'next': 'The prompt may have been sent (its runner sent it, or did not end by itself) and its '
+                                 'conversation has no address to collect it by. Do not send it again: the owner finds '
+                                 'it among the Gemini app\'s recent tasks.'}, EXIT_FAILED)
             _tool(['collect', '--out', str(last), '--wait', str(wait), '--stop-started'], wait + RUN_GRACE_SECONDS, environ)
         else:
+            blocked = _take_workspace(facts, run_id)
+            if blocked:
+                return dict(blocked, run=str(run_dir)), EXIT_FAILED
+            sending = True
             last = run_dir / f'attempt-{len(attempts) + 1}'
             _tool(['run', '--task', '--account', account_name(account), '--prompt-file', str(run_dir / 'prompt.md'),
                    '--out', str(last), '--wait', str(wait), '--stop-started'], wait + RUN_GRACE_SECONDS, environ)
     except subprocess.TimeoutExpired:
-        state = _state(last) or {}
-        return ({'status': 'runner_timeout', 'run': str(run_dir), 'do_not_resend': bool(state.get('submitted')),
-                 'next': 'The gemini-web runner did not end in time. Run this command again: a sent prompt is only '
-                         'collected, never sent again.'}, EXIT_PENDING)
+        # The runner was killed: the bridge it started is stopped (`release`), and the attempt, which did not end by
+        # itself, is only ever collected from here on.
+        try:
+            _tool(['release', '--out', str(last)], RELEASE_SECONDS, environ)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return ({'status': 'runner_timeout', 'run': str(run_dir), 'do_not_resend': True,
+                 'next': 'The gemini-web runner did not end in time. Run this command again: it collects the task by '
+                         'its conversation\'s address when the page gave one, and never sends the prompt again.'},
+                EXIT_PENDING)
     except OSError as exc:
-        return {'status': 'tool_unavailable', 'run': str(run_dir), 'next': str(exc)}, EXIT_FAILED
+        if _state(last) is None:
+            if sending:
+                _registry_note('not_sent', run_id)
+            return {'status': 'tool_unavailable', 'run': str(run_dir), 'next': str(exc)}, EXIT_FAILED
     state = _state(last) or {}
     status = state.get('status') or 'runner_error'
+    sent = not not_sent(state)
+    if isinstance(state.get('usage'), dict):
+        _keep_reading(account, state['usage'])
     answer = {'status': status, 'run': str(run_dir), 'attempt': last.name, 'account': account,
               'conversation_url': state.get('conversation_url'), 'model': state.get('model'),
-              'steps': state.get('steps'), 'do_not_resend': bool(state.get('do_not_resend') or state.get('submitted'))}
+              'steps': state.get('steps'), 'do_not_resend': sent}
+    if status not in ('login_required', 'dialog_required') and (state.get('send_started') or status == 'completed'):
+        clear_owner_hold(account)                   # this run got past the page an owner stop was on
     if status == 'completed':
         response = (last / 'response.md').read_text(encoding='utf-8')
         answer['response_file'] = str(last / 'response.md')
         code = EXIT_OK
         if facts.get('manifest'):
             code = _apply(facts, response, run_id)
-            answer['files'] = 'written as stderr says' if code == EXIT_OK else 'not all written: stderr says which'
+            (last / 'applied.json').write_text(json.dumps({'code': code}) + '\n', encoding='utf-8', newline='\n')
+            answer['files'] = ('written as stderr says' if code == EXIT_OK else 'not all written: stderr says which; run '
+                               'this command again to read the answer once more from the conversation (never resent)')
         said = [line.split(':', 1)[1].strip() for line in response.splitlines()
                 if line.strip().lower().startswith('verified on:')]
         answer['verified_on'] = said[-1] if said else None
@@ -297,30 +441,28 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None):
         answer['owner_action'] = OWNER_ACTIONS[status].format(tool=tool or '<gemini-web>', account=account_name(account),
                                                               url=state.get('conversation_url') or 'its conversation')
         answer['next'] = ('This needs the owner, not a retry: tell the user ' + answer['owner_action']
-                          + (' The prompt was not sent.' if not state.get('submitted') else ''))
-        if status == 'approval_required':
-            _registry_note('open', run_id)
-        else:
-            _registry_note('failed', run_id, f'gemini_task_{status}')
+                          + (' The prompt was not sent.' if not sent else ''))
+        if status in ('login_required', 'dialog_required'):
+            hold_for_owner(account, status, state.get('dialog_at'))
+        _registry_note('not_sent' if not sent else 'open', run_id)
         return answer, EXIT_OWNER
     if status == 'limit_reached':
         answer['latched'] = latch_limit(account, environ)
         answer['next'] = ('The account is at its Gemini app usage limit; the route stays out of routing until the reset '
                           '(latched). Roll the brief again: another route takes it.')
-        _registry_note('failed', run_id, 'gemini_task_limit_reached')
+        _registry_note('not_sent' if not sent else 'failed', run_id, 'gemini_task_limit_reached')
         return answer, EXIT_FAILED
     if status == 'timeout_or_pending':
         _registry_note('open', run_id)
         answer['next'] = ('The task is still running in the cloud. Run this command again later to collect it; the '
                           'prompt is not sent again.')
         return answer, EXIT_PENDING
-    # Not sent (account_busy, bridge_unavailable, runner_error before sending): this command may run again; sent but
-    # failed: never resent.
+    # Not sent (account_busy, bridge_unavailable, an error before sending): this command may run again, and the
+    # workspace is free meanwhile. Sent, or may have been, and failed: never resent.
     answer['message'] = state.get('message')
-    answer['next'] = ('Run this command again later: the prompt was not sent.' if not state.get('submitted') else
-                      'The prompt was sent and the run failed; do not send it again (conversation_url).')
-    if state.get('submitted'):
-        _registry_note('failed', run_id, f'gemini_task_{status}')
+    answer['next'] = ('Run this command again later: the prompt was not sent.' if not sent else
+                      'The prompt was sent, or may have been, and the run failed; do not send it again (conversation_url).')
+    _registry_note('failed' if sent else 'not_sent', run_id, f'gemini_task_{status}')
     return answer, EXIT_FAILED
 
 

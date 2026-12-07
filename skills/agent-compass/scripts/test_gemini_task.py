@@ -1,6 +1,8 @@
 """The Gemini Task route (gemini_task), one test per rule: the tool is found at run time, never configured in tracked code;
-a usage card without a percentage is no reading; a sent prompt is never sent again; a status that needs the owner reaches
-the parent as an owner action; `limit_reached` latches the account until its reset; a completed run says where it ran.
+a usage card without a percentage is no reading; a sent prompt is never sent again, nor one whose runner was killed;
+the runner's bridge is released when this side times it out; a status that needs the owner reaches the parent as an
+owner action; `limit_reached` latches the account until its reset; a completed run says where it ran; a reply whose files
+did not verify is read again from the conversation; a stopped bridge keeps the last reading.
 No test says which route wins.
 """
 from datetime import datetime, timedelta, timezone
@@ -10,8 +12,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import subprocess
+
 import gemini_task
 import quota_exhaustion
+import usage_core
 from router_test_support import isolated_router_state
 
 
@@ -33,15 +38,20 @@ class Base(unittest.TestCase):
                                          runs_dir=self.root / 'runs')
         return run_dir
 
-    def fake_tool(self, state, calls, response=None):
-        """The tool as `run` sees it: each run or collect writes `state` (and a response) into its --out folder."""
+    def fake_tool(self, state, calls, response=None, killed=False):
+        """The tool as `run` sees it: each run or collect writes `state` (and a response) into its --out folder; `killed`
+        times the run out after its first write, as a tool killed mid-run leaves it."""
         def tool(args, timeout, environ=None, home=None):
             calls.append(args[0])
+            if args[0] == 'release':
+                return {'status': 'released'}, 0
             out = Path(args[args.index('--out') + 1])
             out.mkdir(parents=True, exist_ok=True)
             (out / 'state.json').write_text(json.dumps(state), encoding='utf-8')
             if response is not None:
                 (out / 'response.md').write_text(response, encoding='utf-8')
+            if killed:
+                raise subprocess.TimeoutExpired(args, timeout)
             return {'status': state.get('status')}, 0
         return tool
 
@@ -92,6 +102,37 @@ class ASentPromptIsNeverSentAgain(Base):
         self.assertTrue(answer['do_not_resend'])
 
 
+    def test_an_attempt_whose_runner_was_killed_is_never_sent_again_and_its_bridge_is_released(self):
+        # Rules (gemini_task.run, not_sent): only an attempt that ended by itself before sending may be followed by a
+        # send; a runner this side timed out has its bridge released (the tool's `release`).
+        run_dir = self.prepared()
+        calls = []
+        with patch.object(gemini_task, '_tool', self.fake_tool({'status': 'launching_browser', 'submitted': False},
+                                                               calls, killed=True)):
+            first, code = gemini_task.run(run_dir, wait=1, environ=self.env)
+            again, _ = gemini_task.run(run_dir, wait=1, environ=self.env)
+        self.assertEqual(calls, ['run', 'release'])
+        self.assertEqual(code, gemini_task.EXIT_PENDING)
+        self.assertTrue(first['do_not_resend'] and again['do_not_resend'])
+        self.assertEqual([p.name for p in run_dir.glob('attempt-*')], ['attempt-1'])
+
+    def test_a_reply_whose_files_did_not_verify_is_read_again_from_the_conversation(self):
+        # Rule (gemini_task.run): the same command reads a completed answer again (`collect --again`), never resends.
+        manifest = self.root / 'manifest.json'
+        manifest.write_text('{}', encoding='utf-8')
+        run_dir = self.prepared(manifest=manifest)
+        done = {'status': 'completed', 'submitted': True, 'send_started': True, 'final': True,
+                'conversation_url': 'https://gemini.google.com/app/0123456789abcdef'}
+        calls, collected = [], []
+        tool = self.fake_tool(done, calls, 'reply\n')
+        with patch.object(gemini_task, '_tool', lambda args, *a, **k: collected.append(args) or tool(args, *a, **k)), \
+                patch.object(gemini_task, '_apply', side_effect=[1, 0]):
+            self.assertEqual(gemini_task.run(run_dir, wait=1, environ=self.env)[1], 1)
+            self.assertEqual(gemini_task.run(run_dir, wait=1, environ=self.env)[1], 0)
+        self.assertEqual(calls, ['run', 'collect'])
+        self.assertIn('--again', collected[1])
+
+
 class OwnerStatusesReachTheParent(Base):
     def test_each_owner_status_is_an_owner_action_not_a_failure_to_retry(self):
         # Rule (gemini_task.run, OWNER_ACTIONS): a status only the owner can clear exits EXIT_OWNER with what to do.
@@ -133,6 +174,17 @@ class TheResultSaysWhereItRan(Base):
         self.assertEqual(code, gemini_task.EXIT_OK)
         self.assertEqual((answer['runs_on'], answer['verified_on']), ('Linux', 'Linux x86_64, Python 3.11'))
         self.assertIn('Nothing of this result was run on this machine', answer['not_verified_here'])
+
+
+class AStoppedBridgeKeepsTheLastReading(Base):
+    def test_a_background_read_of_a_stopped_bridge_keeps_the_last_reading_with_its_time(self):
+        # Rule (usage_core.fetch_gemini_app_usage): no bridge is started for a reading; the last one stays as it was.
+        good = {'status': 'ok', 'plan': 'ULTRA', 'read_at': '2026-12-07T08:00:00+00:00',
+                'windows': {'current-usage': {'percent_used': 7, 'resets_at': None}}}
+        usage_core.put_gemini_app_reading('gemini-app-a', good)
+        with patch.object(gemini_task, 'read_usage', return_value={'status': 'bridge_stopped'}):
+            kept = usage_core.fetch_gemini_app_usage('gemini-app-a')
+        self.assertEqual((kept.fetched_at, kept.windows[0].used_pct), ('2026-12-07T08:00:00+00:00', 7.0))
 
 
 if __name__ == '__main__':
