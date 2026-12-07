@@ -469,6 +469,9 @@ class WatchTests(TrayTestCase):
 
     def test_a_step_that_raises_is_logged_and_never_stops_the_steps_after_it(self):
         broken = mock.Mock(side_effect=TypeError("broke"))
+        failing = mock.patch.dict(app.FAILING, clear=True)
+        failing.start()
+        self.addCleanup(failing.stop)
         with mock.patch.object(app, "log_error") as logged, \
                 mock.patch.object(app.services, "renew_dot_tokens", broken):
             renew, thread = self.run_watch_once()
@@ -479,6 +482,14 @@ class WatchTests(TrayTestCase):
                 mock.patch.object(app.dot_reconnect, "reconnect", return_value=None) as reconnect:
             app.reconnect_dot(mock.Mock())
         reconnect.assert_called_once_with()
+
+    def test_a_step_that_keeps_failing_the_same_way_is_logged_once_until_it_changes_or_succeeds(self):
+        outcomes = [OSError("a"), OSError("a"), OSError("b"), None, OSError("b")]
+        step = mock.Mock(side_effect=outcomes)
+        with mock.patch.dict(app.FAILING, clear=True), mock.patch.object(app, "log_error") as logged:
+            for _ in outcomes:
+                app.attempt("step", step)
+        self.assertEqual([call.args[0] for call in logged.call_args_list], [outcomes[0], outcomes[2], outcomes[4]])
 
     def test_every_main_exit_stops_periodic_children_including_wm_stop_and_icon_error(self):
         for outcome in (lambda _setup: None, RuntimeError("icon loop crashed")):

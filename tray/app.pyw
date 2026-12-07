@@ -129,19 +129,28 @@ def title() -> str:
 MAX_NOTIFY_LENGTH = 240
 
 
-def log_error(exc: BaseException) -> None:
+TRAY_LOG_LIMIT = 1_000_000    # bytes; tray.log and the one before it are all that is kept
+
+
+def write_log(text: str) -> None:
     path = services.STATE_DIR / "tray.log"
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if path.stat().st_size >= TRAY_LOG_LIMIT:
+            path.replace(path.with_name("tray.log.1"))
+    except OSError:
+        pass    # no file yet, or it is held open elsewhere: the entry still goes to tray.log
+    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
     with path.open("a", encoding="utf-8") as stream:
-        traceback.print_exception(exc, file=stream)
+        stream.write(f"[{timestamp}] {text.rstrip()}\n")
+
+
+def log_error(exc: BaseException) -> None:
+    write_log("".join(traceback.format_exception(exc)))
 
 
 def log_info(message: str) -> None:
-    path = services.STATE_DIR / "tray.log"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(f"[{timestamp}] {message}\n")
+    write_log(message)
 
 
 def notify(icon: pystray.Icon, message: str) -> None:
@@ -165,10 +174,9 @@ def refresh(icon: pystray.Icon) -> None:
     for key, (plugin_id, probe) in probes.items():
         latest[key] = probe() if config[plugin_id]["enabled"] else Status(_tr(DISABLED), "idle")
     if config["easytier"]["enabled"]:
-        try:
-            EASYTIER.update(easytier.snapshot())
-        except Exception as exc:
-            log_error(exc)
+        reading = attempt("easytier", easytier.snapshot)
+        if reading is not None:
+            EASYTIER.update(reading)
         latest["easytier"] = easytier.label(EASYTIER)
     else:
         latest["easytier"] = Status(_tr(DISABLED), "idle")
@@ -232,20 +240,30 @@ def act(icon: pystray.Icon, work) -> None:
 RECONNECTING = threading.Lock()
 
 
-def attempt(step):
-    """Run one step of the watcher; one that raises is logged and never stops the steps after it."""
+FAILING: dict[str, str] = {}    # watcher step -> the failure already logged for it
+
+
+def attempt(name: str, step):
+    """Run one step of the watcher; one that raises never stops the steps after it.
+
+    A step that keeps failing the same way is logged once, until its failure changes or it succeeds."""
     try:
-        return step()
+        result = step()
     except Exception as exc:
-        log_error(exc)
+        failure = f"{type(exc).__name__}: {exc}"
+        if FAILING.get(name) != failure:
+            FAILING[name] = failure
+            log_error(exc)
         return None
+    FAILING.pop(name, None)
+    return result
 
 
-def say(icon: pystray.Icon, step) -> None:
+def say(icon: pystray.Icon, name: str, step) -> None:
     """Run a step and show the message it returns, if any."""
-    message = attempt(step)
+    message = attempt(name, step)
     if message:
-        attempt(lambda: notify(icon, message))
+        attempt(f"notify {name}", lambda: notify(icon, message))
 
 
 def reconnect_dot(icon: pystray.Icon) -> None:
@@ -253,8 +271,8 @@ def reconnect_dot(icon: pystray.Icon) -> None:
     if not RECONNECTING.acquire(blocking=False):
         return
     try:
-        say(icon, services.repair_tunnel)
-        say(icon, dot_reconnect.reconnect)
+        say(icon, "tunnel", services.repair_tunnel)
+        say(icon, "reconnect", dot_reconnect.reconnect)
     finally:
         RECONNECTING.release()
 
@@ -262,18 +280,18 @@ def reconnect_dot(icon: pystray.Icon) -> None:
 def watch(icon: pystray.Icon) -> None:
     checked = 0.0
     while True:
-        for step in (services.usage_collect_tick, services.capacity_tick, services.dispatch_notice_tick,
-                     lambda: refresh(icon)):
-            attempt(step)
+        for name, step in (("usage", services.usage_collect_tick), ("capacity", services.capacity_tick),
+                           ("dispatch notice", services.dispatch_notice_tick), ("refresh", lambda: refresh(icon))):
+            attempt(name, step)
         now = time.monotonic()
         if now - checked >= 60:
             checked = now
-            attempt(lambda: cli_updates.maybe_trigger_auto_update(notify_fn=lambda message: notify(icon, message)))
+            attempt("auto update", lambda: cli_updates.maybe_trigger_auto_update(notify_fn=lambda message: notify(icon, message)))
             # A disabled Dot2API is neither renewed nor reconnected, and reports nothing.
             if PLUGINS["dot2api"]["enabled"]:
-                say(icon, services.renew_dot_tokens)
-                say(icon, services.maintain_subscription)
-                attempt(lambda: threading.Thread(target=reconnect_dot, args=(icon,), daemon=True).start())
+                say(icon, "token renewal", services.renew_dot_tokens)
+                say(icon, "subscription", services.maintain_subscription)
+                attempt("reconnect start", lambda: threading.Thread(target=reconnect_dot, args=(icon,), daemon=True).start())
         threading.Event().wait(REFRESH_SECONDS)
 
 
