@@ -210,7 +210,7 @@ class OnlyWhatGitTracksLeavesThisMachine(unittest.TestCase):
         # refused, and only a git advertisement counts as an answer (a page served with status 200 does not).
         for own in ('git@10.0.0.5:team/repo.git', 'https://localhost/team/repo', 'https://192.168.1.2/team/repo',
                     'https://100.64.0.7/team/repo', 'https://[::1]/team/repo', 'https://buildhost/team/repo',
-                    'ssh://git@git.corp.internal:2222/team/repo.git', 'https://git.example.org.lan/team/repo'):
+                    'ssh://git@git.example.internal:2222/team/repo.git', 'https://git.example.org.lan/team/repo'):
             with self.subTest(own=own):
                 self.assertIsNone(wt.public_address(own))
         self.assertEqual(wt.public_address('https://git.example.org:8443/o/r'), 'https://git.example.org:8443/o/r')
