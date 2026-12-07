@@ -841,10 +841,11 @@ def plugin_stop(plugin_id: str) -> str:
     raise ValueError(f"unknown plugin {plugin_id}")
 
 
-def plugin_label(plugin_id: str) -> str:
+def plugin_label(plugin_id: str) -> Status:
     if plugin_id == 'grok-bot':
         import grok_bot_cli
-        return grok_bot_cli.snapshot()['label']
+        reading = grok_bot_cli.snapshot()
+        return Status(reading['label'], reading['kind'])
     return {"dot2api": dot_label, "chatgpt-web": chatgpt_label, "muse2api": muse_label,
             "easytier": lambda: easytier.label(easytier.snapshot()), "usage-float": usage_float_label}[plugin_id]()
 

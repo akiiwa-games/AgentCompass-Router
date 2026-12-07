@@ -1,4 +1,6 @@
+import copy
 import json
+import pickle
 import tempfile
 import threading
 import unittest
@@ -350,6 +352,8 @@ class ChatGPTWebTests(unittest.TestCase):
                 mock.patch.object(provider_inventory, "consult_blocker", return_value="could not select"):
             label = services.chatgpt_label()
         self.assertEqual(label.kind, "warn")
+        for copied in (copy.copy(label), pickle.loads(pickle.dumps(label))):
+            self.assertEqual((copied, copied.kind), (label, "warn"))
 
 
 class CompositeActionTests(unittest.TestCase):

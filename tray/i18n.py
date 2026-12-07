@@ -96,6 +96,9 @@ class Status(str):
         status.kind = kind
         return status
 
+    def __getnewargs__(self):    # what copy and pickle build the copy from
+        return str(self), self.kind
+
 
 def localized(value):
     if isinstance(value, str):
