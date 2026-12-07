@@ -18,6 +18,9 @@ REMOTE_SURFACES = ('dot', 'chatgpt-web', 'grok-bot', 'gemini-app')
 # the commit to read and the packet in the prompt; no return). Another remote surface receives the brief alone,
 # whatever its row declares.
 TRANSFER_SURFACES = ('dot', 'chatgpt-web', 'gemini-app')
+# Of those, the launchers that push to the user's transfer repository (workspace_transfer.transfer `transfer`) right
+# before their launch: roll.dot, and the consultation's own command (consult_bridge --transfer-plan).
+TRANSFER_REPOSITORY_SURFACES = ('dot', 'chatgpt-web')
 
 
 def _wire_model(bundle):
@@ -348,8 +351,11 @@ def place(surface, workspace, *, default_cwd=None, bundle=None, address=None, pa
     A remote runner is never placed in a directory of this machine: it takes work on `workspace` only through a
     `transfer` (workspace_transfer.transfer) that says how the workspace reaches it."""
     if surface in REMOTE_SURFACES:
-        if workspace and (surface not in TRANSFER_SURFACES or not (transfer or {}).get('mode')):
+        pushes = (transfer or {}).get('mode') == 'transfer'
+        if workspace and (surface not in TRANSFER_SURFACES or not (transfer or {}).get('mode')
+                          or (pushes and surface not in TRANSFER_REPOSITORY_SURFACES)):
             why = ('its launcher sends the brief alone and carries no transfer of a workspace' if surface not in TRANSFER_SURFACES
+                   else 'its launcher pushes nothing to the transfer repository' if pushes
                    else (transfer or {}).get('refused') or 'no transfer of the workspace was read for it')
             return {
                 'ok': False,

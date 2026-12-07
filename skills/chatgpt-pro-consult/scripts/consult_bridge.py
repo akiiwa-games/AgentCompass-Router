@@ -363,6 +363,36 @@ def receive(stream, directory, state):
         raise ValueError('Stream ended without response.completed; submission state is uncertain.')
 
 
+def _transfer_repo():
+    """AgentCompass's transfer_repo, from the sibling agent-compass skill."""
+    scripts = str(Path(__file__).resolve().parents[2] / 'agent-compass' / 'scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import transfer_repo
+    return transfer_repo
+
+
+def push_transfer(plan, out):
+    """Push what roll planned for this consultation (transfer_repo.push_planned), right before the request is sent.
+    When the push does not happen, nothing is sent."""
+    try:
+        return _transfer_repo().push_planned(plan)
+    except Exception as exc:
+        save(out / 'state.json', {'status': 'not_sent', 'submission_attempted': False, 'UI_submitted': False,
+                                  'detail': f'transfer repository push: {exc}',
+                                  'created_at': datetime.now(timezone.utc).isoformat()})
+        raise Refusal(f'Nothing was sent: the workspace was to reach ChatGPT through the private transfer repository, and '
+                      f'the push did not happen ({exc}). Check `gh auth status` and that this login can push there, then '
+                      'roll the brief again.') from None
+
+
+def transfer_done(pushed):
+    try:
+        _transfer_repo().collected({'transfer': pushed})
+    except Exception:
+        pass        # a branch not removed now goes by its age (transfer_repo.sweep)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true')
@@ -377,6 +407,9 @@ def main():
                         help="let ChatGPT use its own browsing, connectors and code sandbox (default: advice only)")
     parser.add_argument('--read-repository', action='store_true',
                         help="let ChatGPT read the repository the prompt names through its own connector, and run nothing")
+    parser.add_argument('--transfer-plan', type=Path,
+                        help="push the workspace's files to the user's private transfer repository right before sending "
+                             "(written by agentcompass roll; the branch is removed when the answer is complete)")
     parser.add_argument('--answer-note',
                         help='text appended to the saved answer (response.md), so the parent who collects it reads it')
     args = parser.parse_args()
@@ -466,6 +499,7 @@ def main():
                                              bool(seen)))
         if (last_record(home) or {}).get('code') in (PREFLIGHT_FAILED, SURFACE_BUSY):
             record_outcome(home, health, None)      # a send got through the preflight: what held it back is over
+    transfer = push_transfer(args.transfer_plan, args.out) if args.transfer_plan else None
     request_id = str(uuid.uuid4())
     turn_id = str(uuid.uuid4())
     payload = {'model': MODEL, 'reasoning': {'effort': 'max'}, 'instructions': (NATIVE_INSTRUCTIONS if args.native_capabilities
@@ -523,12 +557,16 @@ def main():
                               **({'partial_response': str(partial)} if partial.is_file() else {})}), flush=True)
         if state.get('error_code'):
             record_outcome(home, health, state['error_code'])
+        if transfer and isinstance(exc, NotSent):
+            transfer_done(transfer)      # nothing reached ChatGPT, so nothing reads the branch
         if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError):
             raise Refusal(f'The ChatGPT Web bridge stopped answering ({exc.reason}). The request may or may not have '
                           f'reached ChatGPT: read {args.out / "state.json"} and do not resend automatically.') from None
         raise
     save(args.out / 'state.json', state)
     record_outcome(home, health, None)
+    if transfer:
+        transfer_done(transfer)      # the answer is complete: the branch is no longer read
     print(json.dumps({'status': 'completed', 'response': str(args.out / 'response.md'),
                       'model_evidence': 'Inspect live model before claiming exact GPT version.'}))
 

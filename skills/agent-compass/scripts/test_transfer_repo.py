@@ -1,0 +1,338 @@
+"""A commit no stranger can fetch reaches a runner through the user's private transfer repository (owner decision
+d-77b59bec9b, 2026-12-07).
+
+Rules, each stated once: without a configured transfer repository nothing changes; work is pushed only to a repository
+seen to be private that is not the project's own remote; what is pushed never holds a file workspace_transfer holds back;
+a runner takes the transfer only by the form and bound it declares; a push goes to a new agentcompass/ branch, and only a
+branch this mechanism recorded is ever removed, when the result is collected or by its age.
+"""
+import argparse
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import gzip
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import reference_provenance
+import roll
+import transfer_repo as tr
+import workspace_transfer as wt
+from test_workspace_transfer import ABLE, SMALL, git, repository
+
+REFERENCES = Path(__file__).resolve().parents[1] / 'references'
+
+
+def private(*args):
+    return (0, 'private\n', '') if args[:1] == ('api',) and '--jq' in args else (0, '', '')
+
+
+class Configured(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        state = self.root / 'state'
+        state.mkdir()
+        patcher = patch.dict(os.environ, {'ROUTER_STATE_DIR': str(state)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop('DOT_TRANSFER_REPO', None)
+
+    def configure(self, repo='owner/dot-transfer'):
+        (Path(os.environ['ROUTER_STATE_DIR']) / 'dot-plugin.json').write_text(json.dumps({'transfer_repo': repo}),
+                                                                              encoding='utf-8')
+
+
+class WithoutASettingNothingChanges(Configured):
+    def test_no_transfer_repository_is_read_and_the_rule_answers_as_before(self):
+        # Rule (transfer_repo.reach): no configured repository, no reading and no fact; the work stays where it stayed,
+        # and only a runner that could read one is told why it is not used.
+        ws = repository(self.root / 'ws', {'a.py': 'x = 1\n'})
+        self.assertIsNone(tr.reach(ws, 'c' * 40, {}, run=lambda *a: self.fail('gh asked')))
+        state = wt.read(ws, probe=lambda address: False)
+        facts = wt.facts(state)
+        self.assertIsNone(state['transfer'])
+        self.assertFalse({'transfer', 'no_transfer'} & set(facts))
+        big = dict(SMALL, bytes=10 ** 7)
+        self.assertIn('no transfer repository is set', wt.transfer(dict(ABLE, transfer_repository=ARCHIVE), big, True)['refused'])
+        self.assertNotIn('transfer repository', wt.transfer(ABLE, big, True)['refused'])
+
+
+class OnlyAPrivateSeparateRepositoryCarriesWork(Configured):
+    def test_a_public_unreadable_or_own_remote_repository_is_refused(self):
+        # Rule (transfer_repo.reach): pushed only to a repository GitHub says is private, never to the project's remote.
+        ws = repository(self.root / 'ws', {'a.py': 'x = 1\n'})
+        commit = subprocess.run(['git', '-C', ws, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        self.configure()
+        self.assertIn('is public', tr.reach(ws, commit, {}, run=lambda *a: (0, 'public\n', ''))['why'])
+        self.assertIn('is internal', tr.reach(ws, commit, {}, run=lambda *a: (0, 'internal\n', ''))['why'])
+        self.assertIn('did not say', tr.reach(ws, commit, {}, run=lambda *a: (1, '', 'HTTP 404'))['why'])
+        self.assertEqual(tr.reach(ws, commit, {}, run=private)['repo'], 'owner/dot-transfer')
+        git(ws, 'remote', 'add', 'origin', 'git@github.com:owner/dot-transfer.git')
+        self.assertIn('remote of this workspace', tr.reach(ws, commit, {}, run=private)['why'])
+
+
+    def test_the_push_asks_again_and_carries_the_transfer_identity_whatever_the_environment_says(self):
+        # Rule (transfer_repo.push, _git_push): the permission is asked again at the push, and nothing is built or
+        # pushed when it no longer holds; the pushed commit has no parent, the files' tree and the transfer identity, also
+        # with GIT_AUTHOR_* / GIT_COMMITTER_* set (a local bare repository stands for GitHub).
+        ws = repository(self.root / 'ws', {'a.txt': 'a\n'})
+        commit = subprocess.run(['git', '-C', ws, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        reads = {'form': 'branch', 'reads_by': 'its connector'}
+        with patch.object(tr, 'snapshot', side_effect=AssertionError('built')), self.assertRaises(PermissionError):
+            tr.push(ws, commit, {}, 'owner/dot-transfer', reads, 'j0', run=lambda *a: (0, 'public\n', ''))
+        bare = self.root / 'remote.git'
+        subprocess.run(['git', 'init', '-q', '--bare', str(bare)], check=True)
+        stranger = {'GIT_AUTHOR_NAME': 'Someone', 'GIT_AUTHOR_EMAIL': 'someone@example.invalid',
+                    'GIT_COMMITTER_NAME': 'Someone', 'GIT_COMMITTER_EMAIL': 'someone@example.invalid'}
+        with patch.object(tr, 'remote_url', return_value=str(bare)), patch.dict(os.environ, stranger):
+            pushed = tr.push(ws, commit, {}, 'owner/dot-transfer', reads, 'j1', run=private)
+        shown = subprocess.run(['git', '--git-dir', str(bare), 'log', '-1', '--format=%an <%ae>|%cn <%ce>|%T|%P',
+                                'agentcompass/j1'], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(shown, 'AgentCompass transfer <transfer@agentcompass.invalid>|'
+                                f'AgentCompass transfer <transfer@agentcompass.invalid>|{pushed["tree"]}|')
+
+
+class HeldBackFilesAreNeverPushed(Configured):
+    def test_what_never_leaves_is_read_from_the_commit_whatever_the_working_tree_holds(self):
+        # Rule (workspace_transfer.entry_held_back, transfer_repo.snapshot): a file the commit holds that is named as
+        # credentials, is not text, or is a link stays out of both forms, also when it is deleted in the working tree;
+        # the runner is told it is held back, and the tree id is that of the files pushed, as git writes it.
+        ws = repository(self.root / 'ws', {'a.txt': 'a\n', 'keep.env': 'k\n', 'tool.sh': '#!/bin/sh\n', '.env': 'T=1\n',
+                                           'server.pem': 'p\n', 'sub/id_rsa': 'r\n', 'img.bin': b'\0\1\2'})
+        git(ws, 'update-index', '--chmod=+x', 'tool.sh')
+        git(ws, 'commit', '-q', '-m', 'exec')
+        for gone in ('.env', 'server.pem', 'sub/id_rsa', 'img.bin'):
+            os.remove(Path(ws) / gone)
+        state = wt.read(ws, probe=lambda address: False, reach=lambda *a: None)
+        self.assertFalse({'.env', 'server.pem', 'sub/id_rsa', 'img.bin'} & set(state['held_back']))
+        for form in ('archive', 'branch'):
+            built = tr.snapshot(ws, state['commit'], state['held_back'], form)
+            self.assertEqual({p for p, _, _ in built['entries']}, {'a.txt', 'keep.env', 'tool.sh', '.gitignore'}, form)
+            self.assertEqual(set(built['left_out']), {'.env', 'server.pem', 'sub/id_rsa', 'img.bin'}, form)
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(built_archive(ws, state)))) as tar:
+            names = {m.name: m.mode for m in tar.getmembers()}
+        self.assertEqual(set(names), {'a.txt', 'keep.env', 'tool.sh', '.gitignore'})
+        self.assertEqual(names['tool.sh'], 0o755)
+        index = str(self.root / 'index')
+        env = {**os.environ, 'GIT_INDEX_FILE': index}
+        subprocess.run(['git', '-C', ws, 'read-tree', 'HEAD'], env=env, check=True)
+        subprocess.run(['git', '-C', ws, 'rm', '-q', '--cached', '.env', 'server.pem', 'sub/id_rsa', 'img.bin'], env=env,
+                       check=True)
+        written = subprocess.run(['git', '-C', ws, 'write-tree'], env=env, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(built['tree'], written)
+
+    def test_routing_reads_no_file_and_the_bound_applies_before_any_file_is_read(self):
+        # Rule (transfer_repo.reach, snapshot): routing counts names, modes and sizes only; a launch over the declared
+        # bound is refused before a blob is read.
+        ws = repository(self.root / 'ws', {'a.txt': 'a' * 100, 'b.txt': 'b' * 50})
+        self.configure()
+        commit = subprocess.run(['git', '-C', ws, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        with patch.object(tr, '_blobs', side_effect=AssertionError('a blob was read')):
+            reached = tr.reach(ws, commit, {}, run=private)
+            gitignore = (Path(ws) / '.gitignore').stat().st_size
+            self.assertEqual((reached['files'], reached['bytes']), (3, 150 + gitignore))
+            with self.assertRaises(tr.TooLarge):
+                tr.snapshot(ws, commit, {}, 'archive', bound=149)
+
+
+def built_archive(ws, state):
+    return tr.snapshot(ws, state['commit'], state['held_back'], 'archive')['archive']
+
+
+ARCHIVE = {'form': 'archive', 'reads_by': 'its connector', 'part_bytes': 3000, 'files_bytes': 5000,
+           'files_bytes_reason': 'measured'}
+
+
+class NoWorkflowRunsInTheTransferRepository(Configured):
+    def test_the_branch_form_leaves_out_github_actions_workflows_and_says_so(self):
+        # Rule (transfer_repo.workflows): a workflow file at its path on a pushed branch would run in the transfer
+        # repository and need the workflow scope, so the branch form leaves it out and the runner is told; inside the
+        # archive form's parts nothing runs, so that form keeps it.
+        ws = repository(self.root / 'w', {'a.py': 'x = 1\n', '.github/workflows/ci.yml': 'on: push\n'})
+        commit = subprocess.run(['git', '-C', str(ws), 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                                check=True).stdout.strip()
+        branch = tr.snapshot(ws, commit, {}, 'branch')
+        self.assertNotIn('.github/workflows/ci.yml', [e[0] for e in branch['entries']])
+        self.assertIn('.github/workflows/ci.yml', branch['left_out'])
+        archive = tr.snapshot(ws, commit, {}, 'archive')
+        self.assertIn('.github/workflows/ci.yml', [e[0] for e in archive['entries']])
+        self.configure()
+        state = wt.read(ws, probe=lambda address: False, reach=lambda w, c, h: tr.reach(w, c, h, run=private))
+        told = ' '.join(wt.not_seen(state, {'mode': 'transfer', 'form': 'branch'}))
+        self.assertIn('.github/workflows/ci.yml', told)
+        self.assertNotIn('ci.yml', ' '.join(wt.not_seen(state, {'mode': 'transfer', 'form': 'archive'})))
+
+
+class ARunnerTakesTheTransferByItsDeclaration(unittest.TestCase):
+    def test_the_form_and_bound_it_declares_decide_and_the_reason_is_said(self):
+        # Rule (workspace_transfer.transfer): the transfer repository is read only by a runner that declares how, an
+        # archive only within its declared bound, local changes only within its packet.
+        found = dict(SMALL, bytes=10 ** 7, transfer={'files': 3, 'bytes': 4000})
+        self.assertEqual(wt.transfer(dict(ABLE, transfer_repository=ARCHIVE), found, True)['mode'], 'transfer')
+        over = wt.transfer(dict(ABLE, transfer_repository=dict(ARCHIVE, files_bytes=3999)), found, True)
+        self.assertIn('more than this worker is declared to read', over['refused'])
+        self.assertIn('declares no way to read the transfer repository', wt.transfer(ABLE, found, True)['refused'])
+        reader = dict(ABLE, returns_files=False, transfer_repository={'form': 'branch', 'reads_by': 'its connector'})
+        self.assertEqual(wt.transfer(reader, dict(found, transfer={'files': 3, 'bytes': 10 ** 9}), False)['form'],
+                         'branch')
+        self.assertIn('do not fit beside it', wt.transfer(dict(ABLE, transfer_repository=ARCHIVE),
+                                                          dict(found, changed_bytes=10 ** 6), True)['refused'])
+        self.assertIn('private', wt.transfer(dict(ABLE, transfer_repository=ARCHIVE),
+                                             dict(SMALL, bytes=10 ** 7, no_transfer='not private'), True)['refused'])
+
+    def test_a_branch_is_for_a_reader_that_returns_no_files_and_an_archive_for_a_runner_that_returns_them(self):
+        # Rule (reference_provenance._transfer_reading): the declared form matches what the launcher builds.
+        accounts = json.loads((REFERENCES / 'accounts.json').read_text(encoding='utf-8'))
+        holder, declared = next((m, s['workspace_access']) for m, s in accounts['models'].items()
+                                if isinstance(s, dict) and (s.get('workspace_access') or {}).get('returns_files'))
+
+        def check(reads):
+            reference_provenance.validate_accounts_provenance({**accounts, 'models': {**accounts['models'], holder: {
+                **accounts['models'][holder], 'workspace_access': dict(declared, transfer_repository=reads)}}})
+
+        check(ARCHIVE)
+        for broken in ({'form': 'branch', 'reads_by': 'its connector'}, dict(ARCHIVE, files_bytes=0),
+                       {k: v for k, v in ARCHIVE.items() if k != 'files_bytes_reason'}, dict(ARCHIVE, form='bundle')):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                check(broken)
+
+
+class APushHasAnEnd(Configured):
+    def test_a_push_makes_a_new_recorded_branch_and_only_recorded_branches_are_removed_when_collected_or_old(self):
+        # Rule (transfer_repo.push / remove / sweep / collected): a new agentcompass/ branch per job, recorded; removal
+        # only of a recorded agentcompass/ branch; collection removes its branch, age removes the rest.
+        built = {'archive': b'x' * 100, 'tree': 'e' * 40, 'entries': [], 'objects': '.', 'files': 1, 'bytes': 100,
+                 'left_out': {}}
+
+        def push(job, **kw):
+            with patch.object(tr, 'snapshot', return_value=built), patch.object(tr, 'permit', return_value=None):
+                return tr.push('.', 'c' * 40, {}, 'owner/dot-transfer', ARCHIVE, job, run=run, git=fake_git, **kw)
+
+        pushed, asked = [], []
+        fake_git = lambda repo, branch, message, rows, blobs, objects: pushed.append((repo, branch, rows)) or 'f' * 40
+        run = lambda *args: asked.append(args) or (0, '', '')       # noqa: E731
+        first = push('job1', now=1000)
+        self.assertEqual(first['branch'], 'agentcompass/job1')
+        self.assertEqual([p['name'] for p in first['parts']], ['part_001.b64.txt'])
+        with self.assertRaises(ValueError):
+            push('../main')
+        self.assertFalse(tr.remove('owner/dot-transfer', 'main', run=run))
+        self.assertFalse(tr.remove('owner/dot-transfer', 'agentcompass/other', run=run))
+        self.assertEqual(asked, [])
+        push('job2', now=1000 + tr.KEEP_SECONDS)
+        self.assertEqual(asked, [])         # job1 is exactly KEEP_SECONDS old: kept
+        # Collecting job2 removes it, and the sweep that follows (at the real time) removes job1 by its age.
+        tr.collected({'transfer': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/job2'}}, run=run)
+        deleted = [a[-1] for a in asked if a[:3] == ('api', '-X', 'DELETE')]
+        self.assertEqual(deleted, ['repos/owner/dot-transfer/git/refs/heads/agentcompass/job2',
+                                   'repos/owner/dot-transfer/git/refs/heads/agentcompass/job1'])
+        self.assertEqual(list(tr.pushes_dir().glob('*.json')), [])
+
+    def test_the_intent_is_recorded_before_the_push_and_ends_only_when_the_branch_is_gone(self):
+        # Rule (transfer_repo.push / remove / _records): the record is written before the push, and without it nothing
+        # is pushed; a refused push ends its record once the branch is answered gone (404 is gone); a damaged record is
+        # still known by its file name and removed by its file's age.
+        built = {'archive': b'x' * 100, 'tree': 'e' * 40, 'entries': [], 'objects': '.', 'files': 1, 'bytes': 100,
+                 'left_out': {}}
+        records = lambda: sorted(r.name for r in tr.pushes_dir().glob('*.json'))      # noqa: E731
+        gone = lambda *args: (1, '', 'gh: Not Found (HTTP 404)')      # noqa: E731
+        seen = []
+
+        def refused(*args):
+            seen.append(records())
+            raise OSError('push rejected')
+
+        with patch.object(tr, 'snapshot', return_value=built), patch.object(tr, 'permit', return_value=None), self.assertRaises(OSError):
+            tr.push('.', 'c' * 40, {}, 'owner/dot-transfer', ARCHIVE, 'j1', run=gone, git=refused)
+        self.assertEqual(seen, [['owner~dot-transfer~j1.json']])
+        self.assertEqual(records(), [])
+        tr.pushes_dir().rmdir()
+        tr.pushes_dir().write_text('a file where the records go', encoding='utf-8')
+        with patch.object(tr, 'snapshot', return_value=built), patch.object(tr, 'permit', return_value=None), self.assertRaises(OSError):
+            tr.push('.', 'c' * 40, {}, 'owner/dot-transfer', ARCHIVE, 'j2', run=gone,
+                    git=lambda *args: self.fail('pushed without a record'))
+        tr.pushes_dir().unlink()
+        tr.pushes_dir().mkdir()
+        damaged = tr.pushes_dir() / 'owner~dot-transfer~old.json'
+        damaged.write_text('{not json', encoding='utf-8')
+        os.utime(damaged, (1000, 1000))
+        self.assertEqual(tr.sweep(now=1001 + tr.KEEP_SECONDS, run=gone), ['agentcompass/old'])
+        self.assertEqual(records(), [])
+
+    def test_the_manifest_lists_no_held_back_file_and_names_the_branch_to_remove(self):
+        # Rule (workspace_transfer.manifest): a returned file may replace only a file the runner was shown.
+        ws = repository(self.root / 'ws', {'a.py': 'x = 1\n', '.env': 'TOKEN=1\n'})
+        state = wt.read(ws, probe=lambda address: False, reach=lambda w, c, held: {'repo': 'owner/dot-transfer',
+                                                                                  'files': 2, 'bytes': 10})
+        chosen = {'mode': 'transfer', 'overlay': False, 'form': 'archive',
+                  'pushed': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j', 'tree': 'e' * 40}}
+        made = wt.manifest(state, chosen, ABLE, True)
+        self.assertEqual(set(made['files']), {'a.py', '.gitignore'})
+        self.assertEqual(made['transfer'], {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j',
+                                             'tree': 'e' * 40})
+
+
+
+class ABranchIsPushedOnlyForALaunchThatHappens(Configured):
+    def remote(self, writing=True):
+        ws = repository(self.root / f'ws{writing}', {'a.py': 'x = 1\n'})
+        state = wt.read(ws, probe=lambda address: False, reach=lambda *a: {'repo': 'owner/dot-transfer', 'files': 2,
+                                                                           'bytes': 10, 'left_out': {}, 'workflows': {}})
+        return {'state': state, 'writing': writing, 'label': 'a runner',
+                'abilities': dict(ABLE, returns_files=writing, transfer_repository=ARCHIVE if writing else
+                                  {'form': 'branch', 'reads_by': 'its connector'}),
+                'chosen': {'mode': 'transfer', 'overlay': False, 'form': 'archive' if writing else 'branch'}}
+
+    def test_nothing_is_pushed_before_a_local_refusal_and_a_launch_that_does_not_happen_removes_its_branch(self):
+        # Rule (roll.dot, roll.consult): the push follows the workspace claim, and every way out between the push and a
+        # seen launch removes the branch; a consultation's push happens in its own command, so roll pushes nothing.
+        args = argparse.Namespace(file=[], apply_to=None, title='t', brief=None)
+        remote = self.remote()
+        prompt = self.root / 'p.md'
+        prompt.write_text('x\n', encoding='utf-8')
+        busy = roll.registry.WorkspaceBusy(remote['state']['dir'], [])
+        with patch.object(roll.registry, 'claim_external_workspace', side_effect=busy), \
+                patch.object(roll.transfer_repo, 'push', side_effect=AssertionError('pushed')):
+            blocked, _ = roll.dot(args, {}, prompt, decision={'decision_id': 'd-1'}, remote=remote)
+        self.assertEqual(blocked['error'], 'workspace_has_active_writer')
+        remote = dict(remote, chosen=dict(remote['chosen']))
+        pushed = {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j', 'commit': 'f' * 40, 'tree': 'e' * 40,
+                  'form': 'archive', 'files': 2, 'bytes': 10, 'left_out': {}, 'parts': []}
+        with patch.object(roll.registry, 'claim_external_workspace', return_value={'workspace': 'w'}), \
+                patch.object(roll.registry, 'release_external_claim') as released, \
+                patch.object(roll.transfer_repo, 'push', return_value=pushed), \
+                patch.object(roll.transfer_repo, 'remove') as removed, \
+                patch.object(roll.workspace_transfer, 'write_plan', side_effect=OSError('disk full')), \
+                self.assertRaises(OSError):
+            roll.dot(args, {}, prompt, decision={'decision_id': 'd-2'}, remote=remote)
+        removed.assert_called_once_with('owner/dot-transfer', 'agentcompass/j')
+        released.assert_called_once()
+        reader = self.remote(writing=False)
+        with patch.object(roll.transfer_repo, 'push', side_effect=AssertionError('pushed')), \
+                patch.object(roll, 'WORKSPACE_TRANSFERS_DIR', self.root / 'wt'), \
+                patch.object(roll.registry, 'consult_folder', return_value=self.root / 'answer'):
+            out, _ = roll.consult(args, {}, prompt, remote=reader)
+        argv = out['next_argv']
+        plan = json.loads(Path(argv[argv.index('--transfer-plan') + 1]).read_text(encoding='utf-8'))
+        self.assertIn(tr.BRANCH_PREFIX + plan['job'], prompt.read_text(encoding='utf-8'))
+        # A dry run says what the launch would push, where and in which form, and pushes nothing (roll.dry_run_answer).
+        dry = argparse.Namespace(_workspace_state=remote['state'], access='write')
+        bundle = {'provider': 'dot', 'account': 'dot', 'model': 'dot'}
+        declared = {'workspace_access': dict(ABLE, packet_bytes=1, returns_files=True, transfer_repository=ARCHIVE)}
+        with patch.object(roll.transfer_repo, 'push', side_effect=AssertionError('pushed')), \
+                patch.object(roll.account_fleet, 'model_spec', return_value=declared):
+            shown = roll.dry_run_answer({}, dry, {'selected_bundle': bundle}, remote['state']['dir'])['remote_workspace']
+        self.assertEqual((shown['mode'], shown['form'], shown['repo']), ('transfer', 'archive', 'owner/dot-transfer'))
+        # A surface whose launcher pushes nothing (host_placement.TRANSFER_REPOSITORY_SURFACES) takes no transfer.
+        self.assertFalse(roll.host_placement.place('gemini-app', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
+        self.assertTrue(roll.host_placement.place('chatgpt-web', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
+
+
+if __name__ == '__main__':
+    unittest.main()

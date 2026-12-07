@@ -7,7 +7,9 @@ would work on is what the workspace holds, and that is read here, from git, neve
   without any credential of this machine), which files git tracks, and which of them differ from the commit.
 - `transfer` is the rule. It reads the runner's declared abilities (`workspace_access` of its row in accounts.json) and
   those facts, and answers how the work reaches the runner (`fetch`: the runner fetches the public commit itself and the
-  local changes ride in the packet; `packet`: every file rides in the packet) or why it does not.
+  local changes ride in the packet; `packet`: every file rides in the packet; `transfer`: the commit's files that may
+  leave this machine are pushed to the user's private transfer repository, transfer_repo, and the runner reads them
+  there, the local changes riding in the packet) or why it does not.
 - `packet` is what leaves this machine for a chosen transfer, `manifest` what the runner was shown (the returned files
   are checked against it), `section` what the worker is told, `said` what the parent is told.
 
@@ -28,6 +30,8 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+
+import transfer_repo
 
 # Names by which credentials and keys are conventionally kept. A file so named is not sent even when git tracks it: git
 # tracking one is a mistake this machine should not repeat to another computer. Matched on the file's own name, lower
@@ -147,20 +151,46 @@ def _held_back(path, name, root):
             return OUTSIDE
     except OSError:
         return 'not readable'
-    if any(fnmatch.fnmatchcase(name.rsplit('/', 1)[-1].lower(), pattern) for pattern in NEVER_SENT):
+    if _named_secret(name):
         return 'named as a credential or key file'
     try:
         with path.open('rb') as handle:
             head = handle.read(TEXT_PROBE_BYTES)
-            if b'\0' in head:
-                return 'not text'
-            if path.stat().st_size <= TEXT_CHECK_BYTES:
-                (head + handle.read()).decode('utf-8')      # the channel carries UTF-8 text and nothing else
-    except UnicodeDecodeError:
-        return 'not UTF-8 text'
+            return _not_text(head + (handle.read() if path.stat().st_size <= TEXT_CHECK_BYTES else b''))
     except OSError:
         return 'not readable'
+
+
+def _named_secret(name):
+    return any(fnmatch.fnmatchcase(name.rsplit('/', 1)[-1].lower(), pattern) for pattern in NEVER_SENT)
+
+
+def _not_text(data):
+    """Why bytes are not what the channel carries (UTF-8 text), or None: a NUL in the first block is not text (as git
+    decides it), and bytes up to TEXT_CHECK_BYTES are decoded whole; a longer file is read by its first block."""
+    if b'\0' in data[:TEXT_PROBE_BYTES]:
+        return 'not text'
+    if len(data) <= TEXT_CHECK_BYTES:
+        try:
+            data.decode('utf-8')
+        except UnicodeDecodeError:
+            return 'not UTF-8 text'
     return None
+
+
+def entry_held_back(name, mode, data=None):
+    """Why a file of a commit never leaves this machine, or None, read from the commit's own entry: its name, its git
+    mode and, when `data` (the blob's bytes) is given, its text. Whatever the working tree holds: a file deleted or
+    replaced there is held back as the commit has it."""
+    if mode == '120000':
+        return 'a symbolic link'
+    if mode == '160000':
+        return SUBMODULE
+    if mode not in ('100644', '100755'):
+        return 'not a regular file'
+    if _named_secret(name):
+        return 'named as a credential or key file'
+    return None if data is None else _not_text(data)
 
 
 def _fetchable(workspace, commit, probe):
@@ -185,11 +215,12 @@ def _fetchable(workspace, commit, probe):
     return None, why
 
 
-def read(workspace, probe=answers_a_stranger):
+def read(workspace, probe=answers_a_stranger, reach=None):
     """What git says the canonical `workspace` holds. `{'dir', 'unreadable': why}` when git cannot say; else the commit,
     whether a runner can fetch it (`fetch`, else `no_fetch`: why not), `files` ({name: bytes}: what may be sent),
     `held_back` ({name: why}: tracked but never sent, or not tracked yet), `changed` (names that differ from the commit and
-    exist) and `deleted` (names of the commit that are gone)."""
+    exist), `deleted` (names of the commit that are gone) and, for a commit no stranger can fetch, `transfer`: whether
+    the configured transfer repository can carry it (transfer_repo.reach; None when none is configured)."""
     state = {'dir': workspace}
     try:
         top = _git(workspace, 'rev-parse', '--show-toplevel').strip()
@@ -225,7 +256,8 @@ def read(workspace, probe=answers_a_stranger):
     # A file git does not track yet is the user's own until they add it: named, never sent.
     held_back.update({entry[3:]: UNTRACKED for entry in status if entry.startswith('?? ')})
     differs = [entry[3:] for entry in status]
-    return dict(state, commit=commit, fetch=fetch, no_fetch=no_fetch, files=files, held_back=held_back,
+    carried = (reach or transfer_repo.reach)(workspace, commit, held_back) if commit and not fetch else None
+    return dict(state, commit=commit, fetch=fetch, no_fetch=no_fetch, files=files, held_back=held_back, transfer=carried,
                 changed=[n for n in differs if n in files or n in held_back],
                 deleted=[n for n in differs if n not in files and n not in held_back])
 
@@ -248,6 +280,10 @@ def facts(state, access=None):
     if state.get('unreadable'):
         return dict(out, unreadable=state['unreadable'])
     sent_changes = [n for n in state['changed'] if n in state['files']]
+    carried = state.get('transfer')
+    if carried:     # what the rule reads of the transfer repository: never its archive, never its name
+        out = dict(out, **({'no_transfer': carried['why']} if carried.get('why') else
+                           {'transfer': {'files': carried['files'], 'bytes': carried['bytes']}}))
     return dict(out, commit=state['commit'], fetch=state['fetch'], no_fetch=state['no_fetch'],
                 files=len(state['files']), bytes=_packed(state, state['files']),
                 changed=len(sent_changes), changed_bytes=_packed(state, sent_changes),
@@ -295,6 +331,26 @@ def transfer(abilities, found, writing):
     why.append(f"its {found['files']} file(s) ({found['bytes']} bytes as a packet) do not fit one packet"
                + (f' (at most {limit} bytes: {abilities.get("packet_bytes_reason") or "the declared bound of this worker"})'
                   if limit is not None else ': this worker receives no files'))
+    # The user's private transfer repository (transfer_repo): read only when one is configured and the commit is not
+    # public. The runner must declare how it reads that repository and how much.
+    reads, carried = abilities.get('transfer_repository'), found.get('transfer')
+    if isinstance(reads, dict) and not found.get('fetch') and not carried and not found.get('no_transfer'):
+        why.append("no transfer repository is set (the tray's private transfer repository, or DOT_TRANSFER_REPO), so the "
+                   'commit cannot reach it through one')
+    elif carried or found.get('no_transfer'):
+        if not isinstance(reads, dict):
+            why.append('this worker declares no way to read the transfer repository (transfer_repository)')
+        elif not carried:
+            why.append(found['no_transfer'])
+        elif reads['form'] == 'archive' and carried['bytes'] > reads['files_bytes']:
+            why.append(f"the commit's {carried['files']} file(s) that may leave hold {carried['bytes']} bytes, more than "
+                       f"this worker is declared to read through the transfer repository (at most {reads['files_bytes']}: "
+                       f"{reads['files_bytes_reason']})")
+        elif found['changed'] and not fits(found['changed_bytes']):
+            why.append(f"the commit can go through the transfer repository, but the {found['changed']} locally changed "
+                       f"file(s) ({found['changed_bytes']} bytes as a packet) do not fit beside it")
+        else:
+            return {'mode': 'transfer', 'overlay': bool(found['changed']), 'form': reads['form']}
     return {'refused': f"the work is on {found['dir']}, which cannot reach this worker's own computer: " + '; '.join(why)}
 
 
@@ -306,18 +362,37 @@ def packet(state, chosen):
     return [n for n in state['changed'] if n in state['files']] if chosen.get('overlay') else []
 
 
+def preview(state, chosen):
+    """What a launch would carry, said by a dry run before anything is pushed or sent: the chosen way and the packet,
+    and for a transfer what would be pushed, where and in which form; or why the runner does not take the work."""
+    if chosen.get('refused'):
+        return {'refused': chosen['refused']}
+    out = {'mode': chosen['mode'], 'packet_files': len(packet(state, chosen))}
+    if chosen['mode'] == 'transfer':
+        carried = state['transfer']
+        out.update(repo=carried['repo'], form=chosen['form'], commit=state['commit'], files=carried['files'],
+                   bytes=carried['bytes'], left_out=carried['left_out'],
+                   branch=f'{transfer_repo.BRANCH_PREFIX}<job>, named and pushed only by the launch')
+    return out
+
+
 def manifest(state, chosen, abilities, writing):
     """What the runner was shown, for the return: `files` holds the digest of every file it saw as the workspace holds it
     (the packet's files; with a fetch, also every file of the commit unchanged here). A returned file replaces only a
     file listed here that still has this digest, or creates one that does not exist."""
     root = Path(state['dir'])
     seen = set(packet(state, chosen))
-    if chosen['mode'] == 'fetch':
+    if chosen['mode'] in ('fetch', 'transfer'):
+        # A fetch brings every file of the public commit; the transfer repository only the files that may leave.
         differs = set(state['changed']) | set(state['deleted'])
-        seen |= {n for n in (*state['files'], *state['held_back'])
-                 if n not in differs and (root / n).is_file() and not (root / n).is_symlink()}
+        pool = state['files'] if chosen['mode'] == 'transfer' else (*state['files'], *state['held_back'])
+        seen |= {n for n in pool if n not in differs and (root / n).is_file() and not (root / n).is_symlink()}
+    pushed = chosen.get('pushed') or {}
     return {'schema': 'agent-compass.workspace-transfer/1', 'root': state['dir'], 'apply': bool(writing),
-            'mode': chosen['mode'], 'commit': state['commit'] if chosen['mode'] == 'fetch' else None,
+            'mode': chosen['mode'], 'commit': state['commit'] if chosen['mode'] in ('fetch', 'transfer') else None,
+            # The tree the runner must report (section): the return is taken only from a reply that shows it.
+            **({'transfer': {'repo': pushed['repo'], 'branch': pushed['branch'], 'tree': pushed['tree']}}
+               if pushed else {}),
             'runs_on': abilities.get('runs_on'),
             'files': {n: digest((root / n).read_bytes()) for n in sorted(seen)}}
 
@@ -331,6 +406,9 @@ def not_seen(state, chosen):
     """What the runner does not see of the workspace, in sentences: the difference the answer names."""
     out = ['files git ignores (never sent)']
     held = state['held_back']
+    if chosen['mode'] == 'transfer':     # and what the commit itself holds that never leaves
+        held = {**held, **(chosen.get('pushed') or state['transfer'])['left_out'],
+                **(state['transfer']['workflows'] if chosen['form'] == 'branch' else {})}
     if chosen['mode'] == 'fetch':
         # The others are in the public commit; a submodule's files are not, and the fetch does not bring them.
         held = {n: why for n, why in held.items() if n in state['changed'] or why == SUBMODULE}
@@ -355,6 +433,27 @@ def section(state, chosen, abilities, writing):
                          'versions: write each over the fetched one at its relative path before you start.')
         if state['deleted']:
             lines.append('- Deleted in the workspace, so delete them after the checkout: ' + ', '.join(state['deleted']) + '.')
+    elif chosen['mode'] == 'transfer':
+        pushed, reads = chosen['pushed'], abilities['transfer_repository']
+        lines += [f"- Get it from the user's private GitHub repository `{pushed['repo']}`, branch `{pushed['branch']}`, "
+                  f"which the user connected to you on purpose. Read it only through {reads['reads_by']}; ask for no "
+                  'token or key, and write nothing to that repository. The branch holds the files of commit '
+                  f"{state['commit']} as one gzip tar archive in {len(pushed['parts'])} base64 text part(s):",
+                  *[f"  {n}. `{p['name']}`: {p['bytes']} bytes, sha256 {p['sha256']}, blob {p['blob']}"
+                    for n, p in enumerate(pushed['parts'], 1)],
+                  "- Fetch each part by its blob id (the connector's `fetch_blob`; not `fetch_file`), write the text it "
+                  'returns to a file with your own code (pass it to the shell in chunks of at most 48,000 characters; '
+                  'never retype it) and check its size and sha256. Fetch a part that does not match once more; if it '
+                  'still does not match, stop and report which.',
+                  f"- Then `mkdir work && cat part_*.b64.txt | base64 -d | tar -xz -C work && cd work && git init -q && "
+                  f"printf '%s\\n' '{transfer_repo.VERBATIM}' > .git/info/attributes && git add -A -f && git write-tree` "
+                  f"must print `{pushed['tree']}`: exactly the files of that commit that left the user's machine. Report "
+                  'that line; if it differs, stop and report.']
+        if sent:
+            lines.append(f'- The {len(sent)} file(s) under "Input Files" below are the workspace\'s own uncommitted '
+                         'versions: write each over the unpacked one at its relative path before you start.')
+        if state['deleted']:
+            lines.append('- Deleted in the workspace, so delete them after unpacking: ' + ', '.join(state['deleted']) + '.')
     else:
         lines.append(f'- Get it: the {len(sent)} file(s) under "Input Files" below are the whole workspace as you '
                      'receive it. Write each to its relative path.')
@@ -382,6 +481,18 @@ def said(state, chosen, abilities, writing, label):
         sees = (f"commit {fetch['commit'][:10]} of {fetch['url']}, which it fetches itself"
                 + (f', and the {len(sent)} file(s) changed here since that commit, sent in the packet ({size} bytes)' if sent else '')
                 + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here" if state['deleted'] else ''))
+    elif chosen['mode'] == 'transfer':
+        pushed = chosen['pushed']
+        sees = (f"the {pushed['files']} file(s) of commit {state['commit'][:10]} that may leave this machine "
+                f"({pushed['bytes']} bytes), which roll pushed as a gzip tar archive in {len(pushed['parts'])} part(s) "
+                f"to branch {pushed['branch']} of the private transfer repository {pushed['repo']} (commit "
+                f"{pushed['commit'][:10]}, no parent: nothing else of the repository), and which it reads through "
+                f"{abilities['transfer_repository']['reads_by']} and checks against git tree {pushed['tree'][:10]}"
+                + (f', and the {len(sent)} file(s) changed here since that commit, sent in the packet ({size} bytes)' if sent else '')
+                + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here" if state['deleted'] else '')
+                + f". next_argv takes the result only from a reply that reports that tree. The branch is removed when "
+                f"next_argv collects the result or sees the task failed, else after "
+                f"{transfer_repo.KEEP_SECONDS // 3600} h")
     else:
         sees = f'the {len(sent)} file(s) git tracks here, sent in the packet ({size} bytes)'
     arrives = ('the files it changes come back whole in its reply; next_argv checks each sha256 and writes it into '
@@ -435,6 +546,19 @@ def consult_section(state, chosen, abilities):
             lines.append('- The workspace holds no change since that commit.')
         if state['deleted']:
             lines.append('- Deleted in the workspace since that commit (treat them as absent): ' + ', '.join(state['deleted']) + '.')
+    elif chosen['mode'] == 'transfer':
+        planned = chosen['planned']
+        lines += [f"- Repository: {planned['repo']}, the user's private transfer repository, which the user connected to "
+                  'you on purpose.', f"- Branch: {planned['branch']}",
+                  f"- Read it through {abilities['transfer_repository']['reads_by']}, at exactly that branch (not the "
+                  'default branch, not another one). It holds the files of the workspace\'s commit '
+                  f"{state['commit']} that may leave the user's machine. A file you cannot read there is \"not read\": "
+                  'say so. Change nothing in that repository.']
+        lines.append(f'- The {len(sent)} file(s) under "Files" below are the workspace\'s own versions, changed since '
+                     'that commit and not pushed: they replace the file at the same path.' if sent
+                     else '- The workspace holds no change since that commit.')
+        if state['deleted']:
+            lines.append('- Deleted in the workspace since that commit (treat them as absent): ' + ', '.join(state['deleted']) + '.')
     else:
         lines.append(f'- The {len(sent)} file(s) under "Files" below are the whole workspace as git tracks '
                      'it. Nothing else of it reaches you: do not read a repository, a web page or your memory in its place.')
@@ -459,6 +583,17 @@ def consult_said(state, chosen, abilities, label):
                 f"{abilities.get('reads_repository_by') or 'its own access'}"
                 + (f', and the {len(sent)} file(s) changed here since that commit, sent in the prompt ({size} bytes)' if sent else '')
                 + (f"; it is told the {len(state['deleted'])} file(s) deleted here are absent" if state['deleted'] else ''))
+    elif chosen['mode'] == 'transfer':
+        planned = chosen['planned']
+        sees = (f"the {state['transfer']['files']} file(s) of commit {state['commit'][:10]} that may leave this machine "
+                '(any found not to be UTF-8 text when they are read stays out too), which next_argv pushes right before '
+                f"it sends, to branch {planned['branch']} of the private transfer repository {planned['repo']} (one "
+                'commit with no parent: nothing else of the repository), and which it reads through '
+                f"{abilities['transfer_repository']['reads_by']}"
+                + (f', and the {len(sent)} file(s) changed here since that commit, sent in the prompt ({size} bytes)' if sent else '')
+                + (f"; it is told the {len(state['deleted'])} file(s) deleted here are absent" if state['deleted'] else '')
+                + '. The command removes the branch when the answer is complete or nothing was sent, and otherwise it '
+                f'goes {transfer_repo.KEEP_SECONDS // 3600} h after the push')
     else:
         sees = f'the {len(sent)} file(s) git tracks here, sent in the prompt ({size} bytes)'
     return [f"Read-only consultation on workspace {state['dir']}: {label} is a consultation, not a worker on a computer of "

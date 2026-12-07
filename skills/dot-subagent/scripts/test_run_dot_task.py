@@ -66,6 +66,51 @@ class WaitTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(runner.status_command({}, "task_x"), expected)
 
+    def test_a_failed_or_collected_transfer_task_removes_its_branch_and_an_open_one_does_not(self):
+        # Rule (status_command, _transfer_collected): the transfer repository branch roll pushed for a task is removed
+        # when the task is seen failed or its result is collected; a task still open keeps it.
+        import tempfile
+        from pathlib import Path
+
+        runner._registry()
+        import transfer_repo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            manifest.write_text(json.dumps({"root": tmp, "apply": False, "files": {}, "transfer": {
+                "repo": "owner/dot-transfer", "branch": "agentcompass/j"}}), encoding="utf-8")
+            for state, removed in (("running", 0), ("failed", 1), ("completed", 1)):
+                runner.task_view = lambda config, task_id, state=state: {"status": state, "result": {"content": "ok"}}
+                quiet = contextlib.ExitStack()
+                quiet.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                quiet.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                with quiet, mock.patch.object(transfer_repo, "collected") as collected:
+                    runner.status_command({}, "task_x", apply_manifest=manifest)
+                self.assertEqual(collected.call_count, removed, state)
+
+    def test_a_transfer_reply_that_does_not_report_its_tree_is_not_taken(self):
+        # Rule (apply_workspace_reply): the result of a transfer is taken only from a reply that reports the git tree
+        # the manifest names; without it nothing is written and the collection fails.
+        import hashlib
+        import tempfile
+        from pathlib import Path
+
+        tree = "e" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "new.py"
+            block = (f"=== FILE: new.py sha256={hashlib.sha256(b'x = 1\n').hexdigest()} ===\nx = 1\n"
+                     "=== END FILE ===\n")
+            for apply, reply, expected in ((True, "done\n" + block, 1), (False, "done\n", 1),
+                                           (False, f"{tree}\ndone\n", 0)):
+                manifest = Path(tmp) / "manifest.json"
+                manifest.write_text(json.dumps({"root": tmp, "apply": apply, "files": {}, "mode": "transfer",
+                                                "commit": "f" * 40, "transfer": {"repo": "owner/dot-transfer",
+                                                                                 "branch": "agentcompass/j",
+                                                                                 "tree": tree}}), encoding="utf-8")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(runner.apply_workspace_reply(reply, manifest), expected, (apply, reply))
+            self.assertFalse(target.exists())
+
     def test_submit_and_apply_to_pack_files_and_apply_returned_blocks(self):
         import hashlib
         import tempfile
