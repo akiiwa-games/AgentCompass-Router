@@ -68,6 +68,7 @@ CREATE_SEND_WINDOW = 60
 CREATE_DEADLINE = 240
 CREATE_DEADLINES = {'antigravity-resilient': 480}
 MAX_LIFETIME = 86400
+EXTERNAL_LAUNCHED = 'external_launched'    # a remote runner's task (record_external_launch): never ACTIVE
 # A parent continuation is this event kind. The reason text is an audit note and is not read back.
 HOST_FOLLOWUP_KIND = 'host_followup'
 # A worker whose last dispatch is older than this is not matched to a new brief: its prompt cache is gone, and a turn sent
@@ -451,6 +452,8 @@ def _unresolved_candidate_rows(connection, now):
             "json_extract(data, '$.state') IN ('prepared','launching','launched','started')",
             "json_extract(data, '$.state') = 'expired' AND json_extract(data, '$.hard_until') > ?",
             "json_extract(data, '$.fallback') IS NOT NULL",
+            # A remote runner's write work on a workspace (claim_external_workspace): open while its hold lasts.
+            f"json_extract(data, '$.state') = '{EXTERNAL_LAUNCHED}' AND json_extract(data, '$.workspace') IS NOT NULL",
         ),
         (floor,),
     )
@@ -2119,14 +2122,19 @@ def unresolved(row, now, exempt_chain=None):
         runs = cli_worker_runs(row)
         if runs is not None:
             return runs and parse(row['hard_until']) > now
-        return row['state'] in ACTIVE and parse(row['lease_until']) > now
+        # A remote runner that writes into a workspace holds it (claim_external_workspace) until its result is collected
+        # (complete_external), its task is seen failed (settle_host_claim) or its hold, the lease, ends; a task seen
+        # open renews the lease (external_task_runs). It ends by an observed fact or by a time, never by a person.
+        held = row['state'] in ACTIVE or (row['state'] == EXTERNAL_LAUNCHED and bool(row.get('workspace')))
+        return held and parse(row['lease_until']) > now
     return row['state'] in ACTIVE or (row['state'] == 'expired' and bool(row.get('launched_at')) and parse(row['hard_until']) > now) \
         or (fallback_guard(row, now) and chain_root(row) != exempt_chain)
 
 
 def holder(row):
     return {'dispatch_id': row['dispatch_id'], 'state': row['state'], 'agent_id': row.get('agent_id'),
-            'task_id': row.get('task_id'), 'title': (row.get('request') or {}).get('title')}
+            'task_id': row.get('task_id'), 'title': (row.get('request') or {}).get('title'),
+            **({'held_until': row['lease_until']} if row['state'] == EXTERNAL_LAUNCHED else {})}
 
 
 def is_writer(row, now, caller, exempt_chain=None):
@@ -3490,9 +3498,94 @@ def supersede_preflight(dispatch_id, note, *, replaced_by=None, now=None, path=N
         return row
 
 
+def _external_claim(connection, dispatch_mode, key, canon_ws, hold_seconds, now, reason, *, caller=None, parent_id=None,
+                    task_id=None, bundle=None, label=None):
+    """A claim row of `canon_ws` for a remote runner, taken by the writer rule in the caller's transaction."""
+    holders = writers_in(connection, canon_ws, now, caller)
+    if holders:
+        raise WorkspaceBusy(canon_ws, holders)
+    row = {'dispatch_id': f'{dispatch_mode}:claim:{uuid.uuid4().hex[:12]}', 'decision_id': f'{dispatch_mode}:claim:{key}',
+           'dispatch_mode': dispatch_mode, 'parent_id': parent_id, 'task_id': task_id, 'bundle': dict(bundle or {}),
+           'request': {'title': label} if label else {}, 'created_at': stamp(now),
+           'lease_until': stamp(now + timedelta(seconds=hold_seconds)), 'hold_seconds': hold_seconds,
+           'hard_until': stamp(now + timedelta(seconds=MAX_LIFETIME)), 'operation': 'create', 'agent_id': None,
+           'access': 'write', 'workspace': canon_ws}
+    event(row, EXTERNAL_LAUNCHED, now, reason)
+    save(connection, row)
+    return row
+
+
+def claim_external_workspace(dispatch_mode, decision_id, workspace, hold_seconds, *, parent_id=None, task_id=None,
+                             bundle=None, label=None, now=None, path=None):
+    """Hold canonical `workspace` for a remote runner's write work before it is launched, under the same writer rule and
+    in the same transaction as record_host_claim: of two concurrent rolls only the first becomes the writer (the other
+    gets WorkspaceBusy). The claim is a row of its own; record_external_launch replaces it with the launched task's row,
+    and release_external_claim drops it when nothing was launched. The task's row holds the workspace until its result
+    is collected (complete_external) or its task is seen failed (settle_host_claim); each time the task is seen open
+    the hold lasts another `hold_seconds` (external_task_runs), and unobserved it ends after them."""
+    now = now or utcnow()
+    with transaction(path) as connection:
+        expire(connection, now)
+        return _external_claim(connection, dispatch_mode, decision_id, canonical_dir(workspace), hold_seconds, now,
+                               'workspace_claimed_before_launch', caller=parent_id, parent_id=parent_id, task_id=task_id,
+                               bundle=bundle, label=label)
+
+
+# How long the collector's own claim lasts when it writes a result whose task no longer holds the workspace: the
+# writing takes seconds, and the collector releases the claim itself; this only bounds a collector that died.
+COLLECT_HOLD_SECONDS = 600
+
+
+def hold_external_workspace(dispatch_mode, external_id, workspace, *, now=None, path=None):
+    """Before a remote task's returned files are written into canonical `workspace`: None when that task's row still
+    holds it. When it does not (its hold ended, the task is already settled, or no row was recorded), the workspace is
+    taken again by the writer rule, as a claim row the caller releases after writing (release_external_claim); another
+    writer there raises WorkspaceBusy, and nothing may be written."""
+    now = now or utcnow()
+    canon_ws = canonical_dir(workspace)
+    with transaction(path) as connection:
+        expire(connection, now)
+        found = connection.execute('SELECT data FROM dispatches WHERE id=?', (f'{dispatch_mode}:{external_id}',)).fetchone()
+        row = json.loads(found[0]) if found else {}
+        if (row.get('state') == EXTERNAL_LAUNCHED and canonical_dir(row.get('workspace')) == canon_ws
+                and parse(row['lease_until']) > now):
+            return None
+        return _external_claim(connection, dispatch_mode, f'collect:{external_id}:{uuid.uuid4().hex[:8]}', canon_ws,
+                               COLLECT_HOLD_SECONDS, now, 'workspace_claimed_to_write_a_result')
+
+
+def external_task_runs(dispatch_mode, external_id, *, now=None, path=None):
+    """A remote task was just seen open: the hold its row has on a workspace lasts another `hold_seconds` from now,
+    within `hard_until`. A hold that had already ended is taken up again only while no other writer has entered."""
+    target = Path(path or db_path())
+    if not external_id or not target.exists():
+        return None
+    now = now or utcnow()
+    with transaction(target) as connection:
+        expire(connection, now)
+        found = connection.execute('SELECT data FROM dispatches WHERE id=?', (f'{dispatch_mode}:{external_id}',)).fetchone()
+        if not found:
+            return None
+        row = json.loads(found[0])
+        if row.get('state') != EXTERNAL_LAUNCHED or not row.get('workspace') or not row.get('hold_seconds'):
+            return row
+        if parse(row['lease_until']) <= now and writers_in(connection, row['workspace'], now):
+            return row
+        row['lease_until'] = stamp(min(now + timedelta(seconds=row['hold_seconds']), parse(row['hard_until'])))
+        save(connection, row)
+        return row
+
+
+def release_external_claim(claim, *, path=None):
+    """Drop a claim_external_workspace row whose runner started nothing."""
+    with transaction(path) as connection:
+        connection.execute('DELETE FROM dispatches WHERE id=?', (claim['dispatch_id'],))
+
+
 def record_external_launch(dispatch_mode, external_id, decision_id, bundle, *, parent_id=None, task_id=None,
-                           profile=None, brief_path=None, cwd=None, completed=False, now=None, path=None):
-    """Persist an external non-Paseo runner dispatch (`grok-bot`, `dot`) in `dispatches` without holding Paseo budget."""
+                           profile=None, brief_path=None, cwd=None, completed=False, claim=None, now=None, path=None):
+    """Persist an external non-Paseo runner dispatch (`grok-bot`, `dot`) in `dispatches` without holding Paseo budget.
+    `claim` (claim_external_workspace) is the workspace this task writes into: the task's row takes the claim over."""
     if not external_id or not decision_id:
         return None
     import dispatch_ground_truth
@@ -3507,6 +3600,8 @@ def record_external_launch(dispatch_mode, external_id, decision_id, bundle, *, p
             by_dec = connection.execute('SELECT data FROM dispatches WHERE decision_id=?', (decision_id,)).fetchone()
             if by_dec:
                 return json.loads(by_dec[0])
+            if claim:
+                connection.execute('DELETE FROM dispatches WHERE id=?', (claim['dispatch_id'],))
             row = {
                 'dispatch_id': dispatch_id,
                 'decision_id': decision_id,
@@ -3526,8 +3621,10 @@ def record_external_launch(dispatch_mode, external_id, decision_id, bundle, *, p
                 **launch_git,
                 **({'profile': profile} if isinstance(profile, dict) else {}),
                 **({'brief_path': brief_path} if brief_path else {}),
+                **({'workspace': claim['workspace'], 'lease_until': claim['lease_until'],
+                    'hold_seconds': claim.get('hold_seconds'), 'request': claim.get('request') or {}} if claim else {}),
             }
-            event(row, 'external_launched', now)
+            event(row, EXTERNAL_LAUNCHED, now)
             save(connection, row)
     if completed:
         return complete_external(dispatch_mode, external_id, now=now, path=path)

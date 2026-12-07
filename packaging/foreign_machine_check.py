@@ -183,7 +183,7 @@ class ForeignFixtureServer:
                     profile = {
                         "work_kind": "code_implementation", "primary_level": 2,
                         "secondary_kind": "none", "secondary_level": 0,
-                        "access": "write", "local_only": True, "needs_visual": False, "wants_fast": False,
+                        "access": "write", "needs_repo_files": False, "local_only": True, "needs_visual": False, "wants_fast": False,
                         "expected_hours": 0.5, "task_count": "1",
                         "reason": "foreign machine fixture classification",
                     }
@@ -605,21 +605,21 @@ def verify_f02_fleet_parity(ctx: dict):
             "objective": "Fix off-by-one slice in parser.py and add a unit test.",
             "work_kind": "code_implementation", "expected_hours": 0.5,
             "profile": {"work_kind": "code_implementation", "primary_level": 2, "secondary_kind": "none", "secondary_level": 0,
-                        "access": "write", "local_only": True, "needs_visual": False, "wants_fast": False,
+                        "access": "write", "needs_repo_files": False, "local_only": True, "needs_visual": False, "wants_fast": False,
                         "expected_hours": 0.5, "task_count": "1", "reason": "bounded coding"},
         }),
         ("deep_debugging", {
             "objective": "Diagnose race condition across worker pool shutdown and lock handoff.",
             "work_kind": "exploration_forensics", "expected_hours": 1.5,
             "profile": {"work_kind": "exploration_forensics", "primary_level": 3, "secondary_kind": "none", "secondary_level": 0,
-                        "access": "read-only", "local_only": True, "needs_visual": False, "wants_fast": False,
+                        "access": "read-only", "needs_repo_files": False, "local_only": True, "needs_visual": False, "wants_fast": False,
                         "expected_hours": 1.5, "task_count": "1", "reason": "deep debugging"},
         }),
         ("frontend_visual", {
             "objective": "Design and implement responsive quota cards with hover breakdown.",
             "work_kind": "frontend_ui", "expected_hours": 1.0,
             "profile": {"work_kind": "frontend_ui", "primary_level": 3, "secondary_kind": "none", "secondary_level": 0,
-                        "access": "write", "local_only": True, "needs_visual": True, "wants_fast": False,
+                        "access": "write", "needs_repo_files": False, "local_only": True, "needs_visual": True, "wants_fast": False,
                         "expected_hours": 1.0, "task_count": "1", "reason": "frontend UI"},
         }),
     ]
@@ -812,7 +812,7 @@ def verify_f04_quota_gate_scope_and_twins(ctx: dict):
         "objective": "Implement retry backoff in transport.py and verify edge cases.",
         "work_kind": "code_implementation", "expected_hours": 1.0,
         "profile": {"work_kind": "code_implementation", "primary_level": 3, "secondary_kind": "none", "secondary_level": 0,
-                    "access": "write", "local_only": True, "needs_visual": False, "wants_fast": False,
+                    "access": "write", "needs_repo_files": False, "local_only": True, "needs_visual": False, "wants_fast": False,
                     "expected_hours": 1.0, "task_count": "1",
                     "reason": "verify no twin pi bundles and agy 3p capacity"},
     }}), encoding="utf-8")
@@ -1272,6 +1272,7 @@ caller_profile = {{
     "secondary_kind": "none",
     "secondary_level": 0,
     "access": "write",
+    "needs_repo_files": False,
     "local_only": True,
     "needs_visual": False,
     "wants_fast": False,

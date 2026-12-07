@@ -20,7 +20,7 @@ SAMPLE_DOCUMENT = {'task': {
     'needs': {'local_only': True, 'local_only_reason': 'Runs pytest against local repository fixtures on this machine.'},
     'profile': {
         'work_kind': 'code_implementation', 'primary_level': 2, 'secondary_kind': 'none', 'secondary_level': 0,
-        'access': 'write', 'local_only': True, 'needs_visual': False, 'wants_fast': False,
+        'access': 'write', 'needs_repo_files': False, 'local_only': True, 'needs_visual': False, 'wants_fast': False,
         'expected_hours': 1.5, 'task_count': '1',
     },
 }}

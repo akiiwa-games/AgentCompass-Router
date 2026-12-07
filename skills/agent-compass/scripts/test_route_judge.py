@@ -124,7 +124,7 @@ class RoutingTests(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 task_intake.validate_profile(bad)
-        for missing_flag in ('wants_fast', 'local_only', 'needs_visual', 'access'):
+        for missing_flag in ('wants_fast', 'needs_repo_files', 'local_only', 'needs_visual', 'access'):
             with self.subTest(missing_flag=missing_flag), self.assertRaises(task_intake.InvalidCallerProfile):
                 task_intake.validate_caller_profile({k: v for k, v in GUI_PROFILE.items() if k != missing_flag})
         self.assertFalse(hasattr(task_intake, 'multi_task_marks'))
@@ -508,6 +508,7 @@ GUI_PROFILE = {
     'primary_level': 1,
     'secondary_kind': 'none',
     'secondary_level': 0,
+    'needs_repo_files': False,
     'local_only': True,
     'needs_visual': True,
     'wants_fast': False,
@@ -978,6 +979,7 @@ JEV_RESPONSE = {
                             'probabilities': {'0': 0.9, '1': 0.1, '2': 0.0, '3': 0.0}},
         'access': {'type': 'choice', 'choice': 'write', 'confidence': 0.8,
                    'probabilities': {'write': 0.8, 'read-only': 0.2}},
+        'needs_repo_files': {'type': 'noul', 'noul': 0.2},
         'local_only': {'type': 'noul', 'noul': 0.7},
         'needs_visual': {'type': 'noul', 'noul': 0.1},
         'wants_fast': {'type': 'noul', 'noul': 0.05},
@@ -990,6 +992,7 @@ JEV_PROFILE = {
     'primary_level': 2,
     'secondary_kind': 'none',
     'secondary_level': 0,
+    'needs_repo_files': False,
     'local_only': True,
     'needs_visual': True,
     'wants_fast': False,
@@ -1106,7 +1109,7 @@ class SelectableScorerTests(unittest.TestCase):
         self.assertIn('access_and_local_only', request['state']['rubric_notes'])
         questions = request['questions']
         self.assertEqual(set(questions), {'work_kind', 'primary_level', 'secondary_kind', 'secondary_level',
-                                          'access', 'local_only', 'needs_visual', 'wants_fast',
+                                          'access', 'needs_repo_files', 'local_only', 'needs_visual', 'wants_fast',
                                           'effort_band', 'task_count'})
         routes = set(self.capabilities['routes']) - {'other_or_mixed'}
         self.assertEqual((questions['work_kind']['type'], set(questions['work_kind']['criteria'])), ('choice', routes))
@@ -1118,7 +1121,7 @@ class SelectableScorerTests(unittest.TestCase):
             q = questions[name]
             self.assertEqual((q['type'], len(q['criteria']), isinstance(q['criteria'], list)), ('score', high - low + 1, True), name)
             self.assertLessEqual(len(q['criteria']), 10)
-        for name in ('needs_visual', 'local_only', 'wants_fast'):
+        for name in ('needs_visual', 'needs_repo_files', 'local_only', 'wants_fast'):
             self.assertEqual(questions[name]['type'], 'noul')
             self.assertNotIn('criteria', questions[name])
 

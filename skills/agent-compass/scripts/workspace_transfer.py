@@ -1,0 +1,398 @@
+"""Work on a workspace done by a runner on a computer of its own.
+
+`--workspace` names a directory of this machine. A runner that works elsewhere can take that work only when what it
+would work on is what the workspace holds, and that is read here, from git, never assumed:
+
+- `read` asks git what the workspace holds: its commit, whether that commit is on a remote a stranger can fetch (asked
+  without any credential of this machine), which files git tracks or would track, and which of them differ from the
+  commit.
+- `transfer` is the rule. It reads the runner's declared abilities (`workspace_access` of its row in accounts.json) and
+  those facts, and answers how the work reaches the runner (`fetch`: the runner fetches the public commit itself and the
+  local changes ride in the packet; `packet`: every file rides in the packet) or why it does not.
+- `packet` is what leaves this machine for a chosen transfer, `manifest` what the runner was shown (the returned files
+  are checked against it), `section` what the worker is told, `said` what the parent is told.
+
+Only files git tracks or would track are ever sent; a file git ignores never is, nor one named as credentials or keys
+(NEVER_SENT), nor a symbolic link, nor one whose real path is outside the workspace, nor one that is not text. No token
+of this machine goes to a runner: the address a runner fetches from is rebuilt from the host, port and path alone, and
+only an address outside this machine's own network that answers with a git advertisement is one.
+"""
+import fnmatch
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
+
+# Names by which credentials and keys are conventionally kept. A file so named is not sent even when git tracks it: git
+# tracking one is a mistake this machine should not repeat to another computer. Matched on the file's own name, lower
+# case. `.env.*` also holds back a harmless `.env.example`; the answer names every file held back.
+NEVER_SENT = ('.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', '*.ppk', 'id_rsa*', 'id_dsa*',
+              'id_ecdsa*', 'id_ed25519*', '.netrc', '_netrc', '.npmrc', '.pypirc', '.git-credentials', 'credentials',
+              'credentials.*', '*credentials*.json', 'client_secret*', 'secrets.*', '*.secret')
+PROBE_SECONDS = 8       # the one network request `read` makes; without an answer the commit is not known to be public
+GIT_SECONDS = 30
+TEXT_PROBE_BYTES = 8192     # as git decides it: a NUL in the first block is not text
+TEXT_CHECK_BYTES = 1 << 20  # a file up to this size is decoded whole; a larger one fits no packet measured so far
+PER_FILE_OVERHEAD = 120     # the block lines a file costs in a packet beside its name and its text
+# How long a remote writer holds the workspace from the last time its task was seen open (at the launch, and at every
+# read of its status): the last resort when nobody reads it. A failed task ends the hold at once, a collected one too.
+HOLD_SECONDS = 7200
+# Address ranges that are a machine's own place in a network, never a place a stranger reaches: this host, loopback,
+# private (RFC 1918, RFC 4193), link-local, and the shared range carrier and mesh networks use (RFC 6598).
+OWN_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16',
+    '::/127', 'fc00::/7', 'fe80::/10'))
+# Last labels of host names that are never public: reserved for private or special use (RFC 6761, RFC 6762, RFC 8375,
+# ICANN's .internal and its deferred .home and .corp) or not delegated at all and common inside networks.
+PRIVATE_SUFFIXES = ('local', 'localhost', 'internal', 'lan', 'home', 'corp', 'intranet', 'private', 'test', 'invalid',
+                    'example', 'arpa')
+ADVERTISEMENT = 'application/x-git-upload-pack-advertisement'
+SUBMODULE = 'a submodule: its files are another repository, neither fetched with this one nor sent'
+OUTSIDE = 'its real path is outside the workspace (reached through a link)'
+
+
+def _git(workspace, *args):
+    proc = subprocess.run(['git', '-C', workspace, '-c', 'core.quotepath=off', *args], capture_output=True,
+                          timeout=GIT_SECONDS)
+    if proc.returncode != 0:
+        raise OSError(proc.stderr.decode('utf-8', 'replace').strip()[:200] or f'git {args[0]} failed')
+    return proc.stdout.decode('utf-8', 'replace')
+
+
+def own_network(address):
+    """Whether an IP address is in one of OWN_NETWORKS (an IPv4 address mapped into IPv6 is read as itself)."""
+    ip = ipaddress.ip_address(address)
+    ip = getattr(ip, 'ipv4_mapped', None) or ip
+    return any(ip.version == net.version and ip in net for net in OWN_NETWORKS)
+
+
+def public_address(url):
+    """The https address of a git remote, rebuilt from its host, port and path alone: no user, password or token of the
+    remote's own address survives. None when the remote is not an address a stranger could fetch from: a path of this
+    machine, a host in this machine's own network (OWN_NETWORKS) or with a private name (PRIVATE_SUFFIXES, a bare
+    name), or an ssh or git address with a port of its own, where the https port is not known and is not guessed."""
+    url = (url or '').strip()
+    found = (re.match(r'^https://(?:[^@/]*@)?(?P<host>[^/:@]+)(?::(?P<port>\d+))?/(?P<path>[^?#]+)$', url)
+             or re.match(r'^(?:ssh|git)://(?:[^@/]*@)?(?P<host>[^/:@]+)/(?P<path>[^?#]+)$', url)
+             or re.match(r'^(?:[^@/:]+@)?(?P<host>[^/:@]+\.[^/:@]+):(?P<path>[^/][^?#]*)$', url))
+    if not found:
+        return None
+    host, path = found['host'].lower().rstrip('.'), found['path'].strip('/')
+    if not re.fullmatch(r'[A-Za-z0-9._~/-]+', path) or not re.fullmatch(r'[a-z0-9.-]+', host):
+        return None
+    try:
+        if own_network(host):
+            return None
+    except ValueError:      # a name, not an address
+        if '.' not in host or host.rsplit('.', 1)[-1] in PRIVATE_SUFFIXES or host.rsplit('.', 1)[-1].isdigit():
+            return None
+    port = found.groupdict().get('port')
+    return f"https://{host}{':' + port if port else ''}/{path}"
+
+
+def is_advertisement(status, content_type, head):
+    """Whether an answer is git's smart-HTTP reference advertisement, not merely a page served with status 200."""
+    return (status == 200 and (content_type or '').split(';')[0].strip().lower() == ADVERTISEMENT
+            and re.match(rb'[0-9a-f]{4}# service=git-upload-pack', head or b'') is not None)
+
+
+def answers_a_stranger(address):
+    """Whether a git remote answers a stranger: its host resolves, on this machine, to no address of this machine's own
+    network (OWN_NETWORKS), and it answers the smart-HTTP reference listing with a git advertisement to a request that
+    carries no credential and goes through no configured proxy (plain urllib: no git configuration, no credential
+    helper). A resolver that answers every name with a placeholder of a transparent proxy cannot be read for this; the
+    name rules of public_address and the advertisement still hold there."""
+    parts = urllib.parse.urlsplit(address)
+    try:
+        resolved = {info[4][0] for info in socket.getaddrinfo(parts.hostname, parts.port or 443, proto=socket.IPPROTO_TCP)}
+        if not resolved or any(own_network(a.split('%')[0]) for a in resolved):
+            return False
+        request = urllib.request.Request(address + '/info/refs?service=git-upload-pack',
+                                         headers={'User-Agent': 'git/2.0 (AgentCompass)'})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=PROBE_SECONDS) as response:
+            return is_advertisement(response.status, response.headers.get('Content-Type'), response.read(64))
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def digest(data):
+    """A file as the runner and this machine both read it: its bytes with CRLF as LF. The return check
+    (dot-subagent unpack_files.apply) computes the same."""
+    return hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest()
+
+
+def _held_back(path, name, root):
+    """Why a file git lists is not sent, or None. `root` is the workspace's real path: a file reached through a link
+    (a junction, a linked directory) whose real path is outside it is not the workspace's (as unpack_files.apply reads
+    a returned file's path)."""
+    if path.is_symlink():
+        return 'a symbolic link'
+    if not path.is_file():
+        return 'not a regular file'
+    try:
+        if root not in path.resolve().parents:
+            return OUTSIDE
+    except OSError:
+        return 'not readable'
+    if any(fnmatch.fnmatchcase(name.rsplit('/', 1)[-1].lower(), pattern) for pattern in NEVER_SENT):
+        return 'named as a credential or key file'
+    try:
+        with path.open('rb') as handle:
+            head = handle.read(TEXT_PROBE_BYTES)
+            if b'\0' in head:
+                return 'not text'
+            if path.stat().st_size <= TEXT_CHECK_BYTES:
+                (head + handle.read()).decode('utf-8')      # the channel carries UTF-8 text and nothing else
+    except UnicodeDecodeError:
+        return 'not UTF-8 text'
+    except OSError:
+        return 'not readable'
+    return None
+
+
+def _fetchable(workspace, commit, probe):
+    """({'url', 'commit'}, None) when `commit` is on a remote that answers a stranger, else (None, why not)."""
+    refs = [r for r in _git(workspace, 'for-each-ref', '--contains', commit, '--format=%(refname)', 'refs/remotes/').split('\n') if r]
+    if not refs:
+        return None, (f'commit {commit[:10]} is on no remote-tracking branch of this workspace (not pushed, as far as '
+                      'this machine has seen)')
+    remotes = [r for r in _git(workspace, 'remote').split('\n') if r]
+    remotes.sort(key=lambda name: name != 'origin')
+    why = 'none of its remotes has a network address'
+    for remote in remotes:
+        if not any(ref.startswith(f'refs/remotes/{remote}/') for ref in refs):
+            continue
+        address = public_address(_git(workspace, 'remote', 'get-url', remote).strip())
+        if address is None:
+            continue
+        if probe(address):
+            return {'url': address, 'commit': commit}, None
+        why = (f'{address} does not answer a request without credentials (a private repository, or not reachable now), '
+               'and no credential of this machine is given to a runner')
+    return None, why
+
+
+def read(workspace, probe=answers_a_stranger):
+    """What git says the canonical `workspace` holds. `{'dir', 'unreadable': why}` when git cannot say; else the commit,
+    whether a runner can fetch it (`fetch`, else `no_fetch`: why not), `files` ({name: bytes}: what may be sent),
+    `held_back` ({name: why}: tracked or trackable but never sent), `changed` (names that differ from the commit and
+    exist) and `deleted` (names of the commit that are gone)."""
+    state = {'dir': workspace}
+    try:
+        top = _git(workspace, 'rev-parse', '--show-toplevel').strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return dict(state, unreadable=f'git reads no repository there ({exc}), and which files may leave this machine '
+                                      'is read from git')
+    if os.path.normcase(os.path.normpath(str(Path(top).resolve()))) != os.path.normcase(os.path.normpath(workspace)):
+        return dict(state, unreadable=f'it is a directory inside the repository {top}, not the repository itself')
+    try:
+        listed = [n for n in _git(workspace, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0') if n]
+        staged = [e.split('\t', 1) for e in _git(workspace, 'ls-files', '-z', '--stage').split('\0') if '\t' in e]
+        status = [e for e in _git(workspace, 'status', '--porcelain=v1', '-z', '--no-renames',
+                                  '--untracked-files=all').split('\0') if e]
+        try:
+            commit = _git(workspace, 'rev-parse', '--verify', 'HEAD').strip()
+        except OSError:
+            commit = None       # no commit yet
+        fetch, no_fetch = _fetchable(workspace, commit, probe) if commit else (None, 'the workspace has no commit yet')
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return dict(state, unreadable=f'git could not read it ({exc})')
+    root, real_root = Path(workspace), Path(workspace).resolve()
+    submodules = {name for entry, name in staged if entry.startswith('160000 ')}
+    files, held_back = {}, {}
+    for name in dict.fromkeys(listed):
+        path = root / name
+        if not path.exists() and not path.is_symlink():
+            continue        # deleted here: `status` names it
+        why = SUBMODULE if name in submodules else _held_back(path, name, real_root)
+        if why:
+            held_back[name] = why
+        else:
+            files[name] = path.stat().st_size
+    differs = [entry[3:] for entry in status]
+    return dict(state, commit=commit, fetch=fetch, no_fetch=no_fetch, files=files, held_back=held_back,
+                changed=[n for n in differs if n in files or n in held_back],
+                deleted=[n for n in differs if n not in files and n not in held_back])
+
+
+def _packed(state, names):
+    return sum(state['files'][n] + len(n.encode()) + PER_FILE_OVERHEAD for n in names)
+
+
+def facts(state, access=None):
+    """The compact facts of `state` a plan reads (`needs.workspace`): counts and sizes, never file names. `access` is the
+    caller's own `--access`, when given."""
+    out = {'dir': state['dir'], **({'access': access} if access else {})}
+    if state.get('unreadable'):
+        return dict(out, unreadable=state['unreadable'])
+    sent_changes = [n for n in state['changed'] if n in state['files']]
+    return dict(out, commit=state['commit'], fetch=state['fetch'], no_fetch=state['no_fetch'],
+                files=len(state['files']), bytes=_packed(state, state['files']),
+                changed=len(sent_changes), changed_bytes=_packed(state, sent_changes),
+                deleted=len(state['deleted']), held_back=len(state['held_back']),
+                held_back_changed=len([n for n in state['changed'] if n in state['held_back']]))
+
+
+def writes(found, profile):
+    """Whether the work changes the workspace: the caller's `--access`, else the classifier's answer, and anything else
+    writes (as roll.task_access reads them)."""
+    stated = found.get('access') or (profile or {}).get('access')
+    return stated not in ('read-only', 'read_only')
+
+
+def transfer(abilities, found, writing):
+    """The rule. How a runner with the declared `abilities` would work on the workspace `found` describes (`facts`):
+    `{'mode': 'fetch', 'overlay': bool}` (it fetches the public commit itself; the local changes, when there are any,
+    ride in the packet), `{'mode': 'packet'}` (every file rides in the packet), or `{'refused': why}`. A runner takes the
+    work only when it would work on what the workspace holds: local changes that do not fit its packet keep the work
+    here. Files that are never sent (`held_back`) are a difference the answer names, not a refusal."""
+    if not isinstance(abilities, dict):
+        return {'refused': 'this worker runs on a computer of its own and declares no way to receive a workspace '
+                           '(workspace_access)'}
+    if found.get('unreadable'):
+        return {'refused': f"the work is on {found['dir']}, and {found['unreadable']}; this worker runs on a computer of "
+                           'its own'}
+    if writing and not abilities.get('returns_files'):
+        return {'refused': 'the work changes the workspace, and this worker cannot return files'}
+    limit = abilities.get('packet_bytes') if abilities.get('receives_files') else None
+    fits = lambda size: limit is not None and size <= limit       # noqa: E731
+    why = []
+    if not abilities.get('fetches_public_repository'):
+        why.append('this worker cannot fetch a repository by itself')
+    elif not found.get('fetch'):
+        why.append(found['no_fetch'])
+    elif not found['changed']:
+        return {'mode': 'fetch', 'overlay': False}      # deletions are told, not sent
+    elif fits(found['changed_bytes']):
+        return {'mode': 'fetch', 'overlay': True}
+    else:
+        why.append(f"the commit can be fetched, but the {found['changed']} locally changed file(s) "
+                   f"({found['changed_bytes']} bytes as a packet) do not fit beside it")
+    if fits(found['bytes']):
+        return {'mode': 'packet'}
+    why.append(f"its {found['files']} file(s) ({found['bytes']} bytes as a packet) do not fit one packet"
+               + (f' (at most {limit} bytes: {abilities.get("packet_bytes_reason") or "the declared bound of this worker"})'
+                  if limit is not None else ': this worker receives no files'))
+    return {'refused': f"the work is on {found['dir']}, which cannot reach this worker's own computer: " + '; '.join(why)}
+
+
+def packet(state, chosen):
+    """The names sent for the `chosen` transfer, in git's order: every sendable file, or only those that differ from the
+    fetched commit."""
+    if chosen['mode'] == 'packet':
+        return list(state['files'])
+    return [n for n in state['changed'] if n in state['files']] if chosen.get('overlay') else []
+
+
+def manifest(state, chosen, abilities, writing):
+    """What the runner was shown, for the return: `files` holds the digest of every file it saw as the workspace holds it
+    (the packet's files; with a fetch, also every file of the commit unchanged here). A returned file replaces only a
+    file listed here that still has this digest, or creates one that does not exist."""
+    root = Path(state['dir'])
+    seen = set(packet(state, chosen))
+    if chosen['mode'] == 'fetch':
+        differs = set(state['changed']) | set(state['deleted'])
+        seen |= {n for n in (*state['files'], *state['held_back'])
+                 if n not in differs and (root / n).is_file() and not (root / n).is_symlink()}
+    return {'schema': 'agent-compass.workspace-transfer/1', 'root': state['dir'], 'apply': bool(writing),
+            'mode': chosen['mode'], 'commit': state['commit'] if chosen['mode'] == 'fetch' else None,
+            'runs_on': abilities.get('runs_on'),
+            'files': {n: digest((root / n).read_bytes()) for n in sorted(seen)}}
+
+
+def _names(names, limit=8):
+    names = list(names)
+    return ', '.join(names[:limit]) + (f' and {len(names) - limit} more' if len(names) > limit else '')
+
+
+def not_seen(state, chosen):
+    """What the runner does not see of the workspace, in sentences: the difference the answer names."""
+    out = ['files git ignores (never sent)']
+    held = state['held_back']
+    if chosen['mode'] == 'fetch':
+        # The others are in the public commit; a submodule's files are not, and the fetch does not bring them.
+        held = {n: why for n, why in held.items() if n in state['changed'] or why == SUBMODULE}
+    if held:
+        out.append(f'{len(held)} file(s) held back: ' + _names(f'{n} ({why})' for n, why in held.items()))
+    return out
+
+
+def section(state, chosen, abilities, writing):
+    """What the worker is told beside the brief: where its copy of the workspace comes from, what it does not have, how
+    its result returns and that it says where it verified."""
+    lines = ['## Workspace (added by AgentCompass)', '',
+             'You work on your own computer, on a copy of the workspace the brief speaks of. Build the copy in a new '
+             'empty directory and work only there.', '']
+    sent = packet(state, chosen)
+    if chosen['mode'] == 'fetch':
+        fetch = state['fetch']
+        lines += [f"- Get it: `git init work && cd work && git fetch --depth=1 {fetch['url']} {fetch['commit']} && "
+                  'git checkout FETCH_HEAD`. The repository is public: use no credential.']
+        if sent:
+            lines.append(f'- The {len(sent)} file(s) under "Input Files" below are the workspace\'s own uncommitted '
+                         'versions: write each over the fetched one at its relative path before you start.')
+        if state['deleted']:
+            lines.append('- Deleted in the workspace, so delete them after the checkout: ' + ', '.join(state['deleted']) + '.')
+    else:
+        lines.append(f'- Get it: the {len(sent)} file(s) under "Input Files" below are the whole workspace as you '
+                     'receive it. Write each to its relative path.')
+    lines.append('- You do not have: ' + '; '.join(not_seen(state, chosen)) + '. Say so where the work needs one of them; '
+                 'do not guess its content.')
+    if writing:
+        lines.append('- Return every file you create or change, complete, in the File Return Format below, with its path '
+                     'relative to the workspace root; return no file you did not change. Push nothing and open no pull '
+                     'request.')
+    else:
+        lines.append('- This work only reports: return no files.')
+    lines.append('- End your reply with one line `Verified on: <OS and version>, <language runtime and version>` read from '
+                 'the computer you worked on, and list above it the commands you ran with their outcome. What you did not '
+                 'run, say you did not run.')
+    return '\n'.join(lines) + '\n'
+
+
+def said(state, chosen, abilities, writing, label):
+    """What the parent is told: what the remote worker sees and does not see, how its result arrives, and where the work
+    is verified."""
+    sent = packet(state, chosen)
+    size = _packed(state, sent)
+    if chosen['mode'] == 'fetch':
+        fetch = state['fetch']
+        sees = (f"commit {fetch['commit'][:10]} of {fetch['url']}, which it fetches itself"
+                + (f', and the {len(sent)} file(s) changed here since that commit, sent in the packet ({size} bytes)' if sent else '')
+                + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here" if state['deleted'] else ''))
+    else:
+        sees = f'the {len(sent)} file(s) git tracks or would track here, sent in the packet ({size} bytes)'
+    arrives = ('the files it changes come back whole in its reply; next_argv checks each sha256 and writes it into '
+               f"{state['dir']} only where the file is still as it was sent (a file changed here meanwhile is kept and "
+               'named; a new file on a path git ignores, or under a name that starts with a dot, is not written), and '
+               'commits nothing. Until its result is collected the workspace counts as having a writer: every read of '
+               'next_argv that finds the task open keeps that, a failed task ends it, and with no read it ends by itself '
+               f'after {HOLD_SECONDS // 3600} h; a result that arrives after that is written only if no other writer has '
+               'the workspace then' if writing else 'a report only: no file is written here')
+    return [f"Remote work on workspace {state['dir']}: {label} works on a computer of its own "
+            f"({abilities.get('runs_on') or 'environment not declared'}), not in this directory. It sees: {sees}. "
+            f"It does not see: {'; '.join(not_seen(state, chosen))}.",
+            f'Its result: {arrives}. Nothing is verified on this machine: the reply says where it was verified '
+            '(`Verified on:`).']
+
+
+def write_plan(directory, state, chosen, abilities, writing):
+    """Write the transfer's two files under `directory`: the names to send and the manifest of what the runner saw.
+    Returns (names file or None, manifest file)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    sent = packet(state, chosen)
+    names = None
+    if sent:
+        names = directory / 'files.txt'
+        names.write_text('\n'.join(sent) + '\n', encoding='utf-8', newline='\n')
+    plan = directory / 'manifest.json'
+    plan.write_text(json.dumps(manifest(state, chosen, abilities, writing), ensure_ascii=False, indent=1) + '\n',
+                    encoding='utf-8', newline='\n')
+    return names, plan

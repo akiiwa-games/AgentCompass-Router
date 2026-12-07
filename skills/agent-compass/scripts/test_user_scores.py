@@ -201,7 +201,7 @@ class ManualScoreLayerTests(unittest.TestCase):
             'needs': {'local_only': False, 'outbound_ok': True},
             'profile': {
                 'work_kind': 'live_loop', 'primary_level': 2, 'secondary_kind': 'none', 'secondary_level': 0,
-                'needs_visual': False, 'local_only': False, 'wants_fast': False,
+                'needs_visual': False, 'needs_repo_files': False, 'local_only': False, 'wants_fast': False,
                 'access': 'read-only', 'expected_hours': 1.0, 'task_count': '1',
                 'axis_demand': {'creativity': 0, 'coding': 1, 'aesthetics': 0, 'tool_operation': 2},
             },
@@ -410,7 +410,7 @@ class FixRoundRegressionTests(unittest.TestCase):
             'needs': {'local_only': True},
             'profile': {
                 'work_kind': 'code_implementation', 'primary_level': 3, 'secondary_kind': 'none', 'secondary_level': 0,
-                'needs_visual': False, 'local_only': True, 'wants_fast': False,
+                'needs_visual': False, 'needs_repo_files': False, 'local_only': True, 'wants_fast': False,
                 'access': 'write', 'expected_hours': 0.1, 'task_count': '1',
                 'axis_demand': {'creativity': 0, 'coding': 3, 'aesthetics': 0, 'tool_operation': 1},
             },
@@ -456,7 +456,7 @@ class FixRoundRegressionTests(unittest.TestCase):
             'needs': {'local_only': False, 'outbound_ok': True},
             'profile': {
                 'work_kind': 'web_research', 'primary_level': 3, 'secondary_kind': 'none', 'secondary_level': 0,
-                'needs_visual': False, 'local_only': False, 'wants_fast': False,
+                'needs_visual': False, 'needs_repo_files': False, 'local_only': False, 'wants_fast': False,
                 'access': 'read-only', 'expected_hours': 0.5, 'task_count': '1',
                 'axis_demand': {'creativity': 3, 'coding': 0, 'aesthetics': 0, 'tool_operation': 1},
             },
@@ -483,7 +483,7 @@ class FixRoundRegressionTests(unittest.TestCase):
                                          'codex': [('five_hour', 10, 3), ('usage', 10, 84)]})
         base_profile = {
             'work_kind': 'code_implementation', 'primary_level': 2, 'secondary_kind': 'none', 'secondary_level': 0,
-            'needs_visual': False, 'local_only': True, 'wants_fast': False,
+            'needs_visual': False, 'needs_repo_files': False, 'local_only': True, 'wants_fast': False,
             'access': 'write', 'expected_hours': 1.0, 'task_count': '1',
             'axis_demand': {'creativity': 0, 'coding': 2, 'aesthetics': 0, 'tool_operation': 2},
         }
@@ -791,7 +791,7 @@ class TaxonomyR2Round2FixTests(unittest.TestCase):
             'needs': {'local_only': True},
             'profile': {
                 'work_kind': 'code_implementation', 'primary_level': 3, 'secondary_kind': 'none', 'secondary_level': 0,
-                'needs_visual': False, 'local_only': True, 'wants_fast': False,
+                'needs_visual': False, 'needs_repo_files': False, 'local_only': True, 'wants_fast': False,
                 'access': 'write', 'expected_hours': 0.5, 'task_count': '1',
                 'axis_demand': {'creativity': 3, 'coding': 2, 'aesthetics': 0, 'tool_operation': 1},
             },
@@ -851,7 +851,7 @@ class TaxonomyR2Round2FixTests(unittest.TestCase):
             'needs': {'local_only': True},
             'profile': {
                 'work_kind': 'code_implementation', 'primary_level': 2, 'secondary_kind': 'none', 'secondary_level': 0,
-                'needs_visual': False, 'local_only': True, 'wants_fast': False,
+                'needs_visual': False, 'needs_repo_files': False, 'local_only': True, 'wants_fast': False,
                 'access': 'write', 'expected_hours': 0.5, 'task_count': '1',
                 'axis_demand': {'creativity': 0, 'coding': 2, 'aesthetics': 0, 'tool_operation': 0},
             },
@@ -991,7 +991,7 @@ class TaxonomyR2Round2FixTests(unittest.TestCase):
             'needs': {'local_only': True},
             'profile': {
                 'work_kind': 'frontend_ui', 'primary_level': 2, 'secondary_kind': 'none', 'secondary_level': 0,
-                'needs_visual': False, 'local_only': True, 'wants_fast': False,
+                'needs_visual': False, 'needs_repo_files': False, 'local_only': True, 'wants_fast': False,
                 'access': 'write', 'expected_hours': 0.5, 'task_count': '1',
                 'axis_demand': {'creativity': 0, 'coding': 0, 'aesthetics': 2, 'tool_operation': 0},
             },
@@ -1328,7 +1328,7 @@ class OperatingPointFloorTests(unittest.TestCase):
         fleet = json.loads((REFERENCES_DIR / 'accounts.json').read_text(encoding='utf-8-sig'))
         task = {'title': 'design a system', 'profile': {
             'work_kind': 'architecture_reasoning', 'primary_level': 3, 'secondary_kind': 'none', 'secondary_level': 0,
-            'needs_visual': False, 'local_only': False, 'wants_fast': False, 'access': 'read-only', 'expected_hours': 1.0,
+            'needs_visual': False, 'needs_repo_files': False, 'local_only': False, 'wants_fast': False, 'access': 'read-only', 'expected_hours': 1.0,
             'task_count': '1'}}
         decision = demo_plan.plan({'task': task}, fleet=fleet)
         bounded = [c for c in decision['ranking']
@@ -1355,7 +1355,7 @@ class OperatingPointFloorTests(unittest.TestCase):
         import demo_plan
         task = {'title': 'design a system', 'profile': {
             'work_kind': 'architecture_reasoning', 'primary_level': 3, 'secondary_kind': 'none', 'secondary_level': 0,
-            'needs_visual': False, 'local_only': False, 'wants_fast': False, 'access': 'read-only', 'expected_hours': 1.0,
+            'needs_visual': False, 'needs_repo_files': False, 'local_only': False, 'wants_fast': False, 'access': 'read-only', 'expected_hours': 1.0,
             'task_count': '1'}}
         loaded = demo_plan.reference_accounts()
         candidate = next(c for c in demo_plan.plan({'task': task})['ranking']

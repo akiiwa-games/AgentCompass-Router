@@ -71,10 +71,16 @@ SCORER_PROMPT = (
     'a genuinely composite task spanning two distinct atomic domains.\n'
     '2. `primary_level` (1..3) & `secondary_level` (0..3): `1` = routine/localized/coarse, `2` = standard module/page/'
     'analysis, `3` = frontier/coupled/fine-grained (`0` ONLY when `secondary_kind` is `"none"`).\n'
-    '3. `access`, `local_only`, `needs_visual`: `code_audit` is ALWAYS `access: "read-only"`; local repo '
-    '`code_implementation` and `frontend_ui` are ALWAYS `access: "write"`. `local_only: true` ONLY when depending on '
-    'un-inlined local files/repos/processes/GUI (`false` when inputs are inlined or from the public web, even if an output '
-    'path is named). `needs_visual: true` whenever inspecting images/photos/screenshots/mockups or operating a GUI.\n'
+    '3. `access`, `needs_repo_files`, `local_only`, `needs_visual`: `code_audit` is ALWAYS `access: "read-only"`; '
+    '`code_implementation` and `frontend_ui` on a repository\'s files are ALWAYS `access: "write"`. Two separate facts: '
+    '`needs_repo_files: true` when the work reads/runs/reviews/changes existing un-inlined files of the project repository '
+    '(`false` when inputs are inlined or from the public web, even if an output path is named); `local_only: true` ONLY when '
+    'it needs this machine itself, which a copy of the repository elsewhere cannot give: running processes/daemons/local '
+    'services, the desktop GUI or installed apps, hardware, credentials or signed-in accounts, other hosts/servers reached '
+    'with the access this machine holds (ssh, a VPS, Perforce), OS-specific behaviour, or files outside the one project '
+    'repository or ignored by git (logs, caches, databases, state, another local repository). Editing code and running the repository\'s '
+    'own tests is `needs_repo_files: true, local_only: false`. `needs_visual: true` whenever inspecting images/photos/'
+    'screenshots/mockups or operating a GUI.\n'
     '4. `wants_fast`: `true` ONLY when affirmatively requesting fast mode, priority tier, urgent/ASAP turnaround, or a '
     'pre-reset quota sprint (`pre-reset sprint`, `before quota resets`, `重置前冲刺`) without negation (`do not use fast '
     'mode` -> `false`; runtime step adverbs like `click immediately` or ordinary quota mentions -> `false`).\n'
@@ -162,7 +168,14 @@ def load_classifier_cases():
 
 
 def scorer_task_fields(task):
-    return {k: task[k] for k in SCORER_TASK_FIELDS if task.get(k) not in (None, '', {}, [])}
+    """What of a task the classifier reads. `needs.workspace` is what roll read from git, not what the caller wrote: it
+    neither answers a question for the classifier nor leaves this machine."""
+    fields = {k: task[k] for k in SCORER_TASK_FIELDS if task.get(k) not in (None, '', {}, [])}
+    if isinstance(fields.get('needs'), dict) and 'workspace' in fields['needs']:
+        fields['needs'] = {k: v for k, v in fields['needs'].items() if k != 'workspace'}
+        if not fields['needs']:
+            del fields['needs']
+    return fields
 
 
 def _flat_profile(expected):
@@ -437,9 +450,17 @@ PROFILE_EFFORT_BANDS = {
     'long': (4.0, 'Long multi-stage build, migration, or sustained multi-hour live loop (4h+).'),
 }
 PROFILE_NOUL_QUESTIONS = {
-    'local_only': (
-        'Does this task explicitly depend on existing un-inlined files, directories, repositories, processes, or GUI on this machine '
+    'needs_repo_files': (
+        'Does this task read, run, review, or change existing files of the project repository that the brief does not inline '
         '(false when inputs are inlined or fetched from the public web, even if an output path is named)?'
+    ),
+    'local_only': (
+        'Does this task need this machine itself, which a copy of the repository on another computer cannot give: its running '
+        'processes, daemons, or local services, its desktop GUI or installed applications, its hardware, its credentials or '
+        'signed-in accounts, other hosts or servers reached with the access this machine holds (ssh to a host, a VPS, a Perforce '
+        'or deployment server), behaviour specific to its operating system, or files outside the one project repository or '
+        'ignored by git (logs, caches, databases, state directories, another repository or directory of this machine) '
+        '(false when a fresh checkout elsewhere could do the work, or inputs are inlined or on the public web)?'
     ),
     'needs_visual': 'Does this task require inspecting images, photos, screenshots, visual design frames, or operating a GUI?',
 }
@@ -454,7 +475,7 @@ def route_criteria(capabilities):
 
 
 def profile_questions(capabilities):
-    """The 10 concrete task-profile questions, keyed by the answer each fills; identical for Jev and Gemini Decision."""
+    """The 11 concrete task-profile questions, keyed by the answer each fills; identical for Jev and Gemini Decision."""
     import task_intake
     rc = route_criteria(capabilities)
     questions = {
@@ -689,7 +710,7 @@ SCORER_ERRORS = (OSError, ValueError, RuntimeError, TypeError, AttributeError, K
 
 
 SCORE_CACHE_LOCK = threading.Lock()     # a batch roll classifies its briefs in threads
-SCORE_CACHE_VERSION = 13  # 13: 11 atomic work_kinds + tropical 4D capability envelope
+SCORE_CACHE_VERSION = 14  # 14: needs_repo_files answered apart from local_only (this machine itself)
 SCORE_CACHE_TTL_SECONDS = 24 * 3600
 SCORE_CACHE_MAX = 200
 

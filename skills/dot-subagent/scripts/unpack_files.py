@@ -19,11 +19,13 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 HEADER = re.compile(r'^=== FILE: (?P<name>\S+)(?: sha256=(?P<sha>[0-9a-f]{64}))? ===$')
 END = '=== END FILE ==='
 PART = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.\-]*$')
+DOT_PART = re.compile(r'^\.[A-Za-z0-9_][A-Za-z0-9_.\-]*$')    # `.gitignore`, `.github`: a plain name behind one dot
 
 
 def safe_parts(name):
@@ -86,6 +88,89 @@ def unpack(reply, out, keep_unverified=False, allow_existing=False):
             content = candidates[0]
         target.write_bytes(content.encode('utf-8'))
         results.append((name, 'ok' if not target.name.endswith('.unverified') else 'mismatch'))
+    return results
+
+
+# What became of each returned file of workspace work (apply), in the words the collector prints.
+APPLY_SAYS = {
+    'ok': 'written',
+    'mismatch': 'NOT written: its sha256 is missing or does not match its content',
+    'unsafe': 'NOT written: its name is not a plain relative path inside the workspace',
+    'dot_name': 'NOT written: a file or directory whose name starts with a dot (.gitignore, .github/...) is not written '
+                'from a reply: such files configure tools, git and CI; its returned text is in the saved reply',
+    'ignored': 'NOT written: it is a new file on a path git ignores here (or git could not say), where a review of the '
+               'workspace would not show it; its returned text is in the saved reply',
+    'changed_locally': 'NOT written: the file here is not what the runner was shown (changed, created or deleted here '
+                       'since the work was sent, or never sent); its returned text is in the saved reply',
+    'duplicate': 'NOT written: the reply returned this file twice',
+    'not_applied': 'NOT written: this work was sent as a report only',
+}
+
+
+def digest(data):
+    """A file as the runner and this machine both read it: its bytes with CRLF as LF (agent-compass
+    workspace_transfer.digest computes the same when it writes the manifest)."""
+    return hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest()
+
+
+def git_ignores(root, name):
+    """Whether git ignores `name` in the repository at `root`; True also when git cannot say."""
+    try:
+        asked = subprocess.run(['git', '-C', str(root), 'check-ignore', '-q', '--', name], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return asked.returncode != 1
+
+
+def apply(reply, manifest):
+    """Write the files a runner returned from work on a copy of a workspace into that workspace. `manifest` is what the
+    runner was shown (agent-compass workspace_transfer.manifest: `root`, `apply`, `files` {name: digest}). Returns
+    [(name, status)], a key of APPLY_SAYS. A file is written only when its sha256 matches its content, its name is a
+    plain relative path that stays inside `root` (links followed) with no part that starts with a dot, and the file here
+    is still what the runner was shown: listed in the manifest with the same digest, or absent from both and on a path
+    git does not ignore (so `git status` shows it). Nothing else is touched and nothing is committed. Whether the task
+    still holds the workspace is the caller's question (run_dot_task.apply_workspace_reply)."""
+    root = Path(manifest['root']).resolve()
+    shown = manifest.get('files') or {}
+    results, done = [], set()
+    for name, claimed, candidates in parse(reply, require_sha=False):
+        if not manifest.get('apply'):
+            results.append((name, 'not_applied'))
+            continue
+        try:
+            parts = safe_parts(name)
+        except ValueError:
+            dotted = name.split('/')
+            results.append((name, 'dot_name' if all(PART.match(p) or DOT_PART.match(p) for p in dotted) else 'unsafe'))
+            continue
+        key = '/'.join(parts)
+        target = root.joinpath(*parts)
+        if root not in target.resolve().parents:
+            results.append((name, 'unsafe'))
+            continue
+        content = next((c for c in candidates if claimed and hashlib.sha256(c.encode('utf-8')).hexdigest() == claimed), None)
+        if content is None:
+            results.append((name, 'mismatch'))
+            continue
+        if key in done:
+            results.append((name, 'duplicate'))
+            continue
+        done.add(key)
+        data = content.encode('utf-8')
+        if target.is_symlink() or target.exists():
+            here = digest(target.read_bytes()) if target.is_file() and not target.is_symlink() else None
+            as_shown = here is not None and here in (shown.get(key), digest(data))    # or already as returned
+        else:
+            as_shown = key not in shown
+            if as_shown and git_ignores(root, key):
+                results.append((name, 'ignored'))
+                continue
+        if not as_shown:
+            results.append((name, 'changed_locally'))
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        results.append((name, 'ok'))
     return results
 
 

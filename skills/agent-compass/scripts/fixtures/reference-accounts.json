@@ -228,7 +228,20 @@
       }
     },
     "dot": {
-      "excluded_when": "local_only"
+      "excluded_when": "local_only",
+      "workspace_access": {
+        "fetches_public_repository": true,
+        "receives_files": true,
+        "returns_files": true,
+        "packet_bytes": 45000,
+        "packet_bytes_reason": "the largest text packet measured to travel exactly through the Dot channel",
+        "runs_on": "Linux (Debian 13), Python 3.12",
+        "source": {
+          "kind": "maintainer",
+          "as_of": "2026-12-07",
+          "statement": "maintainer measurements, 2026-12-07 and 2026-10-09 (references/accounts.json)"
+        }
+      }
     },
     "gpt-6-pro": {
       "excluded_when": "local_only",

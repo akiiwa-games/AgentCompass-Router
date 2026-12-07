@@ -21,8 +21,9 @@ Produced automatically by `score_task` (via the System-One scorer cascade ground
 - `work_kind`: One of the 11 atomic routes (`creative_ideation`, `architecture_reasoning`, `code_implementation`, `frontend_ui`, `code_audit`, `exploration_forensics`, `web_research`, `visual_analysis`, `text_processing`, `live_loop`, `gui_control`).
 - `primary_level` (`1..3`): Task depth (`1=routine/localized`, `2=standard module/analysis`, `3=frontier/coupled/fine-grained`).
 - `secondary_kind` (`"none"` or a distinct atomic `work_kind`) & `secondary_level` (`0..3`): Optional second domain for composite tasks (`secondary_level = 0` when `secondary_kind == "none"`).
-- `access`: `"read-only" | "write"` (`code_audit` is always `"read-only"`, even when saving a review report file; local repository `code_implementation` and `frontend_ui` are always `"write"`).
-- `local_only` (`bool`), `needs_visual` (`bool`)
+- `access`: `"read-only" | "write"` (`code_audit` is always `"read-only"`, even when saving a review report file; `code_implementation` and `frontend_ui` on a repository's files are always `"write"`).
+- `needs_repo_files` (`bool`) and `local_only` (`bool`): two facts, answered apart. `needs_repo_files` is `true` when the work reads, runs, reviews or changes existing files of the project repository that the brief does not inline. `local_only` is `true` only when the work needs this machine itself, which a copy of the repository on another computer cannot give: its running processes, daemons or local services, its desktop GUI or installed applications, its hardware, its credentials or signed-in accounts, other hosts or servers reached with the access this machine holds, behaviour specific to its operating system, or files outside the one project repository or ignored by git. Editing code and running the repository's own tests is `needs_repo_files: true, local_only: false`. Only `local_only` keeps work off every remote runner; work that needs the repository's files goes to one only when `roll` names a `--workspace` that can reach it or sends the files with `--file`, and otherwise the remote runner's exclusion says it would get the brief without the files ([`--workspace`](roll-reference.md)). A profile without `needs_repo_files` was written under the earlier single question and is not read: a cached score is a miss, a stored decision is of an earlier version.
+- `needs_visual` (`bool`)
 - `wants_fast` (`bool`): `true` only when the assignment affirmatively requests fast mode, priority tier, urgent/ASAP turnaround, or a pre-reset quota sprint (`"pre-reset sprint"`, `"before quota resets"`, `"重置前冲刺"`) for the task itself without negation (`"do not use fast mode"` or `"no rush"` -> `false`; runtime step adverbs such as `"click Save immediately"` -> `false`). Precedence in `normalize_task`: explicit caller `needs.fast` -> `task.fast` -> `task.wants_fast` -> `profile.wants_fast` -> `false`.
 - `expected_hours` (`0.05..24.0`), `task_count` (`"1" | "2" | "3" | ">3"`)
 - `reason` (optional): One-sentence justification when supplied by a caller profile.
@@ -41,7 +42,7 @@ Produced automatically by `score_task` (via the System-One scorer cascade ground
 | `local_only` | `boolean` | Replaces `OBJECTIVE_LOCAL_RUNTIME_RE`, `LOCAL_MACHINE_RE`, `BOGUS_LOCAL_ONLY_RE`, and `valid_local_only_reason`. |
 | `multi_task`, `task_count` | `boolean`, `"1"\|"2"\|"3"\|">3"` | Replaces `MULTI_TASK_MARK_RE` / `multi_task_marks(objective)`; `multi_task` is `task_count != "1"`. |
 
-The classifier's `work_kind` and `primary_level` override a caller's, and its `local_only: true` applies when the caller
+The classifier's `work_kind` and `primary_level` override a caller's, its `needs_repo_files` has no caller counterpart, and its `local_only: true` applies when the caller
 left `needs.local_only` unset: [router internals, Classifier Authority Rule](router-internals.md#a2-plan-only-diagnosis).
 Explicit caller values (`needs.local_only: true` or `false`, or `--local-only "<reason>"`) are respected directly without regex/length filtering.
 

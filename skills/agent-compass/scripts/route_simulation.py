@@ -261,7 +261,7 @@ def demand_task(demand, local, hours=2.0):
             'profile': {'work_kind': 'code_implementation', 'primary_level': peak,
                         'secondary_kind': 'none', 'secondary_level': 0,
                         'needs_visual': demand['tool_operation'] >= axis_scores.IMAGE_INPUT_LEVEL,
-                        'needs_gui': False, 'local_only': local, 'wants_fast': False,
+                        'needs_gui': False, 'needs_repo_files': False, 'local_only': local, 'wants_fast': False,
                         'read_only_review': False, 'access': 'write', 'expected_hours': hours,
                         'multi_task': False, 'task_count': '1',
                         'axis_demand': dict(demand)}}

@@ -136,6 +136,7 @@ if omp:
                 "secondary_kind": "none",
                 "secondary_level": 0,
                 "access": "write",
+                "needs_repo_files": False,
                 "local_only": True,
                 "needs_visual": False,
                 "wants_fast": False,

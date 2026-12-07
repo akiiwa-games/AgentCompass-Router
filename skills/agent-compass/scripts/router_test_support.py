@@ -126,6 +126,7 @@ def profile(**changes):
         'secondary_level': secondary_level,
         'needs_visual': needs_visual,
         'needs_gui': needs_gui,
+        'needs_repo_files': False,
         'local_only': False,
         'wants_fast': False,
         'read_only_review': read_only_review,

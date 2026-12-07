@@ -831,7 +831,7 @@ class RouteFallbackTests(unittest.TestCase):
         write_json(task, {'task': {'objective': 'Fix an off-by-one slice in parser.py and add a unit test.',
                                    'expected_hours': 0.5, 'profile': {
                                        'work_kind': 'code_implementation', 'primary_level': 2, 'secondary_kind': 'none',
-                                       'secondary_level': 0, 'access': 'write', 'local_only': True, 'needs_visual': False,
+                                       'secondary_level': 0, 'access': 'write', 'needs_repo_files': False, 'local_only': True, 'needs_visual': False,
                                        'wants_fast': False, 'expected_hours': 0.5, 'task_count': '1'}}})
         return env, task
 
@@ -1443,7 +1443,7 @@ class EndToEndTests(unittest.TestCase):
             'objective': 'Fix an off-by-one slice in parser.py and add a unit test.', 'work_kind': 'code_implementation',
             'expected_hours': 0.5, 'profile': {
                 'work_kind': 'code_implementation', 'primary_level': 2, 'secondary_kind': 'none', 'secondary_level': 0,
-                'access': 'write', 'local_only': True, 'needs_visual': False, 'wants_fast': False, 'expected_hours': 0.5,
+                'access': 'write', 'needs_repo_files': False, 'local_only': True, 'needs_visual': False, 'wants_fast': False, 'expected_hours': 0.5,
                 'task_count': '1', 'reason': 'bounded coding'}}})
 
     def run_cli(self, *args, channel='on'):

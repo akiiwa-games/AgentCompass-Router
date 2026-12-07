@@ -360,6 +360,22 @@ def _validate_model_data(model, spec):
                              'standard_price, https url and pricing_url, ISO as_of and the vendor statement')
     if 'fast_capable' in spec and not isinstance(spec['fast_capable'], bool):
         raise ValueError(f'models[{model!r}].fast_capable must be true or false')
+    if 'workspace_access' in spec:
+        # What a runner on a computer of its own can do with a workspace of this machine (workspace_transfer.transfer):
+        # measured facts, so a dated maintainer statement; a packet bound comes with its reason.
+        access = spec['workspace_access']
+        flags = ('fetches_public_repository', 'receives_files', 'returns_files')
+        ok = (isinstance(access, dict) and set(access) <= {*flags, 'packet_bytes', 'packet_bytes_reason', 'runs_on', 'source'}
+              and all(isinstance(access.get(k), bool) for k in flags)
+              and isinstance(access.get('runs_on'), str) and bool(access['runs_on'].strip())
+              and valid_public_declaration(access.get('source')) and bool(str(access['source'].get('statement') or '').strip())
+              and (not access.get('receives_files')
+                   or (isinstance(access.get('packet_bytes'), int) and not isinstance(access['packet_bytes'], bool)
+                       and access['packet_bytes'] > 0 and bool(str(access.get('packet_bytes_reason') or '').strip()))))
+        if not ok:
+            raise ValueError(f'models[{model!r}].workspace_access needs fetches_public_repository, receives_files and '
+                             'returns_files (true or false), runs_on, a cited or dated maintainer source with its '
+                             'statement, and with receives_files a positive packet_bytes and its packet_bytes_reason')
 
 
 def _validate_catalog_tables(doc):

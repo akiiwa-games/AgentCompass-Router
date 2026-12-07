@@ -225,11 +225,15 @@ def handle_completed_reply(
     output: str | Path | None = None,
     unpack_to: str | Path | None = None,
     apply_to: str | Path | None = None,
+    apply_manifest: str | Path | None = None,
+    task_id: str | None = None,
 ) -> int:
     if output:
         out_path = Path(output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(message, encoding="utf-8")
+    if apply_manifest:
+        return apply_workspace_reply(message, Path(apply_manifest), task_id)
     if unpack_to:
         results = unpack_files.unpack(message, unpack_to, keep_unverified=False, allow_existing=False)
         for name, st in results:
@@ -244,6 +248,52 @@ def handle_completed_reply(
         if not results:
             print("ERROR: reply contained no === FILE: ... === blocks to apply", file=sys.stderr)
             return EXIT_FAILED
+    return EXIT_OK
+
+
+def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None = None) -> int:
+    """The return of work on a copy of a workspace (roll --workspace on a remote route): keep the reply beside the
+    manifest, write each returned file the manifest admits (unpack_files.apply) and say what became of every one, and
+    say where the work was verified. Files are written only while the task holds the workspace in the dispatch
+    registry, or after taking it again by the writer rule (dispatch_registry.hold_external_workspace): with another
+    writer there, or a registry that cannot say, nothing is written and the reply is kept. Exit 1 when a returned file
+    was not written."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    saved = manifest_path.with_name("reply.md")
+    saved.write_text(message, encoding="utf-8", newline="\n")
+    registry = claim = db = None
+    if manifest.get("apply"):
+        try:
+            registry, db = _registry()
+            claim = registry.hold_external_workspace("dot", task_id, manifest["root"], path=db)
+        except Exception as exc:
+            holders = getattr(exc, "holders", None)
+            why = ("another writer has it now (" + "; ".join(
+                f"{h.get('state')} dispatch {h.get('dispatch_id')}" for h in holders) + ")" if holders
+                else f"the dispatch registry could not say who holds it ({type(exc).__name__})")
+            print(f"returned files NOT written: this task no longer holds workspace {manifest['root']}, and it could "
+                  f"not be taken again: {why}. Nothing was written; the reply, with every returned file, is kept at "
+                  f"{saved}", file=sys.stderr)
+            return EXIT_FAILED
+    try:
+        results = unpack_files.apply(message, manifest)
+    finally:
+        if claim:
+            registry.release_external_claim(claim, path=db)
+    for name, state in results:
+        print(f"returned {name}: {unpack_files.APPLY_SAYS[state]}", file=sys.stderr)
+    if manifest.get("apply") and not results:
+        print("returned no files: nothing was written into the workspace", file=sys.stderr)
+    said = [line.strip() for line in message.splitlines() if line.strip().lower().startswith("verified on:")]
+    where = said[-1].split(":", 1)[1].strip() if said else ""
+    declared = manifest.get("runs_on") or "not declared"
+    print(f"verified on: {where} (as the reply says)" if where else
+          f"verified on: the reply does not say; the runner is declared as {declared}", file=sys.stderr)
+    print(f"not verified on this machine; workspace {manifest['root']}; reply saved to {saved}", file=sys.stderr)
+    held = [name for name, state in results if state != "ok" and manifest.get("apply")]
+    if held:
+        print(f"ERROR: {len(held)} returned file(s) were not written: {', '.join(held)}", file=sys.stderr)
+        return EXIT_FAILED
     return EXIT_OK
 
 
@@ -280,10 +330,12 @@ def wait_task(config: dict, task_id: str, deadline: float) -> tuple[int, str]:
         if status == "completed":
             return EXIT_OK, reply_text(task.get("result"))
         if status not in ("queued", "running"):
+            _record_observed_task(task_id, status)
             print(f"task_id={task_id}", file=sys.stderr)
             print(f"FAILED {describe(task)}", file=sys.stderr)
             return EXIT_FAILED, str(task.get("error") or f"Dot task {status}")
         if time.monotonic() >= deadline:
+            _record_observed_task(task_id, status)
             print(f"task_id={task_id}", file=sys.stderr)
             print(f"OPEN {describe(task)}", file=sys.stderr)
             return EXIT_PENDING, "Dot has not finished; read this task id later (run --task-id, or status --task-id)."
@@ -319,19 +371,42 @@ def doctor(config: dict) -> int:
     return EXIT_OK if ready and status == 200 else EXIT_FAILED
 
 
+def _registry():
+    """(AgentCompass's dispatch registry module, its database): where a roll recorded this task and the workspace it
+    writes into."""
+    db = Path(os.environ.get("ROUTER_DISPATCH_DB") or Path.home() / ".agent-compass/dispatch.sqlite3")
+    compass_scripts = str(Path(__file__).resolve().parents[2] / "agent-compass" / "scripts")
+    if compass_scripts not in sys.path:
+        sys.path.insert(0, compass_scripts)
+    import dispatch_registry
+
+    return dispatch_registry, db
+
+
 def _record_completed_dispatch(task_id: str | None) -> None:
     if not task_id:
         return
     try:
-        db = Path(os.environ.get("ROUTER_DISPATCH_DB") or Path.home() / ".agent-compass/dispatch.sqlite3")
+        registry, db = _registry()
+        if db.exists():
+            registry.complete_external("dot", task_id, path=db)
+    except Exception:
+        pass
+
+
+def _record_observed_task(task_id: str | None, status) -> None:
+    """Tell the registry what was just seen of a task that is not completed: one still open keeps the hold it has on a
+    workspace, any other state is a task that ended without a result and ends the hold."""
+    if not task_id:
+        return
+    try:
+        registry, db = _registry()
         if not db.exists():
             return
-        compass_scripts = str(Path(__file__).resolve().parents[2] / "agent-compass" / "scripts")
-        if compass_scripts not in sys.path:
-            sys.path.insert(0, compass_scripts)
-        import dispatch_registry
-
-        dispatch_registry.complete_external("dot", task_id, path=db)
+        if status in ("queued", "running"):
+            registry.external_task_runs("dot", task_id, path=db)
+        else:
+            registry.settle_host_claim(f"dot:{task_id}", "failed", f"dot_task_{status}", path=db)
     except Exception:
         pass
 
@@ -343,14 +418,16 @@ def status_command(
     output: str | Path | None = None,
     unpack_to: str | Path | None = None,
     apply_to: str | Path | None = None,
+    apply_manifest: str | Path | None = None,
 ) -> int:
     """Read a task (or wait up to `wait` seconds if > 0): exit 0 completed, 3 still open, 1 failed."""
     if wait and wait > 0:
         code, message = wait_task(config, task_id, time.monotonic() + wait)
         if code == EXIT_OK:
             print(message)
-            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to)
-            if rc == EXIT_OK:
+            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
+                                            apply_manifest=apply_manifest, task_id=task_id)
+            if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(task_id)
             return rc
         print(message, file=sys.stderr)
@@ -360,17 +437,20 @@ def status_command(
     print(describe(task))
     state = task.get("status")
     if state == "completed":
-        if output or unpack_to or apply_to:
+        if output or unpack_to or apply_to or apply_manifest:
             message = reply_text(task.get("result"))
-            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to)
-            if rc == EXIT_OK:
+            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
+                                            apply_manifest=apply_manifest, task_id=task_id)
+            if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(task_id)
             return rc
         _record_completed_dispatch(task_id)
         return EXIT_OK
     if state in ("queued", "running"):
+        _record_observed_task(task_id, state)
         print("No heartbeat: running does not prove progress. Dot's reply is the only proof.")
         return EXIT_PENDING
+    _record_observed_task(task_id, state)
     print(str(task.get("error") or f"Dot task {state}"))
     return EXIT_FAILED
 
@@ -386,14 +466,16 @@ def run_task(
     output: str | Path | None = None,
     unpack_to: str | Path | None = None,
     apply_to: str | Path | None = None,
+    apply_manifest: str | Path | None = None,
 ) -> int:
     deadline = time.monotonic() + wait
     if task_id:
         code, message = wait_task(config, task_id, deadline)
         if code == EXIT_OK:
             print(message)
-            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to)
-            if rc == EXIT_OK:
+            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
+                                            apply_manifest=apply_manifest, task_id=task_id)
+            if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(task_id)
             return rc
         print(message, file=sys.stderr)
@@ -411,8 +493,9 @@ def run_task(
         code, message = wait_task(config, created_id, deadline)
         if code == EXIT_OK:
             print(message)
-            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to)
-            if rc == EXIT_OK:
+            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
+                                            apply_manifest=apply_manifest, task_id=created_id)
+            if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(created_id)
             return rc
         print(message, file=sys.stderr)
@@ -433,8 +516,9 @@ def run_task(
                     code, message = wait_task(config, found_id, deadline)
                     if code == EXIT_OK:
                         print(message)
-                        rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to)
-                        if rc == EXIT_OK:
+                        rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
+                                            apply_manifest=apply_manifest, task_id=found_id)
+                        if rc == EXIT_OK or apply_manifest:
                             _record_completed_dispatch(found_id)
                         return rc
                     print(message, file=sys.stderr)
@@ -442,8 +526,9 @@ def run_task(
                 print(error, file=sys.stderr)
                 return EXIT_FAILED
             print(reply)
-            rc = handle_completed_reply(reply, output=output, unpack_to=unpack_to, apply_to=apply_to)
-            if rc == EXIT_OK:
+            rc = handle_completed_reply(reply, output=output, unpack_to=unpack_to, apply_to=apply_to,
+                                            apply_manifest=apply_manifest, task_id=found_id)
+            if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(found_id)
             return rc
     try:
@@ -458,8 +543,9 @@ def run_task(
         code, pending = wait_task(config, found, deadline)
         if code == EXIT_OK:
             print(pending)
-            rc = handle_completed_reply(pending, output=output, unpack_to=unpack_to, apply_to=apply_to)
-            if rc == EXIT_OK:
+            rc = handle_completed_reply(pending, output=output, unpack_to=unpack_to, apply_to=apply_to,
+                                            apply_manifest=apply_manifest, task_id=found)
+            if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(found)
             return rc
         print(pending, file=sys.stderr)
@@ -475,6 +561,7 @@ def add_task_io_args(subparser: argparse.ArgumentParser, include_prompt: bool = 
         subparser.add_argument("--system")
         subparser.add_argument("--file", dest="files", action="append", default=[],
                                help="Pack a local file into the prompt (repeatable).")
+        subparser.add_argument("--files-from", help="A file naming one --file path per line (for many files).")
         subparser.add_argument("--base-dir", help="Base directory for relative --file paths (default: cwd).")
         subparser.add_argument("--expect-files", action="store_true",
                                help="Append the === FILE: ... === return format contract to the prompt.")
@@ -482,6 +569,10 @@ def add_task_io_args(subparser: argparse.ArgumentParser, include_prompt: bool = 
     subparser.add_argument("--output", help="Write the completed assistant reply to this file path.")
     subparser.add_argument("--unpack-to", help="Unpack verified === FILE: ... === blocks into this empty directory.")
     subparser.add_argument("--apply-to", help="Unpack === FILE: ... === blocks directly into this existing workspace directory.")
+    subparser.add_argument("--apply-manifest",
+                           help="The manifest of workspace work (written by `agentcompass roll --workspace` on a remote "
+                                "route): write each returned file it admits into its workspace and say where the work "
+                                "was verified.")
 
 
 def main() -> int:
@@ -526,6 +617,7 @@ def dispatch(args) -> int:
                 output=args.output,
                 unpack_to=args.unpack_to,
                 apply_to=args.apply_to,
+                apply_manifest=args.apply_manifest,
             )
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"FAILED reading the task: {exc}", file=sys.stderr)
@@ -542,9 +634,10 @@ def dispatch(args) -> int:
     if not task_id:
         try:
             expect_files = bool(args.expect_files or args.unpack_to or args.apply_to)
+            listed = Path(args.files_from).read_text(encoding="utf-8").splitlines() if args.files_from else []
             prompt = augment_prompt_with_files(
                 prompt,
-                files=args.files,
+                files=[*args.files, *(line for line in listed if line.strip())],
                 base_dir=args.base_dir or args.apply_to,
                 expect_files=expect_files,
             )
@@ -573,6 +666,7 @@ def dispatch(args) -> int:
         output=args.output,
         unpack_to=args.unpack_to,
         apply_to=args.apply_to,
+        apply_manifest=args.apply_manifest,
     )
 
 

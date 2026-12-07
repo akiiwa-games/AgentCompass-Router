@@ -628,7 +628,7 @@ def add_plan(objective):
     task.write_text(json.dumps({"task": {
         "objective": objective, "work_kind": "code_implementation", "expected_hours": 1, "needs": {"local_only": True},
         "profile": {"work_kind": "code_implementation", "primary_level": 2, "secondary_kind": "none", "secondary_level": 0,
-                    "access": "write", "local_only": True, "needs_visual": False, "wants_fast": False,
+                    "access": "write", "needs_repo_files": False, "local_only": True, "needs_visual": False, "wants_fast": False,
                     "expected_hours": 1.0, "task_count": "1", "reason": "guest gui fixture"}}}), encoding="utf-8")
     done = agentcompass("plan", "--input", task)
     ledger = HOME / ".agent-compass" / "router-ledger.jsonl"

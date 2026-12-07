@@ -25,6 +25,7 @@ FAKE_PRODUCT = textwrap.dedent('''
         print(json.dumps({"stage": "score", "status": "blocked", "source": "scorer_unavailable", "task_profile": None, "error": "scorer_unavailable"}))
         raise SystemExit(2)
     profile = {"work_kind": "code_implementation", "primary_level": 1, "secondary_kind": None, "secondary_level": 0, "access": "write",
+               "needs_repo_files": False,
                "local_only": False, "needs_visual": False, "wants_fast": False, "expected_hours": 0.5, "task_count": "1", "multi_task": False}
     if "TWO JOBS" in objective:
         profile.update(multi_task=True, task_count="2")

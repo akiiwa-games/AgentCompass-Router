@@ -39,6 +39,24 @@ class ProvenanceTests(unittest.TestCase):
         for word in words:
             self.assertIn(word, str(raised.exception))
 
+    def test_workspace_access_is_a_dated_declaration_of_every_ability_and_a_bound_with_its_reason(self):
+        # Rule (reference_provenance._validate_model_data): what a runner can do with a workspace is declared whole
+        # (three abilities, where it runs, a dated maintainer or cited source with its statement) and a runner that
+        # receives files declares the packet bound and why; a row that does not is refused.
+        accounts = json.loads((REFERENCES / 'accounts.json').read_text(encoding='utf-8'))
+        holder, declared = next((m, s['workspace_access']) for m, s in accounts['models'].items()
+                                if isinstance(s, dict) and s.get('workspace_access'))
+        reference_provenance.validate_accounts_provenance(accounts)
+        broken = [{k: v for k, v in declared.items() if k != gone}
+                  for gone in ('fetches_public_repository', 'receives_files', 'returns_files', 'runs_on', 'source')]
+        broken += [dict(declared, receives_files=True, packet_bytes=0), dict(declared, returns_files='yes'),
+                   {k: v for k, v in dict(declared, receives_files=True).items() if k != 'packet_bytes_reason'},
+                   dict(declared, source={**declared['source'], 'statement': ''}), dict(declared, pushes=True)]
+        for access in broken:
+            with self.subTest(access=sorted(access)), self.assertRaises(ValueError):
+                reference_provenance.validate_accounts_provenance(
+                    {**accounts, 'models': {**accounts['models'], holder: {**accounts['models'][holder], 'workspace_access': access}}})
+
     def test_families_must_be_a_dated_maintainer_declaration(self):
         accounts = json.loads((REFERENCES / 'accounts.json').read_text(encoding='utf-8'))
         reference_provenance.validate_accounts_provenance(accounts)
