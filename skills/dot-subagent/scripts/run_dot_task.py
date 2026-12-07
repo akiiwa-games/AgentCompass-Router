@@ -255,13 +255,23 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
                           dispatch_mode: str = "dot") -> int:
     """The return of work on a copy of a workspace (roll --workspace on a remote route): keep the reply beside the
     manifest, write each returned file the manifest admits (unpack_files.apply) and say what became of every one, and
-    say where the work was verified. Files are written only while the task holds the workspace in the dispatch
+    say where the work was verified. A reply to a transfer that does not report the manifest's git tree is not taken
+    (exit 1, nothing written). Files are written only while the task holds the workspace in the dispatch
     registry, or after taking it again by the writer rule (dispatch_registry.hold_external_workspace): with another
     writer there, or a registry that cannot say, nothing is written and the reply is kept. Exit 1 when a returned file
     was not written. `dispatch_mode` is the remote route the task ran on (agent-compass's gemini_task passes its own)."""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     saved = manifest_path.with_name("reply.md")
     saved.write_text(message, encoding="utf-8", newline="\n")
+    tree = (manifest.get("transfer") or {}).get("tree")
+    if tree and tree not in message:
+        # The runner was told to unpack the transfer and report its git tree: a reply without it is not shown to be
+        # work on the files that left this machine (a part fetched wrong, or another commit).
+        print(f"ERROR: the reply does not report git tree {tree}, so it is not shown to be work on the files of commit "
+              f"{manifest.get('commit')} that left this machine and it is not taken"
+              + ("; nothing was written" if manifest.get("apply") else "")
+              + f". The reply is kept at {saved}", file=sys.stderr)
+        return EXIT_FAILED
     registry = claim = db = None
     if manifest.get("apply"):
         try:

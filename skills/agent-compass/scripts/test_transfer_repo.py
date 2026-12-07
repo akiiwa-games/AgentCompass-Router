@@ -251,10 +251,11 @@ class APushHasAnEnd(Configured):
         state = wt.read(ws, probe=lambda address: False, reach=lambda w, c, held: {'repo': 'owner/dot-transfer',
                                                                                   'files': 2, 'bytes': 10})
         chosen = {'mode': 'transfer', 'overlay': False, 'form': 'archive',
-                  'pushed': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j'}}
+                  'pushed': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j', 'tree': 'e' * 40}}
         made = wt.manifest(state, chosen, ABLE, True)
         self.assertEqual(set(made['files']), {'a.py', '.gitignore'})
-        self.assertEqual(made['transfer'], {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j'})
+        self.assertEqual(made['transfer'], {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j',
+                                             'tree': 'e' * 40})
 
 
 

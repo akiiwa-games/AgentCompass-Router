@@ -376,7 +376,9 @@ def manifest(state, chosen, abilities, writing):
     pushed = chosen.get('pushed') or {}
     return {'schema': 'agent-compass.workspace-transfer/1', 'root': state['dir'], 'apply': bool(writing),
             'mode': chosen['mode'], 'commit': state['commit'] if chosen['mode'] in ('fetch', 'transfer') else None,
-            **({'transfer': {'repo': pushed['repo'], 'branch': pushed['branch']}} if pushed else {}),
+            # The tree the runner must report (section): the return is taken only from a reply that shows it.
+            **({'transfer': {'repo': pushed['repo'], 'branch': pushed['branch'], 'tree': pushed['tree']}}
+               if pushed else {}),
             'runs_on': abilities.get('runs_on'),
             'files': {n: digest((root / n).read_bytes()) for n in sorted(seen)}}
 
@@ -473,7 +475,8 @@ def said(state, chosen, abilities, writing, label):
                 f"{abilities['transfer_repository']['reads_by']} and checks against git tree {pushed['tree'][:10]}"
                 + (f', and the {len(sent)} file(s) changed here since that commit, sent in the packet ({size} bytes)' if sent else '')
                 + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here" if state['deleted'] else '')
-                + f". The branch is removed when next_argv collects the result or sees the task failed, else after "
+                + f". next_argv takes the result only from a reply that reports that tree. The branch is removed when "
+                f"next_argv collects the result or sees the task failed, else after "
                 f"{transfer_repo.KEEP_SECONDS // 3600} h")
     else:
         sees = f'the {len(sent)} file(s) git tracks here, sent in the packet ({size} bytes)'
