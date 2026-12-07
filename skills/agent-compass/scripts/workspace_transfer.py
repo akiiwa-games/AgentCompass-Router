@@ -151,20 +151,46 @@ def _held_back(path, name, root):
             return OUTSIDE
     except OSError:
         return 'not readable'
-    if any(fnmatch.fnmatchcase(name.rsplit('/', 1)[-1].lower(), pattern) for pattern in NEVER_SENT):
+    if _named_secret(name):
         return 'named as a credential or key file'
     try:
         with path.open('rb') as handle:
             head = handle.read(TEXT_PROBE_BYTES)
-            if b'\0' in head:
-                return 'not text'
-            if path.stat().st_size <= TEXT_CHECK_BYTES:
-                (head + handle.read()).decode('utf-8')      # the channel carries UTF-8 text and nothing else
-    except UnicodeDecodeError:
-        return 'not UTF-8 text'
+            return _not_text(head + (handle.read() if path.stat().st_size <= TEXT_CHECK_BYTES else b''))
     except OSError:
         return 'not readable'
+
+
+def _named_secret(name):
+    return any(fnmatch.fnmatchcase(name.rsplit('/', 1)[-1].lower(), pattern) for pattern in NEVER_SENT)
+
+
+def _not_text(data):
+    """Why bytes are not what the channel carries (UTF-8 text), or None: a NUL in the first block is not text (as git
+    decides it), and bytes up to TEXT_CHECK_BYTES are decoded whole; a longer file is read by its first block."""
+    if b'\0' in data[:TEXT_PROBE_BYTES]:
+        return 'not text'
+    if len(data) <= TEXT_CHECK_BYTES:
+        try:
+            data.decode('utf-8')
+        except UnicodeDecodeError:
+            return 'not UTF-8 text'
     return None
+
+
+def entry_held_back(name, mode, data=None):
+    """Why a file of a commit never leaves this machine, or None, read from the commit's own entry: its name, its git
+    mode and, when `data` (the blob's bytes) is given, its text. Whatever the working tree holds: a file deleted or
+    replaced there is held back as the commit has it."""
+    if mode == '120000':
+        return 'a symbolic link'
+    if mode == '160000':
+        return SUBMODULE
+    if mode not in ('100644', '100755'):
+        return 'not a regular file'
+    if _named_secret(name):
+        return 'named as a credential or key file'
+    return None if data is None else _not_text(data)
 
 
 def _fetchable(workspace, commit, probe):
@@ -257,7 +283,7 @@ def facts(state, access=None):
     carried = state.get('transfer')
     if carried:     # what the rule reads of the transfer repository: never its archive, never its name
         out = dict(out, **({'no_transfer': carried['why']} if carried.get('why') else
-                           {'transfer': {'files': carried['files'], 'text_bytes': carried['text_bytes']}}))
+                           {'transfer': {'files': carried['files'], 'bytes': carried['bytes']}}))
     return dict(out, commit=state['commit'], fetch=state['fetch'], no_fetch=state['no_fetch'],
                 files=len(state['files']), bytes=_packed(state, state['files']),
                 changed=len(sent_changes), changed_bytes=_packed(state, sent_changes),
@@ -316,10 +342,10 @@ def transfer(abilities, found, writing):
             why.append('this worker declares no way to read the transfer repository (transfer_repository)')
         elif not carried:
             why.append(found['no_transfer'])
-        elif reads['form'] == 'archive' and carried['text_bytes'] > reads['archive_bytes']:
-            why.append(f"the commit's {carried['files']} file(s) make {carried['text_bytes']} bytes of archive text for the "
-                       f"transfer repository, more than this worker is declared to read (at most {reads['archive_bytes']}: "
-                       f"{reads['archive_bytes_reason']})")
+        elif reads['form'] == 'archive' and carried['bytes'] > reads['files_bytes']:
+            why.append(f"the commit's {carried['files']} file(s) that may leave hold {carried['bytes']} bytes, more than "
+                       f"this worker is declared to read through the transfer repository (at most {reads['files_bytes']}: "
+                       f"{reads['files_bytes_reason']})")
         elif found['changed'] and not fits(found['changed_bytes']):
             why.append(f"the commit can go through the transfer repository, but the {found['changed']} locally changed "
                        f"file(s) ({found['changed_bytes']} bytes as a packet) do not fit beside it")
@@ -364,6 +390,8 @@ def not_seen(state, chosen):
     """What the runner does not see of the workspace, in sentences: the difference the answer names."""
     out = ['files git ignores (never sent)']
     held = state['held_back']
+    if chosen.get('pushed'):
+        held = {**held, **chosen['pushed']['left_out']}     # what the commit itself holds that never leaves
     if chosen['mode'] == 'fetch':
         # The others are in the public commit; a submodule's files are not, and the fetch does not bring them.
         held = {n: why for n, why in held.items() if n in state['changed'] or why == SUBMODULE}
@@ -437,9 +465,9 @@ def said(state, chosen, abilities, writing, label):
                 + (f', and the {len(sent)} file(s) changed here since that commit, sent in the packet ({size} bytes)' if sent else '')
                 + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here" if state['deleted'] else ''))
     elif chosen['mode'] == 'transfer':
-        pushed, carried = chosen['pushed'], state['transfer']
-        sees = (f"the {carried['files']} file(s) of commit {state['commit'][:10]} that may leave this machine, which roll "
-                f"pushed as a gzip tar archive ({len(pushed['parts'])} part(s), {carried['text_bytes']} bytes of text) "
+        pushed = chosen['pushed']
+        sees = (f"the {pushed['files']} file(s) of commit {state['commit'][:10]} that may leave this machine "
+                f"({pushed['bytes']} bytes), which roll pushed as a gzip tar archive in {len(pushed['parts'])} part(s) "
                 f"to branch {pushed['branch']} of the private transfer repository {pushed['repo']} (commit "
                 f"{pushed['commit'][:10]}, no parent: nothing else of the repository), and which it reads through "
                 f"{abilities['transfer_repository']['reads_by']} and checks against git tree {pushed['tree'][:10]}"
@@ -539,7 +567,7 @@ def consult_said(state, chosen, abilities, label):
                 + (f"; it is told the {len(state['deleted'])} file(s) deleted here are absent" if state['deleted'] else ''))
     elif chosen['mode'] == 'transfer':
         pushed = chosen['pushed']
-        sees = (f"the {state['transfer']['files']} file(s) of commit {state['commit'][:10]} that may leave this machine, "
+        sees = (f"the {pushed['files']} file(s) of commit {state['commit'][:10]} that may leave this machine, "
                 f"which roll pushed to branch {pushed['branch']} of the private transfer repository {pushed['repo']} "
                 f"(commit {pushed['commit'][:10]}, no parent: nothing else of the repository) and which it reads through "
                 f"{abilities['transfer_repository']['reads_by']}"

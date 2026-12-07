@@ -746,7 +746,8 @@ def push_transfer(out, remote, provider):
     state, reads = remote['state'], remote['abilities']['transfer_repository']
     public_data.effect('transfer repository push')     # a branch on GitHub: a re-run would push another
     try:
-        pushed = transfer_repo.push(state['transfer'], reads, uuid.uuid4().hex[:16], state['commit'])
+        pushed = transfer_repo.push(state['dir'], state['commit'], state['held_back'], state['transfer']['repo'], reads,
+                                    uuid.uuid4().hex[:16])
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return dict(out, launched=False, dispatch_mode=provider, caller_action='check_error',
                     error='transfer_push_failed', next=(

@@ -5,11 +5,15 @@ The transfer repository is the user's local setting (the tray's "Dot transfer re
 here runs. With it, a commit that no stranger can fetch reaches a runner whose declared abilities read that repository
 (`workspace_access.transfer_repository` in accounts.json; workspace_transfer.transfer is the rule):
 
-- `reach` says whether it can: the repository is private (asked of GitHub with the user's own `gh` login; a public one,
-  or one whose visibility cannot be read, is refused), it is not one of the workspace's own remotes, and what would be
-  pushed is built: the commit's files that may leave this machine (every name `workspace_transfer.read` holds back stays
-  out, so a file named as credentials, a binary, a link or a submodule is never pushed), and the git tree id those
-  files make. The commit itself, its history and its other files are never pushed.
+- `reach` says, for routing, whether it can: the repository is private (asked of GitHub with the user's own `gh`
+  login; a public one, or one whose visibility cannot be read, is refused), it is not one of the workspace's own remotes,
+  and how many files of the commit may leave this machine and their bytes, read from the commit's own entries (names,
+  modes and sizes: no file is read and nothing is built for routing).
+- `snapshot` is what a launch pushes: the commit's files that may leave this machine, decided by each entry of the commit
+  (workspace_transfer.entry_held_back: name, mode and text) and by every name the working tree holds back, so a file
+  named as credentials, a binary, a link or a submodule is never pushed, also when it is gone from the working tree; and
+  the git tree id those files make. The declared bound is applied to the sizes before any file is read. The commit
+  itself, its history and its other files are never pushed.
 - `push` writes one commit with no parent on a new branch `agentcompass/<job>` of the transfer repository, never forced
   and never on another branch, in the form the runner declares it reads (`form`): `branch`, a tree of exactly those
   files, for a reader that reads files at a branch through its connector; `archive`, the files as one gzip tar archive in
@@ -35,6 +39,7 @@ import tempfile
 import time
 
 import override_store
+import workspace_transfer
 
 REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+')
 BRANCH_PREFIX = 'agentcompass/'
@@ -144,36 +149,70 @@ def _blobs(workspace, ids):
     return out
 
 
-def snapshot(workspace, commit, held_back):
-    """What would be pushed for `commit`: its regular files except the names held back (symbolic links and submodules
-    are never regular files). {'entries': [(path, mode, blob id)], 'tree': their tree id, 'files': count, 'archive':
-    their gzip tar bytes, 'left_out': names of the commit not pushed, 'objects': the workspace's object directory}."""
-    listed = subprocess.run(['git', '-C', workspace, '-c', 'core.quotepath=off', 'ls-tree', '-r', '-z', '--full-tree',
+def listing(workspace, commit):
+    """The commit's entries [(path, mode, blob id or gitlink, size or None)], read with `git ls-tree -r -l`: no file."""
+    listed = subprocess.run(['git', '-C', workspace, '-c', 'core.quotepath=off', 'ls-tree', '-r', '-l', '-z', '--full-tree',
                              commit], capture_output=True, timeout=60)
     if listed.returncode != 0:
         raise OSError(listed.stderr.decode('utf-8', 'replace').strip()[:200] or 'git ls-tree failed')
-    entries, left_out = [], []
+    out = []
     for item in listed.stdout.decode('utf-8', 'replace').split('\0'):
-        if not item:
-            continue
-        meta, path = item.split('\t', 1)
-        mode, kind, blob = meta.split(' ')
-        if kind == 'blob' and mode in ('100644', '100755') and path not in held_back:
-            entries.append((path, mode, blob))
+        if item:
+            meta, path = item.split('\t', 1)
+            mode, _kind, blob, size = meta.split()
+            out.append((path, mode, blob, int(size) if size.isdigit() else None))
+    return out
+
+
+def _candidates(entries, held_back):
+    """(entries that may leave by name and mode, {path: why} of the others)."""
+    kept, left = [], {}
+    for path, mode, blob, size in entries:
+        why = workspace_transfer.entry_held_back(path, mode) or held_back.get(path)
+        if why:
+            left[path] = why
         else:
-            left_out.append(path)
-    contents = _blobs(workspace, sorted({blob for _, _, blob in entries}))
-    buffer = io.BytesIO()
-    with gzip.GzipFile(fileobj=buffer, mode='wb', mtime=0, compresslevel=6) as zipped:
-        with tarfile.open(fileobj=zipped, mode='w', format=tarfile.PAX_FORMAT) as tar:
-            for path, mode, blob in sorted(entries):
-                info = tarfile.TarInfo(path)
-                info.size, info.mode, info.mtime = len(contents[blob]), 0o755 if mode == '100755' else 0o644, 0
-                tar.addfile(info, io.BytesIO(contents[blob]))
+            kept.append((path, mode, blob, size))
+    return kept, left
+
+
+class TooLarge(ValueError):
+    """The commit's files that may leave exceed the bound the runner declares: nothing was read or pushed."""
+
+
+def snapshot(workspace, commit, held_back, form, bound=None):
+    """What a launch pushes for `commit` in `form` ('archive' or 'branch'). `held_back` ({name: why}, the working tree's
+    reading) is added to what each entry of the commit says (workspace_transfer.entry_held_back), and the files' bytes
+    are checked against `bound` before any is read (TooLarge). {'entries': [(path, mode, blob id)], 'tree', 'files',
+    'bytes', 'archive' (gzip tar bytes, for an archive), 'left_out': {path: why}, 'objects': the object directory}."""
+    kept, left = _candidates(listing(workspace, commit), held_back)
+    total = sum(size or 0 for _, _, _, size in kept)
+    if bound is not None and total > bound:
+        raise TooLarge(f"the commit's {len(kept)} file(s) that may leave hold {total} bytes, more than the {bound} the "
+                       'runner is declared to read')
+    contents = _blobs(workspace, sorted({blob for _, _, blob, _ in kept}))
+    entries = []
+    for path, mode, blob, _ in kept:
+        why = workspace_transfer.entry_held_back(path, mode, contents[blob])
+        if why:
+            left[path] = why
+        else:
+            entries.append((path, mode, blob))
+    archive = None
+    if form == 'archive':
+        buffer = io.BytesIO()
+        with gzip.GzipFile(fileobj=buffer, mode='wb', mtime=0, compresslevel=6) as zipped:
+            with tarfile.open(fileobj=zipped, mode='w', format=tarfile.PAX_FORMAT) as tar:
+                for path, mode, blob in sorted(entries):
+                    info = tarfile.TarInfo(path)
+                    info.size, info.mode, info.mtime = len(contents[blob]), 0o755 if mode == '100755' else 0o644, 0
+                    tar.addfile(info, io.BytesIO(contents[blob]))
+        archive = buffer.getvalue()
     common = subprocess.run(['git', '-C', workspace, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
                             capture_output=True, timeout=30).stdout.decode('utf-8', 'replace').strip()
-    return {'entries': entries, 'tree': tree_id(entries), 'files': len(entries), 'archive': buffer.getvalue(),
-            'left_out': left_out, 'objects': str(Path(common) / 'objects')}
+    return {'entries': entries, 'tree': tree_id(entries), 'files': len(entries),
+            'bytes': sum(len(contents[b]) for _, _, b in entries), 'archive': archive, 'left_out': left,
+            'objects': str(Path(common) / 'objects')}
 
 
 def parts_of(archive, part_bytes):
@@ -183,18 +222,14 @@ def parts_of(archive, part_bytes):
     return [b''.join(lines[i:i + per]) for i in range(0, len(lines), per)] or [b'']
 
 
-def text_bytes(archive):
-    """The size of the archive as base64 text: what the runner reads through its channel."""
-    return len(base64.encodebytes(archive))
-
-
 def blob_id(data):
     return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
 
 
 def reach(workspace, commit, held_back, run=gh):
-    """Whether the configured transfer repository can carry `commit` of `workspace`: None when none is configured,
-    {'why': ...} when it cannot, else {'repo', 'tree', 'files', 'archive', 'text_bytes', 'left_out'}."""
+    """For routing: whether the configured transfer repository can carry `commit` of `workspace`. None when none is
+    configured, {'why': ...} when it cannot, else {'repo', 'files', 'bytes'}: the files that may leave by name and mode
+    and their sizes (an upper bound: a file found not to be text at the launch stays out too). No file is read."""
     repo = configured()
     if not repo:
         return None
@@ -206,10 +241,10 @@ def reach(workspace, commit, held_back, run=gh):
         return {'why': (f'the configured transfer repository {repo} is public, and work is pushed only to a private one'
                         if seen == 'public' else seen + '; work is pushed only to a repository seen to be private')}
     try:
-        made = snapshot(workspace, commit, held_back)
+        kept, _ = _candidates(listing(workspace, commit), held_back)
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
-        return {'why': f'the files of commit {commit[:10]} could not be read for the transfer repository ({exc})'}
-    return {'repo': repo, **made, 'text_bytes': text_bytes(made['archive'])}
+        return {'why': f'the files of commit {commit[:10]} could not be listed for the transfer repository ({exc})'}
+    return {'repo': repo, 'files': len(kept), 'bytes': sum(size or 0 for _, _, _, size in kept)}
 
 
 def _record(change):
@@ -223,31 +258,33 @@ def _record(change):
         override_store.write(path, records)
 
 
-def push(reached, reads, job, source_commit, now=None, run=gh, git=None):
-    """Push `reached` (reach) in the form `reads` declares (workspace_access.transfer_repository) as one parentless
-    commit on the new branch agentcompass/<job> of the transfer repository, record it, and sweep old ones. Returns
-    {'repo', 'branch', 'commit', 'tree', 'form', 'parts'} ('parts' [{name, bytes, sha256, blob}] for an archive).
-    Raises OSError when the push did not happen."""
+def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=None):
+    """At the launch: build what may leave of `commit` (snapshot) in the form `reads` declares
+    (workspace_access.transfer_repository) and push it as one parentless commit on the new branch agentcompass/<job> of
+    `repo`, record it, and sweep old ones. Returns {'repo', 'branch', 'commit', 'tree', 'form', 'files', 'bytes',
+    'left_out', 'parts'} ('parts' [{name, bytes, sha256, blob}] for an archive). Raises OSError or ValueError when
+    nothing was pushed."""
     if not re.fullmatch(r'[A-Za-z0-9_-]+', job):
         raise ValueError('job id must be letters, digits, _ -')
     form, branch = reads['form'], BRANCH_PREFIX + job
-    parts = parts_of(reached['archive'], reads['part_bytes']) if form == 'archive' else []
+    built = snapshot(workspace, commit, held_back, form, reads.get('files_bytes'))
+    parts = parts_of(built['archive'], reads['part_bytes']) if form == 'archive' else []
     listed = [{'name': f'part_{n:03d}.b64.txt', 'bytes': len(p), 'sha256': hashlib.sha256(p).hexdigest(),
                'blob': blob_id(p)} for n, p in enumerate(parts, 1)]
-    message = (f'AgentCompass transfer {job}: the files of commit {source_commit} that may leave the machine it was made '
-               f'on (git tree {reached["tree"]})'
+    message = (f'AgentCompass transfer {job}: the files of commit {commit} that may leave the machine it was made on '
+               f'(git tree {built["tree"]})'
                + (f', as a gzip tar archive in {len(parts)} base64 part(s)' if form == 'archive' else '')
                + f'. Removed when the work is collected, or after {KEEP_SECONDS // 3600} h.')
     rows = ([f'100644 blob {p["blob"]}\t{p["name"]}' for p in listed] if form == 'archive'
-            else [f'{mode} blob {blob}\t{path}' for path, mode, blob in reached['entries']])
-    commit = (git or _git_push)(reached['repo'], branch, message, rows,
-                                {p['blob']: data for p, data in zip(listed, parts)}, reached['objects'])
+            else [f'{mode} blob {blob}\t{path}' for path, mode, blob in built['entries']])
+    pushed = (git or _git_push)(repo, branch, message, rows, {p['blob']: data for p, data in zip(listed, parts)},
+                                built['objects'])
     stamp = time.time() if now is None else now
-    _record(lambda records: [*records, {'repo': reached['repo'], 'branch': branch, 'commit': commit,
-                                        'source_commit': source_commit, 'at': stamp}])
+    _record(lambda records: [*records, {'repo': repo, 'branch': branch, 'commit': pushed, 'source_commit': commit,
+                                        'at': stamp}])
     sweep(now=stamp, run=run)
-    return {'repo': reached['repo'], 'branch': branch, 'commit': commit, 'tree': reached['tree'], 'form': form,
-            'parts': listed}
+    return {'repo': repo, 'branch': branch, 'commit': pushed, 'tree': built['tree'], 'form': form,
+            'files': built['files'], 'bytes': built['bytes'], 'left_out': built['left_out'], 'parts': listed}
 
 
 def _git_push(repo, branch, message, rows, blobs, objects):

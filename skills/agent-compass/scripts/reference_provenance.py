@@ -385,7 +385,7 @@ def _validate_model_data(model, spec):
                              'fetches_public_repository), with receives_files a positive packet_bytes and its packet_bytes_reason, '
                              'and transfer_repository (how it reads the private transfer repository: form branch with reads_by, for '
                              'a runner that returns no files; or form archive with reads_by, a positive part_bytes and '
-                             'archive_bytes and archive_bytes_reason, for one that returns files)')
+                             'files_bytes and files_bytes_reason, for one that returns files)')
 
 
 def _transfer_reading(reads, access):
@@ -399,9 +399,9 @@ def _transfer_reading(reads, access):
     if reads.get('form') == 'branch':
         return set(reads) == {'form', 'reads_by'} and not access['returns_files']
     return (reads.get('form') == 'archive' and access['returns_files']
-            and set(reads) == {'form', 'reads_by', 'part_bytes', 'archive_bytes', 'archive_bytes_reason'}
-            and count(reads['part_bytes']) and count(reads['archive_bytes'])
-            and isinstance(reads['archive_bytes_reason'], str) and bool(reads['archive_bytes_reason'].strip()))
+            and set(reads) == {'form', 'reads_by', 'part_bytes', 'files_bytes', 'files_bytes_reason'}
+            and count(reads['part_bytes']) and count(reads['files_bytes'])
+            and isinstance(reads['files_bytes_reason'], str) and bool(reads['files_bytes_reason'].strip()))
 
 
 def _validate_catalog_tables(doc):
