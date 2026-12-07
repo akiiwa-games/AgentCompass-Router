@@ -457,8 +457,8 @@ class FiveAxisTests(unittest.TestCase):
         """Quota economy v3 + R2-F4: N = F - C is never rounded; C carries billed vs free, pool used share, and +fast burn.
         `earliest_reset_hours` is NOT in `five_axis_order` — reset timing enters only through C inside N."""
         self.assertNotIn('earliest_reset_hours', candidate_ranking.FIVE_AXIS_ORDER_KEYS)
-        def cand(name, score=0.5, hours=1.0, usd=10.0, level=0.8, wait=0.0, place=0, reset=48.0):
-            return {'id': name, 'score': score, 'available_in_hours': wait or None,
+        def cand(name, score=0.5, hours=1.0, usd=10.0, level=0.8, wait=0.0, place=0, reset=48.0, unmetered=False):
+            return {'id': name, 'score': score, 'available_in_hours': wait or None, 'unmetered': unmetered,
                     'expected_hours': hours, 'duration_hours': hours, 'expected_usd': usd,
                     'components': {'five_axis_level': level, 'harness_place': place, 'earliest_reset_hours': reset}}
         # Pairwise properties of the docstring's tuple order: change one key in the better direction while every
@@ -467,12 +467,14 @@ class FiveAxisTests(unittest.TestCase):
         worse_later = {
             'net_score': dict(wait=3.0, hours=5.0, usd=50.0, level=0.1, place=9),
             'wait_hours': dict(hours=5.0, usd=50.0, level=0.1, place=9),
+            'unmetered': dict(hours=5.0, usd=50.0, level=0.1, place=9),
             'completion_hours': dict(usd=50.0, level=0.1, place=9),
             'usd': dict(level=0.1, place=9),
             'axis_level': dict(place=9),
             'harness_place': {},
         }
-        better = {'net_score': dict(score=0.50001), 'wait_hours': dict(wait=0.0), 'completion_hours': dict(hours=0.2),
+        better = {'net_score': dict(score=0.50001), 'wait_hours': dict(wait=0.0), 'unmetered': dict(unmetered=True),
+                  'completion_hours': dict(hours=0.2),
                   'usd': dict(usd=5.0), 'axis_level': dict(level=0.9), 'harness_place': dict(place=0)}
         start = {'wait_hours': dict(wait=1.0), 'harness_place': dict(place=1)}
         self.assertEqual(tuple(better), candidate_ranking.FIVE_AXIS_ORDER_KEYS)
