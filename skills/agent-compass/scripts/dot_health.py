@@ -23,6 +23,14 @@ CREDENTIAL_UNKNOWN = 'dot_credential_unknown'
 PLUGIN_NOT_CONNECTED = 'dot_plugin_not_connected'
 DOT_PAUSED = 'dot_paused_in_chatgpt'
 LOOPBACK = ('127.0.0.1', 'localhost', '::1')
+# What to do about each reason, said where a named route to the account is refused.
+NEXT = {
+    CREDENTIAL_EXPIRED: 'open the AgentCompass tray: the updated build renews the caller key by itself',
+    CREDENTIAL_REVOKED: 'restart Dot2API from the AgentCompass tray: the updated build issues a new caller key',
+    CREDENTIAL_UNKNOWN: 'the caller key is not in the local Dot2API database: run the Dot2API setup again',
+    PLUGIN_NOT_CONNECTED: 'the Dot was not given the current address: the tray gives it when the ChatGPT Web bridge is open',
+    DOT_PAUSED: 'resume the Dot in ChatGPT (继续运行 你的 dot); the tray then sends the connection message again',
+}
 
 
 def _json(path):
@@ -48,6 +56,11 @@ def token_row(database, key):
     return None if row is None else (float(row[0]), bool(row[1]))
 
 
+def is_local_service(base_url):
+    """True when `base_url` names the service running on this machine, whose database and tokens these files hold."""
+    return isinstance(base_url, str) and (urlparse(base_url).hostname or '') in LOOPBACK
+
+
 def credential_fault(home, environ=None, now=None):
     """A reason when client.json's key is no longer accepted by the local service, else None. A remote service is not read."""
     now = time.time() if now is None else now
@@ -59,7 +72,7 @@ def credential_fault(home, environ=None, now=None):
     database = Path(home) / '.dot2api/data/dot2api.sqlite3'
     if not isinstance(key, str) or not key.strip() or not isinstance(base, str) or not database.is_file():
         return None
-    if (urlparse(base).hostname or '') not in LOOPBACK:
+    if not is_local_service(base):
         return None
     try:
         row = token_row(database, key.strip())
@@ -71,17 +84,21 @@ def credential_fault(home, environ=None, now=None):
     return CREDENTIAL_REVOKED if revoked else CREDENTIAL_EXPIRED if expires <= now else None
 
 
-def plugin_fault(home, state_dir):
-    """A reason when the address and MCP link connect.json publishes are not the ones the Dot was last given, else None."""
+def plugin_fault(home, state_dir, bridge_installed=True):
+    """A reason when the address and MCP link connect.json publishes are not the ones the Dot was last given, else None.
+
+    A record without a fingerprint was written before links were fingerprinted: it cannot show that the link is the
+    current one, so it counts as not given. Without the ChatGPT Web bridge on this machine nothing here can give the
+    link, and the fault is not listed."""
     connect = _json(Path(home) / '.dot2api/connect.json')
     base, mcp = connect.get('public_base_url'), connect.get('mcp_url')
     if not base or not mcp:
         return None
     state = _json(Path(state_dir) / 'dot-plugin.json')
-    if not state:
-        return None   # no record: the plugin was connected by hand, and the tray does not manage it
+    if not state or not bridge_installed:
+        return None   # no record: connected by hand, not managed by the tray; no bridge: the tray cannot repair it
     if state.get('wake_pending') and str(state.get('last_error') or '').startswith('paused:'):
         return DOT_PAUSED   # the Dot is paused in ChatGPT; its account owner resumes it, and the next resent wake ends this
-    if state.get('url') != base or state.get('wake_pending') or state.get('mcp_fp', mcp_fingerprint(mcp)) != mcp_fingerprint(mcp):
+    if state.get('url') != base or state.get('wake_pending') or state.get('mcp_fp') != mcp_fingerprint(mcp):
         return PLUGIN_NOT_CONNECTED
     return None

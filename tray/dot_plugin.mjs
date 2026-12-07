@@ -22,8 +22,8 @@ async function connect() {
   const pages = await (await fetch(new URL("/json/list", endpoint))).json();
   // Never a conversation tab (/c/...): the Pro consultation runs its turns there.
   const chatgpt = pages.filter((p) => p.type === "page" && p.url.startsWith("https://chatgpt.com"));
-  const page = chatgpt.find((p) => !p.url.startsWith("https://chatgpt.com/c/")) ?? chatgpt[0];
-  if (!page) throw new Error("no ChatGPT page in the bridge browser");
+  const page = chatgpt.find((p) => !p.url.startsWith("https://chatgpt.com/c/"));
+  if (!page) throw new Error("no ChatGPT tab outside a conversation in the bridge browser; it is tried again later");
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error("cannot open the debug socket")); });
   let nextId = 1;

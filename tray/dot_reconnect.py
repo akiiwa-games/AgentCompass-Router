@@ -115,23 +115,25 @@ def run_node(endpoint: str, *arguments: str) -> dict:
     return json.loads(lines[-1])
 
 
-def due(state: dict, base: str, now: float, mcp: str = "") -> bool:
-    if state.get("url") == base and mcp and state.get("mcp_fp", dot_health.mcp_fingerprint(mcp)) != dot_health.mcp_fingerprint(mcp):
-        # The Dot's token was renewed: the link it was given carries the old one.
-        return not (state.get("failed_url") == base and now - state.get("failed_at", 0) < _retry_wait(state))
-    if state.get("url") == base and state.get("wake_pending"):
+def given(state: dict, base: str, mcp: str) -> bool:
+    """True when the record says the Dot was given this address and this link. A record without a fingerprint was written
+    before links were fingerprinted, so it cannot say the link is the current one."""
+    return state.get("url") == base and state.get("mcp_fp") == dot_health.mcp_fingerprint(mcp)
+
+
+def due(state: dict, base: str, now: float, mcp: str) -> bool:
+    if given(state, base, mcp):
         # The plugin is connected but the Dot may not have been told. Telling it again only makes it subscribe again,
         # so the message is retried on the same schedule as a failed registration; it never waits for a person.
-        return now - state.get("failed_at", 0) >= _retry_wait(state)
-    if state.get("url") == base and not state.get("wake_pending"):
-        return False
-    if state.get("failed_url") == base:
-        if now - state.get("failed_at", 0) < _retry_wait(state):
-            return False
-    return True
+        return bool(state.get("wake_pending")) and now - state.get("failed_at", 0) >= _retry_wait(state)
+    # A new address, or the same address with a renewed Dot token (the link the Dot holds carries the old one).
+    return not (state.get("failed_url") == base and now - state.get("failed_at", 0) < _retry_wait(state))
 
 
 def _retry_wait(state: dict) -> float:
+    """A Dot paused in ChatGPT is watched on the short wait: the owner's resume is picked up within it."""
+    if str(state.get("last_error") or "").startswith("paused:"):
+        return RETRY_SECONDS
     return SLOW_RETRY_SECONDS if state.get("tries", 0) >= MAX_TRIES else RETRY_SECONDS
 
 
@@ -150,7 +152,7 @@ def reconnect(now: float | None = None) -> str | None:
         return None
     if not services.http_ok(f"{base}/readyz", timeout=10):
         return None
-    resuming = state.get("url") == base and state.get("wake_pending")
+    resuming = given(state, base, mcp) and state.get("wake_pending")
     # One name per address and link, so a retry after a half-finished attempt finds the plugin it already added.
     name = state["name"] if resuming else f"{BASE_NAME} {hashlib.sha1(mcp.encode()).hexdigest()[:6]}"
     if not resuming:

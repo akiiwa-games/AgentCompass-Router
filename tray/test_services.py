@@ -596,9 +596,36 @@ class DotTokenRenewalTests(unittest.TestCase):
         week = services.TOKEN_RENEW_WINDOW
         self.assertIsNone(self.renew({"old-api": (1000.0 + 2 * week, False), "old-dot": (1000.0 + 2 * week, False)}, []))
 
+    def test_a_key_that_names_a_remote_service_is_left_alone(self):
+        (self.log / "client.json").write_text(json.dumps({"base_url": "https://dot.example", "api_key": "remote-key"}))
+        week = services.TOKEN_RENEW_WINDOW
+        self.renew({"remote-key": (1.0, False), "old-dot": (1000.0 + 2 * week, False)}, [])
+        self.assertEqual(json.loads((self.log / "client.json").read_text())["api_key"], "remote-key")
+
+    def test_a_caller_token_that_was_issued_is_saved_even_when_the_dot_token_cannot_be_issued(self):
+        issued = ["new-api", RuntimeError("database is locked")]
+        message = self.renew({"old-api": (1.0, False), "old-dot": (1.0, False)}, issued)
+        self.assertIn("续期失败", message)
+        self.assertEqual(json.loads((self.log / "client.json").read_text())["api_key"], "new-api")
+
+
+class DotServerLaunchTests(unittest.TestCase):
+    def test_a_start_that_times_out_reports_only_what_this_start_logged_and_stops_what_it_started(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory)
+            (log / "serve.log").write_text("ModuleNotFoundError: from an earlier run\n")
+            server = mock.Mock(pid=4321, poll=mock.Mock(return_value=None))
+            with mock.patch.object(services, "LOG_DIR", log), mock.patch.object(services, "uv_path", return_value=Path("uv.exe")), \
+                    mock.patch.object(services, "dot_env", return_value={}), mock.patch.object(services, "hidden_popen", return_value=server), \
+                    mock.patch.object(services, "dot_ready", return_value=False), mock.patch.object(services, "START_WAIT_SECONDS", 0), \
+                    mock.patch.object(services, "kill_pid") as kill:
+                failure = services._launch_dot_server()
+        self.assertNotIn("earlier run", failure)
+        kill.assert_called_once_with(4321)
+
 
 class TunnelRepairTests(unittest.TestCase):
-    """A tunnel process that is alive but whose public address answers nothing is replaced after five minutes."""
+    """A wedged tunnel is replaced; a machine that cannot reach its own address, or is offline, is not a wedged tunnel."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -609,22 +636,52 @@ class TunnelRepairTests(unittest.TestCase):
                       mock.patch.object(services, "time", mock.Mock(sleep=lambda seconds: None, monotonic=lambda: 0))):
             patch.start()
             self.addCleanup(patch.stop)
-        services._tunnel_down_since = None
+        services._tunnel_down_since = services._tunnel_rebuilt_at = None
+        services._tunnel_rebuilds = 0
 
-    def repair(self, answers, now):
-        with mock.patch.object(services, "tunnel_pids", return_value=[7]),                 mock.patch.object(services, "http_ok", return_value=answers),                 mock.patch.object(services, "kill_pid") as kill,                 mock.patch.object(services, "start_tunnel", return_value="已启动隧道") as start,                 mock.patch.object(services, "capture_tunnel_url", return_value="https://new.example"):
+    def repair(self, now, answers=False, log="failing", online=True, pids=(7,)):
+        with mock.patch.object(services, "tunnel_pids", return_value=list(pids)), \
+                mock.patch.object(services, "http_ok", return_value=answers), \
+                mock.patch.object(services, "tunnel_log_state", return_value=log), \
+                mock.patch.object(services, "internet_reachable", return_value=online), \
+                mock.patch.object(services, "kill_pid") as kill, \
+                mock.patch.object(services, "start_tunnel", return_value="已启动隧道") as start, \
+                mock.patch.object(services, "capture_tunnel_url", return_value="https://new.example"):
             return services.repair_tunnel(now), kill.call_count, start.call_count
 
-    def test_the_tunnel_is_replaced_only_after_five_silent_minutes_and_a_reply_resets_the_wait(self):
-        self.assertEqual(self.repair(False, 100.0), (None, 0, 0))
-        self.assertEqual(self.repair(False, 100.0 + services.TUNNEL_STUCK_SECONDS - 1), (None, 0, 0))
-        self.assertIsNotNone(services._tunnel_down_since)
-        message, killed, started = self.repair(False, 100.0 + services.TUNNEL_STUCK_SECONDS)
+    def stuck(self, now=100.0):
+        self.repair(now)
+        return now + services.TUNNEL_STUCK_SECONDS
+
+    def test_a_tunnel_failing_in_its_own_log_while_this_machine_is_online_is_replaced_after_five_minutes(self):
+        self.assertEqual(self.repair(100.0), (None, 0, 0))
+        self.assertEqual(self.repair(100.0 + services.TUNNEL_STUCK_SECONDS - 1), (None, 0, 0))
+        message, killed, started = self.repair(100.0 + services.TUNNEL_STUCK_SECONDS)
         self.assertEqual((killed, started), (1, 1))
         self.assertIn("已重建", message)
-        self.repair(False, 5000.0)
-        self.assertEqual(self.repair(True, 5001.0), (None, 0, 0))
-        self.assertIsNone(services._tunnel_down_since)
+
+    def test_a_healthy_tunnel_or_an_offline_machine_is_never_replaced(self):
+        later = self.stuck()
+        self.assertEqual(self.repair(later, log="registered"), (None, 0, 0))
+        self.assertEqual(self.repair(later, log="unknown"), (None, 0, 0))
+        self.assertEqual(self.repair(later, online=False), (None, 0, 0))
+
+    def test_a_replacement_that_did_not_bring_the_address_back_is_repeated_at_half_the_rate(self):
+        later = self.stuck()
+        self.assertEqual(self.repair(later)[1:], (1, 1))
+        wait = services.TUNNEL_STUCK_SECONDS
+        self.repair(later + 1)                       # starts the next five minutes of silence
+        self.assertEqual(self.repair(later + 1 + wait), (None, 0, 0))   # twice the wait has not passed
+        self.assertEqual(self.repair(later + 2 * wait)[1:], (1, 1))
+        self.repair(later + 2 * wait + 1)
+        self.assertEqual(self.repair(later + 3 * wait + 1), (None, 0, 0))   # and four times the wait for the third
+
+    def test_a_tunnel_process_that_has_exited_is_started_again_but_not_at_a_fixed_rate(self):
+        message, killed, started = self.repair(100.0, pids=())
+        self.assertEqual((killed, started), (0, 1))
+        self.assertIn("已退出", message)
+        self.assertEqual(self.repair(101.0, pids=()), (None, 0, 0))
+        self.assertEqual(self.repair(100.0 + 2 * services.TUNNEL_STUCK_SECONDS, pids=())[1:], (0, 1))
 
 
 if __name__ == "__main__":

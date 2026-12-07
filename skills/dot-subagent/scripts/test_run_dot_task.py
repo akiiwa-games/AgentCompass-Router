@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import unittest
+from unittest import mock
 
 import run_dot_task as runner
 
@@ -113,9 +114,6 @@ class WaitTests(unittest.TestCase):
             self.assertEqual(src.read_text(encoding="utf-8"), new_body)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ServiceStateSentenceTests(unittest.TestCase):
     """A caller reads one plain sentence for "not running" and "credential rejected", never a traceback."""
@@ -123,14 +121,9 @@ class ServiceStateSentenceTests(unittest.TestCase):
     def run_main(self, error):
         def refuse(*args, **kwargs):
             raise error
-        saved = runner.urllib.request.urlopen
-        runner.urllib.request.urlopen = refuse
-        self.addCleanup(lambda: setattr(runner.urllib.request, "urlopen", saved))
-        runner.load_config = lambda: {"base_url": "http://127.0.0.1:1", "api_key": "k", "queue": "dot",
-                                      "completion_timeout": 9, "task_ttl": 9}
-        runner.sys.argv = ["run_dot_task.py", "run", "--prompt", "hi"]
+        config = {"base_url": "http://127.0.0.1:1", "api_key": "k", "queue": "dot", "completion_timeout": 9, "task_ttl": 9}
         err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        with mock.patch.object(runner.urllib.request, "urlopen", refuse), mock.patch.object(runner, "load_config", return_value=config),                 mock.patch.object(runner.sys, "argv", ["run_dot_task.py", "run", "--prompt", "hi"]), contextlib.redirect_stderr(err):
             code = runner.main()
         return code, err.getvalue()
 
@@ -145,3 +138,6 @@ class ServiceStateSentenceTests(unittest.TestCase):
         code, text = self.run_main(error)
         self.assertEqual(code, runner.EXIT_USAGE)
         self.assertIn("rejected the credential", text)
+
+if __name__ == "__main__":
+    unittest.main()
