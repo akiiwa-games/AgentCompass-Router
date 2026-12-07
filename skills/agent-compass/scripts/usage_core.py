@@ -2523,6 +2523,72 @@ def fetch_antigravity_usage() -> ProviderUsage:
     return result
 
 
+# The Gemini app's allowance page (gemini_task): a reading opens a background tab of the gemini-web tool's Chrome when it
+# is running and never starts it, read hourly, as Antigravity is.
+GEMINI_APP_REFRESH_SECONDS = 3600
+
+
+def _gemini_task():
+    import gemini_task
+    return gemini_task
+
+
+def gemini_app_reading(provider_id: str, answer: dict[str, Any]) -> ProviderUsage | None:
+    """A good `usage` answer of the gemini-web tool as a reading of the account, at the time the tool read it."""
+    task = _gemini_task()
+    plan, windows = task.usage_windows(answer)
+    if answer.get("status") != "ok" or not windows:
+        return None
+    return ProviderUsage(
+        provider_id, f"Gemini app {task.account_name(provider_id)}", plan_label=plan, plan_source="usage_api",
+        windows=[UsageWindow(w["id"], w["label"], w["used_pct"], w["resets_at"]) for w in windows],
+        fetched_at=answer.get("read_at") or datetime.now(timezone.utc).isoformat(),
+    )
+
+
+def put_gemini_app_reading(provider_id: str, answer: dict[str, Any]) -> None:
+    """The allowance a Gemini Task run read while its bridge was up (gemini_task.run), cached as any reading is."""
+    result = gemini_app_reading(provider_id, answer)
+    if result is not None:
+        cache_put_provider(result)
+
+
+def fetch_gemini_app_usage(provider_id: str) -> ProviderUsage:
+    """The Gemini app's usage windows of one gemini-web bridge account (gemini_task.read_usage). A stopped bridge is not
+    started: the last reading is kept with its own time. A signed-out profile is kept as the error code
+    `login_required`; no page text is stored."""
+    task = _gemini_task()
+    try:
+        answer = task.read_usage(provider_id)
+    except Exception:
+        return stale_provider_usage(provider_id, _tr("更新失败", "Update failed"))
+    task.observe_reading(provider_id, answer)
+    status = answer.get("status")
+    if status == "bridge_stopped":
+        kept = cache_get_provider(provider_id)
+        if kept is not None:
+            return kept
+    if status != "ok":
+        code = status if isinstance(status, str) and re.fullmatch(r"[a-z_]{1,40}", status) else "read_failed"
+        return stale_provider_usage(provider_id, _tr("更新失败", "Update failed"), code=code)
+    result = gemini_app_reading(provider_id, answer)
+    if result is None:
+        return stale_provider_usage(provider_id, _tr("更新失败", "Update failed"), code="usage_unreadable")
+    cache_put_provider(result)
+    return result
+
+
+def discover_gemini_app_accounts() -> list[str]:
+    """The router accounts of the gemini-web tool's bridge accounts, when the tool is on this machine."""
+    task = _gemini_task()
+    if task.missing() is not None:
+        return []
+    try:
+        return task.list_accounts()
+    except Exception:
+        return []
+
+
 @dataclass(frozen=True)
 class MeteredUsdAccount:
     provider_id: str
@@ -3090,6 +3156,8 @@ def provider_available(provider_id: str) -> bool:
         return bool(read_opencode_auth())
     if provider_id == "antigravity":
         return find_antigravity_cli() is not None
+    if _gemini_task().is_account(provider_id):
+        return _gemini_task().missing() is None
     return False
 
 
@@ -3110,6 +3178,9 @@ def discovered_default_providers() -> list[str]:
     if read_pi_codex_auth()[0] is not None and pi_linked_codex_provider() is None:
         if "pi" not in items:
             items.append("pi")
+    for pid in discover_gemini_app_accounts():
+        if pid not in items:
+            items.append(pid)
     return items
 
 
@@ -3285,6 +3356,8 @@ def provider_poll_seconds(provider_id: str) -> int:
         return REFRESH_SECONDS
     if provider_id == 'antigravity':
         return ANTIGRAVITY_REFRESH_SECONDS
+    if _gemini_task().is_account(provider_id):
+        return GEMINI_APP_REFRESH_SECONDS
     path = activity_path()
     try:
         if path.stat().st_size > 1024 * 1024:
@@ -3364,7 +3437,8 @@ def collect_local_usage(providers: list[str], *, force: bool = False) -> list[Pr
     codex_accounts = discover_codex_accounts()
     metered_accounts = discover_metered_usd_accounts()
     for pid in dict.fromkeys(provider_fetch_id(item) for item in providers):
-        if pid not in {*PROVIDER_DISPLAY_ITEMS, *claude_homes, *codex_accounts, *metered_accounts, 'pi', 'grok'}:
+        if (pid not in {*PROVIDER_DISPLAY_ITEMS, *claude_homes, *codex_accounts, *metered_accounts, 'pi', 'grok'}
+                and not _gemini_task().is_account(pid)):
             continue
         polled[pid] = poll = provider_poll_seconds(pid)
         cached = item = None
@@ -3396,7 +3470,8 @@ def collect_local_usage(providers: list[str], *, force: bool = False) -> list[Pr
                 passed = [r for r in resets if observed < r <= now_ts]
                 # Antigravity's hourly cadence also bounds how soon an unchanged reading is
                 # retried after a reset and how long a cached reading counts as current.
-                current_for = ANTIGRAVITY_REFRESH_SECONDS if pid == 'antigravity' else REFRESH_SECONDS
+                current_for = (ANTIGRAVITY_REFRESH_SECONDS if pid == 'antigravity' else
+                               GEMINI_APP_REFRESH_SECONDS if _gemini_task().is_account(pid) else REFRESH_SECONDS)
                 reset_due = bool(passed) and (last_attempt < max(passed) or now_ts - last_attempt >= current_for)
                 # A row this version cannot read is due now; after a failed attempt the retry cadence applies.
                 outdated = usage_cache.earlier_shape(raw) and not prior_failures
@@ -3433,6 +3508,8 @@ def collect_local_usage(providers: list[str], *, force: bool = False) -> list[Pr
                     item = fetch_grok_usage()
                 elif pid == 'antigravity':
                     item = fetch_antigravity_usage()
+                elif _gemini_task().is_account(pid):
+                    item = fetch_gemini_app_usage(pid)
                 else:
                     continue
                 if isinstance(item.usage_details, dict) and item.usage_details.get('query') == 'no_permission':

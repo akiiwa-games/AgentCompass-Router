@@ -3632,6 +3632,25 @@ def external_task_runs(dispatch_mode, external_id, *, now=None, path=None):
         return row
 
 
+def end_external_hold(dispatch_mode, external_id, *, now=None, path=None):
+    """A remote task's runner stopped before it sent anything: the hold its row has on a workspace ends now, so no writer
+    waits on work that is not running. The row stays open; sending later takes the workspace again by the writer rule
+    (external_task_runs), and another writer there by then keeps it."""
+    target = Path(path or db_path())
+    if not external_id or not target.exists():
+        return None
+    now = now or utcnow()
+    with transaction(target) as connection:
+        found = connection.execute('SELECT data FROM dispatches WHERE id=?', (f'{dispatch_mode}:{external_id}',)).fetchone()
+        if not found:
+            return None
+        row = json.loads(found[0])
+        if row.get('state') == EXTERNAL_LAUNCHED and row.get('workspace') and parse(row['lease_until']) > now:
+            row['lease_until'] = stamp(now)
+            save(connection, row)
+        return row
+
+
 def release_external_claim(claim, *, path=None):
     """Drop a claim_external_workspace row whose runner started nothing."""
     with transaction(path) as connection:

@@ -12,11 +12,12 @@ from pathlib import Path
 
 import launch_values
 
-REMOTE_SURFACES = ('dot', 'chatgpt-web', 'grok-bot')
-# The remote surfaces whose launcher carries a workspace transfer: Dot (roll.dot: the packet out, the manifest and the
-# return) and a ChatGPT Web consultation (roll.consult: the commit to read and the packet in the prompt; no return).
-# Another remote surface receives the brief alone, whatever its row declares.
-TRANSFER_SURFACES = ('dot', 'chatgpt-web')
+REMOTE_SURFACES = ('dot', 'chatgpt-web', 'grok-bot', 'gemini-app')
+# The remote surfaces whose launcher carries a workspace transfer: Dot and the Gemini Task (roll.dot,
+# roll.gemini_task_launch: the packet out, the manifest and the return) and a ChatGPT Web consultation (roll.consult:
+# the commit to read and the packet in the prompt; no return). Another remote surface receives the brief alone,
+# whatever its row declares.
+TRANSFER_SURFACES = ('dot', 'chatgpt-web', 'gemini-app')
 
 
 def _wire_model(bundle):

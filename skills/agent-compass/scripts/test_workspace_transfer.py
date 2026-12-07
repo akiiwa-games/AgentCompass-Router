@@ -20,6 +20,7 @@ import account_fleet
 import allocator
 import candidate_eval
 import dispatch_registry as registry
+import gemini_task
 import host_placement
 import roll
 import scorer_client
@@ -297,6 +298,48 @@ class TheRemoteWriterHoldsTheWorkspace(Base):
         self.assertEqual(registry.writers_at(ws, now=later), [])
         registry.complete_external('dot', 'task_1')
         self.assertEqual(registry.writers_at(ws), [])
+
+    def test_the_gemini_task_launch_holds_the_workspace_only_when_files_return_and_hands_over_one_command(self):
+        # Rules (roll.gemini_task_launch): the run is prepared and recorded before the parent sends it, and the parent
+        # gets the one command that sends it; a writing launch holds the workspace against a second writer, a reader
+        # holds nothing.
+        ws = repository(self.root / 'r', {'calc.py': 'x = 1\n'})
+
+        def launch(access, task_id):
+            args = self.args(self.brief_file(), workspace=ws, access=access)
+            task = roll.build_task(args, 'x', 'parent-a', [])
+            bundle = {'provider': 'gemini-app', 'account': 'gemini-app-a', 'model': 'gemini-task'}
+            decision = {'decision_id': f'd-{task_id}', 'selected_bundle': bundle}
+            with patch.object(roll.account_fleet, 'model_spec', return_value={'workspace_access': ABLE}):
+                remote = roll.remote_workspace(args, decision, bundle, ws)
+            prompt = self.root / f'{task_id}.md'
+            prompt.write_text('x\n', encoding='utf-8')
+            with patch.object(roll, 'WORKSPACE_TRANSFERS_DIR', self.root / 'wt'):
+                return roll.gemini_task_launch(args, {'parent_id': 'parent-a'}, prompt, task=task, decision=decision,
+                                               remote=remote)[0]
+
+        reader = launch('read-only', 'g0')
+        self.assertEqual(registry.writers_at(ws), [])
+        self.assertEqual(reader['caller_action'], 'run_next_argv')
+        self.assertIn('gemini-task', reader['next_argv'])
+        self.assertTrue((Path(reader['worker']['run']) / 'prompt.md').is_file())
+        writer = launch('write', 'g1')
+        self.assertTrue(writer['remote_workspace']['writes'])
+        self.assertEqual(len(registry.writers_at(ws)), 1)
+        self.assertEqual(launch('write', 'g2')['error'], 'workspace_has_active_writer')
+
+        # Rule (gemini_task.run, registry.end_external_hold): a runner that stopped before sending frees the workspace
+        # at once; the next send takes it again by the writer rule.
+        def unsent(args, timeout, environ=None, home=None):
+            out = Path(args[args.index('--out') + 1])
+            out.mkdir(parents=True, exist_ok=True)
+            (out / 'state.json').write_text('{"status": "account_busy", "submitted": false, "final": true}', encoding='utf-8')
+            return {}, 0
+        with patch.object(gemini_task, '_tool', unsent):
+            gemini_task.run(writer['worker']['run'], wait=1, environ={'PATH': ''})
+        self.assertEqual(registry.writers_at(ws), [])
+        self.assertIsNone(gemini_task._take_workspace({'writes': True}, Path(writer['worker']['run']).name))
+        self.assertEqual(len(registry.writers_at(ws)), 1)
 
     def test_a_result_is_written_only_while_its_task_holds_the_workspace_or_can_take_it_again(self):
         # Rule (registry.hold_external_workspace): before returned files are written the task's row holds the workspace;

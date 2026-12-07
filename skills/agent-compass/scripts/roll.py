@@ -622,7 +622,7 @@ def paseo_choice(provider, parent_host, args):
     """`(use_paseo, why_not)`: whether this launch goes through Paseo, and the first condition that says no. Dot, ChatGPT
     web and Grok Bot return before a Paseo launch and never grow a completion watcher; reachability is not asked for
     them, so a remote roll does not dial the daemon."""
-    if provider in ('dot', 'chatgpt-web', 'grok-bot'):
+    if provider in ('dot', 'chatgpt-web', 'grok-bot', 'gemini-app'):
         return False, None
     if parent_host in ('herdr', *NATIVE_HOSTS):
         return False, f'the parent runs on {parent_host}, not on Paseo'
@@ -853,6 +853,69 @@ def dot_failure_next(code):
             'observe. Its output is kept in the file `details` names (worker.stderr). Run the doctor command of the '
             'dot-subagent skill (scripts/dot-subagent.cmd doctor) to check that dot2api is deployed and the credential is '
             'accepted, then roll the brief again.')
+
+
+def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remote=None):
+    """The Gemini Task route (gemini_task): a run directory with the prompt, and for work on --workspace the packet,
+    the manifest the returned files are checked against and, when the work writes, the hold on the workspace; recorded
+    as launched; the parent gets the one command that sends it once, waits for the task and applies its files. A task
+    blocks for up to WAIT_SECONDS, so the command is handed over instead of being backgrounded here."""
+    import gemini_task
+    decision = decision or {}
+    bundle = decision.get('selected_bundle') or {}
+    text = prompt_file.read_text(encoding='utf-8')
+    names = base_dir = manifest = claim = None
+    writing = False
+    if remote:
+        state, writing = remote['state'], remote['writing']
+        plan = (remote['chosen'], remote['abilities'], writing)
+        _, manifest = workspace_transfer.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex, state, *plan)
+        text = text.rstrip() + '\n\n' + workspace_transfer.section(state, *plan)
+        names, base_dir = workspace_transfer.packet(state, remote['chosen']), state['dir']
+        out = dict(out, assumptions=[*out.get('assumptions', []), *workspace_transfer.said(state, *plan, remote['label'])],
+                   remote_workspace={'mode': remote['chosen']['mode'], 'manifest': str(manifest), 'sent': names,
+                                     'held_back': state['held_back'], 'runs_on': remote['abilities'].get('runs_on'),
+                                     'writes': writing})
+        if writing:
+            try:
+                claim = registry.claim_external_workspace(
+                    'gemini-app', decision.get('decision_id'), state['dir'], workspace_transfer.HOLD_SECONDS,
+                    parent_id=out.get('parent_id'), task_id=(task or {}).get('task_id'), bundle=bundle,
+                    label=getattr(args, 'title', None))
+            except registry.WorkspaceBusy as busy:
+                return workspace_blocked(out, busy.workspace, busy.holders, dispatch_mode='gemini-app')
+    try:
+        composed = gemini_task.compose(text, names, base_dir, expect_files=writing)
+        run_id, run_dir = gemini_task.prepare(bundle.get('account'), composed, manifest=manifest,
+                                              runs_on=(remote or {}).get('abilities', {}).get('runs_on'),
+                                              decision_id=decision.get('decision_id'), writes=writing)
+    except BaseException:
+        if claim:
+            registry.release_external_claim(claim)      # nothing was prepared, so nothing can be sent
+        raise
+    public_data.effect('gemini-task worker launch')     # the run is recorded before the parent sends it: never repeated
+    recorded = None
+    if decision.get('decision_id'):
+        try:
+            recorded = registry.record_external_launch(
+                'gemini-app', run_id, decision['decision_id'], bundle, parent_id=out.get('parent_id'),
+                task_id=(task or {}).get('task_id'), profile=decision.get('task_profile') or (task or {}).get('profile'),
+                brief_path=(task or {}).get('brief_path'), cwd=(remote or {}).get('state', {}).get('dir') if writing else None,
+                claim=claim)
+        except OSError:
+            pass
+    if claim and (recorded or {}).get('workspace') != claim['workspace']:
+        try:
+            registry.release_external_claim(claim)      # no row took the claim over: the collector takes it when writing
+        except OSError:
+            pass
+    command = entry.argv('gemini-task', 'run', '--run', str(run_dir))
+    return dict(out, launched=False, dispatch_mode='gemini-app', caller_action='run_next_argv', next_argv=command,
+                worker={'provider': 'gemini-app', 'account': bundle.get('account'), 'run': str(run_dir)},
+                next=('Run next_argv once, in the background: it sends the brief to the Gemini Task once, waits up to '
+                      f'{gemini_task.WAIT_SECONDS // 60} min for the task and prints what became of it (exit 0 done, 3 still '
+                      'running: run it again to collect, 4 needs the owner: tell the user its owner_action, 1 failed). '
+                      'Running it again never sends the brief twice. Do NOT also launch another worker for this brief.')), 0
 
 
 def consult(args, out, prompt_file, *, task=None, decision=None, remote=None):
@@ -2131,12 +2194,14 @@ def _run(args, judge):
         if not placed['ok']:
             return placement_refused(out, provider, placed)
     out = files_not_sent(out, args, provider)
-    if provider in ('dot', 'chatgpt-web', 'grok-bot'):
+    if provider in ('dot', 'chatgpt-web', 'grok-bot', 'gemini-app'):
         text, prompt_file = (prepare_consult_prompt(text) if provider == 'chatgpt-web'
                              else prepare_worker_prompt(text, parent, parent_host, parent_address, watched=False))
         out['worker_prompt_file'] = str(prompt_file)
         if provider == 'dot':
             return dot(args, out, prompt_file, task=task, decision=decision, remote=remote)
+        if provider == 'gemini-app':
+            return gemini_task_launch(args, out, prompt_file, task=task, decision=decision, remote=remote)
         if provider == 'chatgpt-web':
             return consult(args, out, prompt_file, task=task, decision=decision, remote=remote)
         return grok_bot(args, out, prompt_file, task, bundle, decision=decision)

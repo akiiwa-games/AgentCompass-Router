@@ -251,13 +251,14 @@ def handle_completed_reply(
     return EXIT_OK
 
 
-def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None = None) -> int:
+def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None = None,
+                          dispatch_mode: str = "dot") -> int:
     """The return of work on a copy of a workspace (roll --workspace on a remote route): keep the reply beside the
     manifest, write each returned file the manifest admits (unpack_files.apply) and say what became of every one, and
     say where the work was verified. Files are written only while the task holds the workspace in the dispatch
     registry, or after taking it again by the writer rule (dispatch_registry.hold_external_workspace): with another
     writer there, or a registry that cannot say, nothing is written and the reply is kept. Exit 1 when a returned file
-    was not written."""
+    was not written. `dispatch_mode` is the remote route the task ran on (agent-compass's gemini_task passes its own)."""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     saved = manifest_path.with_name("reply.md")
     saved.write_text(message, encoding="utf-8", newline="\n")
@@ -265,7 +266,7 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     if manifest.get("apply"):
         try:
             registry, db = _registry()
-            claim = registry.hold_external_workspace("dot", task_id, manifest["root"], path=db)
+            claim = registry.hold_external_workspace(dispatch_mode, task_id, manifest["root"], path=db)
         except Exception as exc:
             holders = getattr(exc, "holders", None)
             why = ("another writer has it now (" + "; ".join(

@@ -478,7 +478,7 @@ def bundle_harness(bundle, account=None, bundle_id=None, *, family=None):
         return 'pi'
     if launch_m.startswith('opencode/'):
         return 'opencode'
-    if prov in ('dot', 'chatgpt-web'):
+    if prov in ('dot', 'chatgpt-web', 'gemini-app'):
         return prov
     if 'claude' in model:
         return 'claude'
@@ -554,10 +554,10 @@ def dispatch_allowed_efforts(bundle, accounts, model=None):
     return tuple(own) if isinstance(own, (list, tuple)) else ()
 
 
-# The account families whose bundles the launch code can start (roll.CLI_RUNS, Paseo providers, the Dot and ChatGPT Web
-# runners). A reference row of another family, or an effort the family's launch contract does not offer, needs a release.
+# The account families whose bundles the launch code can start (roll.CLI_RUNS, Paseo providers, the Dot, ChatGPT Web and
+# Gemini Task runners). A reference row of another family, or an effort the family's launch contract does not offer, needs a release.
 CLI_FAMILIES = ('claude', 'codex', 'pi', 'omp', 'opencode', 'grok', 'grok-bot', 'antigravity')
-LAUNCH_FAMILIES = (*CLI_FAMILIES, 'dot', 'chatgpt-web')
+LAUNCH_FAMILIES = (*CLI_FAMILIES, 'dot', 'chatgpt-web', 'gemini-app')
 LAUNCH_HARNESSES = (*(f for f in LAUNCH_FAMILIES if f != 'antigravity'), 'antigravity-resilient')
 
 
@@ -835,6 +835,11 @@ HARNESS_CAPABILITIES = {
     },
     'grok-bot': {
         # Remote web bot transport takes prompt text and images on the web channel, but cannot transfer or apply local files.
+        'transfers_local_files': False,
+    },
+    'gemini-app': {
+        # A Gemini Task receives the brief's text, and for work on `--workspace` the workspace's files by
+        # roll.gemini_task_launch; it carries no `--file`.
         'transfers_local_files': False,
     },
 }
