@@ -136,6 +136,19 @@ class BlockedAnswers(Plain):
                 self.setUp()
 
 
+    def test_a_dry_run_writes_no_details_file_whatever_its_answer(self):
+        # Rule (roll.run, roll-reference.md): a dry run records and launches nothing; when its answer is not `dry_run`
+        # (a roll refused before the plan, as when the scorer is unavailable) it writes no details file either, and the
+        # same answer without --dry-run does.
+        import roll
+        refused = ({'stage': 'roll', 'error': 'scorer_unavailable', 'next': 'Pass --hours.'}, 2)
+        for dry, files in ((True, 0), (False, 1)):
+            with patch.object(roll, '_run', return_value=refused), patch.object(roll, 'RESULTS_DIR', self.root / 'rr'):
+                res, _ = roll.run(self.args(self.brief_file(), dry_run=dry), None)
+            self.assertNotEqual(res['status'], 'dry_run')
+            written = list((self.root / 'rr').iterdir()) if (self.root / 'rr').exists() else []
+            self.assertEqual((len(written), 'details' in res), (files, bool(files)), dry)
+
 class BlockedHandBuilt(HandBuilt):
     """Finding 1, from plans the test writes out: what roll says about the facts a plan carries."""
 

@@ -1880,8 +1880,8 @@ def run(args, judge):
     result.update({k: summary[k] for k in ('cause', 'next_action') if summary.get(k) and k not in result})
     if getattr(args, 'verbose', False):
         return result, code
-    if status == 'dry_run':
-        return compact(result, status, None), code
+    if status == 'dry_run' or getattr(args, 'dry_run', False):
+        return compact(result, status, None), code      # a dry run writes nothing, whatever its answer
     path = None
     try:
         RESULTS_DIR.mkdir(parents=True, exist_ok=True)
