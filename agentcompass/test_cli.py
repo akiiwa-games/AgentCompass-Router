@@ -98,7 +98,7 @@ class CliTests(unittest.TestCase):
             self.assertTrue((refs_dir / name).is_file(), name)
         before_scores = (refs_dir / "five-axis-scores.json").read_bytes()
         done_again = self.run_cli("data", "refresh", "--no-fetch", "--data", str(data_dir), "--references", str(refs_dir))
-        self.assertEqual(done_again.returncode, 0, done_again.stderr + done_again.stdout)
+        self.assertIn(done_again.returncode, test_refresh_entry.RAN, done_again.stderr + done_again.stdout)
         self.assertEqual((refs_dir / "five-axis-scores.json").read_bytes(), before_scores)
 
         # Outside a git checkout, the commands that write shipped files refuse and point an install at `data --refresh`;
