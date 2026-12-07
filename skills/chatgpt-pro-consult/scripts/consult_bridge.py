@@ -100,7 +100,8 @@ def blocker(home, version):
     try:
         record = json.loads((home / LAST_FILE).read_text(encoding='utf-8'))
         until = datetime.fromisoformat(record['blocked_until'])
-    except (OSError, ValueError, KeyError, TypeError):
+        until = until if until.tzinfo else until.replace(tzinfo=timezone.utc)   # as account_state._time reads a naive time
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     if datetime.now(timezone.utc) >= until or record.get('bridge_version') != version:
         return None
@@ -118,9 +119,20 @@ def record_outcome(home, health, code):
     """Keep the last consultation's result: a failed model selection blocks `ready`, a completed answer lifts it."""
     now = datetime.now(timezone.utc)
     blocked = code == SELECTION_FAILED
-    save(home / LAST_FILE, {'at': now.isoformat(), 'outcome': 'completed' if code is None else 'failed', 'code': code,
-                            'bridge_version': health.get('version'),
-                            'blocked_until': (now + timedelta(hours=BLOCK_HOURS)).isoformat() if blocked else None})
+    record = {'at': now.isoformat(), 'outcome': 'completed' if code is None else 'failed', 'code': code,
+              'bridge_version': health.get('version'),
+              'blocked_until': (now + timedelta(hours=BLOCK_HOURS)).isoformat() if blocked else None}
+    # Advisory: a write another consultation or a reader got in the way of is lost, never a failed consultation. Each
+    # writer has its own temporary name, so two at once cannot take the same one.
+    temporary = home / f'{LAST_FILE}.{os.getpid()}.tmp'
+    try:
+        temporary.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')
+        os.replace(temporary, home / LAST_FILE)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def launcher_command():

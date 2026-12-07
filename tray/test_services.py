@@ -344,6 +344,16 @@ class ChatGPTWebTests(unittest.TestCase):
                 mock.patch.object(services, "chatgpt_main_pid", return_value=None):
             self.assertEqual(services.chatgpt_label(), "已停止")
 
+    def test_a_running_bridge_that_cannot_select_its_model_is_a_warning_not_green(self):
+        import ui_theme
+        import provider_inventory
+        with mock.patch.object(services, "chatgpt_ready", return_value=True), \
+                mock.patch.object(provider_inventory, "consult_blocker", return_value="could not select"):
+            label = services.chatgpt_label()
+        self.assertEqual(ui_theme.status_kind(label), "warn")
+        self.assertEqual(ui_theme.status_kind("Running, model cannot be selected"), "warn")
+        self.assertEqual(ui_theme.status_kind("运行中"), "ok")
+
 
 class CompositeActionTests(unittest.TestCase):
     def test_restart_keeps_the_tunnel_and_restarts_in_order(self):

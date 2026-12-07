@@ -1,3 +1,4 @@
+import contextlib
 import io
 import http.server
 import json
@@ -115,6 +116,42 @@ class CaptureTests(unittest.TestCase):
             self.assertIsNone(consult_bridge.blocker(root, '6.2.1'))
             consult_bridge.record_outcome(root, {'version': '6.1.18'}, None)
             self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
+
+    def run_main(self, root, name, wire, version='6.1.18'):
+        (root / 'prompt.md').write_text('question', encoding='utf-8')
+        argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / name)]
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(consult_bridge, 'bridge_home', return_value=root):
+            with mock.patch.object(consult_bridge, 'ensure_connection', return_value=('http://127.0.0.1:1', {'version': version})):
+                with mock.patch.object(consult_bridge.urllib.request, 'urlopen', return_value=contextlib.nullcontext(io.BytesIO(wire))):
+                    consult_bridge.main()
+
+    def test_main_records_a_failed_selection_and_a_completed_run_clears_it(self):
+        failed = (b'data: {"type":"response.failed","response":{"id":"r","error":{"code":"model_version_unavailable"}}}'
+                  + b'\n\n')
+        done = {'id': 'r2', 'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'ok'}]}]}
+        completed = b'data: ' + json.dumps({'type': 'response.completed', 'response': done}).encode() + b'\n\n'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with self.assertRaises(consult_bridge.Refusal):
+                self.run_main(root, 'first', failed)
+            record = json.loads((root / consult_bridge.LAST_FILE).read_text(encoding='utf-8'))
+            self.assertTrue(record['blocked_until'])
+            self.assertIsNotNone(consult_bridge.blocker(root, '6.1.18'))
+            self.run_main(root, 'second', completed)
+            self.assertIsNone(json.loads((root / consult_bridge.LAST_FILE).read_text(encoding='utf-8'))['blocked_until'])
+            self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
+
+    def test_an_unreadable_or_contended_record_never_fails_the_client(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            # A time without a zone reads as UTC (like account_state._time); any other record reads as none; none raises.
+            for text, blocked in (('{"blocked_until": "2999-01-01T00:00:00", "bridge_version": "1"}', True),
+                                  ('{"blocked_until": 5, "bridge_version": "1"}', False), ('[]', False), ('not json', False)):
+                (root / consult_bridge.LAST_FILE).write_text(text, encoding='utf-8')
+                self.assertEqual(consult_bridge.blocker(root, '1') is not None, blocked, text)
+            with mock.patch.object(consult_bridge.os, 'replace', side_effect=PermissionError('busy')):
+                consult_bridge.record_outcome(root, {'version': '1'}, consult_bridge.SELECTION_FAILED)
+            self.assertEqual([p.name for p in root.iterdir()], [consult_bridge.LAST_FILE])
 
     def test_existing_out_folder_and_stopped_bridge_are_plain_refusals(self):
         with tempfile.TemporaryDirectory() as folder:
