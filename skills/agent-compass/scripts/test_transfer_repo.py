@@ -6,6 +6,7 @@ seen to be private that is not the project's own remote; what is pushed never ho
 a runner takes the transfer only by the form and bound it declares; a push goes to a new agentcompass/ branch, and only a
 branch this mechanism recorded is ever removed, when the result is collected or by its age.
 """
+import argparse
 import io
 import json
 import os
@@ -18,6 +19,7 @@ import unittest
 from unittest.mock import patch
 
 import reference_provenance
+import roll
 import transfer_repo as tr
 import workspace_transfer as wt
 from test_workspace_transfer import ABLE, SMALL, git, repository
@@ -253,6 +255,54 @@ class APushHasAnEnd(Configured):
         made = wt.manifest(state, chosen, ABLE, True)
         self.assertEqual(set(made['files']), {'a.py', '.gitignore'})
         self.assertEqual(made['transfer'], {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j'})
+
+
+
+class ABranchIsPushedOnlyForALaunchThatHappens(Configured):
+    def remote(self, writing=True):
+        ws = repository(self.root / f'ws{writing}', {'a.py': 'x = 1\n'})
+        state = wt.read(ws, probe=lambda address: False, reach=lambda *a: {'repo': 'owner/dot-transfer', 'files': 2,
+                                                                           'bytes': 10, 'left_out': {}})
+        return {'state': state, 'writing': writing, 'label': 'a runner',
+                'abilities': dict(ABLE, returns_files=writing, transfer_repository=ARCHIVE if writing else
+                                  {'form': 'branch', 'reads_by': 'its connector'}),
+                'chosen': {'mode': 'transfer', 'overlay': False, 'form': 'archive' if writing else 'branch'}}
+
+    def test_nothing_is_pushed_before_a_local_refusal_and_a_launch_that_does_not_happen_removes_its_branch(self):
+        # Rule (roll.dot, roll.consult): the push follows the workspace claim, and every way out between the push and a
+        # seen launch removes the branch; a consultation's push happens in its own command, so roll pushes nothing.
+        args = argparse.Namespace(file=[], apply_to=None, title='t', brief=None)
+        remote = self.remote()
+        prompt = self.root / 'p.md'
+        prompt.write_text('x\n', encoding='utf-8')
+        busy = roll.registry.WorkspaceBusy(remote['state']['dir'], [])
+        with patch.object(roll.registry, 'claim_external_workspace', side_effect=busy), \
+                patch.object(roll.transfer_repo, 'push', side_effect=AssertionError('pushed')):
+            blocked, _ = roll.dot(args, {}, prompt, decision={'decision_id': 'd-1'}, remote=remote)
+        self.assertEqual(blocked['error'], 'workspace_has_active_writer')
+        remote = dict(remote, chosen=dict(remote['chosen']))
+        pushed = {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j', 'commit': 'f' * 40, 'tree': 'e' * 40,
+                  'form': 'archive', 'files': 2, 'bytes': 10, 'left_out': {}, 'parts': []}
+        with patch.object(roll.registry, 'claim_external_workspace', return_value={'workspace': 'w'}), \
+                patch.object(roll.registry, 'release_external_claim') as released, \
+                patch.object(roll.transfer_repo, 'push', return_value=pushed), \
+                patch.object(roll.transfer_repo, 'remove') as removed, \
+                patch.object(roll.workspace_transfer, 'write_plan', side_effect=OSError('disk full')), \
+                self.assertRaises(OSError):
+            roll.dot(args, {}, prompt, decision={'decision_id': 'd-2'}, remote=remote)
+        removed.assert_called_once_with('owner/dot-transfer', 'agentcompass/j')
+        released.assert_called_once()
+        reader = self.remote(writing=False)
+        with patch.object(roll.transfer_repo, 'push', side_effect=AssertionError('pushed')), \
+                patch.object(roll, 'WORKSPACE_TRANSFERS_DIR', self.root / 'wt'), \
+                patch.object(roll.registry, 'consult_folder', return_value=self.root / 'answer'):
+            out, _ = roll.consult(args, {}, prompt, remote=reader)
+        argv = out['next_argv']
+        plan = json.loads(Path(argv[argv.index('--transfer-plan') + 1]).read_text(encoding='utf-8'))
+        self.assertIn(tr.BRANCH_PREFIX + plan['job'], prompt.read_text(encoding='utf-8'))
+        # A surface whose launcher pushes nothing (host_placement.TRANSFER_REPOSITORY_SURFACES) takes no transfer.
+        self.assertFalse(roll.host_placement.place('gemini-app', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
+        self.assertTrue(roll.host_placement.place('chatgpt-web', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
 
 
 if __name__ == '__main__':

@@ -763,22 +763,9 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     target_cwd = str(args.apply_to or Path.cwd()) if files else None
     apply_to = ['--apply-to', target_cwd] if target_cwd else []
     sending = [x for f in files for x in ('--file', f)]
-    claim = None
+    claim = pushed = None
     if remote:
-        # Work on --workspace: what is sent is what git says may be (workspace_transfer), never a list the caller
-        # wrote; the result returns against the manifest of what the runner saw.
         state, writing = remote['state'], remote['writing']
-        plan = (remote['chosen'], remote['abilities'], writing)
-        names, manifest = workspace_transfer.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex, state, *plan)
-        prompt_file.write_bytes(prompt_file.read_bytes() + b'\n' + workspace_transfer.section(state, *plan).encode('utf-8'))
-        sending = [*(['--files-from', str(names), '--base-dir', state['dir']] if names else []),
-                   *(['--expect-files'] if writing else [])]
-        apply_to, target_cwd = ['--apply-manifest', str(manifest)], state['dir'] if writing else None
-        out = dict(out, assumptions=[*out.get('assumptions', []), *workspace_transfer.said(state, *plan, remote['label'])],
-                   remote_workspace={'mode': remote['chosen']['mode'], 'manifest': str(manifest),
-                                     'sent': workspace_transfer.packet(state, remote['chosen']),
-                                     'held_back': state['held_back'], 'runs_on': remote['abilities'].get('runs_on'),
-                                     'writes': writing})
         if files or args.apply_to:
             out['warnings'] = [*out.get('warnings', []),
                                '--file/--apply-to were not used: for work on --workspace the workspace\'s own files are '
@@ -791,24 +778,55 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
                     bundle=(decision or {}).get('selected_bundle'), label=getattr(args, 'title', None))
             except registry.WorkspaceBusy as busy:
                 return workspace_blocked(out, busy.workspace, busy.holders, dispatch_mode='dot')
-    command = python(DOT_RUNNER, 'run', '--prompt-file', str(prompt_file), *sending,
-                     *([] if remote else apply_to), '--no-wait')
-    public_data.effect('dot worker launch')     # marked before the runner starts: a launch is never repeated
+        if remote['chosen'].get('mode') == 'transfer':
+            # Pushed only now, when nothing of this machine can refuse the launch any more; from here until a launch is
+            # seen, every way out removes the branch.
+            unpushed = push_transfer(out, remote, 'dot')
+            if unpushed:
+                if claim:
+                    registry.release_external_claim(claim)
+                return unpushed, 1
+            pushed = remote['chosen']['pushed']
     try:
-        proc = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                              timeout=DOT_SUBMIT_SECONDS)
-        code, said = proc.returncode, proc.stderr
-    except subprocess.TimeoutExpired as late:
-        # The runner was stopped unanswered. What it printed before that still says whether a task exists.
-        code, said = None, late.stderr or ''
-        said = said.decode('utf-8', 'replace') if isinstance(said, bytes) else said
+        if remote:
+            # Work on --workspace: what is sent is what git says may be (workspace_transfer), never a list the caller
+            # wrote; the result returns against the manifest of what the runner saw.
+            plan = (remote['chosen'], remote['abilities'], writing)
+            names, manifest = workspace_transfer.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex, state, *plan)
+            prompt_file.write_bytes(prompt_file.read_bytes() + b'\n'
+                                    + workspace_transfer.section(state, *plan).encode('utf-8'))
+            sending = [*(['--files-from', str(names), '--base-dir', state['dir']] if names else []),
+                       *(['--expect-files'] if writing else [])]
+            apply_to, target_cwd = ['--apply-manifest', str(manifest)], state['dir'] if writing else None
+            out = dict(out, assumptions=[*out.get('assumptions', []),
+                                         *workspace_transfer.said(state, *plan, remote['label'])],
+                       remote_workspace={'mode': remote['chosen']['mode'], 'manifest': str(manifest),
+                                         'sent': workspace_transfer.packet(state, remote['chosen']),
+                                         'held_back': state['held_back'], 'runs_on': remote['abilities'].get('runs_on'),
+                                         'writes': writing})
+        command = python(DOT_RUNNER, 'run', '--prompt-file', str(prompt_file), *sending,
+                         *([] if remote else apply_to), '--no-wait')
+        public_data.effect('dot worker launch')     # marked before the runner starts: a launch is never repeated
+        try:
+            proc = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                  timeout=DOT_SUBMIT_SECONDS)
+            code, said = proc.returncode, proc.stderr
+        except subprocess.TimeoutExpired as late:
+            # The runner was stopped unanswered. What it printed before that still says whether a task exists.
+            code, said = None, late.stderr or ''
+            said = said.decode('utf-8', 'replace') if isinstance(said, bytes) else said
+    except BaseException:
+        if pushed:
+            transfer_repo.remove(pushed['repo'], pushed['branch'])     # nothing was launched to read it
+        if claim:
+            registry.release_external_claim(claim)
+        raise
     found = re.search(r'task_id=(\S+)', said)
     launched = True if found or code == 0 else None if code is None else False
     if claim and not found:
         # Without a task id no result can ever be collected, so nothing will be written: the workspace is not held.
         registry.release_external_claim(claim)
         claim = None
-    pushed = (remote or {}).get('chosen', {}).get('pushed')
     if pushed and launched is False:
         transfer_repo.remove(pushed['repo'], pushed['branch'])     # no task will read it
     recorded = None
@@ -950,6 +968,16 @@ def consult(args, out, prompt_file, *, task=None, decision=None, remote=None):
         # connector (and only then is given that read-only grant) and receives the rest as text in the prompt. It writes nothing, and its answer says that it
         # ran nothing (workspace_transfer.RAN_NOTHING).
         state, chosen, abilities = remote['state'], remote['chosen'], remote['abilities']
+        if chosen['mode'] == 'transfer':
+            # The push happens in the consultation's own command, right before it sends (transfer_repo.push_planned):
+            # a consultation that is never run pushes nothing.
+            job = uuid.uuid4().hex[:16]
+            plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
+                                            state['dir'], state['commit'], state['held_back'], state['transfer']['repo'],
+                                            abilities['transfer_repository'], job)
+            chosen = dict(chosen, planned={'repo': state['transfer']['repo'],
+                                           'branch': transfer_repo.BRANCH_PREFIX + job})
+            given += ['--transfer-plan', str(plan)]
         prompt_file.write_bytes(prompt_file.read_bytes() + b'\n'
                                 + workspace_transfer.consult_section(state, chosen, abilities).encode('utf-8'))
         given += [*(['--read-repository'] if chosen['mode'] in ('fetch', 'transfer') else []),
@@ -2216,8 +2244,6 @@ def _run(args, judge):
         placed = host_placement.place(provider, canonical_ws, transfer=remote and remote['chosen'])
         if not placed['ok']:
             return placement_refused(out, provider, placed)
-        if remote and remote['chosen'].get('mode') == 'transfer' and (unpushed := push_transfer(out, remote, provider)):
-            return unpushed, 1
     out = files_not_sent(out, args, provider)
     if provider in ('dot', 'chatgpt-web', 'grok-bot', 'gemini-app'):
         text, prompt_file = (prepare_consult_prompt(text) if provider == 'chatgpt-web'

@@ -390,8 +390,8 @@ def not_seen(state, chosen):
     """What the runner does not see of the workspace, in sentences: the difference the answer names."""
     out = ['files git ignores (never sent)']
     held = state['held_back']
-    if chosen.get('pushed'):
-        held = {**held, **chosen['pushed']['left_out']}     # what the commit itself holds that never leaves
+    if chosen['mode'] == 'transfer':     # and what the commit itself holds that never leaves
+        held = {**held, **(chosen.get('pushed') or state['transfer'])['left_out']}
     if chosen['mode'] == 'fetch':
         # The others are in the public commit; a submodule's files are not, and the fetch does not bring them.
         held = {n: why for n, why in held.items() if n in state['changed'] or why == SUBMODULE}
@@ -529,9 +529,9 @@ def consult_section(state, chosen, abilities):
         if state['deleted']:
             lines.append('- Deleted in the workspace since that commit (treat them as absent): ' + ', '.join(state['deleted']) + '.')
     elif chosen['mode'] == 'transfer':
-        pushed = chosen['pushed']
-        lines += [f"- Repository: {pushed['repo']}, the user's private transfer repository, which the user connected to "
-                  'you on purpose.', f"- Branch: {pushed['branch']} (commit {pushed['commit']})",
+        planned = chosen['planned']
+        lines += [f"- Repository: {planned['repo']}, the user's private transfer repository, which the user connected to "
+                  'you on purpose.', f"- Branch: {planned['branch']}",
                   f"- Read it through {abilities['transfer_repository']['reads_by']}, at exactly that branch (not the "
                   'default branch, not another one). It holds the files of the workspace\'s commit '
                   f"{state['commit']} that may leave the user's machine. A file you cannot read there is \"not read\": "
@@ -566,15 +566,16 @@ def consult_said(state, chosen, abilities, label):
                 + (f', and the {len(sent)} file(s) changed here since that commit, sent in the prompt ({size} bytes)' if sent else '')
                 + (f"; it is told the {len(state['deleted'])} file(s) deleted here are absent" if state['deleted'] else ''))
     elif chosen['mode'] == 'transfer':
-        pushed = chosen['pushed']
-        sees = (f"the {pushed['files']} file(s) of commit {state['commit'][:10]} that may leave this machine, "
-                f"which roll pushed to branch {pushed['branch']} of the private transfer repository {pushed['repo']} "
-                f"(commit {pushed['commit'][:10]}, no parent: nothing else of the repository) and which it reads through "
+        planned = chosen['planned']
+        sees = (f"the {state['transfer']['files']} file(s) of commit {state['commit'][:10]} that may leave this machine "
+                '(any found not to be UTF-8 text when they are read stays out too), which next_argv pushes right before '
+                f"it sends, to branch {planned['branch']} of the private transfer repository {planned['repo']} (one "
+                'commit with no parent: nothing else of the repository), and which it reads through '
                 f"{abilities['transfer_repository']['reads_by']}"
                 + (f', and the {len(sent)} file(s) changed here since that commit, sent in the prompt ({size} bytes)' if sent else '')
                 + (f"; it is told the {len(state['deleted'])} file(s) deleted here are absent" if state['deleted'] else '')
-                + f'. The branch is removed after {transfer_repo.KEEP_SECONDS // 3600} h (a consultation is not collected '
-                'by AgentCompass)')
+                + '. The command removes the branch when the answer is complete or nothing was sent, and otherwise it '
+                f'goes {transfer_repo.KEEP_SECONDS // 3600} h after the push')
     else:
         sees = f'the {len(sent)} file(s) git tracks here, sent in the prompt ({size} bytes)'
     return [f"Read-only consultation on workspace {state['dir']}: {label} is a consultation, not a worker on a computer of "

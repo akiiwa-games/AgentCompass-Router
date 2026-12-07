@@ -117,6 +117,22 @@ def visibility(repo, run=gh):
     return f'GitHub did not say whether {repo} is private ({(err or out).strip()[:160] or f"gh exit {code}"})'
 
 
+def write_plan(path, workspace, commit, held_back, repo, reads, job):
+    """What a launcher that runs later (a consultation's own command) pushes, written now: the push itself happens in
+    that command, right before it sends (push_planned), so nothing is pushed for a launch that never runs."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'workspace': workspace, 'commit': commit, 'held_back': held_back, 'repo': repo,
+                                'reads': reads, 'job': job}, ensure_ascii=False, indent=1) + '\n', encoding='utf-8',
+                    newline='\n')
+    return path
+
+
+def push_planned(path, run=gh):
+    """Push what `write_plan` wrote (push): the permission is asked again and the files are read now."""
+    plan = json.loads(Path(path).read_text(encoding='utf-8'))
+    return push(plan['workspace'], plan['commit'], plan['held_back'], plan['repo'], plan['reads'], plan['job'], run=run)
+
+
 def remote_url(repo):
     return f'https://github.com/{repo}.git'
 
@@ -267,8 +283,9 @@ def blob_id(data):
 
 def reach(workspace, commit, held_back, run=gh):
     """For routing: whether the configured transfer repository can carry `commit` of `workspace`. None when none is
-    configured, {'why': ...} when it cannot, else {'repo', 'files', 'bytes'}: the files that may leave by name and mode
-    and their sizes (an upper bound: a file found not to be text at the launch stays out too). No file is read."""
+    configured, {'why': ...} when it cannot, else {'repo', 'files', 'bytes', 'left_out'}: the files that may leave by
+    name and mode and their sizes (an upper bound: a file found not to be text at the launch stays out too), and the
+    others with why. No file is read."""
     repo = configured()
     if not repo:
         return None
@@ -276,10 +293,10 @@ def reach(workspace, commit, held_back, run=gh):
     if refused:
         return {'why': refused}
     try:
-        kept, _ = _candidates(listing(workspace, commit), held_back)
+        kept, left = _candidates(listing(workspace, commit), held_back)
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         return {'why': f'the files of commit {commit[:10]} could not be listed for the transfer repository ({exc})'}
-    return {'repo': repo, 'files': len(kept), 'bytes': sum(size or 0 for _, _, _, size in kept)}
+    return {'repo': repo, 'files': len(kept), 'bytes': sum(size or 0 for _, _, _, size in kept), 'left_out': left}
 
 
 def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=None):
