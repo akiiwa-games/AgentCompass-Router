@@ -815,7 +815,6 @@ class LanguageTests(unittest.TestCase):
         import network_status
         import plugins
         import services
-        import ui_theme
 
         i18n.set_language("en")
         self.assertEqual([p[1] for p in router_window.PAGES],
@@ -840,7 +839,6 @@ class LanguageTests(unittest.TestCase):
                          "Running (2 peers)")
         self.assertEqual(network_status.peer_values({"cost": "Local"})[2], "Local")
         self.assertEqual(plugins.PLUGINS[0].description, "Desktop quota floating window")
-        self.assertEqual(ui_theme.status_kind("Running (2 peers)"), "ok")
         with mock.patch.object(services, "chatgpt_ready", return_value=False), \
                 mock.patch.object(services, "chatgpt_main_pid", return_value=None):
             self.assertEqual(services.chatgpt_label(), "Stopped")

@@ -1,7 +1,7 @@
 """AgentCompass tray: opens the main panel, sets the reset priority, and gives one click to each enabled plugin window."""
 
 
-from i18n import translate as _tr, tr
+from i18n import Status, translate as _tr, tr
 import i18n
 import sys
 import threading
@@ -35,8 +35,7 @@ DISABLED = "未启用"
 TITLE_LIMIT = 127
 
 # What the menu and icon show. Built by the watcher threads so that opening the menu never waits on a service.
-STATE = {"dot": "检测中", "web": "检测中",
-         "float": "检测中", "easytier": "检测中", "muse": "检测中"}
+STATE = {key: Status("检测中", "idle") for key in ("dot", "web", "float", "easytier", "muse")}
 EASYTIER = {"state": easytier.MISSING, "pids": [], "peers": None}
 PRIORITY = {"label": "重置前优先", "entries": [], "targets": []}
 PLUGINS = plugins.defaults()
@@ -92,15 +91,19 @@ def release_single_instance() -> None:
     sys._agentcompass_tray_mutex = None
 
 
-STATUS_COLOURS = {"ok": (16, 185, 129), "attention": (245, 158, 11), "error": (239, 68, 68)}
+STATUS_COLOURS = {"ok": (16, 185, 129), "attention": (245, 158, 11), "error": (239, 68, 68),
+                  "dot_warn": (245, 158, 11), "dot_error": (239, 68, 68)}
 
 
 def health() -> str:
-    """error: an enabled always-on plugin is down; attention: a reset priority is active."""
+    """error: an enabled always-on plugin is down; dot_error / dot_warn: the enabled Dot has a fault of that class;
+    attention: a reset priority is active."""
     for plugin_id in PLUGIN_STATE:
         if PLUGINS[plugin_id]["enabled"] and PLUGINS[plugin_id]["autostart"]:
-            if STATE.get(PLUGIN_STATE[plugin_id]) in ("已停止", "Stopped"):
+            if STATE[PLUGIN_STATE[plugin_id]].kind == "stopped":
                 return "error"
+    if PLUGINS["dot2api"]["enabled"] and STATE["dot"].kind in ("warn", "error"):
+        return f"dot_{STATE['dot'].kind}"
     return "attention" if PRIORITY["entries"] else "ok"
 
 
@@ -114,7 +117,8 @@ def draw_icon() -> Image.Image:
 
 
 def title() -> str:
-    parts = ["AgentCompass", {"ok": _tr("正常"), "attention": PRIORITY["label"], "error": _tr("有服务停止")}[health()]]
+    parts = ["AgentCompass", {"ok": _tr("正常"), "attention": PRIORITY["label"], "error": _tr("有服务停止"),
+                             "dot_warn": _tr("Dot 异常"), "dot_error": _tr("Dot 异常")}[health()]]
     for plugin in plugins.PLUGINS:
         if PLUGINS[plugin.id]["enabled"] and plugin.id in PLUGIN_STATE:
             parts.append(f"{plugin.short} {_tr(STATE[PLUGIN_STATE[plugin.id]])}")
@@ -125,19 +129,28 @@ def title() -> str:
 MAX_NOTIFY_LENGTH = 240
 
 
-def log_error(exc: BaseException) -> None:
+TRAY_LOG_LIMIT = 1_000_000    # bytes; tray.log and the one before it are all that is kept
+
+
+def write_log(text: str) -> None:
     path = services.STATE_DIR / "tray.log"
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if path.stat().st_size >= TRAY_LOG_LIMIT:
+            path.replace(path.with_name("tray.log.1"))
+    except OSError:
+        pass    # no file yet, or it is held open elsewhere: the entry still goes to tray.log
+    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
     with path.open("a", encoding="utf-8") as stream:
-        traceback.print_exception(exc, file=stream)
+        stream.write(f"[{timestamp}] {text.rstrip()}\n")
+
+
+def log_error(exc: BaseException) -> None:
+    write_log("".join(traceback.format_exception(exc)))
 
 
 def log_info(message: str) -> None:
-    path = services.STATE_DIR / "tray.log"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(f"[{timestamp}] {message}\n")
+    write_log(message)
 
 
 def notify(icon: pystray.Icon, message: str) -> None:
@@ -159,15 +172,14 @@ def refresh(icon: pystray.Icon) -> None:
               "muse": ("muse2api", services.muse_label)}
     latest = {}
     for key, (plugin_id, probe) in probes.items():
-        latest[key] = probe() if config[plugin_id]["enabled"] else _tr(DISABLED)
+        latest[key] = probe() if config[plugin_id]["enabled"] else Status(_tr(DISABLED), "idle")
     if config["easytier"]["enabled"]:
-        try:
-            EASYTIER.update(easytier.snapshot())
-        except Exception as exc:
-            log_error(exc)
+        reading = attempt("easytier", easytier.snapshot)
+        if reading is not None:
+            EASYTIER.update(reading)
         latest["easytier"] = easytier.label(EASYTIER)
     else:
-        latest["easytier"] = _tr(DISABLED)
+        latest["easytier"] = Status(_tr(DISABLED), "idle")
     if latest == STATE:
         return
     STATE.update(latest)
@@ -228,16 +240,39 @@ def act(icon: pystray.Icon, work) -> None:
 RECONNECTING = threading.Lock()
 
 
+FAILING: dict[str, str] = {}    # watcher step -> the failure already logged for it
+
+
+def attempt(name: str, step):
+    """Run one step of the watcher; one that raises never stops the steps after it.
+
+    A step that keeps failing the same way is logged once, until its failure changes or it succeeds."""
+    try:
+        result = step()
+    except Exception as exc:
+        failure = f"{type(exc).__name__}: {exc}"
+        if FAILING.get(name) != failure:
+            FAILING[name] = failure
+            log_error(exc)
+        return None
+    FAILING.pop(name, None)
+    return result
+
+
+def say(icon: pystray.Icon, name: str, step) -> None:
+    """Run a step and show the message it returns, if any."""
+    message = attempt(name, step)
+    if message:
+        attempt(f"notify {name}", lambda: notify(icon, message))
+
+
 def reconnect_dot(icon: pystray.Icon) -> None:
     """Give the Dot the new tunnel address when it changed; takes a minute or two, so it runs off the watcher thread."""
     if not RECONNECTING.acquire(blocking=False):
         return
     try:
-        for message in (services.repair_tunnel(), dot_reconnect.reconnect()):
-            if message:
-                notify(icon, message)
-    except Exception as exc:
-        log_error(exc)
+        say(icon, "tunnel", services.repair_tunnel)
+        say(icon, "reconnect", dot_reconnect.reconnect)
     finally:
         RECONNECTING.release()
 
@@ -245,23 +280,18 @@ def reconnect_dot(icon: pystray.Icon) -> None:
 def watch(icon: pystray.Icon) -> None:
     checked = 0.0
     while True:
-        try:
-            services.usage_collect_tick()
-            services.capacity_tick()
-            services.dispatch_notice_tick()
-            refresh(icon)
-            now = time.monotonic()
-            if now - checked >= 60:
-                checked = now
-                cli_updates.maybe_trigger_auto_update(notify_fn=lambda message: notify(icon, message))
-                # A disabled Dot2API is neither renewed nor reconnected, and reports nothing.
-                if PLUGINS["dot2api"]["enabled"]:
-                    for message in (services.renew_dot_tokens(), services.maintain_subscription()):
-                        if message:
-                            notify(icon, message)
-                    threading.Thread(target=reconnect_dot, args=(icon,), daemon=True).start()
-        except Exception as exc:
-            log_error(exc)
+        for name, step in (("usage", services.usage_collect_tick), ("capacity", services.capacity_tick),
+                           ("dispatch notice", services.dispatch_notice_tick), ("refresh", lambda: refresh(icon))):
+            attempt(name, step)
+        now = time.monotonic()
+        if now - checked >= 60:
+            checked = now
+            attempt("auto update", lambda: cli_updates.maybe_trigger_auto_update(notify_fn=lambda message: notify(icon, message)))
+            # A disabled Dot2API is neither renewed nor reconnected, and reports nothing.
+            if PLUGINS["dot2api"]["enabled"]:
+                say(icon, "token renewal", services.renew_dot_tokens)
+                say(icon, "subscription", services.maintain_subscription)
+                attempt("reconnect start", lambda: threading.Thread(target=reconnect_dot, args=(icon,), daemon=True).start())
         threading.Event().wait(REFRESH_SECONDS)
 
 

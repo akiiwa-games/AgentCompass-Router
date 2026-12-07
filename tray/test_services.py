@@ -1,4 +1,6 @@
+import copy
 import json
+import pickle
 import tempfile
 import threading
 import unittest
@@ -345,14 +347,13 @@ class ChatGPTWebTests(unittest.TestCase):
             self.assertEqual(services.chatgpt_label(), "已停止")
 
     def test_a_running_bridge_that_cannot_select_its_model_is_a_warning_not_green(self):
-        import ui_theme
         import provider_inventory
         with mock.patch.object(services, "chatgpt_ready", return_value=True), \
                 mock.patch.object(provider_inventory, "consult_blocker", return_value="could not select"):
             label = services.chatgpt_label()
-        self.assertEqual(ui_theme.status_kind(label), "warn")
-        self.assertEqual(ui_theme.status_kind("Running, model cannot be selected"), "warn")
-        self.assertEqual(ui_theme.status_kind("运行中"), "ok")
+        self.assertEqual(label.kind, "warn")
+        for copied in (copy.copy(label), pickle.loads(pickle.dumps(label))):
+            self.assertEqual((copied, copied.kind), (label, "warn"))
 
 
 class CompositeActionTests(unittest.TestCase):
@@ -572,6 +573,32 @@ class DotStartIsHonestTests(unittest.TestCase):
         self.assertEqual(services._dot_start_failure, "")
 
 
+class DotStatusClassTests(unittest.TestCase):
+    """The colour of a status comes from its state: a Dot out of dispatch is never a stopped service's grey."""
+
+    def test_a_dot_out_of_dispatch_is_not_the_grey_of_a_stopped_one_in_either_language(self):
+        import dot_health
+        import i18n
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(i18n, "settings_path", return_value=Path(directory) / "ui-settings.json"), \
+                mock.patch.object(services, "_dot_start_failure", ""):
+            self.addCleanup(setattr, i18n, "_cache_key", None)
+            kinds = {}
+            for language in ("zh", "en"):
+                i18n.set_language(language)
+                with mock.patch.object(services, "dot_ready", return_value=False):
+                    self.assertEqual(services.dot_label().kind, "stopped")
+                    with mock.patch.object(services, "_dot_start_failure", "exit 1"):
+                        found = [services.dot_label().kind]
+                for fault in services.DOT_FAULT_LABELS:
+                    with mock.patch.object(services, "dot_ready", return_value=True), \
+                            mock.patch.object(dot_health, "credential_fault", return_value=fault):
+                        found.append(services.dot_label().kind)
+                kinds[language] = found
+        self.assertEqual(kinds["zh"], kinds["en"])
+        self.assertLessEqual(set(kinds["zh"]), {"warn", "error"})
+
+
 class DotTokenRenewalTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -582,14 +609,15 @@ class DotTokenRenewalTests(unittest.TestCase):
         (self.log / "client.json").write_text(json.dumps({"base_url": "http://127.0.0.1:1", "api_key": "old-api"}))
         (self.log / "connect.json").write_text(json.dumps(
             {"dot_token": "old-dot", "public_base_url": "https://t.example", "mcp_url": "https://t.example/mcp/old-dot"}))
-        patch = mock.patch.object(services, "LOG_DIR", self.log)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(services, "LOG_DIR", self.log),
+                      mock.patch.dict(services._token_renewal_failures, clear=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
-    def renew(self, rows, issued):
+    def renew(self, rows, issued, now=1000.0):
         with mock.patch("dot_health.token_row", side_effect=lambda database, key: rows[key]), \
                 mock.patch.object(services, "_dot_cli", side_effect=issued):
-            return services.renew_dot_tokens(now=1000.0)
+            return services.renew_dot_tokens(now=now)
 
     def test_an_expired_caller_token_is_replaced_and_the_dot_token_with_its_link_only_when_it_is_due(self):
         week = services.TOKEN_RENEW_WINDOW
@@ -617,6 +645,38 @@ class DotTokenRenewalTests(unittest.TestCase):
         message = self.renew({"old-api": (1.0, False), "old-dot": (1.0, False)}, issued)
         self.assertIn("续期失败", message)
         self.assertEqual(json.loads((self.log / "client.json").read_text())["api_key"], "new-api")
+
+    def test_a_caller_token_that_cannot_be_issued_never_costs_the_dot_token_and_is_said_again_each_day(self):
+        def issue(command, option, principal):
+            if principal == "api":
+                raise RuntimeError("database is locked")
+            return "new-dot"
+
+        later = 1000.0 + 2 * services.TOKEN_RENEW_WINDOW
+        rows = {"old-api": (1.0, False), "old-dot": (1.0, False), "new-dot": (later, False)}
+        self.assertIn("database is locked", self.renew(rows, issue))
+        self.assertEqual(json.loads((self.log / "connect.json").read_text())["dot_token"], "new-dot")
+        repeat = 1000.0 + services.TOKEN_FAILURE_REPEAT
+        self.assertIsNone(self.renew(rows, issue, now=repeat - 1))
+        self.assertIn("database is locked", self.renew(rows, issue, now=repeat))
+
+
+    def test_one_renewed_and_one_failed_are_both_said_by_name(self):
+        later = 1000.0 + 2 * services.TOKEN_RENEW_WINDOW
+        message = self.renew({"old-api": (1.0, False), "old-dot": (1.0, False), "new-api": (later, False)},
+                             ["new-api", RuntimeError("database is locked")])
+        self.assertIn("已续期：调用方令牌", message)
+        self.assertIn("续期失败：Dot 令牌：database is locked", message)
+        for value in ("old-api", "new-api", "old-dot"):
+            self.assertNotIn(value, message)
+
+    def test_the_error_of_a_failed_token_command_never_comes_from_its_output(self):
+        done = SimpleNamespace(returncode=1, stdout="secret-token\n", stderr="")
+        with mock.patch.object(services, "uv_path", return_value=Path("uv.exe")), \
+                mock.patch.object(services, "run_hidden", return_value=done), \
+                self.assertRaises(RuntimeError) as raised:
+            services._dot_cli("token-issue", "--principal", "api")
+        self.assertEqual(str(raised.exception), "exit 1")
 
 
 class DotServerLaunchTests(unittest.TestCase):
