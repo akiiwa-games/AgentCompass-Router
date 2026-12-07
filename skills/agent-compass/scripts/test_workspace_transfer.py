@@ -438,6 +438,17 @@ class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
         for fact in ('x = 2  # changed here', '=== FILE: calc.py', 'Nothing else of it reaches you'):
             self.assertIn(fact, whole)
 
+    def test_the_packet_size_a_plan_reads_is_never_less_than_the_packet_text_the_prompt_carries(self):
+        # Rule (workspace_transfer._packed): the bound is compared with what is placed in the prompt as packet text, each
+        # name counted as often as it is written (two lines name a file), so a long name cannot slip a packet past it.
+        import tempfile
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='ws-size-')))
+        names = {'d' * 200 + '.py': 'x = 1\n', 'sub/' + 'e' * 190 + '.md': 'no final newline', 'f' * 200 + '.py': 'y = 2\n'}
+        ws = repository(root / 'r', names)
+        state = wt.read(ws, probe=lambda address: False)
+        written = wt.packet_text(state, {'mode': 'packet'}).encode('utf-8')
+        self.assertGreaterEqual(wt._packed(state, state['files']), len(written))
+
     def test_the_read_grant_is_given_only_to_a_reader_of_a_commit_and_a_consultation_without_a_workspace_stays_advice_only(self):
         # Rule (roll.consult, host_placement.TRANSFER_SURFACES): with a workspace the consultation carries the note that its
         # answer ran nothing, and the grant to read the repository only when it reads a commit by itself (a packet is

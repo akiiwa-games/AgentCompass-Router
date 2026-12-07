@@ -256,8 +256,8 @@
         "reads_repository_by": "its connected GitHub connector",
         "receives_files": true,
         "returns_files": false,
-        "packet_bytes": 38467,
-        "packet_bytes_reason": "the one text packet measured to arrive whole in a ChatGPT Web prompt (not a limit found)",
+        "packet_bytes": 38261,
+        "packet_bytes_reason": "the packet text (every file between its two name lines, each name counted as written) of the one prompt measured to arrive whole in ChatGPT Web: not a limit found; the brief and the consultation section beside it were 1,428 bytes more",
         "runs_on": "a ChatGPT conversation: it runs nothing and verifies nothing on any machine",
         "source": {
           "kind": "maintainer",
