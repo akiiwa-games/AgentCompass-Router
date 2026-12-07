@@ -197,6 +197,31 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('credentials rejected', applied['accounts']['grok-bot']['bundles']['grok_bot']['discovery_unavailable'])
         self.assertEqual(snap['accounts']['codex']['status'], 'ready')
 
+    def test_a_signed_out_gemini_app_account_is_out_with_the_owner_step_and_without_the_tool_the_route_is_missing(self):
+        # Rules (provider_inventory._discover_gemini_app): an account whose last usage reading says login_required is
+        # auth_failed and its route out of routing, with the sign-in step; without the gemini-web tool every account
+        # and the launcher are missing_client with the reason.
+        tool = self.home / 'gw'
+        tool.mkdir()
+        (tool / 'gemini_app.py').write_text('', encoding='utf-8')
+        self.env = {'PATH': '', 'GEMINI_WEB_DIR': str(tool), 'GEMINI_WEB_PYTHON': 'python'}
+        reading = {'available': True, 'stale': False, 'fetched_at': self.now.isoformat(), 'plan_label': 'ULTRA',
+                   'windows': [{'id': 'current', 'used_pct': 1.0, 'resets_at': '2026-10-26T12:00:00+00:00'}]}
+        self.write('.agent-compass/usage-cache.json', {'providers': {
+            'gemini-app-a': reading,
+            'gemini-app-b': {'available': False, 'stale': True, 'error_code': 'login_required', 'windows': []}}})
+        snap = self.discover()
+        self.assertEqual(snap['accounts']['gemini-app-a']['status'], 'ready')
+        self.assertEqual(snap['accounts']['gemini-app-b']['status'], 'auth_failed')
+        self.assertIn('signs in', snap['accounts']['gemini-app-b']['reason'])
+        applied = self.apply(snap)
+        self.assertTrue(applied['accounts']['gemini-app-b']['bundles']['gemini-app-b__task'].get('discovery_unavailable'))
+        self.assertFalse(applied['accounts']['gemini-app-a']['bundles']['gemini-app-a__task'].get('discovery_unavailable'))
+        self.env = {'PATH': ''}
+        gone = self.discover()
+        self.assertEqual(gone['accounts']['gemini-app-a']['status'], 'missing_client')
+        self.assertIn('GEMINI_WEB_DIR', gone['launchers']['gemini-app']['reason'])
+
     def test_grok_402_marks_plan_inactive_and_excludes_grok_and_grok_bot(self):
         (self.home / '.grok').mkdir(exist_ok=True)
         self.write('.agent-compass/grok-bot/config.json', {'bot_id': 'bot-1'})
@@ -1327,7 +1352,7 @@ class PlanTemplateTests(unittest.TestCase):
 
     def test_shipped_templates_are_plain_family_plan_dicts(self):
         shipped, _ = inventory.read_json(inventory.PLAN_TEMPLATES)
-        self.assertEqual(set(shipped), {'claude', 'codex', 'antigravity', 'chatgpt-web', 'grok', 'opencode'})
+        self.assertEqual(set(shipped), {'claude', 'codex', 'antigravity', 'chatgpt-web', 'grok', 'opencode', 'gemini-app'})
         for family, plans in shipped.items():
             for plan, template in plans.items():
                 self.assertIsInstance(template, dict, (family, plan))
