@@ -3,8 +3,14 @@
 Rules, each from that statement: a dispatch counts from the moment it was launched until the window has passed over that
 moment, whoever chose the route and whether or not it has ended; one dispatch counts once whatever rows it has; a plan is
 not a dispatch; the window state and the ledger's alert read the same count."""
+import contextlib
 from datetime import datetime, timedelta, timezone
+import importlib.util
+import io
+import json
+import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
@@ -203,6 +209,118 @@ class RegistryLaunchRecords(unittest.TestCase):
         lost = registry.record_external_launch('chatgpt-web', 'lost', 'decision-lost', BUNDLE, brief_path=str(base / 'gone.md'),
                                                now=launched, path=self.path)
         self.assertIsNotNone(registry.launch_record(lost, NOW)['at'])
+
+    def test_every_prompt_the_consultation_client_submitted_holds_a_seat_whichever_entry_ran_it(self):
+        # Rule (consult_bridge.record_submission, dispatch_registry.consult_submissions): the count holds every prompt the
+        # client submitted to a route of the account, run directly or by roll's next_argv, each once; a prompt the bridge
+        # said it never sent holds none.
+        spec = Path(__file__).resolve().parents[2] / 'chatgpt-pro-consult' / 'scripts' / 'consult_bridge.py'
+        module = importlib.util.spec_from_file_location('consult_bridge_for_cadence', spec)
+        bridge = importlib.util.module_from_spec(module)
+        module.loader.exec_module(bridge)
+        home = Path(self.path).parent / 'bridge-home'
+        home.mkdir()
+        (home / 'prompt.md').write_text('question', encoding='utf-8')
+        done = {'id': 'r', 'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'ok'}]}]}
+        completed = b'data: ' + json.dumps({'type': 'response.completed', 'response': done}).encode() + b'\n\n'
+        refused = (b'data: ' + json.dumps({'type': 'response.failed', 'response': {'id': 'r', 'error': {
+            'code': 'chatgpt_effort_locked', 'message': 'locked'}}}).encode() + b'\n\n')
+
+        def run(name, wire):
+            argv = ['consult_bridge.py', '--prompt', str(home / 'prompt.md'), '--out', str(home / name)]
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(sys, 'argv', argv))
+                stack.enter_context(patch.object(bridge, 'bridge_home', return_value=home))
+                stack.enter_context(patch.object(bridge, 'ensure_connection',
+                                                 return_value=('http://127.0.0.1:1', {'version': '1'})))
+                stack.enter_context(patch.object(bridge.urllib.request, 'urlopen',
+                                                 return_value=contextlib.nullcontext(io.BytesIO(wire))))
+                stack.enter_context(patch('sys.stdout', new=io.StringIO()))
+                bridge.main()
+
+        accounts = {'accounts': {ACCOUNT: dict(SPEC, bundles={'pro_max': {
+            'provider': bridge.MODEL.split('/')[0], 'model': bridge.MODEL.split('/', 1)[1]}})}}
+        run('direct', completed)                                  # `agentcompass chatgpt-web --prompt` by hand
+        with self.assertRaises(bridge.NotSent):
+            run('refused', refused)                               # the bridge said nothing was sent
+        registry.record_external_launch('chatgpt-web', 'by-roll', 'decision-by-roll', BUNDLE,
+                                        consult_out=str(home / 'by-roll'), now=NOW - timedelta(hours=1), path=self.path)
+        run('by-roll', completed)                                 # roll's next_argv: its registry row already counts it
+        with patch.dict(os.environ, {'PRO_CONSULT_HOME': str(home)}):
+            records = registry.launch_records(accounts, datetime.now(timezone.utc), path=self.path)
+        _, state, cap = quota_pools.cadence_window_state(ACCOUNT, accounts['accounts'][ACCOUNT], records,
+                                                         datetime.now(timezone.utc))
+        self.assertEqual(round(cap * (100.0 - state['remaining']) / 100.0, 9), 2)
+
+    def submissions(self, *lines, raw=b''):
+        """A bridge home whose submissions record holds `lines` (dicts) then `raw`; the registry reads it from there."""
+        home = Path(self.path).parent / 'bridge-home'
+        home.mkdir(exist_ok=True)
+        (home / 'submissions.jsonl').write_bytes(
+            b''.join(json.dumps(line, ensure_ascii=False).encode('utf-8') + b'\n' for line in lines) + raw)
+        return home
+
+    def sent(self, request_id, hours_ago, out):
+        return {'event': 'submitted', 'at': (NOW - timedelta(hours=hours_ago)).isoformat(), 'request_id': request_id,
+                'model': 'chatgpt-web/gpt-6-pro', 'out': str(out)}
+
+    def count_with(self, home, records=()):
+        accounts = {'accounts': {ACCOUNT: dict(SPEC, bundles={'pro_max': {'provider': 'chatgpt-web', 'model': 'gpt-6-pro'}})}}
+        with patch.dict(os.environ, {'PRO_CONSULT_HOME': str(home)}):
+            return used([*records, *registry.launch_records(accounts, NOW, path=self.path)])
+
+    def test_a_named_consultation_the_client_submitted_holds_one_seat_with_its_record_row(self):
+        # Rule: the client's `submitted` line is the seat; the `record` row of the route the user named before it is the
+        # same consultation (quota_pools._recorded_before_submission). A record row nothing was submitted for keeps its seat.
+        named = ledger_row('record', 0, age_h=2.0)
+        home = self.submissions(self.sent('q1', 1.0, 'by-hand'))
+        self.assertEqual(self.count_with(home, [named]), 1)
+        self.assertEqual(self.count_with(self.submissions(), [named]), 1)
+        self.assertEqual(self.count_with(home, [named, ledger_row('record', 1, age_h=3.0)]), 2)
+
+    def test_a_damaged_submissions_record_costs_only_the_damaged_line(self):
+        # Rule: a line that cannot be decoded or parsed is none; the lines around it count.
+        torn = '{"event": "submitted", "out": "D:/work/\u8bba'.encode('utf-8')[:-1]       # cut inside a character
+        home = self.submissions(self.sent('q1', 1.0, 'one'), raw=b'\xff\xfe\n' + torn + b'\n')
+        (home / 'submissions.jsonl').write_bytes((home / 'submissions.jsonl').read_bytes()
+                                                 + json.dumps(self.sent('q2', 2.0, 'two')).encode() + b'\n' + torn)
+        self.assertEqual(self.count_with(home), 2)
+
+    def test_a_registered_consultation_counts_from_the_clients_submission_not_its_hand_over(self):
+        # Rule: the seat of a registered consultation starts when the client submitted, whatever the row or its
+        # `state.json` says (a crash between the two writes leaves `prepared`); until then the row's own seat stands.
+        out = Path(self.path).parent / 'consult-out'
+        out.mkdir()
+        registry.record_external_launch('chatgpt-web', 'by-roll', 'decision-by-roll', BUNDLE, consult_out=str(out),
+                                        now=NOW - timedelta(hours=3), path=self.path)
+        accounts = {'accounts': {ACCOUNT: dict(SPEC, bundles={'pro_max': {'provider': 'chatgpt-web', 'model': 'gpt-6-pro'}})}}
+
+        def seats(home, state):
+            (out / 'state.json').write_text(json.dumps({'status': state}), encoding='utf-8')
+            with patch.dict(os.environ, {'PRO_CONSULT_HOME': str(home)}):
+                return [r['at'] for r in registry.launch_records(accounts, NOW, path=self.path) if r['at']]
+
+        handed_over = (NOW - timedelta(hours=3)).isoformat()
+        submitted = (NOW - timedelta(hours=0.5)).isoformat()
+        self.assertEqual(seats(self.submissions(), 'submission_attempted'), [handed_over])   # reserved, not yet submitted
+        self.assertEqual(seats(self.submissions(), 'prepared'), [])                          # the bridge says not sent
+        later = self.submissions(self.sent('q1', 0.5, out))
+        self.assertEqual(seats(later, 'submission_attempted'), [submitted])
+        self.assertEqual(seats(later, 'prepared'), [submitted])        # a crash between the two writes: still submitted
+
+    def test_the_client_and_the_router_resolve_the_bridge_home_in_one_place(self):
+        # Rule (env_vars.consult_home_setting): a home set only in the user environment is the one both use.
+        spec = Path(__file__).resolve().parents[2] / 'chatgpt-pro-consult' / 'scripts' / 'consult_bridge.py'
+        module = importlib.util.spec_from_file_location('consult_bridge_for_home', spec)
+        bridge = importlib.util.module_from_spec(module)
+        module.loader.exec_module(bridge)
+        home = self.submissions()
+        with patch.dict(os.environ), patch('env_vars.user_env', side_effect=lambda name: str(home)
+                                           if name == 'PRO_CONSULT_HOME' else None):
+            os.environ.pop('PRO_CONSULT_HOME', None)
+            bridge.record_submission(bridge.bridge_home(), 'submitted', 'q1', home / 'o')
+            found = registry.consult_submitted(datetime.now(timezone.utc) - timedelta(hours=1))
+        self.assertEqual([i['request_id'] for i in found], ['q1'])
 
     def test_a_native_handover_counts_once_consumed_and_not_when_abandoned(self):
         fields = {'model': BUNDLE['model'], **({'reasoning_effort': BUNDLE['effort']} if BUNDLE.get('effort') else {})}

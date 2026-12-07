@@ -720,6 +720,28 @@ def cadence_horizon(accounts):
     return max(windows, default=None)
 
 
+def _recorded_before_submission(rows, account, registered):
+    """Indexes of the `record` rows of `account` that a client submission stands for. A launch row with `submission` set
+    is a prompt the consultation client itself submitted (dispatch_registry.consult_submissions): the fact that the seat
+    is taken, at its own time. The `record` row of a route the user named (same provider and model) that precedes it is
+    the same consultation, and adds no seat; each submission takes the nearest one, each row once."""
+    def route(r):
+        b = r.get('bundle') or {}
+        return b.get('account'), b.get('provider'), b.get('model')
+
+    records = sorted(((t, i) for i, r in enumerate(rows)
+                      if r.get('stage') == 'record' and r.get('choice') not in (None, 'none')
+                      and r.get('decision_id') not in registered and route(r)[0] == account
+                      and (t := parse_time(r.get('at'))) is not None), key=lambda p: p[0])
+    taken = set()
+    for t, i in sorted((t, i) for i, r in enumerate(rows) if r.get('stage') == 'launch' and r.get('submission')
+                       and route(r)[0] == account and (t := parse_time(r.get('at'))) is not None):
+        mine = [k for k, (rt, ri) in enumerate(records) if ri not in taken and rt <= t and route(rows[ri]) == route(rows[i])]
+        if mine:
+            taken.add(records[mine[-1]][1])
+    return taken
+
+
 def cadence_dispatches(account, records, now, win_sec):
     """When each dispatch on `account` inside the cadence window was launched, each dispatch once, oldest first.
 
@@ -734,9 +756,10 @@ def cadence_dispatches(account, records, now, win_sec):
 
     rows = [r for r in records or () if isinstance(r, dict)]
     registered = {r.get('decision_id') for r in rows if r.get('stage') == 'launch' and r.get('decision_id')}
+    stood_for = _recorded_before_submission(rows, account, registered)
     found = {}
     for i, r in enumerate(rows):
-        if (r.get('bundle') or {}).get('account') != account:
+        if (r.get('bundle') or {}).get('account') != account or i in stood_for:
             continue
         if r.get('stage') == 'launch':
             key = ('launch', r.get('dispatch_id') or i)
