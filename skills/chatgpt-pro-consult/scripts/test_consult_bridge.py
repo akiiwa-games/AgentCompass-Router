@@ -8,6 +8,8 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
+import urllib.error
 
 import pytest
 import consult_bridge
@@ -97,6 +99,38 @@ class CaptureTests(unittest.TestCase):
                 receive(io.BytesIO(wire), Path(folder), state)
             self.assertEqual(state['response_id'], 'resp_failed')
             self.assertTrue((Path(folder) / 'terminal.json').exists())
+
+    def test_failed_model_selection_reads_as_one_sentence_and_blocks_ready_for_that_bridge_version(self):
+        wire = (b'data: {"type":"response.failed","response":{"id":"r","error":{"code":"model_version_unavailable"}}}'
+                + b'\n\n')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state = {'bridge_version': '6.1.18', 'created_at': 'then'}
+            with self.assertRaises(consult_bridge.Refusal) as caught:
+                receive(io.BytesIO(wire), root, state)
+            self.assertIn('update ChatGPT Web', str(caught.exception))
+            self.assertNotIn('Traceback', str(caught.exception))
+            consult_bridge.record_outcome(root, {'version': '6.1.18'}, state['error_code'])
+            self.assertIsNotNone(consult_bridge.blocker(root, '6.1.18'))
+            self.assertIsNone(consult_bridge.blocker(root, '6.2.1'))
+            consult_bridge.record_outcome(root, {'version': '6.1.18'}, None)
+            self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
+
+    def test_existing_out_folder_and_stopped_bridge_are_plain_refusals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'prompt.md').write_text('question', encoding='utf-8')
+            (root / 'run').mkdir()
+            argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / 'run')]
+            with mock.patch.object(sys, 'argv', argv):
+                with mock.patch.object(consult_bridge, 'bridge_home', return_value=root):
+                    with mock.patch.object(consult_bridge, 'ensure_connection', return_value=('http://127.0.0.1:1', {})):
+                        with self.assertRaisesRegex(consult_bridge.Refusal, 'already exists'):
+                            consult_bridge.main()
+            with mock.patch.object(consult_bridge, 'connection', side_effect=urllib.error.URLError('refused')):
+                with mock.patch.object(consult_bridge, 'launcher_command', return_value=None):
+                    with self.assertRaisesRegex(consult_bridge.Refusal, 'not running'):
+                        consult_bridge.ensure_connection(root)
 
     def test_tools_are_never_accepted_as_advice(self):
         with self.assertRaisesRegex(ValueError, 'non-advisory'):

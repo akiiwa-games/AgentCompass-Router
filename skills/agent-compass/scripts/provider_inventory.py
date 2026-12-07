@@ -820,6 +820,21 @@ def consult_configuration(web_home):
     return 'ready' if valid else 'invalid_configuration'
 
 
+CONSULT_LAST_FILE = 'last-consultation.json'   # written by skills/chatgpt-pro-consult/scripts/consult_bridge.py
+
+
+def consult_blocker(web_home):
+    """Why the bridge cannot select and verify its model, or None: the last consultation failed that way, on this bridge
+    version, and its hold (`blocked_until`) has not lapsed. A new bridge version or the time ends it; nobody clears it."""
+    record, error = read_json(web_home / CONSULT_LAST_FILE)
+    config, _ = read_json(web_home / 'config.json')
+    until = account_state._time(record.get('blocked_until')) if not error else None
+    if until is None or datetime.now(timezone.utc) >= until or record.get('bridge_version') != config.get('releaseVersion'):
+        return None
+    return (f"could not select and verify GPT-6 Pro in the ChatGPT page ({record.get('at')}, bridge "
+            f"{record.get('bridge_version')}); update ChatGPT Web from the tray, or it clears at {until.isoformat()}")
+
+
 def _harness_slots(home, environ, definitions):
     """Claude and Codex homes shared by discovery and the dollar-candidate scan. Consult homes stay out."""
     home = Path(home)
@@ -1591,6 +1606,9 @@ def _web_bridges(home, environ, web_home):
     # The bridge is only ready when its config reports proAvailable: a ready bridge is a Pro web seat.
     if found['chatgpt-web']['status'] == 'ready':
         found['chatgpt-web']['plan'] = 'pro'
+        reason = consult_blocker(web_home)
+        if reason:
+            found['chatgpt-web'].update(status=account_state.SURFACE_FAILING, reason=reason)
     return found
 
 

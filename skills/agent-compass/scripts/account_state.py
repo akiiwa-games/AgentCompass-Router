@@ -5,6 +5,8 @@
 `usage_failing`  the reading failed (any error, no reading): listed at once, dispatch carries a warning, and the
                  account is excluded once its last good reading is older than `exclude_after_hours` (default 6).
 `auth_failed`    the provider refused the credentials (401/403): excluded at once.
+`surface_failing` a web surface (ChatGPT Web) could not select and verify its model on the last try: excluded at once,
+                 until the bridge version changes or the hold lapses (provider_inventory.consult_blocker).
 
 A good reading returns the account to `ready`; nobody has to clear anything. Only provider and collector facts decide
 a state, never task text. A launch's subscription error is latched in <state dir>/plan-inactive.json until a good
@@ -19,6 +21,7 @@ from pathlib import Path
 import re
 
 READY, PLAN_INACTIVE, USAGE_FAILING, AUTH_FAILED = 'ready', 'plan_inactive', 'usage_failing', 'auth_failed'
+SURFACE_FAILING = 'surface_failing'
 # Antigravity only: two Google accounts take turns in agy's single keyring slot (antigravity_plan), so no reading can be
 # attributed to one account. Not dispatchable, like every state but ready and usage_failing in grace.
 AGY_ACCOUNT_FLAPPING = 'agy_account_flapping'
@@ -31,7 +34,7 @@ EXCLUDE_AFTER_ENV = 'AGENTCOMPASS_USAGE_FAILING_EXCLUDE_HOURS'
 # error means nothing is reading the account any more.
 READING_TOO_OLD_SECONDS = 2 * 3600
 # States an account list must keep showing even when the account cannot take work.
-LISTED_STATES = (READY, PLAN_INACTIVE, USAGE_FAILING, AUTH_FAILED, AGY_ACCOUNT_FLAPPING)
+LISTED_STATES = (READY, PLAN_INACTIVE, USAGE_FAILING, AUTH_FAILED, AGY_ACCOUNT_FLAPPING, SURFACE_FAILING)
 # Plan names that mean the subscription gives no quota, whichever source reported them.
 INACTIVE_PLANS = frozenset(('free', 'free tier', 'expired', 'cancelled', 'canceled', 'inactive', 'lapsed', 'none',
                             'past due', 'payment failed', 'unpaid'))
@@ -150,6 +153,8 @@ def unavailable_text(row):
                 "run `agentcompass usage` or fix the account")
     if status == AUTH_FAILED:
         return f"credentials rejected ({row.get('reason')}); sign in again in the account's own CLI"
+    if status == SURFACE_FAILING:
+        return f"web surface failing: {row.get('reason')}"
     if status == AGY_ACCOUNT_FLAPPING:
         return f"keyring account flapping ({row.get('reason')}); {AGY_FLAPPING_FIX}"
     return None
@@ -168,6 +173,8 @@ def warning(name, row):
         lines.append(f"{name}: plan_inactive ({row.get('reason')}); excluded from dispatch")
     elif status == AUTH_FAILED:
         lines.append(f"{name}: auth_failed ({row.get('reason')}); excluded from dispatch")
+    elif status == SURFACE_FAILING:
+        lines.append(f"{name}: surface_failing ({row.get('reason')}); excluded from dispatch")
     elif status == AGY_ACCOUNT_FLAPPING:
         lines.append(f"{name}: agy_account_flapping ({row.get('reason')}); excluded from dispatch until one account "
                      f"stays signed in. Fix: {AGY_FLAPPING_FIX}")

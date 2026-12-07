@@ -12,7 +12,7 @@ import shlex
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import urllib.request
 import urllib.error
 import uuid
@@ -22,6 +22,12 @@ HOME_ENV = 'PRO_CONSULT_HOME'            # required: the bridge's isolated home 
 LAUNCHER_ENV = 'PRO_CONSULT_LAUNCHER'    # optional: starts the bridge with its isolated profile
 LAUNCHER_ARGS_ENV = 'PRO_CONSULT_LAUNCHER_ARGS'
 START_WAIT_SECONDS = 90
+# What the last consultation proved is kept in the bridge home; provider_inventory.consult_blocker reads the same file.
+LAST_FILE = 'last-consultation.json'
+SELECTION_FAILED = 'model_version_unavailable'   # the bridge's code when it cannot select and verify the model
+# A failed selection holds `ready` back until the bridge version changes or this long has passed: the declared cadence
+# of consultations is 5 per 12 hours, so one window.
+BLOCK_HOURS = 12
 # The legacy /pro alias leaves the browser model family unpinned. Use the skill's
 # declared GPT-6 Pro target; the bridge verifies model family and Pro before send.
 MODEL = 'chatgpt-web/gpt-6-pro'
@@ -29,6 +35,10 @@ INSTRUCTIONS = ('Provide consultation and planning advice only. Do not execute a
                 'request tools. Separate supplied facts, assumptions and inferences. Compare '
                 'meaningful alternatives, identify failure cases and unresolved questions, '
                 'and suggest verification steps. The parent agent owns implementation and decisions.')
+
+
+class Refusal(ValueError):
+    """A failure the caller reads as one plain sentence saying what to do."""
 
 
 def save(path, data):
@@ -75,6 +85,34 @@ def connection(home):
     return base, health
 
 
+def blocker(home, version):
+    """The sentence saying why the bridge cannot be called ready, or None. Ends by time or by a new bridge version."""
+    try:
+        record = json.loads((home / LAST_FILE).read_text(encoding='utf-8'))
+        until = datetime.fromisoformat(record['blocked_until'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if datetime.now(timezone.utc) >= until or record.get('bridge_version') != version:
+        return None
+    return selection_sentence(version, record.get('at'))
+
+
+def selection_sentence(version, at):
+    return (f'ChatGPT Web cannot select and verify GPT-6 Pro in its browser (bridge {version}, failed {at}); '
+            'nothing was sent. The model picker of the ChatGPT page does not match what this bridge version expects: '
+            'update ChatGPT Web from the AgentCompass tray (Update), then retry. This clears when the bridge version '
+            f'changes or after {BLOCK_HOURS} hours.')
+
+
+def record_outcome(home, health, code):
+    """Keep the last consultation's result: a failed model selection blocks `ready`, a completed answer lifts it."""
+    now = datetime.now(timezone.utc)
+    blocked = code == SELECTION_FAILED
+    save(home / LAST_FILE, {'at': now.isoformat(), 'outcome': 'completed' if code is None else 'failed', 'code': code,
+                            'bridge_version': health.get('version'),
+                            'blocked_until': (now + timedelta(hours=BLOCK_HOURS)).isoformat() if blocked else None})
+
+
 def launcher_command():
     value = user_env(LAUNCHER_ENV)
     if not value:
@@ -96,7 +134,8 @@ def ensure_connection(home):
     except urllib.error.URLError:
         command = launcher_command()
         if not command:
-            raise
+            raise Refusal('The ChatGPT Web bridge is not running. Start it from the AgentCompass tray '
+                          '(Hosted Services, ChatGPT Web) and run this again; nothing was sent.')
     # Only the configured launcher carries the isolated profile; the upstream app's default
     # shortcut can open a different, logged-out profile.
     print(json.dumps({'status': 'starting_bridge', 'launcher': user_env(LAUNCHER_ENV)}), file=sys.stderr, flush=True)
@@ -109,7 +148,7 @@ def ensure_connection(home):
             return connection(home)
         except urllib.error.URLError:
             continue
-    raise ValueError(f'Started the bridge launcher, but the bridge was not ready within {START_WAIT_SECONDS}s. '
+    raise Refusal(f'Started the bridge launcher, but the bridge was not ready within {START_WAIT_SECONDS}s. '
                      'If it needs login, ask the user to sign in through the bridge\'s own profile. '
                      'Do not start the upstream app directly.')
 
@@ -151,6 +190,10 @@ def receive(stream, directory, state):
                     save(directory / 'state.json', state)
                 if kind in ('response.failed', 'response.incomplete', 'error'):
                     save(directory / 'terminal.json', event)
+                    code = (response.get('error') or event.get('error') or {}).get('code')
+                    state['error_code'] = code
+                    if code == SELECTION_FAILED:
+                        raise Refusal(selection_sentence(state.get('bridge_version'), state.get('created_at')))
                     raise ValueError('Bridge returned ' + kind + '; inspect terminal.json, do not resend automatically.')
                 if kind == 'response.completed':
                     save(directory / 'response.json', response)
@@ -165,11 +208,16 @@ def main():
     parser.add_argument('--out', type=Path)
     parser.add_argument('--timeout', type=int, default=1800)
     args = parser.parse_args()
-    base, health = ensure_connection(bridge_home())
+    home = bridge_home()
+    base, health = ensure_connection(home)
     if args.check:
-        print(json.dumps({'ready': True, 'mode': 'browser-only', 'model': MODEL,
+        reason = blocker(home, health.get('version'))
+        print(json.dumps({'ready': reason is None, 'mode': 'browser-only', 'model': MODEL,
                           'version': health.get('version'), 'port': health.get('port'),
+                          **({'reason': reason} if reason else {}),
                           'model_evidence': 'account capability; verify exact live model label separately'}))
+        if reason:
+            sys.exit(1)
         return
     if not args.prompt or not args.out:
         parser.error('--prompt and --out are required for a consultation')
@@ -177,7 +225,11 @@ def main():
     if not prompt.strip():
         raise ValueError('Prompt is empty.')
     # Exclusive creation prevents accidental duplicate submission of the same run.
-    args.out.mkdir(parents=True, exist_ok=False)
+    try:
+        args.out.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        raise Refusal(f'The output folder {args.out} already exists, so it may hold an earlier request; nothing was '
+                      'sent. Give --out a new folder.') from None
     # The Windows app can leave a newly acquired BrowserView at 0x0 after settings/reload.
     # Restore only its observed Browser navigation before creating or sending this request.
     descriptor = bridge_home() / 'runtime' / 'launcher-browser.json'
@@ -210,7 +262,7 @@ def main():
     state = {'status': 'prepared', 'request_id': request_id,
              'prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest(),
              'created_at': datetime.now(timezone.utc).isoformat(),
-             'requested_model': MODEL, 'observed_model': None}
+             'requested_model': MODEL, 'observed_model': None, 'bridge_version': health.get('version')}
     save(args.out / 'state.json', state)
     req = urllib.request.Request(base + '/v1/responses', data=json.dumps(payload).encode(),
                                  headers={'Content-Type': 'application/json', 'Accept': 'text/event-stream'})
@@ -228,8 +280,14 @@ def main():
             (args.out / 'http-error.txt').write_bytes(exc.read(65536))
         state.update(status='unresolved', error_type=type(exc).__name__)
         save(args.out / 'state.json', state)
+        if state.get('error_code'):
+            record_outcome(home, health, state['error_code'])
+        if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError):
+            raise Refusal(f'The ChatGPT Web bridge stopped answering ({exc.reason}). The request may or may not have '
+                          f'reached ChatGPT: read {args.out / "state.json"} and do not resend automatically.') from None
         raise
     save(args.out / 'state.json', state)
+    record_outcome(home, health, None)
     print(json.dumps({'status': 'completed', 'response': str(args.out / 'response.md'),
                       'model_evidence': 'Inspect live model before claiming exact GPT version.'}))
 
@@ -237,6 +295,9 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except Refusal as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(1)
     except Exception as exc:
         print(f'{type(exc).__name__}: {exc}', file=sys.stderr)
         sys.exit(1)

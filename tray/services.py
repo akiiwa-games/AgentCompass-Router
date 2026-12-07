@@ -504,6 +504,9 @@ def dot_label() -> str:
 
 def chatgpt_label() -> str:
     if chatgpt_ready():
+        import provider_inventory
+        if provider_inventory.consult_blocker(bridge_home()):
+            return _tr("运行中，模型选不上")
         return _tr("运行中")
     return _tr("启动中") if chatgpt_main_pid() is not None else _tr("已停止")
 

@@ -379,6 +379,8 @@ EN = {
     '刷新额度失败：{0}': 'Quota refresh failed: {0}',
     '已刷新额度：{0}': 'Quota refreshed: {0}',
     '运行中': 'Running',
+    '运行中，模型选不上': 'Running, model cannot be selected',
+    '网页端不可用，已排除派发：{0}': 'Web surface unusable, excluded from dispatch: {0}',
     '启动中': 'Starting',
     '已恢复默认：本机允许全部账号': 'Defaults restored: all accounts allowed on this host',
     '至少保留一个账号': 'Keep at least one account',
