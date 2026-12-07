@@ -248,8 +248,23 @@
       "advisor_only": true,
       "advisor_for": [
         "architecture_reasoning",
+        "code_audit",
         "creative_ideation"
       ],
+      "workspace_access": {
+        "fetches_public_repository": true,
+        "reads_repository_by": "its connected GitHub connector",
+        "receives_files": true,
+        "returns_files": false,
+        "packet_bytes": 38261,
+        "packet_bytes_reason": "the packet text (every file between its two name lines, each name counted as written) of the one prompt measured to arrive whole in ChatGPT Web: not a limit found; the brief and the consultation section beside it were 1,428 bytes more",
+        "runs_on": "a ChatGPT conversation: it runs nothing and verifies nothing on any machine",
+        "source": {
+          "kind": "maintainer",
+          "as_of": "2026-12-07",
+          "statement": "maintainer measurements, 2026-12-07 (references/accounts.json)"
+        }
+      },
       "api_family": "codex"
     },
     "claude-haiku-5-5": {

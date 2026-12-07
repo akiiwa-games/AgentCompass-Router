@@ -2641,7 +2641,7 @@ class RollTests(unittest.TestCase):
         self.assertEqual(result['worker'], receipt)
         self.assertIn(receipt['task_id'], result['continuation_argv'])
 
-    def test_consult_route_and_deferred_command_include_the_communication_contract(self):
+    def test_consult_route_hands_over_the_brief_alone_without_the_worker_contract(self):
         decision = dict(stage='plan', choice='gpt_pro', selected_bundle={
             'provider': 'chatgpt-web', 'account': 'codex', 'model': 'gpt-6-pro'}, decision={'action': 'start'})
         (result, code), _ = self.roll(decision)
@@ -2649,7 +2649,11 @@ class RollTests(unittest.TestCase):
         command = result['next_argv']
         self.assertEqual(command[command.index('--prompt') + 1], result['worker_prompt_file'])
         self.assertEqual(command[4], 'chatgpt-web')
-        self.assert_worker_prompt(result, parent='parent-a')
+        # A consultant is not a worker: the prompt is the brief, with no worker contract and no parent address.
+        prompt = Path(result['worker_prompt_file']).read_bytes().decode('utf-8')
+        self.assertEqual(prompt, self.brief.rstrip() + chr(10))
+        self.assertNotIn('Parent session agent ID', prompt)
+        self.assertNotIn('## 无完成监视', prompt)
         # The handover is the launch roll sees: the registry holds it, so the account's dispatch cadence counts it.
         stored = [r for r in registry.read_dispatches() if r.get('dispatch_mode') == 'chatgpt-web']
         self.assertEqual(len(stored), 1)

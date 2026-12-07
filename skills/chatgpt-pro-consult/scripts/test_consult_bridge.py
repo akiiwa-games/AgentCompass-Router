@@ -1,5 +1,6 @@
 import contextlib
 import io
+from datetime import datetime, timedelta
 import http.server
 import json
 import os
@@ -117,9 +118,10 @@ class CaptureTests(unittest.TestCase):
             consult_bridge.record_outcome(root, {'version': '6.1.18'}, None)
             self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
 
-    def run_main(self, root, name, wire, version='6.1.18'):
+    def run_main(self, root, name, wire, version='6.1.18', busy_wait=None):
         (root / 'prompt.md').write_text('question', encoding='utf-8')
-        argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / name)]
+        argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / name),
+                *(['--busy-wait', str(busy_wait)] if busy_wait is not None else [])]
         with mock.patch.object(sys, 'argv', argv), mock.patch.object(consult_bridge, 'bridge_home', return_value=root):
             with mock.patch.object(consult_bridge, 'ensure_connection', return_value=('http://127.0.0.1:1', {'version': version})):
                 with mock.patch.object(consult_bridge.urllib.request, 'urlopen', return_value=contextlib.nullcontext(io.BytesIO(wire))):
@@ -191,6 +193,171 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(sent[1]['instructions'], consult_bridge.NATIVE_INSTRUCTIONS)
         self.assertEqual({k: v for k, v in sent[0].items() if k not in ('instructions', 'prompt_cache_key', 'client_metadata', 'input')},
                          {k: v for k, v in sent[1].items() if k not in ('instructions', 'prompt_cache_key', 'client_metadata', 'input')})
+
+    def test_reading_a_repository_grants_reading_only_and_the_note_ends_the_saved_answer(self):
+        # Rule (consult_bridge.main): --read-repository swaps the advice-only instruction for the one that lets ChatGPT read
+        # the named repository and run nothing (and cannot be given with the wider native grant); --answer-note text ends
+        # response.md, so the parent who collects the answer reads what kind of answer it is. Neither is on by default.
+        sent = []
+        done = {'id': 'r', 'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'the review'}]}]}
+        wire = b'data: ' + json.dumps({'type': 'response.completed', 'response': done}).encode() + b'\n\n'
+
+        def capture(request, timeout):
+            sent.append(json.loads(request.data))
+            return contextlib.nullcontext(io.BytesIO(wire))
+
+        for flags in ([], ['--read-repository', '--answer-note', 'ran nothing']):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'prompt.md').write_text('question', encoding='utf-8')
+                argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / 'run'), *flags]
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(consult_bridge, 'bridge_home', return_value=root):
+                    with mock.patch.object(consult_bridge, 'ensure_connection', return_value=('http://127.0.0.1:1', {})):
+                        with mock.patch.object(consult_bridge.urllib.request, 'urlopen', side_effect=capture):
+                            consult_bridge.main()
+                self.assertEqual((root / 'run' / 'response.md').read_text(encoding='utf-8'),
+                                 'the review' + ('\n\n---\nran nothing\n' if flags else ''))
+        self.assertEqual(sent[0]['instructions'], consult_bridge.INSTRUCTIONS)
+        self.assertEqual(sent[1]['instructions'], consult_bridge.READ_INSTRUCTIONS)
+        self.assertIn('Do not run code', consult_bridge.READ_INSTRUCTIONS)
+        with mock.patch.object(sys, 'argv', ['consult_bridge.py', '--read-repository', '--native-capabilities']):
+            with self.assertRaises(SystemExit):
+                consult_bridge.main()
+
+    DONE = {'id': 'r', 'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'ok'}]}]}
+    COMPLETED = b'data: ' + json.dumps({'type': 'response.completed', 'response': DONE}).encode() + b'\n\n'
+
+    def surface_home(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'runtime').mkdir()
+        (root / 'runtime' / 'launcher-browser.json').write_text('{}', encoding='utf-8')
+        return root
+
+    def preflight_said(self, status, error):
+        """What the preflight helper leaves when it fails: its `not_ready` line (when it saw a status) and its `Error:` line."""
+        return mock.Mock(returncode=1, stdout=(json.dumps({'not_ready': status}) + '\n').encode() if status else b'',
+                         stderr=f'file:///x.mjs:38\n\nError: {error}\n    at file:///x.mjs'.encode())
+
+    def test_a_browser_surface_that_is_not_ready_holds_ready_back_and_says_what_the_helper_said(self):
+        # Rule (consult_bridge.main, record_outcome, blocker): a failed preflight sends nothing, saves `ui_preflight_failed`
+        # with the helper's own `Error:` line and the status it saw, and holds `--check` (and the router's reading) back
+        # like a failed model selection; a consultation that is then sent lifts it.
+        root = self.surface_home()
+        failed = self.preflight_said('error', 'Browser surface not ready (error)')
+        with mock.patch.object(consult_bridge.os, 'name', 'nt'), mock.patch.object(consult_bridge, 'observed_surface', return_value='ready'), \
+                mock.patch.object(consult_bridge.subprocess, 'run', side_effect=[failed, mock.Mock(returncode=0, stderr=b'')]):
+            with self.assertRaisesRegex(consult_bridge.Refusal, 'not ready to send .Browser surface not ready'):
+                self.run_main(root, 'first', self.COMPLETED)
+            self.assertEqual(json.loads((root / 'first' / 'state.json').read_text())['status'], 'ui_preflight_failed')
+            self.assertEqual(json.loads((root / consult_bridge.LAST_FILE).read_text())['surface_status'], 'error')
+            with mock.patch.object(consult_bridge, 'observed_surface', return_value='error'):
+                self.assertIn('Browser surface not ready', consult_bridge.blocker(root, '6.1.18'))
+            self.run_main(root, 'second', self.COMPLETED)
+            self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
+
+    def test_a_preflight_hold_ends_only_by_what_caused_it(self):
+        # Rule (consult_bridge.blocker, record_outcome): the record keeps the cause. A hold set by a status the surface
+        # showed ends when that status is observed ready or working; a helper failure with no status (no control found, no
+        # answer in time) is not tested by looking at the surface, so it ends by its time or by a send that gets through.
+        root = self.surface_home()
+        health = {'version': '6.1.18'}
+        for status, lifted_by in (('error', ('ready', 'running', 'loading')), (None, ())):
+            consult_bridge.record_outcome(root, health, consult_bridge.PREFLIGHT_FAILED, 'x', status=status)
+            for seen in ('ready', 'running', 'loading', 'error', None):
+                with mock.patch.object(consult_bridge, 'observed_surface', return_value=seen):
+                    self.assertEqual(consult_bridge.blocker(root, '6.1.18') is None, seen in lifted_by, (status, seen))
+        # The helper failed without a status: the next send that gets through the preflight ends it.
+        failed = self.preflight_said(None, 'No unique observed Browser navigation control')
+        with mock.patch.object(consult_bridge.os, 'name', 'nt'), mock.patch.object(consult_bridge, 'observed_surface', return_value='ready'), \
+                mock.patch.object(consult_bridge.subprocess, 'run', side_effect=[failed, mock.Mock(returncode=0, stderr=b'')]):
+            with self.assertRaises(consult_bridge.Refusal):
+                self.run_main(root, 'first', self.COMPLETED)
+            self.assertIsNone(json.loads((root / consult_bridge.LAST_FILE).read_text()).get('surface_status'))
+            self.assertIsNotNone(consult_bridge.blocker(root, '6.1.18'))
+            self.run_main(root, 'second', self.COMPLETED)
+            self.assertIsNone(consult_bridge.blocker(root, '6.1.18'))
+
+    def test_a_wait_for_a_working_surface_only_looks_and_a_wait_that_ends_holds_the_route_for_a_stated_time(self):
+        # Rule (consult_bridge.main, blocker): the wait polls with the read-only observation and runs the preflight, which
+        # clicks, once, when the surface reads ready. A wait that reaches its bound sends nothing and takes the route out for
+        # BUSY_HOLD_MINUTES (the router and `--check` read the hold), ended by that time or by the surface observed ready.
+        root = self.surface_home()
+        ready = mock.Mock(returncode=0, stdout=b'', stderr=b'')
+        with mock.patch.object(consult_bridge.os, 'name', 'nt'), mock.patch.object(consult_bridge.time, 'sleep') as slept:
+            with mock.patch.object(consult_bridge, 'observed_surface', side_effect=['running', 'loading', 'ready']), \
+                    mock.patch.object(consult_bridge.subprocess, 'run', side_effect=[ready]) as clicked, \
+                    mock.patch.object(sys, 'stderr', io.StringIO()) as told:
+                self.run_main(root, 'waited', self.COMPLETED)
+            self.assertEqual((slept.call_count, clicked.call_count), (2, 1))
+            self.assertIn('"wait_up_to_seconds": ', told.getvalue())
+            with mock.patch.object(consult_bridge, 'observed_surface', return_value='running'), \
+                    mock.patch.object(consult_bridge.subprocess, 'run') as clicked, \
+                    self.assertRaisesRegex(consult_bridge.Refusal, 'busy, not failing.*out until'):
+                self.run_main(root, 'bound', self.COMPLETED, busy_wait=0)
+            clicked.assert_not_called()
+        self.assertEqual(json.loads((root / 'bound' / 'state.json').read_text())['status'], consult_bridge.SURFACE_BUSY)
+        record = json.loads((root / consult_bridge.LAST_FILE).read_text())
+        hold = datetime.fromisoformat(record['blocked_until']) - datetime.fromisoformat(record['at'])
+        self.assertEqual(hold, timedelta(minutes=consult_bridge.BUSY_HOLD_MINUTES))
+        for seen, held in (('running', True), (None, True), ('ready', False)):
+            with mock.patch.object(consult_bridge, 'observed_surface', return_value=seen):
+                self.assertEqual(consult_bridge.blocker(root, '6.1.18') is not None, held, seen)
+        # `--check` reads a page that cannot take a prompt as not ready, a working one as a wait.
+        for seen, said in (('error', True), ('signed-out', True), ('running', False), ('ready', False), (None, False)):
+            with mock.patch.object(consult_bridge, 'observed_surface', return_value=seen):
+                self.assertEqual(consult_bridge.surface_reason(root) is not None, said, seen)
+
+    def failure(self, code, streamed=False, text=None):
+        events = [{'type': 'response.output_text.delta', 'delta': 'x'}] if streamed else []
+        output = [{'type': 'message', 'phase': 'final_answer', 'content': [{'type': 'output_text', 'text': text}]}] if text else []
+        events.append({'type': 'response.failed', 'response': {'id': 'r', 'output': output,
+                                                               'error': {'code': code, 'message': 'it failed'}}})
+        return b''.join(b'data: ' + json.dumps(e).encode() + b'\n\n' for e in events)
+
+    def test_a_failure_before_the_page_took_the_prompt_says_nothing_was_sent_and_one_the_events_cannot_place_says_so(self):
+        # Rule (consult_bridge.receive, main): a bridge failure at the composer's controls with nothing streamed was not
+        # sent (state `not_sent`, plain refusal, may be sent again); an output event or kept text means it was submitted;
+        # any other failure does not say, so it keeps "do not resend" and says the bridge could not tell.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with self.assertRaisesRegex(consult_bridge.NotSent, 'nothing was sent.*may be sent again'):
+            self.run_main(root, 'a', self.failure('chatgpt_effort_locked'))
+        self.assertEqual(json.loads((root / 'a' / 'state.json').read_text())['status'], 'not_sent')
+        with self.assertRaisesRegex(consult_bridge.NotSent, 'nothing was sent'):
+            self.run_main(root, 'b', self.failure(consult_bridge.SELECTION_FAILED))
+        self.assertEqual(json.loads((root / 'b' / 'state.json').read_text())['status'], 'not_sent')
+        with mock.patch('sys.stdout', new=io.StringIO()):
+            with self.assertRaisesRegex(consult_bridge.Incomplete, 'was submitted'):
+                self.run_main(root, 'c', self.failure('chatgpt_effort_locked', streamed=True))
+            with self.assertRaisesRegex(consult_bridge.Incomplete, 'could not tell.*Do not resend: it may already be submitted'):
+                self.run_main(root, 'd', self.failure('upstream_server_error'))
+            with self.assertRaisesRegex(consult_bridge.Incomplete, 'was submitted'):
+                self.run_main(root, 'e', self.failure('upstream_server_error', text='cut'))
+        states = {n: json.loads((root / n / 'state.json').read_text()) for n in 'cde'}
+        self.assertEqual([(s['status'], s['submission']) for s in states.values()],
+                         [('incomplete', 'sent'), ('incomplete', 'unknown'), ('incomplete', 'sent')])
+
+    def test_an_answer_the_bridge_could_not_capture_whole_is_incomplete_and_kept_apart_from_an_answer(self):
+        # Rule (consult_bridge.receive, main): a response.failed that carries text keeps it as `partial-response.md` marked
+        # incomplete, never as `response.md`; the run is `incomplete`, tells the parent where the text is, and says do
+        # not resend a prompt already submitted.
+        event = {'type': 'response.failed', 'response': {'id': 'r', 'status': 'failed',
+                 'output': [{'type': 'message', 'phase': 'commentary', 'content': [{'type': 'output_text', 'text': 'notice'}]},
+                            {'type': 'message', 'phase': 'final_answer', 'content': [{'type': 'output_text', 'text': 'cut off in'}]}],
+                 'error': {'code': 'browser_stream_inconsistent', 'message': 'final DOM could not be aligned'}}}
+        wire = b'data: ' + json.dumps(event).encode() + b'\n\n'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with mock.patch('sys.stdout', new=io.StringIO()) as said, \
+                    self.assertRaisesRegex(consult_bridge.Incomplete, 'Do not resend.*partial-response.md|partial-response.md.*Do not resend'):
+                self.run_main(root, 'run', wire)
+            state = json.loads((root / 'run' / 'state.json').read_text())
+            self.assertEqual((state['status'], state['answer_complete'], state['do_not_resend']), ('incomplete', False, True))
+            partial = (root / 'run' / 'partial-response.md').read_text(encoding='utf-8')
+            self.assertTrue(partial.startswith('INCOMPLETE:'))
+            self.assertIn('cut off in', partial)
+            self.assertNotIn('notice', partial)
+            self.assertFalse((root / 'run' / 'response.md').exists())
+            self.assertIn('"status": "incomplete"', said.getvalue())
 
     def test_tools_are_never_accepted_as_advice(self):
         with self.assertRaisesRegex(ValueError, 'non-advisory'):

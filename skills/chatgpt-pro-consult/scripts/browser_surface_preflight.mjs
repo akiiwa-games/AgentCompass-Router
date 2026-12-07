@@ -11,7 +11,8 @@ if(endpoint.hostname!=='127.0.0.1'||endpoint.protocol!=='http:')throw Error('Non
 const base=new URL(args[5]);if(base.hostname!=='127.0.0.1'||base.protocol!=='http:')throw Error('Nonlocal bridge');
 const configEndpoint=new URL('/healthz',base);
 const health=await(await fetch(configEndpoint,{signal:AbortSignal.timeout(5000)})).json();
-if(health.mode!=='browser-only'||health.active_http_turns!==0||health.active_browser_turns!==0)throw Error('An active request must finish before UI restoration');
+if(health.mode!=='browser-only')throw Error('Unexpected bridge mode');
+if(health.active_http_turns!==0||health.active_browser_turns!==0){console.log(JSON.stringify({not_ready:'active_request'}));throw Error('An active request must finish before UI restoration');}
 const pages=await(await fetch(new URL('/json/list',endpoint),{signal:AbortSignal.timeout(5000)})).json();
 const main=pages.filter(p=>p.type==='page'&&p.url.startsWith('file:'));
 if(main.length!==1)throw Error('No unique bridge app UI');
@@ -35,7 +36,7 @@ try{
   ws.onerror=()=>{clearTimeout(timer);reject(Error('Local UI controller unavailable'));};
  });
  await new Promise(r=>{if(ws.readyState===3)return r();ws.onclose=r;setTimeout(r,1000);});
- if(result.browser_status!=='ready')throw Error('Browser surface not ready');
+ if(result.browser_status!=='ready'){console.log(JSON.stringify({not_ready:String(result.browser_status)}));throw Error('Browser surface not ready ('+result.browser_status+')');}
  const out={observed_at_utc:new Date().toISOString(),status:'restored',result,debug_connection_closed:ws.readyState===3,message_submission:0,scope:'Only the observed app Browser navigation, before a new request. No auth/profile/private API, model change, request retry or controller restart.'};
  fs.writeFileSync(output,JSON.stringify(out,null,2)+'\n',{flag:'wx'});console.log(JSON.stringify(out));
 }finally{

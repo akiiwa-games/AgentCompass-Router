@@ -570,6 +570,38 @@ class DiscoveryTests(unittest.TestCase):
         self.write('.codex-chatgpt-web-consult/config.json', {**config, 'releaseVersion': '6.2.1'})
         self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'ready')
 
+    def test_chatgpt_web_whose_browser_surface_was_not_ready_to_send_is_surface_failing_with_the_helper_saying_why(self):
+        # Rule: readiness agrees with a real send. A consultation that found the Browser surface not ready (the bridge
+        # records `ui_preflight_failed` with the helper's own words) holds the account out until a send succeeds, the
+        # bridge version changes or its hold lapses: the same rule as a failed model selection.
+        config = {'mode': 'browser-only', 'browserInteractionMode': 'automatic', 'host': '127.0.0.1', 'port': 8790,
+                  'proAvailable': True, 'releaseVersion': '6.2.1'}
+        self.write('.codex-chatgpt-web-consult/config.json', config)
+        record = {'at': '2026-12-07T13:19:01+00:00', 'outcome': 'failed', 'code': 'ui_preflight_failed',
+                  'detail': 'Browser surface not ready', 'bridge_version': '6.2.1', 'blocked_until': '2999-01-01T00:00:00+00:00'}
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', record)
+        # The hold ends by a fact: a surface observed ready, or only working on an answer (a send waits for it), is not failing.
+        record = dict(record, surface_status='error')
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', record)
+        for seen, status in (('error', 'surface_failing'), (None, 'surface_failing'), ('ready', 'ready'), ('running', 'ready')):
+            with patch.object(inventory, 'observed_consult_surface', return_value=seen):
+                self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], status, seen)
+        with patch.object(inventory, 'observed_consult_surface', return_value='error'):
+            row = self.discover()['accounts']['chatgpt-web']
+        # A hold with no recorded status (the helper failed without one) is not lifted by looking at the surface; a busy hold
+        # ends when the surface is observed ready and not before its time.
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', {k: v for k, v in record.items() if k != 'surface_status'})
+        with patch.object(inventory, 'observed_consult_surface', return_value='ready'):
+            self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'surface_failing')
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', dict(record, code='ui_surface_busy', detail='it showed running'))
+        for seen, status in (('running', 'surface_failing'), (None, 'surface_failing'), ('ready', 'ready')):
+            with patch.object(inventory, 'observed_consult_surface', return_value=seen):
+                self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], status, seen)
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', record)
+        self.assertIn('Browser surface not ready', row['reason'])
+        self.write('.codex-chatgpt-web-consult/last-consultation.json', dict(record, outcome='completed', code=None, blocked_until=None))
+        self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'ready')
+
     def test_cc_switch_identity_overrides_stale_current_flag_without_writing_products(self):
         db = self.cc([('a', 'codex', 'A', {'auth': self.codex_auth('account-A')}, 1),
                       ('b', 'codex', 'B', {'auth': self.codex_auth('account-B')}, 0)])

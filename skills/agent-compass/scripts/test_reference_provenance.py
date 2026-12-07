@@ -51,7 +51,13 @@ class ProvenanceTests(unittest.TestCase):
                   for gone in ('fetches_public_repository', 'receives_files', 'returns_files', 'runs_on', 'source')]
         broken += [dict(declared, receives_files=True, packet_bytes=0), dict(declared, returns_files='yes'),
                    {k: v for k, v in dict(declared, receives_files=True).items() if k != 'packet_bytes_reason'},
-                   dict(declared, source={**declared['source'], 'statement': ''}), dict(declared, pushes=True)]
+                   dict(declared, source={**declared['source'], 'statement': ''}), dict(declared, pushes=True),
+                   # `reads_repository_by` says how a runner reads a public commit: it needs that ability and a non-empty text.
+                   dict(declared, reads_repository_by=' '), dict(declared, reads_repository_by=3),
+                   dict(declared, fetches_public_repository=False, reads_repository_by='its connector')]
+        reference_provenance.validate_accounts_provenance(
+            {**accounts, 'models': {**accounts['models'], holder: {**accounts['models'][holder],
+                                                                   'workspace_access': dict(declared, reads_repository_by='its connector')}}})
         for access in broken:
             with self.subTest(access=sorted(access)), self.assertRaises(ValueError):
                 reference_provenance.validate_accounts_provenance(

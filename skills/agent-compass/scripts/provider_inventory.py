@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import time
 import tomllib
@@ -823,14 +824,39 @@ def consult_configuration(web_home):
 CONSULT_LAST_FILE = 'last-consultation.json'   # written by skills/chatgpt-pro-consult/scripts/consult_bridge.py
 
 
+def observed_consult_surface(web_home):
+    """What the bridge app's Browser surface says it is now (`ready`, `running`, ...), read-only through the client's own
+    `chatgpt-web --observe`, or None when it cannot be observed."""
+    import entry
+    try:
+        done = subprocess.run(entry.argv('chatgpt-web', '--observe'), capture_output=True, timeout=30,
+                              env={**os.environ, 'PRO_CONSULT_HOME': str(web_home)})
+        return json.loads(done.stdout.decode('utf-8').strip().splitlines()[-1]).get('surface') if done.returncode == 0 else None
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
 def consult_blocker(web_home):
-    """Why the bridge cannot select and verify its model, or None: the last consultation failed that way, on this bridge
-    version, and its hold (`blocked_until`) has not lapsed. A new bridge version or the time ends it; nobody clears it."""
+    """Why the bridge cannot send, or None: the last consultation failed to select and verify its model, or found the
+    Browser surface not ready, on this bridge version, and its hold (`blocked_until`) has not lapsed. A new bridge version or the time ends it; nobody clears it."""
     record, error = read_json(web_home / CONSULT_LAST_FILE)
     config, _ = read_json(web_home / 'config.json')
     until = account_state._time(record.get('blocked_until')) if not error else None
     if until is None or datetime.now(timezone.utc) >= until or record.get('bridge_version') != config.get('releaseVersion'):
         return None
+    if record.get('code') == 'ui_preflight_failed':      # consult_bridge.PREFLIGHT_FAILED
+        # Only a hold whose recorded cause was a status the surface showed ends by that status changing (ready, or working
+        # on an answer: a send waits for it); a helper failure without one ends by its time or by a send that gets through.
+        if record.get('surface_status') and observed_consult_surface(web_home) in ('ready', 'running', 'loading'):
+            return None
+        return (f"the ChatGPT Web Browser surface was not ready to send ({record.get('detail') or 'no detail'}; "
+                f"{record.get('at')}, bridge {record.get('bridge_version')}); restart ChatGPT Web from the tray, or it "
+                f"clears at the next consultation that is sent or at {until.isoformat()}")
+    if record.get('code') == 'ui_surface_busy':          # consult_bridge.SURFACE_BUSY
+        if observed_consult_surface(web_home) == 'ready':
+            return None
+        return (f"the ChatGPT Web Browser surface was still working on an earlier answer ({record.get('detail') or 'busy'}; "
+                f"{record.get('at')}); the route is out until {until.isoformat()} or until the surface is observed ready")
     return (f"could not select and verify GPT-6 Pro in the ChatGPT page ({record.get('at')}, bridge "
             f"{record.get('bridge_version')}); update ChatGPT Web from the tray, or it clears at {until.isoformat()}")
 

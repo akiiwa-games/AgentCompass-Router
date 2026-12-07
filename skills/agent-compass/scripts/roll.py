@@ -706,6 +706,16 @@ def prepare_worker_prompt(text, parent, host='paseo', address=None, watched=Fals
     return prompt, path
 
 
+def prepare_consult_prompt(text):
+    """A consultation's prompt: the brief alone. A consultant is not a worker: it has no parent to message and no report
+    to send, so it gets neither the worker-communication contract nor the parent's address."""
+    prompt = strip_injected_contract(text).rstrip() + '\n'
+    WORKER_PROMPTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = WORKER_PROMPTS_DIR / f'{uuid.uuid4()}.md'
+    path.write_bytes(prompt.encode('utf-8'))
+    return prompt, path
+
+
 def prepare_resume_prompt(text, parent, host='paseo', address=None):
     """Resumed turns already received worker-communication.md in turn 1; send only the brief and parent address footer."""
     base = strip_injected_contract(text)
@@ -845,10 +855,28 @@ def dot_failure_next(code):
             'accepted, then roll the brief again.')
 
 
-def consult(args, out, prompt_file, *, task=None, decision=None):
+def consult(args, out, prompt_file, *, task=None, decision=None, remote=None):
     base = args.brief if args.brief is not None else prompt_file
-    target = base.with_name(f'{base.stem}-consult-{time.strftime("%Y%m%d-%H%M%S")}')
+    target = registry.consult_folder(base)
     given = ['--prompt', str(prompt_file), '--out', str(target)]
+    if remote:
+        # Work on --workspace: the consultation reads the commit by its own connector (and only then is given that
+        # read-only grant) and receives the rest as text in the prompt. It writes nothing, and its answer says that it
+        # ran nothing (workspace_transfer.RAN_NOTHING).
+        state, chosen, abilities = remote['state'], remote['chosen'], remote['abilities']
+        prompt_file.write_bytes(prompt_file.read_bytes() + b'\n'
+                                + workspace_transfer.consult_section(state, chosen, abilities).encode('utf-8'))
+        given += [*(['--read-repository'] if chosen['mode'] == 'fetch' else []),
+                  '--answer-note', workspace_transfer.RAN_NOTHING]
+        out = dict(out, assumptions=[*out.get('assumptions', []),
+                                     *workspace_transfer.consult_said(state, chosen, abilities, remote['label'])],
+                   remote_workspace={'mode': chosen['mode'], 'sent': workspace_transfer.packet(state, chosen),
+                                     'held_back': state['held_back'], 'runs_on': abilities.get('runs_on'),
+                                     'writes': False})
+        if args.file or args.apply_to:
+            out['warnings'] = [*out.get('warnings', []),
+                               '--file/--apply-to were not used: for work on --workspace the workspace\'s own files are '
+                               'read or sent (assumptions says which).']
     command = entry.argv('chatgpt-web', *given)
     if isinstance(decision, dict) and decision.get('decision_id'):
         # The one command that sends this consultation is handed over here and roll sees no later step, so the registry
@@ -864,6 +892,7 @@ def consult(args, out, prompt_file, *, task=None, decision=None):
                 profile=decision.get('task_profile') or (task or {}).get('profile'),
                 brief_path=(task or {}).get('brief_path'),
                 cwd=None,
+                consult_out=str(target),
             )
         except OSError:
             pass
@@ -2103,12 +2132,13 @@ def _run(args, judge):
             return placement_refused(out, provider, placed)
     out = files_not_sent(out, args, provider)
     if provider in ('dot', 'chatgpt-web', 'grok-bot'):
-        text, prompt_file = prepare_worker_prompt(text, parent, parent_host, parent_address, watched=False)
+        text, prompt_file = (prepare_consult_prompt(text) if provider == 'chatgpt-web'
+                             else prepare_worker_prompt(text, parent, parent_host, parent_address, watched=False))
         out['worker_prompt_file'] = str(prompt_file)
         if provider == 'dot':
             return dot(args, out, prompt_file, task=task, decision=decision, remote=remote)
         if provider == 'chatgpt-web':
-            return consult(args, out, prompt_file, task=task, decision=decision)
+            return consult(args, out, prompt_file, task=task, decision=decision, remote=remote)
         return grok_bot(args, out, prompt_file, task, bundle, decision=decision)
     import account_fleet
     fleet = account_fleet.load_accounts()

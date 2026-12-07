@@ -38,8 +38,27 @@ The check does not exercise page selectors, but it remembers the last consultati
 could not select and verify GPT-6 Pro (`model_version_unavailable`, nothing sent) it answers
 `"ready": false` with the reason and exits 1, `agentcompass providers` lists the account as
 `surface_failing` and the tray shows "Running, model cannot be selected". Fix: update ChatGPT Web
-from the tray (the page's model picker changed). The mark is `last-consultation.json` in the bridge
-home; it ends by itself when the bridge version changes, 12 hours pass, or a consultation completes.
+from the tray (the page's model picker changed). A Browser surface still working on the previous answer (the launcher's tab shows `running` for minutes after a long
+consultation) is busy, not failing: a send waits for it by looking only (the read-only observation, every 10 s, up to
+`--busy-wait` seconds, default 600; the bound is announced on stderr as `waiting_for_surface`) and runs the preflight,
+which clicks the navigation control, once, when the surface no longer reads as working. A wait that reaches its bound
+sends nothing (`ui_surface_busy` in `state.json`) and takes the route out for 30 minutes, the time the launcher keeps a
+finished turn's tab: `--check` and `agentcompass providers` (`surface_failing`) read that hold, which ends at that time or
+when the surface is observed ready. A surface that is not working and cannot take a prompt (`error`, `signed-out`, or a
+failed preflight) is `ui_preflight_failed`: the answer carries the helper's own words, `--check` says `"ready": false`,
+and `agentcompass providers` lists `surface_failing`. The record keeps the cause. A hold caused by a status the surface
+showed ends when `agentcompass chatgpt-web --observe` (read-only: what the launcher shows) reads ready or working; a
+helper failure with no status (no navigation control found, no answer in time) is not tested by looking, and ends by its
+time (12 hours), by a new bridge version, or by the next send that gets through the preflight. The mark is
+`last-consultation.json` in the bridge home.
+The consultation's prompt is the brief and the consultation's own section only; the worker contract is not sent.
+A failure the bridge raises at the composer's controls before the prompt is placed (`model_version_unavailable`,
+`chatgpt_model_controls_unavailable`, `chatgpt_effort_locked`, with no output streamed) is `not_sent` in `state.json`: nothing
+was sent, the cadence does not count it, and it may be sent again. An answer the bridge could not capture whole (`response.failed`, for example `browser_stream_inconsistent`, raised by
+the bridge's own page capture) is never written as `response.md`: the run is `incomplete` in `state.json`
+(`answer_complete: false`, `do_not_resend: true`, `submission: sent` when an output event or kept text shows the page took the prompt, `unknown` when the bridge's events do not say, which the sentence states), stdout prints `{"status": "incomplete", ...}`, and the final-answer
+text that arrived is kept as `partial-response.md`, marked `INCOMPLETE`. Read it as partial; do not resend a prompt
+already submitted.
 Every failure of `agentcompass chatgpt-web` (model not selectable, bridge not running, `--out`
 exists, bridge stopped answering) ends in one plain sentence on stderr, not a traceback. An actual consultation must also return a
 completed answer. For the 6.1.0 Chinese UI, the original Stop selector recognizes only English
@@ -88,7 +107,10 @@ outbound scope) and sends no tools, project files or ambient history. The advice
 not `tools: []`, is what keeps ChatGPT from using its own browsing, connectors and code sandbox: the
 bridge's read-only transport already tells the model to use them. `--native-capabilities` swaps in an
 instruction that allows them for reading and computing only and asks the model to report which access
-it used and what each attempt returned; it is off by default and recorded in `state.json`. It records `request.json`,
+it used and what each attempt returned; it is off by default and recorded in `state.json`. `--read-repository` is the narrower grant a `roll` of a
+read-only review of a workspace passes: ChatGPT may read the repository the prompt names, at the commit it names, through its own
+connector, runs no code, and marks what it could not read; it cannot be combined with `--native-capabilities`. `--answer-note <text>`
+ends `response.md` with the text (roll passes that the answer is advice from a reader that ran nothing). It records `request.json`,
 the prompt digest and the submission attempt in `state.json` before sending once, and keeps
 `events.sse`, `response.json` and `response.md`. Only a completed response with answer text counts.
 There is no automatic retry or answer-now action. Keep polling and update the user while Pro works.

@@ -171,6 +171,39 @@ class RegistryLaunchRecords(unittest.TestCase):
             registry.save(connection, stored)
         self.assertEqual(self.counted(), 0)
 
+    def test_a_consultation_the_bridge_did_not_send_holds_no_seat_and_one_it_cannot_read_does(self):
+        # Rule (dispatch_registry.launch_record, consult_not_sent): a seat is used by a prompt that was submitted. The
+        # bridge's own `state.json` says which (`prepared` and `ui_preflight_failed` were never sent); a row whose
+        # record cannot be read keeps its seat. A row written before it stored its folder is read from the folder roll
+        # named next to its brief at its launch.
+        base = Path(self.path).parent
+        launched = NOW - timedelta(hours=1)
+        brief = base / 'brief.md'
+
+        def consult(name, status, *, stored=True, offset=3):
+            folder = (base / f'{name}-out' if stored else registry.consult_folder(
+                brief, time.localtime(launched.timestamp() - offset)))
+            if status:
+                folder.mkdir(exist_ok=True)
+                (folder / 'state.json').write_text(f'{{"status": "{status}"}}', encoding='utf-8')
+            return registry.record_external_launch(
+                'chatgpt-web', name, f'decision-{name}', BUNDLE, brief_path=str(brief),
+                consult_out=str(folder) if stored else None, now=launched, path=self.path)
+
+        sent = ('submission_attempted', 'completed', 'unresolved', 'incomplete', None)   # None: no record to read
+        held = 0
+        for status in (*sent, 'prepared', 'ui_preflight_failed', 'ui_surface_busy', 'not_sent'):
+            row = consult(f'stored-{status}', status)
+            held += status in sent
+            self.assertEqual(registry.launch_record(row, NOW)['at'] is not None, status in sent, status)
+        old = consult('old-failed', 'ui_preflight_failed', stored=False)
+        self.assertIsNone(registry.launch_record(old, NOW)['at'])
+        self.assertEqual(self.counted(), held)
+        # No folder to be found next to its brief: the row cannot be told from the launch, so it keeps its seat.
+        lost = registry.record_external_launch('chatgpt-web', 'lost', 'decision-lost', BUNDLE, brief_path=str(base / 'gone.md'),
+                                               now=launched, path=self.path)
+        self.assertIsNotNone(registry.launch_record(lost, NOW)['at'])
+
     def test_a_native_handover_counts_once_consumed_and_not_when_abandoned(self):
         fields = {'model': BUNDLE['model'], **({'reasoning_effort': BUNDLE['effort']} if BUNDLE.get('effort') else {})}
         fresh = registry.record_host_claim('native', {'decision_id': 'dec-fresh'},

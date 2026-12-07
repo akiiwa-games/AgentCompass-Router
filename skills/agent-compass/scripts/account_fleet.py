@@ -825,6 +825,14 @@ HARNESS_CAPABILITIES = {
     },
     'pi': {'native_tool': NATIVE_HOST_TOOLS['pi']},
     'opencode': {'native_tool': NATIVE_HOST_TOOLS['opencode']},
+    # Every remote surface declares whether its launcher carries `--file` (host_placement.REMOTE_SURFACES): a surface
+    # nobody declared would otherwise read as carrying them, and work that needs files would reach it without them.
+    'dot': {'transfers_local_files': True},
+    'chatgpt-web': {
+        # A consultation receives the brief's text, and for work on `--workspace` the workspace's files by roll.consult;
+        # it carries no `--file`.
+        'transfers_local_files': False,
+    },
     'grok-bot': {
         # Remote web bot transport takes prompt text and images on the web channel, but cannot transfer or apply local files.
         'transfers_local_files': False,
