@@ -51,7 +51,8 @@ def px(value: float) -> int:
 
 
 STATUS_COLORS = {"ok": (GREEN, GREEN_SOFT), "warn": (AMBER, AMBER_SOFT), "error": (RED, RED_SOFT),
-                 "info": (ACCENT, ACCENT_SOFT), "idle": (MUTED, "#F1F5F9")}
+                 "info": (ACCENT, ACCENT_SOFT), "idle": (MUTED, "#F1F5F9"),
+                 "stopped": (MUTED, "#F1F5F9")}
 
 
 def mono_font(root) -> str:

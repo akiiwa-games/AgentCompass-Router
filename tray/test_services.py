@@ -583,7 +583,7 @@ class DotStatusClassTests(unittest.TestCase):
             for language in ("zh", "en"):
                 i18n.set_language(language)
                 with mock.patch.object(services, "dot_ready", return_value=False):
-                    self.assertEqual(services.dot_label().kind, "idle")
+                    self.assertEqual(services.dot_label().kind, "stopped")
                     with mock.patch.object(services, "_dot_start_failure", "exit 1"):
                         found = [services.dot_label().kind]
                 for fault in services.DOT_FAULT_LABELS:

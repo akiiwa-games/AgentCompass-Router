@@ -89,7 +89,7 @@ def translate(text: str) -> str:
 
 
 class Status(str):
-    """A status line that carries the colour class of its state (ok / warn / error / idle), the same in every language."""
+    """A status line that carries the colour class of its state (ok / warn / error / idle / stopped), the same in every language."""
 
     def __new__(cls, text: str, kind: str):
         status = super().__new__(cls, text)

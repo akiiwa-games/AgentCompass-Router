@@ -270,7 +270,7 @@ The tray menu is at most two levels deep and performs no blocking I/O or network
    - `EasyTier: …` — opens the mesh LAN status window.
 4. **Exit** — closes the tray icon while leaving background bridges and services running (`app.pyw --attach-only` reconnects without starting paused services).
 
-The tray icon displays a status dot: **green** when core usage collection and all enabled always-on plugins are healthy, **amber** while a pre-reset priority boost is active, and **red** when an enabled service has stopped.
+The tray icon displays a status dot: **green** when core usage collection and all enabled always-on plugins are healthy, **amber** while a pre-reset priority boost is active, and **red** when an enabled service has stopped. A fault of the enabled Dot also shows, amber or red by its class, and the tooltip says so.
 
 ### Main Panel Tabs (`tray/router_window.py` & `tray/panel_*.py`)
 

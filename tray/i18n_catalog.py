@@ -420,6 +420,7 @@ EN = {
     '重置前优先': 'Pre-Reset Priority',
     '已停止': 'Stopped',
     '有服务停止': 'A service has stopped',
+    'Dot 异常': 'Dot fault',
     '正在检查并更新插件组件…': 'Checking and updating plugin components…',
     '已启动隧道': 'Tunnel started',
     '已启动 Dot2API': 'Dot2API started',

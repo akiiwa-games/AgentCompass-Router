@@ -145,7 +145,7 @@ def label(reading: dict) -> Status:
         count = len(remote_peers(reading["peers"]))
         return Status(_tr('运行中（{0} 个对端）').format(f'{count}') if count else _tr("运行中（无对端）"), "ok")
     text, kind = {
-        MISSING: ("未安装", "idle"), STOPPED: ("已停止", "idle"), STARTING: ("启动中", "warn"),
+        MISSING: ("未安装", "idle"), STOPPED: ("已停止", "stopped"), STARTING: ("启动中", "warn"),
         DISABLED: ("任务已禁用", "idle"), FOREIGN: ("外部实例在运行", "idle"),
     }[state]
     return Status(_tr(text), kind)

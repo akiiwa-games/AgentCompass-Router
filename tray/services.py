@@ -634,7 +634,7 @@ def muse_label() -> Status:
         return Status(_tr("运行中"), "ok")
     if listener_pid(gateways.MUSE_PORT) is not None:
         return Status(_tr("启动中"), "warn")
-    return Status(_tr("已停止"), "idle")
+    return Status(_tr("已停止"), "stopped")
 
 
 # A fault takes the Dot out of dispatch: "error" needs the user's repair, "warn" ends by the tray or one click.
@@ -651,7 +651,7 @@ def dot_label() -> Status:
     if not dot_ready():
         if _dot_start_failure:
             return Status(_tr("启动失败：{0}").format(_dot_start_failure), "error")
-        return Status(_tr("已停止"), "idle")
+        return Status(_tr("已停止"), "stopped")
     import dot_health
     fault = dot_health.credential_fault(Path.home(), os.environ) or dot_health.plugin_fault(
         Path.home(), STATE_DIR, bridge_installed=(bridge_home() / "config.json").is_file())
@@ -673,7 +673,7 @@ def chatgpt_label() -> Status:
         return Status(_tr("运行中"), "ok")
     if chatgpt_main_pid() is not None:
         return Status(_tr("启动中"), "warn")
-    return Status(_tr("已停止"), "idle")
+    return Status(_tr("已停止"), "stopped")
 
 
 def node_path() -> Path:
@@ -693,7 +693,7 @@ def usage_float_label() -> Status:
     child = _component_children.get("usage-float")
     if child and child.poll() is None:
         return Status(_tr("启动中"), "warn")
-    return Status(_tr("已停止"), "idle")
+    return Status(_tr("已停止"), "stopped")
 
 
 def stop_component_ui(component: str, timeout: float = 15) -> str:

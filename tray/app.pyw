@@ -1,7 +1,7 @@
 """AgentCompass tray: opens the main panel, sets the reset priority, and gives one click to each enabled plugin window."""
 
 
-from i18n import translate as _tr, tr
+from i18n import Status, translate as _tr, tr
 import i18n
 import sys
 import threading
@@ -35,8 +35,7 @@ DISABLED = "未启用"
 TITLE_LIMIT = 127
 
 # What the menu and icon show. Built by the watcher threads so that opening the menu never waits on a service.
-STATE = {"dot": "检测中", "web": "检测中",
-         "float": "检测中", "easytier": "检测中", "muse": "检测中"}
+STATE = {key: Status("检测中", "idle") for key in ("dot", "web", "float", "easytier", "muse")}
 EASYTIER = {"state": easytier.MISSING, "pids": [], "peers": None}
 PRIORITY = {"label": "重置前优先", "entries": [], "targets": []}
 PLUGINS = plugins.defaults()
@@ -92,15 +91,19 @@ def release_single_instance() -> None:
     sys._agentcompass_tray_mutex = None
 
 
-STATUS_COLOURS = {"ok": (16, 185, 129), "attention": (245, 158, 11), "error": (239, 68, 68)}
+STATUS_COLOURS = {"ok": (16, 185, 129), "attention": (245, 158, 11), "error": (239, 68, 68),
+                  "dot_warn": (245, 158, 11), "dot_error": (239, 68, 68)}
 
 
 def health() -> str:
-    """error: an enabled always-on plugin is down; attention: a reset priority is active."""
+    """error: an enabled always-on plugin is down; dot_error / dot_warn: the enabled Dot has a fault of that class;
+    attention: a reset priority is active."""
     for plugin_id in PLUGIN_STATE:
         if PLUGINS[plugin_id]["enabled"] and PLUGINS[plugin_id]["autostart"]:
-            if STATE.get(PLUGIN_STATE[plugin_id]) in ("已停止", "Stopped"):
+            if STATE[PLUGIN_STATE[plugin_id]].kind == "stopped":
                 return "error"
+    if PLUGINS["dot2api"]["enabled"] and STATE["dot"].kind in ("warn", "error"):
+        return f"dot_{STATE['dot'].kind}"
     return "attention" if PRIORITY["entries"] else "ok"
 
 
@@ -114,7 +117,8 @@ def draw_icon() -> Image.Image:
 
 
 def title() -> str:
-    parts = ["AgentCompass", {"ok": _tr("正常"), "attention": PRIORITY["label"], "error": _tr("有服务停止")}[health()]]
+    parts = ["AgentCompass", {"ok": _tr("正常"), "attention": PRIORITY["label"], "error": _tr("有服务停止"),
+                             "dot_warn": _tr("Dot 异常"), "dot_error": _tr("Dot 异常")}[health()]]
     for plugin in plugins.PLUGINS:
         if PLUGINS[plugin.id]["enabled"] and plugin.id in PLUGIN_STATE:
             parts.append(f"{plugin.short} {_tr(STATE[PLUGIN_STATE[plugin.id]])}")
@@ -159,7 +163,7 @@ def refresh(icon: pystray.Icon) -> None:
               "muse": ("muse2api", services.muse_label)}
     latest = {}
     for key, (plugin_id, probe) in probes.items():
-        latest[key] = probe() if config[plugin_id]["enabled"] else _tr(DISABLED)
+        latest[key] = probe() if config[plugin_id]["enabled"] else Status(_tr(DISABLED), "idle")
     if config["easytier"]["enabled"]:
         try:
             EASYTIER.update(easytier.snapshot())
@@ -167,7 +171,7 @@ def refresh(icon: pystray.Icon) -> None:
             log_error(exc)
         latest["easytier"] = easytier.label(EASYTIER)
     else:
-        latest["easytier"] = _tr(DISABLED)
+        latest["easytier"] = Status(_tr(DISABLED), "idle")
     if latest == STATE:
         return
     STATE.update(latest)
