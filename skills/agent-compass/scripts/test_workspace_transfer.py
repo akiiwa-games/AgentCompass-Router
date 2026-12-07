@@ -16,6 +16,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import account_fleet
 import allocator
 import candidate_eval
 import dispatch_registry as registry
@@ -361,13 +362,14 @@ class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
         # that changes files are, with the reason in the plan; a workspace beyond its declared packet is refused.
         rows = self.reader()
         self.assertTrue(rows)
-        needs = {'workspace': PUBLIC}
+        needs = {'workspace': dict(PUBLIC, changed=0, changed_bytes=0)}
         reviewing = self.exclusions(needs, self.accounts, work_kind='code_audit', access='read-only', read_only_review=True,
                                     needs_repo_files=True)
         running = self.exclusions(needs, self.accounts, work_kind='exploration_forensics', access='read-only', needs_repo_files=True)
         changing = self.exclusions(needs, self.accounts, work_kind='code_implementation', access='write', needs_repo_files=True)
-        beyond = self.exclusions({'workspace': dict(SMALL, bytes=10 ** 9)}, self.accounts, work_kind='code_audit', read_only_review=True,
-                                 access='read-only', needs_repo_files=True)
+        # A workspace of changes the row has no way to receive (it declares no packet): refused with the reason in the plan.
+        dirty = self.exclusions({'workspace': PUBLIC}, self.accounts, work_kind='code_audit', read_only_review=True,
+                                access='read-only', needs_repo_files=True)
         for model, spec in rows.items():
             with self.subTest(model=model):
                 # The test host allows only some accounts: that exclusion is the setting's, not this task's.
@@ -375,7 +377,29 @@ class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
                 self.assertIn('advisor only; cannot execute', running[model])
                 self.assertIn('advisor only; cannot execute', changing[model])
                 self.assertIn('cannot return files', ' '.join(changing[model]))
-                self.assertIn(str(spec['workspace_access']['packet_bytes']), ' '.join(beyond[model]))
+                self.assertEqual(spec['workspace_access']['receives_files'], False)
+                self.assertIn('do not fit', ' '.join(dirty[model]))
+
+    def test_a_remote_route_keeps_work_that_needs_files_only_when_its_launcher_carries_them(self):
+        # Rule (account_fleet.HARNESS_CAPABILITIES, candidate_eval): `--file` lifts the "needs the repository's files"
+        # exclusion only for a route whose launcher sends files. Every remote surface declares that, none by default, and
+        # a consultation (it carries no `--file`) stays excluded with the reason in the plan.
+        for surface in host_placement.REMOTE_SURFACES:
+            self.assertIn('transfers_local_files', account_fleet.HARNESS_CAPABILITIES[surface])
+        self.assertTrue(account_fleet.harness_transfers_files('dot'))
+        asked = dict(work_kind='architecture_reasoning', access='read-only', needs_repo_files=True)
+        with_files = self.exclusions({'file_transfer': True}, self.accounts, **asked)
+        without = self.exclusions({}, self.accounts, **asked)
+        for model in self.reader():
+            with self.subTest(model=model):
+                self.assertIn(candidate_eval.NEEDS_REPO_FILES_UNSENT, without[model])
+                self.assertTrue([r for r in with_files[model] if 'cannot transfer' in r])
+
+    def capable(self):
+        """The row's declared abilities, with a packet declared: the rows of the shipped data declare none until one is
+        measured, and the packet path is the rule under test."""
+        return dict(next(iter(self.reader().values()))['workspace_access'], receives_files=True, packet_bytes=40000,
+                    packet_bytes_reason='a test bound')
 
     def workspace(self):
         import tempfile
@@ -395,7 +419,7 @@ class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
         # held back, what was deleted), is asked to name its access and to mark what it could not read, and the parent is
         # told the answer is advice from a reader that ran nothing. Without a pushed commit the files are all it has.
         _, ws = self.workspace()
-        ability = next(iter(self.reader().values()))['workspace_access']
+        ability = self.capable()
         state = wt.read(ws, probe=lambda address: True)
         chosen = wt.transfer(ability, wt.facts(state, 'read-only'), False)
         self.assertEqual(chosen['mode'], 'fetch')
@@ -416,7 +440,7 @@ class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
         # answer ran nothing, and the grant to read the repository only when it reads a commit by itself (a packet is
         # text in the prompt); without a workspace it is sent as before, with neither.
         root, ws = self.workspace()
-        ability = next(iter(self.reader().values()))['workspace_access']
+        ability = self.capable()
         state = wt.read(ws, probe=lambda address: True)
         args = argparse.Namespace(brief=root / 'b.md', file=[], apply_to=None)
         self.assertTrue(host_placement.place('chatgpt-web', ws, transfer={'mode': 'packet'})['ok'])

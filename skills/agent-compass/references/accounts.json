@@ -2182,15 +2182,13 @@
    "workspace_access": {
     "fetches_public_repository": true,
     "reads_repository_by": "its connected GitHub connector",
-    "receives_files": true,
+    "receives_files": false,
     "returns_files": false,
-    "packet_bytes": 40000,
-    "packet_bytes_reason": "PACKET_REASON",
     "runs_on": "a ChatGPT conversation: it runs nothing and verifies nothing on any machine",
     "source": {
      "kind": "maintainer",
      "as_of": "2026-12-07",
-     "statement": "SOURCE_STATEMENT"
+     "statement": "maintainer measurement (a worker's run for the owner), 2026-12-07, through the ChatGPT Web bridge 6.2.1 with the read-repository instruction: the consultation read skills/agent-compass/scripts/launch_failures.py of a public GitHub repository at a named commit through its connected GitHub connector, quoted the line MAX_COOLDOWN_MINUTES = 120 and the file's git blob id (both matched git), named the access it used and marked what it could not read, and ran no code. receives_files is false because no packet in a prompt has been measured: one of 38,467 bytes was prepared and the bridge's browser-surface preflight failed before it was sent, three times. Set receives_files with packet_bytes and its reason once a packet is measured to arrive whole."
     }
    },
    "api_family": "codex",
