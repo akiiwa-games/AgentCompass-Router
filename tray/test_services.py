@@ -582,14 +582,15 @@ class DotTokenRenewalTests(unittest.TestCase):
         (self.log / "client.json").write_text(json.dumps({"base_url": "http://127.0.0.1:1", "api_key": "old-api"}))
         (self.log / "connect.json").write_text(json.dumps(
             {"dot_token": "old-dot", "public_base_url": "https://t.example", "mcp_url": "https://t.example/mcp/old-dot"}))
-        patch = mock.patch.object(services, "LOG_DIR", self.log)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(services, "LOG_DIR", self.log),
+                      mock.patch.dict(services._token_renewal_failures, clear=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
-    def renew(self, rows, issued):
+    def renew(self, rows, issued, now=1000.0):
         with mock.patch("dot_health.token_row", side_effect=lambda database, key: rows[key]), \
                 mock.patch.object(services, "_dot_cli", side_effect=issued):
-            return services.renew_dot_tokens(now=1000.0)
+            return services.renew_dot_tokens(now=now)
 
     def test_an_expired_caller_token_is_replaced_and_the_dot_token_with_its_link_only_when_it_is_due(self):
         week = services.TOKEN_RENEW_WINDOW
@@ -617,6 +618,20 @@ class DotTokenRenewalTests(unittest.TestCase):
         message = self.renew({"old-api": (1.0, False), "old-dot": (1.0, False)}, issued)
         self.assertIn("续期失败", message)
         self.assertEqual(json.loads((self.log / "client.json").read_text())["api_key"], "new-api")
+
+    def test_a_caller_token_that_cannot_be_issued_never_costs_the_dot_token_and_is_said_again_each_day(self):
+        def issue(command, option, principal):
+            if principal == "api":
+                raise RuntimeError("database is locked")
+            return "new-dot"
+
+        later = 1000.0 + 2 * services.TOKEN_RENEW_WINDOW
+        rows = {"old-api": (1.0, False), "old-dot": (1.0, False), "new-dot": (later, False)}
+        self.assertIn("database is locked", self.renew(rows, issue))
+        self.assertEqual(json.loads((self.log / "connect.json").read_text())["dot_token"], "new-dot")
+        repeat = 1000.0 + services.TOKEN_FAILURE_REPEAT
+        self.assertIsNone(self.renew(rows, issue, now=repeat - 1))
+        self.assertIn("database is locked", self.renew(rows, issue, now=repeat))
 
 
 class DotServerLaunchTests(unittest.TestCase):
