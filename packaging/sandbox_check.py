@@ -197,7 +197,7 @@ class Fixture:
                 if self.path.endswith("/chat/completions"):
                     profile = {"work_kind": "code_implementation", "primary_level": 2,
                                "secondary_kind": "none", "secondary_level": 0,
-                               "access": "write", "needs_repo_files": False, "local_only": True, "needs_visual": False, "wants_fast": False,
+                               "access": "write", "needs_repo_files": True, "local_only": True, "needs_visual": False, "wants_fast": False,
                                "expected_hours": 0.5, "task_count": "1",
                                "reason": "sandbox fixture classification of a local util.py edit"}
                     return self._reply(200, {"choices": [{"message": {"content": json.dumps(profile)}}]})
@@ -449,7 +449,7 @@ def scenario_clean_install(ctx):
         "objective": "Fix the pagination bug", "work_kind": "code_implementation", "expected_hours": 1,
         "needs": {"local_only": True},
         "profile": {"work_kind": "code_implementation", "primary_level": 2, "secondary_kind": "none", "secondary_level": 0,
-                    "access": "write", "needs_repo_files": False, "local_only": True, "needs_visual": False, "wants_fast": False,
+                    "access": "write", "needs_repo_files": True, "local_only": True, "needs_visual": False, "wants_fast": False,
                     "expected_hours": 1.0, "task_count": "1",
                     "reason": "sandbox fixture"}}}), encoding="utf-8")
     result = box.run_command(op, [box.agentcompass, "plan", "--input", task, "--dry-run"], ROUTER_LEDGER=str(box.state / "ledger.jsonl"))
