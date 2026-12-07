@@ -2,7 +2,7 @@
 
 Rules, each stated once: `--workspace` marks nothing local-only, and local-only work still stays here; a remote runner
 takes workspace work by its declared abilities and what git says of the workspace, never by its name; only files git
-tracks or would track leave this machine, and never one named as credentials or reached through a link that leaves the
+tracks leave this machine, and never one named as credentials or reached through a link that leaves the
 workspace; a runner fetches only from an address outside this machine's own network that answers as git; the remote
 writer holds the workspace while its task is seen open and until its result is collected, and a result is written only
 while it does. No test says which route wins.
@@ -171,17 +171,18 @@ class OnlyWhatGitTracksLeavesThisMachine(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='ws-transfer-')))
 
     def test_ignored_files_credentials_and_non_text_are_never_in_a_packet(self):
-        # Rule (workspace_transfer.read, NEVER_SENT): a packet holds only files git tracks or would track; one named as
-        # credentials or keys, and one that is not text, is held back by name even when git tracks it.
+        # Rule (workspace_transfer.read, NEVER_SENT): a packet holds only files git tracks; one git does not track yet is
+        # held back and named, and one named as credentials or keys, or that is not text, even when git tracks it.
         ws = repository(self.root / 'r', {'calc.py': 'x = 1\n', '.env': 'KEY=1\n', 'deploy.pem': 'k\n', 'logo.bin': b'\0\1',
                                           'local.cfg': 'secret\n'}, ignore=('local.cfg',))
         (Path(ws) / 'new.py').write_text('y = 2\n', encoding='utf-8')
         (Path(ws) / 'id_rsa').write_text('k\n', encoding='utf-8')
         state = wt.read(ws)
         for chosen in ({'mode': 'packet'}, {'mode': 'fetch', 'overlay': True}):
-            self.assertLessEqual(set(wt.packet(state, chosen)), {'.gitignore', 'calc.py', 'new.py'})
-        self.assertEqual(set(wt.packet(state, {'mode': 'packet'})), {'.gitignore', 'calc.py', 'new.py'})
-        self.assertEqual(set(state['held_back']), {'.env', 'deploy.pem', 'logo.bin', 'id_rsa'})
+            self.assertLessEqual(set(wt.packet(state, chosen)), {'.gitignore', 'calc.py'})
+        self.assertEqual(set(wt.packet(state, {'mode': 'packet'})), {'.gitignore', 'calc.py'})
+        self.assertEqual(set(state['held_back']), {'.env', 'deploy.pem', 'logo.bin', 'id_rsa', 'new.py'})
+        self.assertEqual(state['held_back']['new.py'], wt.UNTRACKED)
         self.assertNotIn('local.cfg', {*state['files'], *state['held_back']})
         told = ' '.join(wt.said(state, {'mode': 'packet'}, ABLE, True, 'runner'))
         for name in state['held_back']:

@@ -4,16 +4,15 @@
 would work on is what the workspace holds, and that is read here, from git, never assumed:
 
 - `read` asks git what the workspace holds: its commit, whether that commit is on a remote a stranger can fetch (asked
-  without any credential of this machine), which files git tracks or would track, and which of them differ from the
-  commit.
+  without any credential of this machine), which files git tracks, and which of them differ from the commit.
 - `transfer` is the rule. It reads the runner's declared abilities (`workspace_access` of its row in accounts.json) and
   those facts, and answers how the work reaches the runner (`fetch`: the runner fetches the public commit itself and the
   local changes ride in the packet; `packet`: every file rides in the packet) or why it does not.
 - `packet` is what leaves this machine for a chosen transfer, `manifest` what the runner was shown (the returned files
   are checked against it), `section` what the worker is told, `said` what the parent is told.
 
-Only files git tracks or would track are ever sent; a file git ignores never is, nor one named as credentials or keys
-(NEVER_SENT), nor a symbolic link, nor one whose real path is outside the workspace, nor one that is not text. No token
+Only files git tracks are ever sent; a file git ignores never is, nor one git does not track yet (it is named to the
+runner and the parent as held back: `git add` sends it), nor one named as credentials or keys (NEVER_SENT), nor a symbolic link, nor one whose real path is outside the workspace, nor one that is not text. No token
 of this machine goes to a runner: the address a runner fetches from is rebuilt from the host, port and path alone, and
 only an address outside this machine's own network that answers with a git advertisement is one.
 """
@@ -35,7 +34,9 @@ import urllib.request
 # case. `.env.*` also holds back a harmless `.env.example`; the answer names every file held back.
 NEVER_SENT = ('.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', '*.ppk', 'id_rsa*', 'id_dsa*',
               'id_ecdsa*', 'id_ed25519*', '.netrc', '_netrc', '.npmrc', '.pypirc', '.git-credentials', 'credentials',
-              'credentials.*', '*credentials*.json', 'client_secret*', 'secrets.*', '*.secret')
+              'credentials.*', '*credentials*.json', 'client_secret*', 'secrets.*', '*.secret', '.envrc', '*.tfvars',
+              '*.tfvars.json', '*.tfstate', 'kubeconfig', '*.kubeconfig', 'service-account*.json',
+              'service_account*.json', '.dockercfg', '.htpasswd')
 PROBE_SECONDS = 8       # the one network request `read` makes; without an answer the commit is not known to be public
 GIT_SECONDS = 30
 TEXT_PROBE_BYTES = 8192     # as git decides it: a NUL in the first block is not text
@@ -56,6 +57,7 @@ PRIVATE_SUFFIXES = ('local', 'localhost', 'internal', 'lan', 'home', 'corp', 'in
 ADVERTISEMENT = 'application/x-git-upload-pack-advertisement'
 SUBMODULE = 'a submodule: its files are another repository, neither fetched with this one nor sent'
 OUTSIDE = 'its real path is outside the workspace (reached through a link)'
+UNTRACKED = 'git does not track it (`git add` sends it)'
 
 
 def _git(workspace, *args):
@@ -182,7 +184,7 @@ def _fetchable(workspace, commit, probe):
 def read(workspace, probe=answers_a_stranger):
     """What git says the canonical `workspace` holds. `{'dir', 'unreadable': why}` when git cannot say; else the commit,
     whether a runner can fetch it (`fetch`, else `no_fetch`: why not), `files` ({name: bytes}: what may be sent),
-    `held_back` ({name: why}: tracked or trackable but never sent), `changed` (names that differ from the commit and
+    `held_back` ({name: why}: tracked but never sent, or not tracked yet), `changed` (names that differ from the commit and
     exist) and `deleted` (names of the commit that are gone)."""
     state = {'dir': workspace}
     try:
@@ -193,7 +195,7 @@ def read(workspace, probe=answers_a_stranger):
     if os.path.normcase(os.path.normpath(str(Path(top).resolve()))) != os.path.normcase(os.path.normpath(workspace)):
         return dict(state, unreadable=f'it is a directory inside the repository {top}, not the repository itself')
     try:
-        listed = [n for n in _git(workspace, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0') if n]
+        listed = [n for n in _git(workspace, 'ls-files', '-z', '--cached').split('\0') if n]
         staged = [e.split('\t', 1) for e in _git(workspace, 'ls-files', '-z', '--stage').split('\0') if '\t' in e]
         status = [e for e in _git(workspace, 'status', '--porcelain=v1', '-z', '--no-renames',
                                   '--untracked-files=all').split('\0') if e]
@@ -216,6 +218,8 @@ def read(workspace, probe=answers_a_stranger):
             held_back[name] = why
         else:
             files[name] = path.stat().st_size
+    # A file git does not track yet is the user's own until they add it: named, never sent.
+    held_back.update({entry[3:]: UNTRACKED for entry in status if entry.startswith('?? ')})
     differs = [entry[3:] for entry in status]
     return dict(state, commit=commit, fetch=fetch, no_fetch=no_fetch, files=files, held_back=held_back,
                 changed=[n for n in differs if n in files or n in held_back],
@@ -368,7 +372,7 @@ def said(state, chosen, abilities, writing, label):
                 + (f', and the {len(sent)} file(s) changed here since that commit, sent in the packet ({size} bytes)' if sent else '')
                 + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here" if state['deleted'] else ''))
     else:
-        sees = f'the {len(sent)} file(s) git tracks or would track here, sent in the packet ({size} bytes)'
+        sees = f'the {len(sent)} file(s) git tracks here, sent in the packet ({size} bytes)'
     arrives = ('the files it changes come back whole in its reply; next_argv checks each sha256 and writes it into '
                f"{state['dir']} only where the file is still as it was sent (a file changed here meanwhile is kept and "
                'named; a new file on a path git ignores, or under a name that starts with a dot, is not written), and '
