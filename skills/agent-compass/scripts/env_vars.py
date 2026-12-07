@@ -1,5 +1,6 @@
 """Environment variables as the user has set them, including Windows user variables set after this process started."""
 import os
+from pathlib import Path
 
 
 def user_env(name):
@@ -13,3 +14,14 @@ def user_env(name):
         except OSError:
             pass
     return value if isinstance(value, str) and value else None
+
+
+CONSULT_HOME_ENV = 'PRO_CONSULT_HOME'
+
+
+def consult_home_setting():
+    """The ChatGPT Web bridge home the user configured, or None. The one place that says where it is: the consultation
+    client (skills/chatgpt-pro-consult, which writes the submissions record there) and the router (which reads it) both
+    resolve it here, so they cannot read different folders."""
+    value = user_env(CONSULT_HOME_ENV)
+    return Path(os.path.expandvars(value)).expanduser() if value else None

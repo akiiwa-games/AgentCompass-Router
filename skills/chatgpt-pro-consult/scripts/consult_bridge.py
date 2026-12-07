@@ -106,10 +106,16 @@ def user_env(name):
 
 
 def bridge_home():
-    value = user_env(HOME_ENV)
+    """The bridge home, as the router resolves it too (env_vars.consult_home_setting): the submissions record this client
+    writes there is read from the same folder."""
+    scripts = str(Path(__file__).resolve().parents[2] / 'agent-compass' / 'scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import env_vars
+    value = env_vars.consult_home_setting()
     if not value:
         raise ValueError(f'{HOME_ENV} is not configured; set it to the bridge home containing config.json.')
-    return Path(value).expanduser()
+    return value
 
 
 def connection(home):

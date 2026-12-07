@@ -17,6 +17,7 @@ import time
 from typing import NamedTuple
 import uuid
 from host_placement import canonical_dir
+import env_vars
 import provider_inventory
 import public_data
 
@@ -914,8 +915,10 @@ def launches(stored, accounts, now):
 
 
 def launch_records(accounts, now=None, path=None):
-    """launches() of the registry, read without writing or creating the file, and the prompts the consultation client
-    submitted that no registry row stands for (consult_submissions)."""
+    """launches() of the registry, read without writing or creating the file, with the prompts the consultation client
+    submitted (consult_submissions). A client's `submitted` line is the fact that a prompt was sent and its time is when
+    the seat starts: the registry row that stores the same folder (`consult_out`) is counted at that time, whatever its
+    own time or the `state.json` says; a prompt no row stands for is counted on the accounts that own its route."""
     import quota_pools
     target = Path(path or db_path())
     horizon = quota_pools.cadence_horizon(accounts)
@@ -933,9 +936,20 @@ def launch_records(accounts, now=None, path=None):
                 raise
         finally:
             connection.close()
-    registered = {_folder_key(r['consult_out']) for r in stored
-                  if isinstance(r, dict) and isinstance(r.get('consult_out'), str) and r['consult_out']}
-    return launches(stored, accounts, now) + consult_submissions(accounts, since, registered)
+    items = consult_submitted(since)
+    by_folder = {_folder_key(i['out']): i for i in items if isinstance(i.get('out'), str) and i['out']}
+    seated, rest, used = [], [], set()
+    for r in stored:
+        out = r.get('consult_out') if isinstance(r, dict) else None
+        item = by_folder.get(_folder_key(out)) if isinstance(out, str) and out else None
+        if item is not None and r.get('dispatch_id') and isinstance(r.get('bundle'), dict):
+            used.add(item['request_id'])
+            seated.append({'stage': 'launch', 'dispatch_id': r['dispatch_id'], 'decision_id': r.get('decision_id'),
+                           'bundle': r['bundle'], 'at': item['at']})
+        else:
+            rest.append(r)
+    return (launches(rest, accounts, now) + seated
+            + consult_submissions(accounts, since, [i for i in items if i['request_id'] not in used]))
 
 
 # Appended by skills/chatgpt-pro-consult consult_bridge.record_submission before each prompt it sends.
@@ -946,22 +960,22 @@ def _folder_key(value):
     return os.path.normcase(os.path.abspath(value))
 
 
-def consult_submissions(accounts, since, registered=(), home=None):
-    """Each prompt the ChatGPT Web consultation client submitted since `since`, whichever entry ran it, as a launch the
-    cadence count reads (`dispatch_id` `consult:<request_id>`), on each account of `accounts` one of whose bundles is the
-    route it was sent to (the line's `model`, `<provider>/<model>`). A request the client later recorded `not_sent` is no
-    launch; one whose folder a registry row stores (`registered`, its `consult_out`) is that row's launch already. The
-    record is in the bridge home the client uses (provider_inventory.consult_home); a line that cannot be read is none."""
-    web_home = Path(home) if home else provider_inventory.consult_home(Path.home(), os.environ)
+def consult_submitted(since, home=None):
+    """The prompts the ChatGPT Web consultation client submitted at or after `since`, each once (its first `submitted`
+    line), less those it later recorded `not_sent`: dicts of the line (`request_id`, `at`, `model`, `out`) with `time`.
+    The record is in the bridge home the client writes to (env_vars.consult_home_setting, or the router's default
+    folder when none is configured). A line that cannot be read, decoded or placed is none: it costs that line only."""
+    web_home = Path(home) if home else env_vars.consult_home_setting() or provider_inventory.consult_home(
+        Path.home(), os.environ)
     try:
-        lines = (web_home / CONSULT_SUBMISSIONS).read_text(encoding='utf-8').splitlines()
+        data = (web_home / CONSULT_SUBMISSIONS).read_bytes()
     except OSError:
         return []
     submitted, not_sent = {}, set()
-    for line in lines:
+    for raw in data.splitlines():
         try:
-            item = json.loads(line)
-        except ValueError:
+            item = json.loads(raw.decode('utf-8'))
+        except ValueError:                  # a line torn inside a character or a record (UnicodeDecodeError included)
             continue
         if not isinstance(item, dict) or not isinstance(item.get('request_id'), str):
             continue
@@ -971,9 +985,20 @@ def consult_submissions(accounts, since, registered=(), home=None):
             submitted.setdefault(item['request_id'], item)
     found = []
     for request_id, item in submitted.items():
-        at, route, out = _stored_time(item, 'at'), item.get('model'), item.get('out')
-        if (request_id in not_sent or at is None or at < since or not isinstance(route, str) or '/' not in route
-                or (isinstance(out, str) and _folder_key(out) in registered)):
+        at = _stored_time(item, 'at')
+        if request_id not in not_sent and at is not None and at >= since:
+            found.append(dict(item, time=at))
+    return found
+
+
+def consult_submissions(accounts, since, items=None, home=None):
+    """Each prompt of `items` (consult_submitted) as a launch the cadence count reads (`dispatch_id`
+    `consult:<request_id>`, `submission` set so a `record` row of the same named route is not a second seat), on each
+    account of `accounts` one of whose bundles is the route it was sent to (the line's `model`, `<provider>/<model>`)."""
+    found = []
+    for item in consult_submitted(since, home) if items is None else items:
+        route = item.get('model')
+        if not isinstance(route, str) or '/' not in route:
             continue
         provider, model = route.split('/', 1)
         for account, spec in ((accounts or {}).get('accounts') or {}).items():
@@ -981,8 +1006,8 @@ def consult_submissions(accounts, since, registered=(), home=None):
             match = next((dict(b, bundle_id=name) for name, b in (bundles if isinstance(bundles, dict) else {}).items()
                           if isinstance(b, dict) and b.get('provider') == provider and b.get('model') == model), None)
             if match:
-                found.append({'stage': 'launch', 'dispatch_id': f'consult:{request_id}', 'decision_id': None,
-                              'bundle': dict(match, account=account), 'at': item['at']})
+                found.append({'stage': 'launch', 'dispatch_id': f"consult:{item['request_id']}", 'decision_id': None,
+                              'submission': True, 'bundle': dict(match, account=account), 'at': item['at']})
     return found
 
 
