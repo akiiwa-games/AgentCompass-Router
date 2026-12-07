@@ -84,7 +84,11 @@ python -X utf8 <skill-dir>/scripts/consult_bridge.py --prompt <task-dir>/questio
 ```
 
 The client adds a short advice-only instruction (review it in the script when accounting for
-outbound scope) and sends no tools, project files or ambient history. It records `request.json`,
+outbound scope) and sends no tools, project files or ambient history. The advice-only instruction,
+not `tools: []`, is what keeps ChatGPT from using its own browsing, connectors and code sandbox: the
+bridge's read-only transport already tells the model to use them. `--native-capabilities` swaps in an
+instruction that allows them for reading and computing only and asks the model to report which access
+it used and what each attempt returned; it is off by default and recorded in `state.json`. It records `request.json`,
 the prompt digest and the submission attempt in `state.json` before sending once, and keeps
 `events.sse`, `response.json` and `response.md`. Only a completed response with answer text counts.
 There is no automatic retry or answer-now action. Keep polling and update the user while Pro works.

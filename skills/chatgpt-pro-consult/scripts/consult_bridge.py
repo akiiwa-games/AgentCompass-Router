@@ -35,6 +35,16 @@ INSTRUCTIONS = ('Provide consultation and planning advice only. Do not execute a
                 'request tools. Separate supplied facts, assumptions and inferences. Compare '
                 'meaningful alternatives, identify failure cases and unresolved questions, '
                 'and suggest verification steps. The parent agent owns implementation and decisions.')
+# --native-capabilities: the bridge's read-only transport already tells ChatGPT to use its own tools (browsing, a connected
+# GitHub connector, its code sandbox); only the instruction above forbade them. This one lifts that and keeps the rest.
+NATIVE_INSTRUCTIONS = ('Provide consultation and planning advice. You may use the ChatGPT-native capabilities of this '
+                       'conversation (web browsing, a connected GitHub connector, your own code sandbox) to read '
+                       'public or connected sources and to run code in that sandbox; use them only to read and '
+                       'compute, never to change anything outside this conversation. State exactly which access you '
+                       'used for each fact and what any attempt returned; when a capability is unavailable or '
+                       'refused, say so and do not substitute memory or a guess. Separate supplied facts, '
+                       'assumptions and inferences, compare meaningful alternatives, and identify failure cases. The '
+                       'parent agent owns implementation and decisions.')
 
 
 class Refusal(ValueError):
@@ -207,6 +217,8 @@ def main():
     parser.add_argument('--prompt', type=Path)
     parser.add_argument('--out', type=Path)
     parser.add_argument('--timeout', type=int, default=1800)
+    parser.add_argument('--native-capabilities', action='store_true',
+                        help="let ChatGPT use its own browsing, connectors and code sandbox (default: advice only)")
     args = parser.parse_args()
     home = bridge_home()
     base, health = ensure_connection(home)
@@ -249,7 +261,7 @@ def main():
                              'No login, model substitution or automatic retry was attempted.')
     request_id = str(uuid.uuid4())
     turn_id = str(uuid.uuid4())
-    payload = {'model': MODEL, 'reasoning': {'effort': 'max'}, 'instructions': INSTRUCTIONS,
+    payload = {'model': MODEL, 'reasoning': {'effort': 'max'}, 'instructions': NATIVE_INSTRUCTIONS if args.native_capabilities else INSTRUCTIONS,
                'input': [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': prompt}],
                           'internal_chat_message_metadata_passthrough': {'turn_id': turn_id}}],
                'tools': [], 'tool_choice': 'none', 'stream': True,
@@ -262,7 +274,8 @@ def main():
     state = {'status': 'prepared', 'request_id': request_id,
              'prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest(),
              'created_at': datetime.now(timezone.utc).isoformat(),
-             'requested_model': MODEL, 'observed_model': None, 'bridge_version': health.get('version')}
+             'requested_model': MODEL, 'observed_model': None, 'bridge_version': health.get('version'),
+             'native_capabilities': args.native_capabilities}
     save(args.out / 'state.json', state)
     req = urllib.request.Request(base + '/v1/responses', data=json.dumps(payload).encode(),
                                  headers={'Content-Type': 'application/json', 'Accept': 'text/event-stream'})

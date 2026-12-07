@@ -132,6 +132,29 @@ class CaptureTests(unittest.TestCase):
                     with self.assertRaisesRegex(consult_bridge.Refusal, 'not running'):
                         consult_bridge.ensure_connection(root)
 
+    def test_native_capabilities_option_changes_only_the_instructions_and_is_off_by_default(self):
+        sent = []
+
+        def capture(request, timeout):
+            sent.append(json.loads(request.data))
+            raise urllib.error.URLError('stop here')
+
+        for flags in ([], ['--native-capabilities']):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'prompt.md').write_text('question', encoding='utf-8')
+                argv = ['consult_bridge.py', '--prompt', str(root / 'prompt.md'), '--out', str(root / 'run'), *flags]
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(consult_bridge, 'bridge_home', return_value=root):
+                    with mock.patch.object(consult_bridge, 'ensure_connection', return_value=('http://127.0.0.1:1', {})):
+                        with mock.patch.object(consult_bridge.urllib.request, 'urlopen', side_effect=capture):
+                            with self.assertRaises(consult_bridge.Refusal):
+                                consult_bridge.main()
+                self.assertEqual(json.loads((root / 'run' / 'state.json').read_text())['native_capabilities'], bool(flags))
+        self.assertEqual(sent[0]['instructions'], consult_bridge.INSTRUCTIONS)
+        self.assertEqual(sent[1]['instructions'], consult_bridge.NATIVE_INSTRUCTIONS)
+        self.assertEqual({k: v for k, v in sent[0].items() if k not in ('instructions', 'prompt_cache_key', 'client_metadata', 'input')},
+                         {k: v for k, v in sent[1].items() if k not in ('instructions', 'prompt_cache_key', 'client_metadata', 'input')})
+
     def test_tools_are_never_accepted_as_advice(self):
         with self.assertRaisesRegex(ValueError, 'non-advisory'):
             answer_text({'status': 'completed', 'output': [{'type': 'function_call'}]})
