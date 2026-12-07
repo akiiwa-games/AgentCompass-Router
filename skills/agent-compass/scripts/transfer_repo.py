@@ -1,6 +1,6 @@
 """The user's private transfer repository as a way for a commit of this machine to reach a runner on a computer of its own.
 
-The transfer repository is the user's local setting (the tray's "Dot transfer repository": `transfer_repo` of
+The transfer repository is the user's local setting (the tray's "private transfer repository": `transfer_repo` of
 `dot-plugin.json` in the state directory, or `DOT_TRANSFER_REPO`), a GitHub repository `owner/name`. Without it nothing
 here runs. With it, a commit that no stranger can fetch reaches a runner whose declared abilities read that repository
 (`workspace_access.transfer_repository` in accounts.json; workspace_transfer.transfer is the rule):

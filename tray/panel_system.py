@@ -21,7 +21,7 @@ class SystemTab:
         box = theme.card(frame, padding=14, fill="x")
         box.columnconfigure(1, weight=1)
         rows = ((_tr("开机自启"), _tr("AgentCompass 随 Windows 启动")), (_tr("宿主 Skill"), _tr("Claude / Codex 的 agent-compass 链接")),
-                (_tr("Dot 中转库"), _tr("GitHub 仓库 owner/name")))
+                (_tr("私有中转仓库"), _tr("GitHub 私有仓库 owner/name")))
         for row, (title, hint) in enumerate(rows):
             if row:
                 self.divider(box, row=row * 2 - 1, column=0, columnspan=3, pady=8)

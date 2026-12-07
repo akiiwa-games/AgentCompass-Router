@@ -2312,7 +2312,7 @@ def save_dot_repo(repo: str) -> str:
     data = _read_json(path)
     data["transfer_repo"] = clean
     _atomic_json(path, data)
-    return _tr('已保存 Dot 中转库：{0}').format(f"{clean or _tr('（已清空）')}")
+    return _tr('已保存私有中转仓库：{0}').format(f"{clean or _tr('（已清空）')}")
 
 
 def subscription_text() -> str:

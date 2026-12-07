@@ -335,7 +335,7 @@ def transfer(abilities, found, writing):
     # public. The runner must declare how it reads that repository and how much.
     reads, carried = abilities.get('transfer_repository'), found.get('transfer')
     if isinstance(reads, dict) and not found.get('fetch') and not carried and not found.get('no_transfer'):
-        why.append("no transfer repository is set (the tray's Dot transfer repository, or DOT_TRANSFER_REPO), so the "
+        why.append("no transfer repository is set (the tray's private transfer repository, or DOT_TRANSFER_REPO), so the "
                    'commit cannot reach it through one')
     elif carried or found.get('no_transfer'):
         if not isinstance(reads, dict):
