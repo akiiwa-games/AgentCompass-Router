@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import return_change
 import unpack_files
 
 EXIT_OK = 0
@@ -286,13 +287,27 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
                   f"not be taken again: {why}. Nothing was written; the reply, with every returned file, is kept at "
                   f"{saved}", file=sys.stderr)
             return EXIT_FAILED
+    returned = bool((manifest.get("transfer") or {}).get("returns")) and manifest.get("apply")
     try:
-        results = unpack_files.apply(message, manifest)
+        # Work that went through the transfer repository and changes the workspace returns as one patch on the
+        # return branch (return_change); any other returns its files as blocks in the reply.
+        results = (return_change.collect(message, manifest, manifest_path.parent) if returned
+                   else unpack_files.apply(message, manifest))
+    except return_change.Refused as exc:
+        print(f"ERROR: nothing was written: {exc}. The reply is kept at {saved}"
+              + ("; the next run of this command reads the returned change again" if isinstance(exc, return_change.NotFetched)
+                 else ""), file=sys.stderr)
+        return EXIT_FAILED
+    except OSError as exc:
+        # Each file is written by itself and says its own failure (return_change.write); this is a failure before
+        # any file was written (the reply's change could not be saved or checked here).
+        print(f"ERROR: nothing was written: {type(exc).__name__}: {exc}. The reply is kept at {saved}", file=sys.stderr)
+        return EXIT_FAILED
     finally:
         if claim:
             registry.release_external_claim(claim, path=db)
-    for name, state in results:
-        print(f"returned {name}: {unpack_files.APPLY_SAYS[state]}", file=sys.stderr)
+    for name, state, *why in results:
+        print(f"returned {name}: {unpack_files.APPLY_SAYS[state]}" + "".join(f" ({w})" for w in why), file=sys.stderr)
     if manifest.get("apply") and not results:
         print("returned no files: nothing was written into the workspace", file=sys.stderr)
     said = [line.strip() for line in message.splitlines() if line.strip().lower().startswith("verified on:")]
@@ -301,7 +316,7 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     print(f"verified on: {where} (as the reply says)" if where else
           f"verified on: the reply does not say; the runner is declared as {declared}", file=sys.stderr)
     print(f"not verified on this machine; workspace {manifest['root']}; reply saved to {saved}", file=sys.stderr)
-    held = [name for name, state in results if state != "ok" and manifest.get("apply")]
+    held = [name for name, state, *_ in results if state not in ("ok", "removed", "same") and manifest.get("apply")]
     if held:
         print(f"ERROR: {len(held)} returned file(s) were not written: {', '.join(held)}", file=sys.stderr)
         return EXIT_FAILED
@@ -422,16 +437,19 @@ def _record_observed_task(task_id: str | None, status) -> None:
         pass
 
 
-def _transfer_collected(apply_manifest) -> None:
+def _transfer_collected(apply_manifest, completed=False) -> None:
     """The task of a workspace transfer was collected or seen failed: the branch roll pushed for it to the user's
-    transfer repository is no longer read, so it is removed (agent-compass transfer_repo.collected)."""
+    transfer repository is no longer read, so it is removed, and so is what the runner wrote back on the return branch
+    once it was read (agent-compass transfer_repo.collected). A completed task whose returned change could not be read
+    yet keeps it there for the next collection (or the sweep)."""
     try:
         manifest = json.loads(Path(apply_manifest).read_text(encoding="utf-8")) if apply_manifest else {}
         if manifest.get("transfer"):
             _registry()     # puts agent-compass's scripts on the path
             import transfer_repo
 
-            transfer_repo.collected(manifest)
+            keep = bool(completed and manifest["transfer"].get("returns") and not return_change.read(apply_manifest))
+            transfer_repo.collected(manifest, keep_returns=keep)
     except Exception:
         pass
 
@@ -454,7 +472,7 @@ def status_command(
                                             apply_manifest=apply_manifest, task_id=task_id)
             if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(task_id)
-            _transfer_collected(apply_manifest)
+            _transfer_collected(apply_manifest, completed=True)
             return rc
         print(message, file=sys.stderr)
         if code == EXIT_FAILED:
@@ -471,7 +489,7 @@ def status_command(
                                             apply_manifest=apply_manifest, task_id=task_id)
             if rc == EXIT_OK or apply_manifest:
                 _record_completed_dispatch(task_id)
-            _transfer_collected(apply_manifest)
+            _transfer_collected(apply_manifest, completed=True)
             return rc
         _record_completed_dispatch(task_id)
         return EXIT_OK

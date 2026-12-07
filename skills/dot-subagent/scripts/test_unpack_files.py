@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 import unpack_files
 
@@ -40,6 +41,21 @@ class UnpackTests(unittest.TestCase):
         reply = f'=== FILE: a.txt sha256={sha} ===\nno newline\n=== END FILE ===\n'
         self.assertEqual(unpack_files.unpack(reply, self.out), [('a.txt', 'ok')])
         self.assertEqual((self.out / 'a.txt').read_bytes(), b'no newline')
+
+    def test_a_file_holding_the_end_marker_comes_back_whole_or_is_refused_by_that_name(self):
+        # Rule (unpack_files.parse): a block ends where its content matches its sha256, so a file that holds the line
+        # `=== END FILE ===` comes back whole; when no end matches, the refusal names the marker, not a bare mismatch.
+        content = 'before\n=== END FILE ===\nafter\n'
+        reply = block('doc.md', content) + block('b.py', 'y = 2\n')
+        self.assertEqual(unpack_files.unpack(reply, self.out), [('doc.md', 'ok'), ('b.py', 'ok')])
+        self.assertEqual((self.out / 'doc.md').read_text(encoding='utf-8'), content)
+        root = Path(self.directory.name) / 'ws'
+        root.mkdir()
+        manifest = {'root': str(root), 'apply': True, 'files': {}}
+        with unittest.mock.patch.object(unpack_files, 'git_ignores', return_value=False):
+            said = unpack_files.apply(block('doc.md', content, claimed='0' * 64), manifest)
+        self.assertEqual(said, [('doc.md', 'marker')])
+        self.assertFalse((root / 'doc.md').exists())
 
     def test_a_wrong_hash_writes_nothing_unless_asked_to_keep_it_unverified(self):
         reply = block('a.py', 'x = 1\n', claimed='0' * 64)
@@ -133,6 +149,28 @@ class WorkspaceReturnTests(unittest.TestCase):
         self.assertFalse((self.root / '.github').exists())
         self.assertFalse((self.root / '.git' / 'hooks' / 'pre-commit').exists())
         self.assertNotIn('inside the workspace', unpack_files.APPLY_SAYS['dot_name'])
+
+    def test_a_link_inside_the_workspace_is_no_way_into_a_dot_named_place(self):
+        # Rule (unpack_files.admit): the dot-name rule holds for the path as the file system resolves it, so a junction
+        # or link in the workspace that leads into .git does not let a returned file land there.
+        if sys.platform == 'win32':
+            import _winapi
+            _winapi.CreateJunction(str(self.root / '.git'), str(self.root / 'ln'))
+        else:
+            os.symlink(self.root / '.git', self.root / 'ln', target_is_directory=True)
+        with unittest.mock.patch.object(unpack_files, 'git_ignores', return_value=False):
+            said = unpack_files.apply(block('ln/hooks/post-checkout', '#!/bin/sh\n'), self.manifest)
+        self.assertEqual(said, [('ln/hooks/post-checkout', 'linked')])
+        self.assertFalse((self.root / '.git' / 'hooks' / 'post-checkout').exists())
+
+    @unittest.skipUnless(os.path.normcase('A') == 'a', 'this file system tells letter case apart')
+    def test_two_names_one_file_here_are_not_both_written(self):
+        # Rule (unpack_files.taken): names in one return are compared as this file system compares them, so of
+        # Dup.txt and dup.txt the second is refused, not reported written while it replaces the first.
+        with unittest.mock.patch.object(unpack_files, 'git_ignores', return_value=False):
+            said = unpack_files.apply(block('Dup.txt', 'one\n') + block('dup.txt', 'two\n'), self.manifest)
+        self.assertEqual(said, [('Dup.txt', 'ok'), ('dup.txt', 'duplicate')])
+        self.assertEqual((self.root / 'Dup.txt').read_bytes(), b'one\n')
 
     def test_returned_files_are_written_only_while_the_task_holds_the_workspace(self):
         # Rules (run_dot_task.apply_workspace_reply, _record_observed_task; dispatch_registry.hold_external_workspace):

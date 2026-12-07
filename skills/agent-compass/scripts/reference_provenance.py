@@ -385,23 +385,34 @@ def _validate_model_data(model, spec):
                              'fetches_public_repository), with receives_files a positive packet_bytes and its packet_bytes_reason, '
                              'and transfer_repository (how it reads the private transfer repository: form branch with reads_by, for '
                              'a runner that returns no files; or form archive with reads_by, a positive part_bytes and '
-                             'files_bytes and files_bytes_reason, for one that returns files)')
+                             'files_bytes and files_bytes_reason, for one that returns files, and optionally '
+                             'returns_branch (not main), a positive returns_part_lines and a boolean returns_binary '
+                             'together)')
 
 
 def _transfer_reading(reads, access):
     """workspace_access.transfer_repository: how a runner reads what transfer_repo pushes. `branch`: a reader that reads
     files at a branch through its connector and returns none (it takes no copy). `archive`: a runner that rebuilds the
     files on its own computer from whole text parts and returns files, with the part size and the archive text it is
-    measured to read."""
+    measured to read, and optionally the branch of that repository it writes a change back to (returns_branch, never
+    `main`), the lines per part it writes (returns_part_lines) and whether it can return a file that is not text
+    (returns_binary), all three together."""
     count = lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0      # noqa: E731
     if not isinstance(reads, dict) or not (isinstance(reads.get('reads_by'), str) and reads['reads_by'].strip()):
         return False
     if reads.get('form') == 'branch':
         return set(reads) == {'form', 'reads_by'} and not access['returns_files']
+    back = {'returns_branch', 'returns_part_lines', 'returns_binary'}
+    keys = {'form', 'reads_by', 'part_bytes', 'files_bytes', 'files_bytes_reason'}
     return (reads.get('form') == 'archive' and access['returns_files']
-            and set(reads) == {'form', 'reads_by', 'part_bytes', 'files_bytes', 'files_bytes_reason'}
+            and set(reads) in (keys, keys | back)
             and count(reads['part_bytes']) and count(reads['files_bytes'])
-            and isinstance(reads['files_bytes_reason'], str) and bool(reads['files_bytes_reason'].strip()))
+            and isinstance(reads['files_bytes_reason'], str) and bool(reads['files_bytes_reason'].strip())
+            and ('returns_branch' not in reads
+                 or (isinstance(reads['returns_branch'], str)
+                     and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', reads['returns_branch']) is not None
+                     and reads['returns_branch'] not in ('main', 'master')
+                     and count(reads['returns_part_lines']) and isinstance(reads['returns_binary'], bool))))
 
 
 def _validate_catalog_tables(doc):
