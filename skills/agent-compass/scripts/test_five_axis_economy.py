@@ -1297,6 +1297,16 @@ class WeeklyWindowTests(unittest.TestCase):
         fable = next(c for c in d['ranking'] if c['id'] == 'fable52_high')
         self.assertTrue(self.held_by_five_hour(fable) and self.has_error(fable, candidate_eval.QUOTA_READING_UNAVAILABLE), fable['excluded'])
 
+    def test_a_window_with_no_capacity_on_the_plan_is_its_own_error_and_not_an_unread_quota(self):
+        """A window that is read but has no capacity on the account's plan is `capacity_unknown`; the reading exists, so the
+        candidate is not also reported as an account whose quota cannot be read."""
+        real = quota_economy.capacity_usd
+        with patch.object(quota_economy, 'capacity_usd', lambda spec, wid: None if wid != 'usage' else real(spec, wid)):
+            d = self.plan(0.5, 0.5, allowed=('claude', 'codex'))
+        for c in self.assert_every_row_has_one_of(d, ('capacity_unknown',)):
+            self.assertFalse(any(self.has_error(c, code) for code in candidate_eval.QUOTA_DATA_ERRORS), c['excluded'])
+        self.assertFalse(any('claude' in w for w in d['decision'].get('warnings', [])))
+
     def test_the_economy_never_builds_an_entry_for_a_candidate_with_no_long_window_state(self):
         """Defence in depth: even if some path lets a stateless candidate through, the economy skips it, so it cannot become an
         outside point whatever the data error says."""

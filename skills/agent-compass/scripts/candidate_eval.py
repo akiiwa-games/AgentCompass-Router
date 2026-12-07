@@ -593,6 +593,7 @@ def evaluate_bundle(bundle, task, ctx):
         latched = quota_pools.latched_windows(accounts, bundle['account'])
         latched_reset = quota_pools.latched_reset(accounts, bundle['account'])
         latched_long = False        # a long window at 0 until its latch ends: read, waited on, not unread
+        capacity_unpriced = False   # a window with no capacity on this plan: its own data error, not an unread quota
         named = not pool and (pin_hit or task.get('pinned_bundle') == bundle['id'])
         for wid, wspec, observed in quota_pools.applicable_windows(spec, model, acct_usage, bundle, accounts):
             result.setdefault('_five_axis_windows', []).append(wid)
@@ -659,6 +660,7 @@ def evaluate_bundle(bundle, task, ctx):
                     result.setdefault('data_errors', []).append(f'{err}{plan_suffix}')
                 else:
                     exclude(f'data error: {err}{plan_suffix} (out of automatic routing; name the model to dispatch it)')
+                capacity_unpriced = True
                 continue
             if not state['known']:
                 if floor_refusal:
@@ -808,6 +810,7 @@ def evaluate_bundle(bundle, task, ctx):
         if quota_pools.metered_usd_uncapped(spec):
             pass  # no budget: not a window, not excluded for exhaustion, still a metered last resort
         elif (not spec.get('unlimited') and not account_out and not result.get('data_errors') and not latched_long
+                and not capacity_unpriced
                 and not any(not st.get('short') for _, st, _, _ in five_window_states.values())):
             # Priced on the weekly window or not at all (round 15): a candidate with no long reset-period window in its
             # state cannot be priced and cannot stand in for another account's work, so it leaves automatic routing as
