@@ -120,9 +120,9 @@ def due(state: dict, base: str, now: float, mcp: str = "") -> bool:
         # The Dot's token was renewed: the link it was given carries the old one.
         return not (state.get("failed_url") == base and now - state.get("failed_at", 0) < _retry_wait(state))
     if state.get("url") == base and state.get("wake_pending"):
-        # Sending may have succeeded even when the UI acknowledgement was lost.
-        # Recover the existing subscription/conversation rather than duplicate the wake.
-        return False
+        # The plugin is connected but the Dot may not have been told. Telling it again only makes it subscribe again,
+        # so the message is retried on the same schedule as a failed registration; it never waits for a person.
+        return now - state.get("failed_at", 0) >= _retry_wait(state)
     if state.get("url") == base and not state.get("wake_pending"):
         return False
     if state.get("failed_url") == base:
@@ -150,20 +150,26 @@ def reconnect(now: float | None = None) -> str | None:
         return None
     if not services.http_ok(f"{base}/readyz", timeout=10):
         return None
+    resuming = state.get("url") == base and state.get("wake_pending")
     # One name per address and link, so a retry after a half-finished attempt finds the plugin it already added.
-    name = f"{BASE_NAME} {hashlib.sha1(mcp.encode()).hexdigest()[:6]}"
-    with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
-        url_file = Path(directory) / "url.txt"
-        url_file.write_text(mcp, encoding="utf-8")
-        result = run_node(endpoint, "register", name, DESCRIPTION, str(url_file))
-    if not result.get("ok"):
-        tries = state.get("tries", 0) + 1 if state.get("failed_url") == base else 1
-        save_state({**state, "failed_url": base, "failed_at": now, "tries": tries, "last_error": f"{result.get('step')}: {result.get('error')}"})
-        return _tr('Dot 连接地址更新失败（{0}），稍后重试').format(f"{result.get('step')}") if tries == 1 else None
+    name = state["name"] if resuming else f"{BASE_NAME} {hashlib.sha1(mcp.encode()).hexdigest()[:6]}"
+    if not resuming:
+        with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
+            url_file = Path(directory) / "url.txt"
+            url_file.write_text(mcp, encoding="utf-8")
+            result = run_node(endpoint, "register", name, DESCRIPTION, str(url_file))
+        if not result.get("ok"):
+            tries = state.get("tries", 0) + 1 if state.get("failed_url") == base else 1
+            # The plugin may exist although a later step failed: remember its name so the next success removes it.
+            orphans = list(dict.fromkeys([*state.get("old_names", []), name]))
+            save_state({**state, "failed_url": base, "failed_at": now, "tries": tries, "old_names": orphans,
+                        "last_error": f"{result.get('step')}: {result.get('error')}"})
+            return _tr('Dot 连接地址更新失败（{0}），稍后重试').format(f"{result.get('step')}") if tries == 1 else None
     # Only this host's recorded names are eligible. Never scan account-wide names for deletion.
-    previous = list(dict.fromkeys(n for n in [state.get("name"), *state.get("old_names", [])]
+    previous = list(dict.fromkeys(n for n in [*([] if resuming else [state.get("name")]), *state.get("old_names", [])]
                                  if isinstance(n, str) and n.startswith(BASE_NAME + " ") and n != name))
-    current = {"host": HOST, "url": base, "mcp_fp": dot_health.mcp_fingerprint(mcp), "name": name, "at": now, "old_names": previous, "wake_pending": True}
+    current = {"host": HOST, "url": base, "mcp_fp": dot_health.mcp_fingerprint(mcp), "name": name,
+               "at": state["at"] if resuming else now, "old_names": previous, "wake_pending": True}
     save_state(current)
     with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
         message_file = Path(directory) / "message.txt"
@@ -171,8 +177,8 @@ def reconnect(now: float | None = None) -> str | None:
         woke = run_node(endpoint, "wake", str(message_file))
     if not woke.get("ok"):
         save_state({**current, "failed_url": base, "failed_at": now, "tries": state.get("tries", 0) + 1,
-                    "last_error": "wake did not complete; inspect the existing Dot conversation before retrying"})
-        return _tr("Dot 本机插件已连接；但没能给 Dot 发消息，请检查现有 Dot 对话并让它订阅；其他主机连接未更改")
+                    "last_error": "wake did not complete; it is sent again later"})
+        return _tr("Dot 本机插件已连接；但没能给 Dot 发消息，稍后自动重发；其他主机连接未更改") if not resuming else None
     current["wake_pending"] = False
     save_state(current)
     cleaned = run_node(endpoint, "remove", *previous) if previous else {"ok": True, "removed": []}

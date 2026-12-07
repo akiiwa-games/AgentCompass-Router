@@ -144,6 +144,7 @@ class ReconnectTests(unittest.TestCase):
         state = dr.load_state()
         self.assertEqual((state["url"], state["failed_url"], state["tries"]), ("https://old", BASE, 2))
         self.assertEqual([call[0] for call in self.calls], ["register", "register"])
+        self.assertEqual(len(state["old_names"]), 1)   # the plugin the failed attempt may have created is removed later
 
     def test_a_failed_wake_is_reported_but_the_new_plugin_is_kept(self):
         dr.save_state({"url": "https://old", "name": "old"})
@@ -152,8 +153,18 @@ class ReconnectTests(unittest.TestCase):
         self.assertIn("没能给 Dot 发消息", message)
         self.assertEqual(dr.load_state()["url"], BASE)
         self.assertTrue(dr.load_state()["wake_pending"])
-        self.assertFalse(dr.due(dr.load_state(), BASE, NOW + 100000))
+        self.assertFalse(dr.due(dr.load_state(), BASE, NOW + 60))
+        self.assertTrue(dr.due(dr.load_state(), BASE, NOW + dr.RETRY_SECONDS))
         self.assertNotIn("remove", [call[0] for call in self.calls])
+
+    def test_a_pending_wake_is_sent_again_later_without_registering_the_plugin_twice(self):
+        old = dr.BASE_NAME + " old"
+        dr.save_state({"url": BASE, "name": dr.BASE_NAME + " new", "old_names": [old], "wake_pending": True,
+                       "failed_url": BASE, "failed_at": NOW, "tries": 1, "at": NOW})
+        with self.node({"wake": {"ok": True}, "remove": {"ok": True}}):
+            dr.reconnect(NOW + dr.RETRY_SECONDS)
+        self.assertEqual([call[0] for call in self.calls], ["wake", "remove"])
+        self.assertFalse(dr.load_state()["wake_pending"])
 
     def test_dead_plugins_stay_on_the_list_when_removing_them_fails(self):
         old = dr.BASE_NAME + " old"

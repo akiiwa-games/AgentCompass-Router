@@ -604,7 +604,7 @@ EN = {
     '，落后上游 {0} 个提交': ', {0} commits behind upstream',
     '，已是最新': ', up to date',
     'Dot 连接地址更新失败（{0}），稍后重试': 'Dot connection URL update failed ({0}); will retry later',
-    'Dot 本机插件已连接；但没能给 Dot 发消息，请检查现有 Dot 对话并让它订阅；其他主机连接未更改': 'Local Dot plugin connected, but could not message Dot. Ask it to subscribe in the existing conversation; other host connections unchanged',
+    'Dot 本机插件已连接；但没能给 Dot 发消息，稍后自动重发；其他主机连接未更改': 'Local Dot plugin connected, but could not message Dot; it is sent again later; other host connections unchanged',
     'Dot 连接已自动更新到新地址（插件“{0}”）': 'Dot connection updated automatically (plugin “{0}”)',
     '已将 Usage Float 开机启动交给 AgentCompass': 'Usage Float startup is now managed by AgentCompass',
     '已移走 {0}（备份在 {1}）': 'Moved {0} (backup in {1})',
