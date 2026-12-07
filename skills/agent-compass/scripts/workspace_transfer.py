@@ -533,7 +533,8 @@ def said(state, chosen, abilities, writing, label):
                f"there is removed when next_argv has read it or sees the task failed, else after "
                f"{transfer_repo.KEEP_SECONDS // 3600} h. Until its result is collected the workspace counts as having a "
                'writer: every read of next_argv that finds the task open keeps that, a failed task ends it, and with no '
-               f'read it ends by itself after {HOLD_SECONDS // 3600} h' if back else
+               f'read it ends by itself after {HOLD_SECONDS // 3600} h; a result that arrives after that is written '
+               'only if no other writer has the workspace then' if back else
                'the files it changes come back whole in its reply; next_argv checks each sha256 and writes it into '
                f"{state['dir']} only where the file is still as it was sent (a file changed here meanwhile is kept and "
                'named; a new file on a path git ignores, or under a name that starts with a dot, is not written), and '

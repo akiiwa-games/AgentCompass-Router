@@ -124,7 +124,7 @@ a workspace that reached Dot through the transfer repository and changes it, `ro
 patch against the tree it was given to `returns/<job>/` on `dot-returns` and replies `RESULT TREE <tree>` and `FILE
 change.patch ...`; `status --apply-manifest` fetches it, checks its size and sha256, applies it to the files Dot was
 given and checks the tree, and only then writes each changed, added or removed file under the manifest rule (a
-return that does not check out writes nothing, exit 1); `returns/<job>/` is removed once read or when the task is
+return that does not check out, or in which a file cannot be written here, writes nothing, exit 1); `returns/<job>/` is removed once read or when the task is
 seen failed, else after 24 hours (the private repository's git history keeps it). Dot writes to no repository but
 the transfer repository's `dot-returns` branch.
 
