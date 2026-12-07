@@ -329,6 +329,7 @@ class ABranchIsPushedOnlyForALaunchThatHappens(Configured):
                 patch.object(roll.account_fleet, 'model_spec', return_value=declared):
             shown = roll.dry_run_answer({}, dry, {'selected_bundle': bundle}, remote['state']['dir'])['remote_workspace']
         self.assertEqual((shown['mode'], shown['form'], shown['repo']), ('transfer', 'archive', 'owner/dot-transfer'))
+        self.assertEqual(roll.compact({'remote_workspace': shown}, 'dry_run', None)['remote_workspace'], shown)
         # A surface whose launcher pushes nothing (host_placement.TRANSFER_REPOSITORY_SURFACES) takes no transfer.
         self.assertFalse(roll.host_placement.place('gemini-app', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
         self.assertTrue(roll.host_placement.place('chatgpt-web', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])

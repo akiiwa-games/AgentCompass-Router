@@ -500,36 +500,41 @@ def main():
         if (last_record(home) or {}).get('code') in (PREFLIGHT_FAILED, SURFACE_BUSY):
             record_outcome(home, health, None)      # a send got through the preflight: what held it back is over
     transfer = push_transfer(args.transfer_plan, args.out) if args.transfer_plan else None
-    request_id = str(uuid.uuid4())
-    turn_id = str(uuid.uuid4())
-    payload = {'model': MODEL, 'reasoning': {'effort': 'max'}, 'instructions': (NATIVE_INSTRUCTIONS if args.native_capabilities
-                                else READ_INSTRUCTIONS if args.read_repository else INSTRUCTIONS),
-               'input': [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': prompt}],
-                          'internal_chat_message_metadata_passthrough': {'turn_id': turn_id}}],
-               'tools': [], 'tool_choice': 'none', 'stream': True,
-               'store': False, 'prompt_cache_key': 'consult-' + request_id,
-               # Protocol lifecycle IDs belong to this consultation, not the parent Codex task.
-               # No workspace/sandbox authority is supplied or needed in Browser-only mode.
-               'client_metadata': {'x-codex-turn-metadata': json.dumps({
-                   'thread_id': 'consult-' + request_id, 'turn_id': turn_id})}}
-    save(args.out / 'request.json', payload)
-    state = {'status': 'prepared', 'request_id': request_id,
-             'prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest(),
-             'created_at': datetime.now(timezone.utc).isoformat(),
-             'requested_model': MODEL, 'observed_model': None, 'bridge_version': health.get('version'),
-             'native_capabilities': args.native_capabilities, 'read_repository': args.read_repository,
-             'answer_note': args.answer_note}
-    save(args.out / 'state.json', state)
-    req = urllib.request.Request(base + '/v1/responses', data=json.dumps(payload).encode(),
-                                 headers={'Content-Type': 'application/json', 'Accept': 'text/event-stream'})
     try:
-        record_submission(home, 'submitted', request_id, args.out)
-    except OSError as exc:
-        raise Refusal(f'The submission could not be recorded in {home / SUBMISSIONS_FILE} ({exc}), so the account\'s '
-                      'allowance would be read wrong; nothing was sent.') from None
-    state['status'] = 'submission_attempted'
-    save(args.out / 'state.json', state)
-    print(json.dumps({'status': state['status'], 'out': str(args.out)}), flush=True)
+        request_id = str(uuid.uuid4())
+        turn_id = str(uuid.uuid4())
+        payload = {'model': MODEL, 'reasoning': {'effort': 'max'}, 'instructions': (NATIVE_INSTRUCTIONS if args.native_capabilities
+                                    else READ_INSTRUCTIONS if args.read_repository else INSTRUCTIONS),
+                   'input': [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': prompt}],
+                              'internal_chat_message_metadata_passthrough': {'turn_id': turn_id}}],
+                   'tools': [], 'tool_choice': 'none', 'stream': True,
+                   'store': False, 'prompt_cache_key': 'consult-' + request_id,
+                   # Protocol lifecycle IDs belong to this consultation, not the parent Codex task.
+                   # No workspace/sandbox authority is supplied or needed in Browser-only mode.
+                   'client_metadata': {'x-codex-turn-metadata': json.dumps({
+                       'thread_id': 'consult-' + request_id, 'turn_id': turn_id})}}
+        save(args.out / 'request.json', payload)
+        state = {'status': 'prepared', 'request_id': request_id,
+                 'prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest(),
+                 'created_at': datetime.now(timezone.utc).isoformat(),
+                 'requested_model': MODEL, 'observed_model': None, 'bridge_version': health.get('version'),
+                 'native_capabilities': args.native_capabilities, 'read_repository': args.read_repository,
+                 'answer_note': args.answer_note}
+        save(args.out / 'state.json', state)
+        req = urllib.request.Request(base + '/v1/responses', data=json.dumps(payload).encode(),
+                                     headers={'Content-Type': 'application/json', 'Accept': 'text/event-stream'})
+        try:
+            record_submission(home, 'submitted', request_id, args.out)
+        except OSError as exc:
+            raise Refusal(f'The submission could not be recorded in {home / SUBMISSIONS_FILE} ({exc}), so the account\'s '
+                          'allowance would be read wrong; nothing was sent.') from None
+        state['status'] = 'submission_attempted'
+        save(args.out / 'state.json', state)
+        print(json.dumps({'status': state['status'], 'out': str(args.out)}), flush=True)
+    except BaseException:
+        if transfer:
+            transfer_done(transfer)      # nothing was sent, so nothing reads the branch
+        raise
     try:
         with urllib.request.urlopen(req, timeout=args.timeout) as stream:
             result = receive(stream, args.out, state)
