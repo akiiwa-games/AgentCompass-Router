@@ -137,7 +137,7 @@ def price_of(decision, account):
 
 
 def assert_ranking_follows_the_documented_order(decision):
-    """The ranking is sorted by `candidate_ranking.five_axis_order` (N, wait, no quota window, completion time, USD, ...) and the choice is its
+    """The ranking is sorted by `candidate_ranking.five_axis_order` (N, wait, unmetered, completion time, USD, ...) and the choice is its
     first row: which candidate that is depends on the data and is not asserted."""
     rows = eligible(decision)
     order = [candidate_ranking.five_axis_order(c) for c in rows]
@@ -1657,9 +1657,10 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
                 self.assertIn(candidate_eval.CADENCE, c.get('waits') or {})
 
     def test_a_ranked_row_says_whether_its_route_draws_on_a_quota_window(self):
-        """Key 3 of `candidate_ranking.five_axis_order` (owner decision d-e990011be6): a route with no quota window to draw
-        on comes before one that draws on a window at equal net score and wait. The fact it reads is the account's own data
-        (`unmetered` or `unlimited`) carried on every ranked row; which row wins is the data's and is not asserted."""
+        """Key 3 of `candidate_ranking.five_axis_order` (owner decision d-e990011be6): at equal net score and wait a route
+        whose account is declared `unmetered` or `unlimited` comes before any other. The fact it reads is that declaration,
+        carried on every ranked row (a cadence the account carries is priced inside N and does not change the side); which
+        row wins is the data's and is not asserted."""
         d = self._plan()
         rows = eligible(d)
         self.assertEqual({bool(c['unmetered']) for c in rows}, {True, False})         # not vacuous: both kinds are ranked

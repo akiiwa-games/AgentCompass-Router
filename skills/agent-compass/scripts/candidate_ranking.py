@@ -16,8 +16,10 @@ def five_axis_order(candidate):
     """Lexicographic order on the five-axis path (quota economy v3, owner decision of round 13b + R2-F4), in tuple order:
     1. Net score N = F - cost descending (exact float, never rounded: the quota economy C is a term of N, never a tie-break)
     2. Wait before the start ascending (a candidate that waits for a reset trails one that starts now at equal N)
-    3. A route with no quota window to draw on (`unmetered`) before one that draws on a window (owner decision
-       d-e990011be6, 2026-12-07: at equal N and wait the bounded allowance is the one to keep)
+    3. A route whose account is declared `unmetered` or `unlimited` before any other (owner decision d-e990011be6,
+       2026-12-07: at equal N and wait a subscription quota window is the allowance to keep). The declaration decides:
+       a `cadence` such an account carries is priced inside N and does not move it to the other side, and a metered API
+       account is not one.
     4. Faster completion time (wait_hours + expected_hours) ascending; speed breaks exact ties on N (including C ≈ 0 near reset)
     5. Fewer list-price USD spent ascending
     6. Demand-weighted category level descending (five_axis_level), then sibling harness place ascending."""
@@ -120,7 +122,7 @@ def rank(task, usage, policy, accounts, capabilities, now, unavailable=(), overr
                      - c['components']['opportunity_cost'])
         # Evaluate at IEEE-754 unit scale so F = 0 has the same ~2.2e-16 float64 resolution as F > 0 (shift invariance).
         c['score'] = float((1.0 + raw_score) - 1.0)
-    # Equal scores go to the candidate with no wait, then the one that draws on no quota window, then faster completion,
+    # Equal scores go to the candidate with no wait, then the one whose account is declared unmetered or unlimited, then faster completion,
     # then fewer USD,
     # then higher level; the harness order only separates siblings of one model, account and effort.
     harness_places(eligible, kind, policy, capabilities)
