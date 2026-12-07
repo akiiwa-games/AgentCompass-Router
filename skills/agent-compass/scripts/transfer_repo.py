@@ -109,11 +109,16 @@ def gh(*args, timeout=GH_SECONDS):
 
 
 def visibility(repo, run=gh):
-    """'private' or 'public' as GitHub answers the user's own login, else why it could not be read."""
-    code, out, err = run('api', f'repos/{repo}', '--jq', '.private')
-    if code == 0 and out.strip() in ('true', 'false'):
-        return 'private' if out.strip() == 'true' else 'public'
+    """'private', 'public' or 'internal' (an organisation's repository its members can read), as GitHub answers the
+    user's own login; else why it could not be read."""
+    code, out, err = run('api', f'repos/{repo}', '--jq', '.visibility')
+    if code == 0 and out.strip() in ('private', 'public', 'internal'):
+        return out.strip()
     return f'GitHub did not say whether {repo} is private ({(err or out).strip()[:160] or f"gh exit {code}"})'
+
+
+def remote_url(repo):
+    return f'https://github.com/{repo}.git'
 
 
 def own_remote(workspace, repo):
@@ -129,6 +134,20 @@ def own_remote(workspace, repo):
         if found and found.group(1) == wanted:
             return True
     return False
+
+
+def permit(workspace, repo, run=gh):
+    """Why `repo` may not take a push from `workspace`, or None: only a repository GitHub calls private (not public, not
+    internal, not unreadable) that is not one of the workspace's own remotes. Asked at routing and again at the push."""
+    if own_remote(workspace, repo):
+        return (f'the configured transfer repository {repo} is a remote of this workspace itself; work is pushed only to '
+                'a separate private transfer repository')
+    seen = visibility(repo, run)
+    if seen in ('public', 'internal'):
+        return f'the configured transfer repository {repo} is {seen}, and work is pushed only to a private one'
+    if seen != 'private':
+        return seen + '; work is pushed only to a repository seen to be private'
+    return None
 
 
 def tree_id(entries):
@@ -253,13 +272,9 @@ def reach(workspace, commit, held_back, run=gh):
     repo = configured()
     if not repo:
         return None
-    if own_remote(workspace, repo):
-        return {'why': f'the configured transfer repository {repo} is a remote of this workspace itself; work is pushed '
-                       'only to a separate private transfer repository'}
-    seen = visibility(repo, run)
-    if seen != 'private':
-        return {'why': (f'the configured transfer repository {repo} is public, and work is pushed only to a private one'
-                        if seen == 'public' else seen + '; work is pushed only to a repository seen to be private')}
+    refused = permit(workspace, repo, run)
+    if refused:
+        return {'why': refused}
     try:
         kept, _ = _candidates(listing(workspace, commit), held_back)
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
@@ -276,6 +291,9 @@ def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=N
     if not re.fullmatch(r'[A-Za-z0-9_-]+', job):
         raise ValueError('job id must be letters, digits, _ -')
     form, branch = reads['form'], BRANCH_PREFIX + job
+    refused = permit(workspace, repo, run)      # the routing answer may be old: asked again before anything is built
+    if refused:
+        raise PermissionError(refused)
     built = snapshot(workspace, commit, held_back, form, reads.get('files_bytes'))
     parts = parts_of(built['archive'], reads['part_bytes']) if form == 'archive' else []
     listed = [{'name': f'part_{n:03d}.b64.txt', 'bytes': len(p), 'sha256': hashlib.sha256(p).hexdigest(),
@@ -317,21 +335,25 @@ def _git_push(repo, branch, message, rows, blobs, objects):
     with tempfile.TemporaryDirectory(prefix='agentcompass-transfer-') as scratch:
         index = str(Path(scratch) / 'transfer-index')
 
+        # No GIT_* variable of the caller's environment reaches these calls: an author, committer, directory or
+        # object store set there would change what is pushed.
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
+
         def git(*args, data=None):
             proc = subprocess.run(['git', '--git-dir', scratch, *COMMITTER, *args], input=data, capture_output=True,
-                                  timeout=PUSH_SECONDS, env={**os.environ, 'GIT_INDEX_FILE': index})
+                                  timeout=PUSH_SECONDS, env={**env, 'GIT_INDEX_FILE': index})
             if proc.returncode != 0:
                 raise OSError(f'git {args[0]} failed: ' + proc.stderr.decode('utf-8', 'replace').strip()[:300])
             return proc.stdout.decode('utf-8', 'replace').strip()
 
-        subprocess.run(['git', 'init', '-q', '--bare', scratch], check=True, capture_output=True, timeout=60)
+        subprocess.run(['git', 'init', '-q', '--bare', scratch], check=True, capture_output=True, timeout=60, env=env)
         (Path(scratch) / 'objects' / 'info' / 'alternates').write_text(objects + '\n', encoding='utf-8', newline='\n')
         for data in blobs.values():
             git('hash-object', '-w', '--no-filters', '--stdin', data=data)
         git('update-index', '--index-info', data=('\n'.join(rows) + '\n').encode())
         commit = git('commit-tree', git('write-tree'), '-m', message)
         git('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push', '--no-verify',
-            f'https://github.com/{repo}.git', f'{commit}:refs/heads/{branch}')
+            remote_url(repo), f'{commit}:refs/heads/{branch}')
         return commit
 
 

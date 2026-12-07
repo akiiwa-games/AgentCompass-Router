@@ -26,7 +26,7 @@ REFERENCES = Path(__file__).resolve().parents[1] / 'references'
 
 
 def private(*args):
-    return (0, 'true\n', '') if args[:1] == ('api',) and '--jq' in args else (0, '', '')
+    return (0, 'private\n', '') if args[:1] == ('api',) and '--jq' in args else (0, '', '')
 
 
 class Configured(unittest.TestCase):
@@ -67,11 +67,33 @@ class OnlyAPrivateSeparateRepositoryCarriesWork(Configured):
         ws = repository(self.root / 'ws', {'a.py': 'x = 1\n'})
         commit = subprocess.run(['git', '-C', ws, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
         self.configure()
-        self.assertIn('is public', tr.reach(ws, commit, {}, run=lambda *a: (0, 'false\n', ''))['why'])
+        self.assertIn('is public', tr.reach(ws, commit, {}, run=lambda *a: (0, 'public\n', ''))['why'])
+        self.assertIn('is internal', tr.reach(ws, commit, {}, run=lambda *a: (0, 'internal\n', ''))['why'])
         self.assertIn('did not say', tr.reach(ws, commit, {}, run=lambda *a: (1, '', 'HTTP 404'))['why'])
         self.assertEqual(tr.reach(ws, commit, {}, run=private)['repo'], 'owner/dot-transfer')
         git(ws, 'remote', 'add', 'origin', 'git@github.com:owner/dot-transfer.git')
         self.assertIn('remote of this workspace', tr.reach(ws, commit, {}, run=private)['why'])
+
+
+    def test_the_push_asks_again_and_carries_the_transfer_identity_whatever_the_environment_says(self):
+        # Rule (transfer_repo.push, _git_push): the permission is asked again at the push, and nothing is built or
+        # pushed when it no longer holds; the pushed commit has no parent, the files' tree and the transfer identity, also
+        # with GIT_AUTHOR_* / GIT_COMMITTER_* set (a local bare repository stands for GitHub).
+        ws = repository(self.root / 'ws', {'a.txt': 'a\n'})
+        commit = subprocess.run(['git', '-C', ws, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        reads = {'form': 'branch', 'reads_by': 'its connector'}
+        with patch.object(tr, 'snapshot', side_effect=AssertionError('built')), self.assertRaises(PermissionError):
+            tr.push(ws, commit, {}, 'owner/dot-transfer', reads, 'j0', run=lambda *a: (0, 'public\n', ''))
+        bare = self.root / 'remote.git'
+        subprocess.run(['git', 'init', '-q', '--bare', str(bare)], check=True)
+        stranger = {'GIT_AUTHOR_NAME': 'Someone', 'GIT_AUTHOR_EMAIL': 'someone@example.invalid',
+                    'GIT_COMMITTER_NAME': 'Someone', 'GIT_COMMITTER_EMAIL': 'someone@example.invalid'}
+        with patch.object(tr, 'remote_url', return_value=str(bare)), patch.dict(os.environ, stranger):
+            pushed = tr.push(ws, commit, {}, 'owner/dot-transfer', reads, 'j1', run=private)
+        shown = subprocess.run(['git', '--git-dir', str(bare), 'log', '-1', '--format=%an <%ae>|%cn <%ce>|%T|%P',
+                                'agentcompass/j1'], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(shown, 'AgentCompass transfer <transfer@agentcompass.invalid>|'
+                                f'AgentCompass transfer <transfer@agentcompass.invalid>|{pushed["tree"]}|')
 
 
 class HeldBackFilesAreNeverPushed(Configured):
@@ -167,7 +189,7 @@ class APushHasAnEnd(Configured):
                  'left_out': {}}
 
         def push(job, **kw):
-            with patch.object(tr, 'snapshot', return_value=built):
+            with patch.object(tr, 'snapshot', return_value=built), patch.object(tr, 'permit', return_value=None):
                 return tr.push('.', 'c' * 40, {}, 'owner/dot-transfer', ARCHIVE, job, run=run, git=fake_git, **kw)
 
         pushed, asked = [], []
@@ -204,13 +226,13 @@ class APushHasAnEnd(Configured):
             seen.append(records())
             raise OSError('push rejected')
 
-        with patch.object(tr, 'snapshot', return_value=built), self.assertRaises(OSError):
+        with patch.object(tr, 'snapshot', return_value=built), patch.object(tr, 'permit', return_value=None), self.assertRaises(OSError):
             tr.push('.', 'c' * 40, {}, 'owner/dot-transfer', ARCHIVE, 'j1', run=gone, git=refused)
         self.assertEqual(seen, [['owner~dot-transfer~j1.json']])
         self.assertEqual(records(), [])
         tr.pushes_dir().rmdir()
         tr.pushes_dir().write_text('a file where the records go', encoding='utf-8')
-        with patch.object(tr, 'snapshot', return_value=built), self.assertRaises(OSError):
+        with patch.object(tr, 'snapshot', return_value=built), patch.object(tr, 'permit', return_value=None), self.assertRaises(OSError):
             tr.push('.', 'c' * 40, {}, 'owner/dot-transfer', ARCHIVE, 'j2', run=gone,
                     git=lambda *args: self.fail('pushed without a record'))
         tr.pushes_dir().unlink()
