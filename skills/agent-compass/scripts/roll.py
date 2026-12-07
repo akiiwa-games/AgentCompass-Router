@@ -760,6 +760,9 @@ def push_transfer(out, remote, provider):
     try:
         pushed = transfer_repo.push(state['dir'], state['commit'], state['held_back'], state['transfer']['repo'], reads,
                                     uuid.uuid4().hex[:16], returns=remote['writing'])
+    except transfer_repo.NoReturnBranch as exc:
+        return dict(out, launched=False, dispatch_mode=provider, caller_action='check_error',
+                    error='return_branch_missing', next=f'Nothing was launched or pushed: {exc}.')
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return dict(out, launched=False, dispatch_mode=provider, caller_action='check_error',
                     error='transfer_push_failed', next=(
