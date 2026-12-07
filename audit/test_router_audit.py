@@ -426,6 +426,7 @@ class FindingTests(unittest.TestCase):
                     "access": "write",
                     "needs_visual": False,
                     "needs_gui": False,
+                    "needs_repo_files": False,
                     "local_only": False,
                     "wants_fast": False,
                     "read_only_review": False,

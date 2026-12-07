@@ -79,7 +79,7 @@ def main() -> int:
             profile = {
                 "work_kind": "code_implementation", "primary_level": 2,
                 "secondary_kind": "none", "secondary_level": 0,
-                "access": "write", "local_only": False, "needs_visual": False, "wants_fast": False,
+                "access": "write", "needs_repo_files": False, "local_only": False, "needs_visual": False, "wants_fast": False,
                 "expected_hours": 0.5, "task_count": "1",
                 "reason": "fixture scorer classification",
             }

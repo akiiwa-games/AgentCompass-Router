@@ -2945,6 +2945,7 @@ class RollTests(unittest.TestCase):
         review_task = dict(self.task, task_id='t-review', chain={'id': 'chain-impl-1', 'worker': {'agent_id': 'agent-impl', 'bundle': 'lab_sonnet55_high', 'read_only_review': False}}, profile={
             'work_kind': 'code_audit', 'primary_level': 2, 'secondary_kind': 'none', 'secondary_level': 0,
             'needs_visual': False, 'needs_gui': False,
+            'needs_repo_files': False,
             'local_only': True, 'wants_fast': False, 'read_only_review': True, 'access': 'read-only',
             'multi_task': False, 'task_count': '1',
             'axis_demand': {'creativity': 1, 'coding': 2, 'aesthetics': 0, 'tool_operation': 0},

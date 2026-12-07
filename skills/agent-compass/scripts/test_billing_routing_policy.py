@@ -26,7 +26,7 @@ TASK = {
     'hours': 0.1,
     'profile': {
         'work_kind': 'text_processing', 'primary_level': 1, 'secondary_kind': 'none', 'secondary_level': 0,
-        'needs_visual': False, 'needs_gui': False, 'local_only': False, 'wants_fast': False,
+        'needs_visual': False, 'needs_gui': False, 'needs_repo_files': False, 'local_only': False, 'wants_fast': False,
         'read_only_review': False, 'access': 'read-only', 'expected_hours': 0.1,
         'multi_task': False, 'task_count': '1',
         'axis_demand': {'creativity': 0, 'coding': 0, 'aesthetics': 0, 'tool_operation': 0},

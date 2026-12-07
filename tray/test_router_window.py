@@ -1580,7 +1580,7 @@ class ScorerConfigTests(unittest.TestCase):
         response = {"model": "jev-latest", "answers": {
             "work_kind": {"choice": "code_implementation"}, "primary_level": {"score": 1.2},
             "secondary_kind": {"choice": "none"}, "secondary_level": {"score": 0.0},
-            "needs_visual": {"noul": 0.02}, "local_only": {"noul": 0.9}, "wants_fast": {"noul": 0.05},
+            "needs_visual": {"noul": 0.02}, "needs_repo_files": {"noul": 0.8}, "local_only": {"noul": 0.9}, "wants_fast": {"noul": 0.05},
             "access": {"choice": "write"}, "task_count": {"choice": "1"}}}
         seen = []
         with mock.patch.object(scorer_client, "post_json", side_effect=lambda url, body, key, timeout: seen.append(key) or response):
@@ -1602,7 +1602,7 @@ class ScorerConfigTests(unittest.TestCase):
         self.assertEqual((no_model["status"], no_model["choice"], no_model["error"]), ("blocked", "none", "scorer_unavailable"))
         profile = {
             "work_kind": "code_audit", "primary_level": 3, "secondary_kind": "none", "secondary_level": 0,
-            "access": "read-only", "needs_visual": True, "needs_gui": False, "local_only": True,
+            "access": "read-only", "needs_visual": True, "needs_gui": False, "needs_repo_files": False, "local_only": True,
             "wants_fast": False, "read_only_review": True, "multi_task": False, "task_count": "1",
         }
         with mock.patch.object(router_data, "plan_task", side_effect=lambda task: {"task": task}), \

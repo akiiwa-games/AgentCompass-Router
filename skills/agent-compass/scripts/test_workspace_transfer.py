@@ -13,9 +13,11 @@ import unittest
 from unittest.mock import patch
 
 import allocator
+import candidate_eval
 import dispatch_registry as registry
 import host_placement
 import roll
+import scorer_client
 import task_intake
 import test_dispatch as td
 import test_roll_answers as tra
@@ -56,10 +58,11 @@ class Base(tra.Plain):
     def remote_rows(self, accounts):
         return {m for m, spec in accounts['models'].items() if isinstance(spec, dict) and spec.get('excluded_when')}
 
-    def exclusions(self, needs, accounts):
-        """{model: reasons} of the remote rows in a plan of a task with `needs`."""
+    def exclusions(self, needs, accounts, **answered):
+        """{model: reasons} of the remote rows in a plan of a task with `needs`, its profile answering `answered`."""
         task = dict(tra.with_profile({'work_kind': 'code_implementation', 'difficulty': 'hard', 'expected_hours': 0.5}),
                     needs=needs)
+        task['profile'] = dict(task['profile'], **answered)
         plan = allocator.plan(task, self.usage, self.now, accounts=accounts)
         remote = self.remote_rows(accounts)
         return {c['bundle']['model']: list(c['excluded']) for c in plan['ranking'] if c['bundle']['model'] in remote}
@@ -88,6 +91,31 @@ class OnlyLocalOnlyKeepsTheWorkHere(Base):
                 self.assertTrue(said)
                 for model, reasons in said.items():
                     self.assertTrue(any(task_intake.LOCAL_ONLY_BY[by] in r for r in reasons), (model, reasons))
+
+
+    def test_repository_files_keep_the_work_here_only_while_nothing_brings_them_and_the_plan_says_why(self):
+        # Rule (candidate_eval.NEEDS_REPO_FILES_UNSENT; task_intake.NEEDS_REPO_FILES_QUESTION): the classifier's "needs the
+        # repository's files" is a fact apart from local_only. It keeps a remote runner out, with the reason said, only
+        # while the roll names no workspace and sends no file; with a workspace the transfer rule alone decides.
+        unsent = candidate_eval.NEEDS_REPO_FILES_UNSENT
+        accounts = copy.deepcopy(self.accounts)
+        for model in self.remote_rows(accounts):
+            accounts['models'][model]['workspace_access'] = dict(ABLE)
+        for needs, answered, kept_out in (({}, {'needs_repo_files': True}, True), ({}, {}, False),
+                                          ({'file_transfer': True}, {'needs_repo_files': True}, False),
+                                          ({'workspace': SMALL}, {'needs_repo_files': True}, False)):
+            with self.subTest(needs=needs, answered=answered):
+                said = self.exclusions(needs, accounts, **answered)
+                self.assertTrue(said)
+                for model, reasons in said.items():
+                    self.assertEqual(unsent in reasons, kept_out, (model, reasons))
+                    self.assertFalse(any(text in r for r in reasons for text in task_intake.LOCAL_ONLY_BY.values()))
+
+    def test_the_classifier_reads_what_the_caller_wrote_not_what_git_said_of_the_workspace(self):
+        # Rule (scorer_client.scorer_task_fields): needs.workspace is roll's reading of git; it is no part of the question.
+        asked = scorer_client.scorer_task_fields({'objective': 'x', 'needs': {'workspace': SMALL, 'outbound_ok': False}})
+        self.assertEqual(asked, {'objective': 'x', 'needs': {'outbound_ok': False}})
+        self.assertEqual(scorer_client.scorer_task_fields({'objective': 'x', 'needs': {'workspace': SMALL}}), {'objective': 'x'})
 
 
 class ARemoteRunnerTakesWorkspaceWorkByWhatItDeclares(Base):

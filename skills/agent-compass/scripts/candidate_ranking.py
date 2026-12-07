@@ -99,7 +99,8 @@ def rank(task, usage, policy, accounts, capabilities, now, unavailable=(), overr
             c['components']['unscored_named_dispatch'] = True
             c['unscored_named_dispatch'] = True
     eligible = [c for c in candidates if not c['excluded']]
-    pool_task = {**task, 'local_only': False, 'outbound_ok': None, 'file_transfer': False,
+    pool_task = {**task, 'local_only': False, 'needs_repo_files': False, 'workspace': None, 'outbound_ok': None,
+                 'file_transfer': False,
                  'needs_visual': False, 'needs_gui': False, 'wants_fast': False,
                  'read_only_review': False, 'constraint_bundle': None, 'constraint_raw_model': None,
                  'constraint_model': None, 'constraint_effort': None, 'pinned_bundle': None, 'user_named_bundle': None,

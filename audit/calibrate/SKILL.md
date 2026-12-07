@@ -61,7 +61,7 @@ the published reference data: a change merged to `main` and published (`agentcom
      2. *Collectively exhaustive (不漏)*: `calibration_cases` must cover every route in `route_definitions`, every
         `primary_level` (`1..3`) and `secondary_level` (`0..3`), projected `0..3` levels across all four capability
         categories (`creativity`, `coding`, `aesthetics`, `tool_operation`), and both sides of each boolean/enum flag,
-        with all 10 required `TaskProfile` fields populated.
+        with all 11 required `TaskProfile` fields populated.
 4. Rebuild and validate the shipped data (any hand-edit to `accounts.json` or `classifier-cases.json` needs it):
 
    ```powershell

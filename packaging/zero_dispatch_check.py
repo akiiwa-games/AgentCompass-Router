@@ -116,7 +116,7 @@ class ScorerServer:
                 local = "CLASSIFY-LOCAL-ONLY" in user
                 profile = {"work_kind": "gui_control" if is_rt else "code_implementation",
                            "primary_level": 2, "secondary_kind": "none", "secondary_level": 0,
-                           "needs_visual": is_rt, "local_only": is_rt or local, "wants_fast": False,
+                           "needs_visual": is_rt, "needs_repo_files": False, "local_only": is_rt or local, "wants_fast": False,
                            "access": "read-only" if is_rt else "write", "expected_hours": 0.5,
                            "task_count": "1",
                            "reason": LOCAL_ONLY_REASON if local else "fixture classification of a small bounded edit"}

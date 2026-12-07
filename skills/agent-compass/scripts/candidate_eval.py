@@ -23,6 +23,8 @@ import workspace_transfer
 from model_resolution import model_pin_problem, split_model_effort
 
 
+NEEDS_REPO_FILES_UNSENT = ("the classifier judged this work needs the repository's files (its profile) and the roll names no "
+                           "--workspace: this worker runs remotely and would get the brief without the files")
 METERED_LAST_RESORT = 'metered access is a last resort'
 QUOTA_READING_UNAVAILABLE = 'quota reading unavailable (no current observation of any window of this account, so its spend cannot be priced)'
 # Round 15 (owner): every quota account has a weekly (long reset-period) window; one without is a surfaced data error, never a
@@ -382,6 +384,10 @@ def evaluate_bundle(bundle, task, ctx):
                                              workspace_transfer.writes(task['workspace'], task.get('profile')))
         if chosen.get('refused'):
             task_exclude(chosen['refused'])
+    elif info.get('excluded_when') == 'local_only' and task.get('needs_repo_files') and not task.get('file_transfer'):
+        # The classifier's other fact (task_intake.NEEDS_REPO_FILES_QUESTION): the repository's files reach a runner on
+        # a computer of its own only with a named --workspace (above) or as files the parent sends (--file).
+        task_exclude(NEEDS_REPO_FILES_UNSENT)
     if info.get('excluded_when') == 'local_only' and task.get('outbound_ok') is False:
         task_exclude('the parent disallowed outbound work; this worker runs remotely')
     # Harness input limits apply to every bundle on the harness, manual or auto (HARNESS_CAPABILITIES).

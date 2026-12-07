@@ -87,7 +87,7 @@ class CleanInstallParityTests(unittest.TestCase):
             'objective': 'Draft module notes', 'hours': 0.5,
             'profile': {'work_kind': 'code_implementation', 'primary_level': 1,
                         'secondary_kind': 'none', 'secondary_level': 0,
-                        'needs_visual': False, 'local_only': False, 'wants_fast': False,
+                        'needs_visual': False, 'needs_repo_files': False, 'local_only': False, 'wants_fast': False,
                         'access': 'write', 'expected_hours': 0.5, 'task_count': '1',
                         'axis_demand': {'creativity': 0, 'coding': 1, 'aesthetics': 0, 'tool_operation': 0}},
         }
@@ -158,7 +158,7 @@ class CleanInstallParityTests(unittest.TestCase):
             'objective': 'Interactive multi-step tool loop', 'hours': 0.5,
             'profile': {'work_kind': 'live_loop', 'primary_level': 1,
                         'secondary_kind': 'none', 'secondary_level': 0,
-                        'needs_visual': False, 'local_only': False, 'wants_fast': False,
+                        'needs_visual': False, 'needs_repo_files': False, 'local_only': False, 'wants_fast': False,
                         'access': 'read-only', 'expected_hours': 0.5, 'task_count': '1',
                         'axis_demand': {'creativity': 0, 'coding': 0, 'aesthetics': 0, 'tool_operation': 2}},
         }

@@ -3556,7 +3556,7 @@ class BoundDispatchGateTests(unittest.TestCase):
         self.task = {'parent_agent_id': 'parent-fixture', 'task_id': 'task-fixture',
                      'work_kind': 'code_implementation', 'expected_hours': 0.5, 'needs': {'local_only': True},
                      'profile': {'work_kind': 'code_implementation', 'primary_level': 2, 'secondary_kind': 'none', 'secondary_level': 0,
-                                 'needs_visual': False, 'needs_gui': False, 'local_only': True, 'wants_fast': False,
+                                 'needs_visual': False, 'needs_gui': False, 'needs_repo_files': False, 'local_only': True, 'wants_fast': False,
                                  'read_only_review': False, 'access': 'write', 'expected_hours': 0.5,
                                  'multi_task': False, 'task_count': '1',
                                  'axis_demand': {'creativity': 1, 'coding': 2, 'aesthetics': 0, 'tool_operation': 1}}}

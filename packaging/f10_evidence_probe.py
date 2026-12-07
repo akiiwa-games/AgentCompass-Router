@@ -83,7 +83,7 @@ def row(result, bundle_id):
 
 # The classifier's answer for a small, convergent coding task: it asks little of the four categories.
 ROUTINE_PROFILE = {"work_kind": "code_implementation", "primary_level": 1, "secondary_kind": "none", "secondary_level": 0,
-                   "access": "write", "local_only": False, "needs_visual": False, "wants_fast": False,
+                   "access": "write", "needs_repo_files": False, "local_only": False, "needs_visual": False, "wants_fast": False,
                    "expected_hours": 0.5, "task_count": "1"}
 
 # --- 1. Default checkbox from public data; never-billed and metered accounts are a last resort -----------------------

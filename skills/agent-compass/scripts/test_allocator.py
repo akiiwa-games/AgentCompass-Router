@@ -446,7 +446,7 @@ class AllocatorTests(unittest.TestCase):
         self.assertEqual(set(schema['required']), set(schema['properties']))
         self.assertEqual(set(schema['required']), {
             'work_kind', 'primary_level', 'secondary_kind', 'secondary_level',
-            'access', 'local_only', 'needs_visual', 'wants_fast', 'expected_hours', 'task_count',
+            'access', 'needs_repo_files', 'local_only', 'needs_visual', 'wants_fast', 'expected_hours', 'task_count',
         })
         for name, prop in schema['properties'].items():
             if prop['type'] == 'integer':

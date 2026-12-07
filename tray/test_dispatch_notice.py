@@ -1903,6 +1903,7 @@ class DispatchNoticeIntegrationTests(unittest.TestCase):
                 "secondary_kind": "none",
                 "secondary_level": 0,
                 "needs_visual": False,
+                "needs_repo_files": False,
                 "local_only": False,
                 "wants_fast": False,
                 "access": "write",

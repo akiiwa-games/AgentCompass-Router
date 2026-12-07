@@ -54,7 +54,7 @@ def setUpModule():
 NOW = datetime(2026, 11, 4, 12, tzinfo=timezone.utc)
 PROFILE = {'work_kind': 'code_implementation', 'primary_level': 2,
            'secondary_kind': 'none', 'secondary_level': 0, 'access': 'write',
-           'needs_visual': False, 'local_only': True, 'wants_fast': False,
+           'needs_visual': False, 'needs_repo_files': False, 'local_only': True, 'wants_fast': False,
            'task_count': '1', 'expected_hours': 1.0}
 EFFORT_NAMES = ('low', 'medium', 'high', 'xhigh', 'max')
 
@@ -884,11 +884,11 @@ class FiveAxisTests(unittest.TestCase):
                 task_intake.validate_profile({**PROFILE, 'axis_demand': bad})
         self.assertEqual(axis_scores.five_axis_demand({'profile': {**PROFILE, 'axis_demand': demand(0, 0, 0, 0)}}), demand(0, 0, 0, 0))
 
-    def test_the_scorer_schema_asks_for_ten_observable_fields_and_never_raw_axis_demand(self):
+    def test_the_scorer_schema_asks_for_eleven_observable_fields_and_never_raw_axis_demand(self):
         caps = {'routes': {'code_implementation': {}, 'other_or_mixed': {}}}
         schema = scorer_client.scorer_schema(caps)
         expected = {'work_kind', 'primary_level', 'secondary_kind', 'secondary_level', 'access',
-                    'local_only', 'needs_visual', 'wants_fast', 'expected_hours', 'task_count'}
+                    'needs_repo_files', 'local_only', 'needs_visual', 'wants_fast', 'expected_hours', 'task_count'}
         self.assertEqual(set(schema['properties']), expected)
         self.assertEqual(set(schema['required']), expected)
         self.assertNotIn('axis_demand', schema['properties'])
@@ -918,7 +918,7 @@ class FiveAxisTests(unittest.TestCase):
         routine = self.plan(self.accounts, doc, state='5h-only scarce', can_wait_hours=4.0,
                             profile={'axis_demand': demand(0, 1, 0, 0)})
         routine_free = self.plan(self.accounts, doc, state='5h-only scarce', can_wait_hours=4.0,
-                                 profile={'work_kind': 'architecture_reasoning', 'axis_demand': demand(0, 1, 0, 0), 'local_only': False, 'access': 'read-only'})
+                                 profile={'work_kind': 'architecture_reasoning', 'axis_demand': demand(0, 1, 0, 0), 'needs_repo_files': False, 'local_only': False, 'access': 'read-only'})
         frontier = self.plan(self.accounts, doc, state='5h-only scarce', can_wait_hours=4.0,
                              profile={'work_kind': 'architecture_reasoning', 'axis_demand': demand(3, 3, 0, 0), 'access': 'read-only'})
         ready_now = max((c for c in routine['ranking'] if not c.get('excluded') and not c.get('available_in_hours')),

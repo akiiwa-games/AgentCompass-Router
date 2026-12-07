@@ -36,7 +36,7 @@ NOW = datetime(2026, 11, 4, 12, tzinfo=timezone.utc)
 WEEK = 168.0
 PROFILE = {'work_kind': 'code_implementation', 'primary_level': 2,
            'secondary_kind': 'none', 'secondary_level': 0, 'access': 'write',
-           'needs_visual': False, 'local_only': True, 'wants_fast': False,
+           'needs_visual': False, 'needs_repo_files': False, 'local_only': True, 'wants_fast': False,
            'task_count': '1', 'expected_hours': 1.0}
 MID, FRONTIER, CREATIVE = (2, 3, 2, 0), (2, 3, 3, 0), (3, 1, 0, 0)
 
@@ -1550,7 +1550,7 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
             'work_kind': 'creative_ideation', 'primary_level': creativity,
             'secondary_kind': 'none', 'secondary_level': 0, 'access': 'read-only',
             'axis_demand': {'creativity': creativity, 'coding': 0, 'aesthetics': 0, 'tool_operation': 0},
-            'needs_visual': False, 'local_only': local_only,
+            'needs_visual': False, 'needs_repo_files': False, 'local_only': local_only,
             'wants_fast': False, 'task_count': '1',
             'expected_hours': hours,
         }

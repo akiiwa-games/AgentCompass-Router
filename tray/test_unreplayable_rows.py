@@ -13,11 +13,11 @@ import router_data
 from router_test_support import isolated_router_state
 
 OLD = {"reasoning_depth": 4, "code_complexity": 3,
-       "needs_visual": False, "needs_gui": False, "local_only": True, "interaction_style": "engineering",
+       "needs_visual": False, "needs_gui": False, "needs_repo_files": False, "local_only": True, "interaction_style": "engineering",
        "work_kind": "debug_review"}
 CURRENT = {
     "work_kind": "code_implementation", "primary_level": 3, "secondary_kind": "none", "secondary_level": 0,
-    "access": "write", "local_only": True, "needs_visual": False, "wants_fast": False,
+    "access": "write", "needs_repo_files": False, "local_only": True, "needs_visual": False, "wants_fast": False,
     "expected_hours": 1.0, "task_count": "1",
 }
 MISSING_FLAGS = {k: v for k, v in CURRENT.items() if k != "wants_fast"}

@@ -29,7 +29,7 @@ LEGACY_KEYS = {
 }
 # Keys a model row of the accounts catalogue may not carry: its scores, tier and price live in five-axis-scores.json.
 LEGACY_MODEL_KEYS = {'tier', 'visual', 'cost', 'usd_per_hour', 'score_estimated', 'capability', 'dna'}
-# Profile fields only the older rows read; the classifier answers the 10 concrete `TASK_PROFILE_SCHEMA` fields and
+# Profile fields only the older rows read; the classifier answers the 11 concrete `TASK_PROFILE_SCHEMA` fields and
 # `task_intake` projects `axis_demand` deterministically from `work_kind`.
 LEGACY_PROFILE_FIELDS = {
     'context_scale', 'divergence', 'hallucination_risk', 'error_cost', 'needs_critical',
