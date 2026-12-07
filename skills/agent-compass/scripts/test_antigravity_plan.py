@@ -100,6 +100,11 @@ class AntigravityPlanTests(unittest.TestCase):
         good = {'plan': 'Google AI Ultra', 'checked_at': plan._stamp(checked)}
         self.assertFalse(plan.due(good, checked + timedelta(hours=plan.INTERVAL_HOURS - 1)))
         self.assertTrue(plan.due(good, checked + timedelta(hours=plan.INTERVAL_HOURS)))
+        # A confirmed free tier keeps the account out of dispatch: it is asked again on the short wait.
+        free = {'plan': 'Antigravity Starter Quota', 'tier_id': 'free-tier', 'free_confirmed': True,
+                'checked_at': plan._stamp(checked)}
+        self.assertFalse(plan.due(free, checked + timedelta(minutes=10)))
+        self.assertTrue(plan.due(free, checked + timedelta(minutes=plan.RETRY_MINUTES)))
         self.assertTrue(plan.due({}))
 
     def test_a_lost_sign_in_drops_the_old_tier_at_once(self):

@@ -672,6 +672,22 @@ class SettingsTests(unittest.TestCase):
             collect.assert_called_once_with(["team-backup"])
             self.assertEqual(router_data.refresh_usage(["dot"]), "该账号没有可刷新的额度来源")
 
+    def test_a_refresh_the_user_asks_for_reads_the_antigravity_tier_now(self):
+        # 2026-12-07: after the plan became Ultra, the quota and model refresh buttons left the account "Free" until
+        # the 12-hour tier lookup came due. Rule: a refresh the user asks for reads the tier at once.
+        import antigravity_plan
+        accounts = {'accounts': {}, '_discovery': {'accounts': {
+            'antigravity': {'family': 'antigravity'}, 'team-main': {'family': 'claude'}}}}
+        with mock.patch.object(account_fleet, 'load_accounts', return_value=accounts),                 mock.patch.object(router_data, "collect_usage_now"),                 mock.patch.object(router_data, "harness_model_rows", return_value=[]),                 mock.patch.object(router_data, "_persist_auto_seen"),                 mock.patch('model_catalog.refresh'),                 mock.patch.object(antigravity_plan, 'refresh') as tier:
+            router_data.refresh_usage(["team-main"])
+            tier.assert_not_called()
+            router_data.refresh_usage(["antigravity"])
+            self.assertEqual(tier.call_count, 1)
+            router_data.refresh_model_catalog()
+            self.assertEqual(tier.call_count, 1)
+            router_data.refresh_model_catalog(force=True)
+            self.assertEqual(tier.call_count, 2)
+
     def test_countdown(self):
         self.assertEqual(router_data.countdown(90061), "1天1小时")
         self.assertEqual(router_data.countdown(3660), "1小时01分")

@@ -302,7 +302,9 @@ def tier_from(response):
 
 def due(document, now=None, reading=None):
     """A refresh is due on the interval; at once when another account is in the keyring slot than the cached tier's;
-    and, while the account flaps or a free answer awaits its confirmation, as soon as the token has been renewed."""
+    and, while the account flaps or a free answer awaits its confirmation, as soon as the token has been renewed. A
+    free tier keeps the account out of dispatch, so it is asked again on the short wait: a plan bought since is seen
+    within RETRY_MINUTES, not INTERVAL_HOURS."""
     now = now or _now()
     checked = _parse(document.get('checked_at'))
     if checked is None:
@@ -315,7 +317,7 @@ def due(document, now=None, reading=None):
         return True
     if unsettled:
         wait = timedelta(minutes=RETRY_MINUTES)
-    elif document.get('plan') and not document.get('error'):
+    elif document.get('plan') and not document.get('error') and document.get('tier_id') not in FREE_TIER_IDS:
         wait = timedelta(hours=INTERVAL_HOURS)
     else:
         wait = timedelta(minutes=RETRY_MINUTES)

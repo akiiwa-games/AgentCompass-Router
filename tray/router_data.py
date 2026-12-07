@@ -1119,6 +1119,16 @@ def collect_usage_now(providers: list[str]) -> None:
     usage_core.fetch_all(providers, force=True)
 
 
+def refresh_plan_tiers(names=None) -> None:
+    """Read again, now, the plan tier that is otherwise looked up on an interval (Antigravity's, `antigravity_plan`):
+    a refresh the user asks for does not wait for the interval. `names` limits it to those accounts."""
+    modules()   # installs the skill scripts path
+    rows = (_cached_accounts().get("_discovery") or {}).get("accounts") or {}
+    if any(row.get("family") == "antigravity" for name, row in rows.items() if names is None or name in names):
+        import antigravity_plan
+        antigravity_plan.refresh(STATE_DIR)
+
+
 def refresh_usage(accounts: list[str] | None = None, timeout: float = 130) -> str:
     """Re-read these accounts directly and update the usage cache (~/.agent-compass/usage-cache.json)."""
     if accounts is None:
@@ -1133,6 +1143,7 @@ def refresh_usage(accounts: list[str] | None = None, timeout: float = 130) -> st
             return _tr('已刷新 Venice API 余额') if (api_result or {}).get('available') else venice_usage.note(api_result or {})
         return _tr("该账号没有可刷新的额度来源")
     try:
+        refresh_plan_tiers({*accounts, *providers})
         collect_usage_now(providers)
     except Exception as exc:
         return _tr('刷新额度失败：{0}').format(f'{exc}')
@@ -2031,6 +2042,8 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
 def refresh_model_catalog(force=False) -> list[dict]:
     """Background-only provider queries; the normal row read uses local cache alone."""
     import model_catalog
+    if force:
+        refresh_plan_tiers()
     rows = harness_model_rows()
     providers = list(dict.fromkeys(provider for row in rows for provider in row.get("providers", [])))
     model_catalog.refresh(providers, STATE_DIR / "model-catalog.json", definitions=model_probe_definitions(rows), force=force)
