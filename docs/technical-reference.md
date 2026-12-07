@@ -85,7 +85,9 @@ categories), and its level-3 points read the fit with the ceiling as cap. So a m
 for every task, at every demand level, not only for level-3 tasks. Measured on the test fixtures when the ceilings were
 introduced (2026-11-13), the fit unchanged: the Claude window priced at 0.02511 before and 0.01043 after (`Fleet` fixture,
 Claude and Codex 60% used). Equal net scores
-`N` go to the candidate that starts sooner (shorter wait before reset), then finishes sooner, then spends fewer list-price USD,
+`N` go to the candidate that starts sooner (shorter wait before reset), then the one whose account is declared
+`unmetered` or `unlimited` (a `cadence` such an account carries is already priced in `N`; a metered API account is not one),
+then finishes sooner, then spends fewer list-price USD,
 then has the higher demand-weighted category level and preferred harness (`candidate_ranking.five_axis_order`). Expiring quota is
 not a tie-break: under-line allowance already lowers `quota_cost`. A near tie needs no caller action: `decision.margin` is the
 winner's lead in `N` over the best candidate of another model (none when the route is forced or no other model is in the pool the winner was chosen from: the candidates within `can_wait_hours` ranked by `five_axis_order`, else—when nothing can start within `can_wait_hours`—the eligible waiting candidates ordered by earliest start first and `five_axis_order` on equal waits, so the caller defers to the soonest reset and rolls again then),
