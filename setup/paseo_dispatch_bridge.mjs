@@ -1081,6 +1081,10 @@ export async function sendNotice(client, input, now = Date.now()) {
       || !/^[0-9a-f]{64}$/.test(input.message_id)) throw new BridgeError('invalid_notice');
   const parent = (await client.fetchAgent(input.parent_id))?.agent;
   if (!parent || parent.archivedAt || parent.status === 'closed') return {ok: true, sent: false, error: 'parent_unavailable'};
+  // A retry (check_first) first looks for its id: an earlier attempt whose outcome the caller never learned may have landed.
+  const prior = input.check_first
+    ? await noticeInTimeline(client, input.parent_id, [input.message_id], now - RESEND_AFTER_MS[1]) : null;
+  if (prior) return {ok: true, sent: false, already: true, message_id: prior};
   try {
     await client.sendMessage(input.parent_id, input.text, {messageId: input.message_id, activeTurnBehavior: 'steer'});
     return {ok: true, sent: true, message_id: input.message_id};

@@ -13,7 +13,7 @@ import {execute, project, normalizeProviderModels, notificationStep, notificatio
   workedBeforeRetrying, endedOnReply, turnFailure, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
   attemptsNote, notificationFile, agentResumed, settleArgv, settleBeforeExit, enterRecovery, leaveRecovery, reviveRetryWatch,
   finalReplyText, reportSection, composeNotice, notifyEnd, hostFailure, hostFailureClass, CONDITIONS, RECORDED_ENDS,
-  BridgeError, createClient, continuationVerdict, REPORT_INLINE_LIMIT, REPORT_SUMMARY_LIMIT} from './paseo_dispatch_bridge.mjs';
+  BridgeError, createClient, continuationVerdict, REPORT_INLINE_LIMIT, REPORT_SUMMARY_LIMIT, sendNotice} from './paseo_dispatch_bridge.mjs';
 
 const notifier = async () => ({status: 'watching', pid: 123, state_file: 'fixture.json'});
 
@@ -3330,4 +3330,19 @@ test('observe with ensure_watch starts a missing watcher and reviveRetryWatch cl
     if (prevState === undefined) delete process.env.ROUTER_STATE_DIR; else process.env.ROUTER_STATE_DIR = prevState;
     fs.rmSync(root, {recursive: true, force: true});
   }
+});
+
+test('a retried second-opinion notice whose id is already in the parent timeline is not sent again', async () => {
+  // Rule (sendNotice, check_first): a retry first looks for its message id; one already there is not a second message.
+  const id = 'a'.repeat(64);
+  const sent = [];
+  const client = {fetchAgent: async () => ({agent: {status: 'running'}}),
+    fetchAgentTimeline: async () => ({entries: [{turnId: 't-1', item: {type: 'user_message', messageId: id}}]}),
+    sendMessage: async (...args) => { sent.push(args); }};
+  const notice = {parent_id: 'parent-a', text: 'second opinion', message_id: id};
+  assert.deepEqual(await sendNotice(client, {...notice, check_first: true}),
+    {ok: true, sent: false, already: true, message_id: id});
+  assert.equal(sent.length, 0);
+  assert.equal((await sendNotice(client, notice)).sent, true);
+  assert.equal(sent.length, 1);
 });

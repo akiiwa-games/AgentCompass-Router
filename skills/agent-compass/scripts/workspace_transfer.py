@@ -632,7 +632,8 @@ def review_change(state, probe=answers_a_stranger):
     """What a second reader of a review is told of the change, read from git: the base it compares the workspace's commit
     with (for a public commit its first parent there; else the newest commit of its history a public remote holds), the
     commits between them (their messages only when the commit is public: an unpushed commit's history stays on this
-    machine, transfer_repo) and the sendable files that differ with their line counts. None without a commit."""
+    machine, transfer_repo) and the sendable files that differ, and those it deletes, with their line counts. None
+    without a commit."""
     workspace, commit = state['dir'], state.get('commit')
     if not commit:
         return None
@@ -647,15 +648,18 @@ def review_change(state, probe=answers_a_stranger):
             return {'commit': commit, 'base': None, 'no_base': no_base}
         commits = [line.split(' ', 1) for line in _git(workspace, 'log', '--format=%H %s', f'{base["commit"]}..{commit}')
                    .splitlines() if line]
+        # A path the commit deletes is named at the base, which a public remote holds.
+        deleted = set(_git(workspace, 'diff', '--name-only', '--no-renames', '--diff-filter=D', base['commit'], commit)
+                      .splitlines())
         files = []
         for line in _git(workspace, 'diff', '--numstat', '--no-renames', base['commit'], commit).splitlines():
             added, removed, name = line.split('\t', 2)
-            if name in state['files']:
+            if name in state['files'] or name in deleted:
                 files.append((name, added, removed))
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         return {'commit': commit, 'base': None, 'no_base': f'git could not compare it with a base ({exc})'}
     return {'commit': commit, 'base': base, 'commits': commits if state.get('fetch') else None, 'count': len(commits),
-            'files': files}
+            'files': files, 'deleted': sorted(deleted)}
 
 
 def review_section(change, chosen):
@@ -687,7 +691,8 @@ def review_section(change, chosen):
             lines.append(f'  and {len(commits) - REVIEW_COMMITS} older ones')
     files = change['files']
     lines.append(f'- Files that differ between them, lines added and removed ({len(files)}):')
-    lines += [f'  {name} +{added} -{removed}' for name, added, removed in files[:REVIEW_FILES]]
+    lines += [f'  {name} +{added} -{removed}' + (' (deleted)' if name in change['deleted'] else '')
+              for name, added, removed in files[:REVIEW_FILES]]
     if len(files) > REVIEW_FILES:
         lines.append(f'  and {len(files) - REVIEW_FILES} more')
     if not reads:

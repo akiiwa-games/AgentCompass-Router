@@ -137,6 +137,16 @@ class RollSendsItBesideTheWorker(Base):
         self.assertFalse(broken['sent'])
         self.assertIn('disk full', broken['said'])
 
+    def test_two_second_opinions_of_one_brief_in_the_same_second_have_their_own_folders(self):
+        # Rule (roll.send_second_opinion): each second opinion writes to a folder of its own, which its seat row and its
+        # answer are matched by (dispatch_registry.launch_records, second_opinion.outcome).
+        stamp = roll.registry.time.localtime()
+        folder = roll.registry.consult_folder
+        with patch.object(roll.registry, 'consult_folder', side_effect=lambda brief, when=None: folder(brief, stamp)):
+            first, _ = self.send()
+            second, _ = self.send()
+        self.assertNotEqual(first['out'], second['out'])
+
 
 class TheRunnerSendsOnceAndTellsTheParent(Base):
     CLIENT = ('import json, pathlib, sys\n'
@@ -172,6 +182,31 @@ class TheRunnerSendsOnceAndTellsTheParent(Base):
         self.assertEqual((refused['status'], code), ('not_sent', 1))
         self.assertIn('nothing was sent', sent[-1]['text'])
         self.assertIn('bridge is not running', sent[-1]['text'])
+
+    def test_a_notice_the_host_did_not_take_is_retried_under_its_id_and_a_second_run_delivers_it(self):
+        # Rule (second_opinion.run, redeliver): a notice the host did not take is retried, each retry asking the bridge
+        # to look for its id first (check_first) so it is never a second message; a second run of the job sends nothing
+        # to the advisor and delivers a notice the first run could not.
+        calls = []
+
+        def host(payload):
+            calls.append(payload)
+            return {'ok': True, 'sent': True} if payload.get('check_first') else {'ok': False, 'error': 'daemon unavailable'}
+
+        with patch.object(second_opinion, 'NOTICE_RETRY_SECONDS', (0,)):
+            result, _ = second_opinion.run(self.job('j4', 'answer'), send=host)
+        self.assertTrue(result['notice']['sent'])
+        self.assertEqual([c.get('check_first') for c in calls], [None, True])
+        self.assertEqual(len({c['message_id'] for c in calls}), 1)
+        down = lambda payload: calls.append(payload) or {'ok': False, 'error': 'daemon unavailable'}  # noqa: E731
+        with patch.object(second_opinion, 'NOTICE_RETRY_SECONDS', ()):
+            job = self.job('j5', 'answer')
+            result, _ = second_opinion.run(job, send=down)
+        self.assertFalse(result['notice']['sent'])
+        again, _ = second_opinion.run(job, send=host)
+        self.assertEqual((again['status'], again['notice']['sent'], calls[-1]['check_first']),
+                         ('already_started', True, True))
+        self.assertIn('divides by zero', calls[-1]['text'])
 
 
 class ASecondOpinionThatSendsNothingHoldsNoSeat(Base):
@@ -216,12 +251,14 @@ class TheSecondReaderIsToldTheChange(Base):
         ws.mkdir()
         git(ws, 'init', '-q')
         (ws / 'calc.py').write_text('x = 1\n', encoding='utf-8')
+        (ws / 'old.py').write_text('gone = 1\n', encoding='utf-8')
         git(ws, 'add', '-A')
         git(ws, 'commit', '-q', '-m', 'base')
         git(ws, 'remote', 'add', 'origin', 'https://git.example.org/o/r.git')
         git(ws, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
         base = subprocess.run(['git', '-C', str(ws), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
         (ws / 'calc.py').write_text('x = 1\ny = 2\n', encoding='utf-8')
+        git(ws, 'rm', '-q', 'old.py')
         git(ws, 'commit', '-q', '-am', 'add y')
         (ws / '.env').write_text('KEY=1\n', encoding='utf-8')
         git(ws, 'add', '-f', '.env')
@@ -230,10 +267,10 @@ class TheSecondReaderIsToldTheChange(Base):
         change = wt.review_change(state, probe=lambda address: True)
         self.assertEqual((change['base']['commit'], change['base']['url']), (base, 'https://git.example.org/o/r.git'))
         self.assertEqual((change['commits'], change['count']), (None, 2))
-        self.assertEqual(change['files'], [('calc.py', '1', '0')])
+        self.assertEqual(change['files'], [('calc.py', '1', '0'), ('old.py', '0', '1')])
         text = wt.review_section(change, {'mode': 'transfer'})
         for fact in (base, state['commit'], 'Commits between them: 2, on this machine only', 'calc.py +1 -0',
-                     'counts per file and no patch text'):
+                     'old.py +0 -1 (deleted)', 'counts per file and no patch text'):
             self.assertIn(fact, text)
         for held in ('.env', 'add y'):      # an unpushed commit's message stays on this machine, as its history does
             self.assertNotIn(held, text)

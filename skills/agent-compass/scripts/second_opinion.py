@@ -36,6 +36,7 @@ RUN_SECONDS = 3 * 3600
 NOTICE_INLINE = 8000        # an answer up to this long is in the notice whole, as a worker's final reply is
 NOTICE_SUMMARY = 1500
 NOTICE_PREFIX = 'agentcompass-second-opinion:'
+NOTICE_RETRY_SECONDS = (60, 300)    # waits before the retries of a notice the host did not take
 NOT_SENT = ('prepared', 'ui_preflight_failed', 'ui_surface_busy', 'not_sent')   # dispatch_registry.CONSULT_NOT_SENT
 DECLINED = 'No second opinion: declined for this roll (--no-second-opinion).'
 ADVICE = ('It is advice from a reader that ran nothing: no test or command was run and nothing was verified on any '
@@ -176,12 +177,13 @@ def notice(job, result):
     return head + body
 
 
-def deliver(job, text, send):
-    """Send the notice once under an id derived from the job (a repeated send of the same id is one message)."""
+def deliver(job, text, send, retry=False):
+    """Send the notice under an id derived from the job; a retry first looks for that id in the parent's timeline, so an
+    attempt whose outcome was not known is never a second message."""
     message_id = hashlib.sha256((NOTICE_PREFIX + job['job_id']).encode()).hexdigest()
     try:
         answer = send({'operation': 'send_notice', 'parent_id': job['parent_id'], 'text': text,
-                       'message_id': message_id, 'timeout_seconds': 60})
+                       'message_id': message_id, 'timeout_seconds': 60, **({'check_first': True} if retry else {})})
     except Exception as exc:     # noqa: BLE001 - the answer stays in its folder whatever the host says
         return {'sent': False, 'error': f'{type(exc).__name__}: {exc}'[:200]}
     answer = answer if isinstance(answer, dict) else {}
@@ -198,8 +200,7 @@ def run(job_path, send=None):
         with open(marker, 'x', encoding='utf-8') as handle:
             handle.write(json.dumps({'pid': os.getpid(), 'at': datetime.now(timezone.utc).isoformat()}))
     except FileExistsError:
-        return {'status': 'already_started', 'out': job['out'],
-                'next': f"This second opinion was already started; nothing was sent again. Its answer arrives in {job['out']}."}, 0
+        return redeliver(job, job_path.with_suffix('.result.json'), send), 0
     log = job_path.with_suffix('.log')
     started = time.monotonic()
     with open(log, 'wb') as handle:
@@ -217,20 +218,45 @@ def run(job_path, send=None):
     if result['status'] == 'not_sent' and (held := release_seat(job.get('dispatch_id'), job.get('parent_id'),
                                                                 f"nothing was sent: {result['reason']}")):
         result['seat'] = held
-    text = notice(job, result)
+    result['notice_text'] = notice(job, result)
     if job.get('notify') and job.get('parent_id'):
-        if send is None:
-            import dispatch_flow
-            send = dispatch_flow.host_call
-        result['notice'] = deliver(job, text, send)
-    else:
-        result['notice_text'] = text
+        result['notice'] = deliver(job, result['notice_text'], send or _host_call())
+        for wait in NOTICE_RETRY_SECONDS:
+            if result['notice']['sent'] or result['notice'].get('error') == 'parent_unavailable':
+                break
+            time.sleep(wait)
+            result['notice'] = deliver(job, result['notice_text'], send or _host_call(), retry=True)
+    _save(job_path.with_suffix('.result.json'), result)
+    return result, {'completed': 0, 'not_sent': 1, 'incomplete': 3}.get(result['status'], 3)
+
+
+def redeliver(job, result_path, send=None):
+    """A second run of a started job: nothing is sent to the advisor again; a notice its first run could not deliver is
+    delivered now (as a retry), else what the first run left is said."""
     try:
-        job_path.with_suffix('.result.json').write_text(json.dumps(result, ensure_ascii=False, indent=1) + '\n',
-                                                        encoding='utf-8', newline='\n')
+        done = json.loads(result_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        done = None
+    said = {'status': 'already_started', 'out': job['out'],
+            'next': f"This second opinion was already started; nothing was sent again. Its answer arrives in {job['out']}."}
+    if not (done and job.get('notify') and job.get('parent_id') and done.get('notice_text')
+            and not (done.get('notice') or {}).get('sent')):
+        return said
+    done['notice'] = deliver(job, done['notice_text'], send or _host_call(), retry=True)
+    _save(result_path, done)
+    return dict(said, notice=done['notice'])
+
+
+def _host_call():
+    import dispatch_flow
+    return dispatch_flow.host_call
+
+
+def _save(path, result):
+    try:
+        path.write_text(json.dumps(result, ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
     except OSError:
         pass
-    return result, {'completed': 0, 'not_sent': 1, 'incomplete': 3}.get(result['status'], 3)
 
 
 def main(argv=None):

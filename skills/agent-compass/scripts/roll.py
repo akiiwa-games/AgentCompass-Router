@@ -1078,7 +1078,10 @@ def send_second_opinion(args, found, decision, task, text, parent, parent_host, 
     bundle = found['bundle']
     remote = remote_workspace(args, decision, bundle, workspace)
     _, prompt_file = prepare_consult_prompt(text)
+    job_id = uuid.uuid4().hex[:16]
+    # Its own folder, also for two rolls of one brief in the same second: the seat row and the answer are matched to it.
     target = registry.consult_folder(args.brief if args.brief is not None else prompt_file)
+    target = target.with_name(f'{target.name}-{job_id[:8]}')
     before = second_opinion.SECTION
     given = ['--prompt', str(prompt_file), '--out', str(target)]
     if remote:
@@ -1090,7 +1093,6 @@ def send_second_opinion(args, found, decision, task, text, parent, parent_host, 
         prompt_file.write_bytes(prompt_file.read_bytes() + b'\n' + before.encode('utf-8'))
         given += ['--answer-note', workspace_transfer.RAN_NOTHING]
         chosen = None
-    job_id = uuid.uuid4().hex[:16]
     public_data.effect('chatgpt-web second opinion')    # its seat is recorded and its command started: never repeated
     # The seat is held from now; the client's own submission line later sets its time, and a prompt the client records
     # as not sent frees it (dispatch_registry.launch_records, consult_not_sent); a runner that never starts, or that ends
