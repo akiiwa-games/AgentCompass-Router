@@ -174,12 +174,44 @@ class TheRunnerSendsOnceAndTellsTheParent(Base):
         self.assertIn('bridge is not running', sent[-1]['text'])
 
 
+class ASecondOpinionThatSendsNothingHoldsNoSeat(Base):
+    CLIENT = TheRunnerSendsOnceAndTellsTheParent.CLIENT
+
+    def test_a_runner_that_never_starts_or_a_client_that_ends_before_its_record_frees_the_seat(self):
+        # Rule (roll.send_second_opinion, second_opinion.run -> release_seat): the seat roll records is freed when nothing
+        # was sent: the runner did not start, or the client ended before its output folder held a record (which the
+        # registry would otherwise read as sent, dispatch_registry.consult_not_sent).
+        accounts = account_fleet.load_accounts()
+
+        def counted(dispatch_id):
+            return [r['at'] is not None for r in registry.launch_records(accounts) if r['dispatch_id'] == dispatch_id]
+
+        with patch.object(host_job, 'ends_children', return_value=False),                 patch.object(second_opinion, 'start', side_effect=OSError('no executable')):
+            res, code = roll.with_second_opinion(self.args(), dict(RollSendsItBesideTheWorker.LAUNCHED), 0, plan(),
+                                                 {'task_id': 't-1'}, 'b', 'parent-a', 'paseo', None)
+        self.assertIn('no executable', res['second_opinion']['said'])
+        [row] = [r for r in registry.read_dispatches() if r.get('decision_id') == 'd-test/second-opinion']
+        self.assertEqual(counted(row['dispatch_id']), [False])
+        out = self.root / 'j3-out'
+        seat = registry.record_external_launch('chatgpt-web', 'j3', 'd-j3/second-opinion', advisor_bundle()[1],
+                                               parent_id='parent-a', consult_out=str(out))
+        self.assertEqual(counted(seat['dispatch_id']), [True])
+        job = second_opinion.write_job('j3', [sys.executable, '-c', self.CLIENT, str(out), 'refuse'], out,
+                                       parent_id='parent-a', notify=True, label='chatgpt-web/advisor', title='Review',
+                                       dispatch_id=seat['dispatch_id'])
+        sent = []
+        result, _ = second_opinion.run(job, send=lambda payload: sent.append(payload) or {'ok': True, 'sent': True})
+        self.assertEqual((result['status'], counted(seat['dispatch_id'])), ('not_sent', [False]))
+        self.assertIn('its seat is free again', sent[-1]['text'])
+
+
 class TheSecondReaderIsToldTheChange(Base):
     def test_it_is_told_the_base_the_commits_and_files_between_and_that_a_comparison_gives_counts_only(self):
         # Rule (workspace_transfer.review_change, review_section): the base is the newest commit of the workspace's
-        # history a public remote holds; the commits after it and the sendable files that differ are named with their
-        # counts; the reader is told that its comparison of two commits gives counts and no patch text. A base no
-        # stranger can read is said, not guessed.
+        # history a public remote holds; the commits after it are counted (their messages named only for a public
+        # commit) and the sendable files that differ are named with their counts; a reader whose connector is granted
+        # is told that its comparison of two commits gives counts and no patch text, one without it that it cannot read
+        # the base. A base no stranger can read is said, not guessed.
         ws = self.root / 'r'
         ws.mkdir()
         git(ws, 'init', '-q')
@@ -197,12 +229,19 @@ class TheSecondReaderIsToldTheChange(Base):
         state = wt.read(roll.host_placement.canonical_dir(ws), probe=lambda address: False)
         change = wt.review_change(state, probe=lambda address: True)
         self.assertEqual((change['base']['commit'], change['base']['url']), (base, 'https://git.example.org/o/r.git'))
-        self.assertEqual([subject for _, subject in change['commits']], ['add env', 'add y'])
+        self.assertEqual((change['commits'], change['count']), (None, 2))
         self.assertEqual(change['files'], [('calc.py', '1', '0')])
         text = wt.review_section(change, {'mode': 'transfer'})
-        for fact in (base, state['commit'], 'add y', 'calc.py +1 -0', 'counts per file and no patch text'):
+        for fact in (base, state['commit'], 'Commits between them: 2, on this machine only', 'calc.py +1 -0',
+                     'counts per file and no patch text'):
             self.assertIn(fact, text)
-        self.assertNotIn('.env', text)
+        for held in ('.env', 'add y'):      # an unpushed commit's message stays on this machine, as its history does
+            self.assertNotIn(held, text)
+        public = wt.review_change(dict(state, fetch={'url': 'https://git.example.org/o/r.git'}))
+        self.assertIn('add env', wt.review_section(public, {'mode': 'fetch'}))
+        packet = wt.review_section(change, {'mode': 'packet'})
+        self.assertIn('which you cannot read in this conversation', packet)
+        self.assertNotIn('through your connector', packet)
         unread = wt.review_change(state, probe=lambda address: False)
         self.assertIsNone(unread['base'])
         self.assertIn('No base you can read', wt.review_section(unread, {'mode': 'transfer'}))

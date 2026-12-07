@@ -98,15 +98,30 @@ def held_line(found):
     return f"No second opinion: {found['label']} is out for this brief: {found['why']}."
 
 
-def write_job(job_id, command, out, *, parent_id, notify, label, title):
-    """The job file the runner reads: the consultation command, its output folder and whom to tell."""
+def write_job(job_id, command, out, *, parent_id, notify, label, title, dispatch_id=None):
+    """The job file the runner reads: the consultation command, its output folder, whom to tell and the registry row
+    that holds its seat."""
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     path = JOBS_DIR / f'{job_id}.json'
     path.write_text(json.dumps({'job_id': job_id, 'command': [str(c) for c in command], 'out': str(out),
                                 'parent_id': parent_id, 'notify': bool(notify), 'label': label, 'title': title,
-                                'created_at': datetime.now(timezone.utc).isoformat()}, ensure_ascii=False, indent=1)
-                    + '\n', encoding='utf-8', newline='\n')
+                                'dispatch_id': dispatch_id, 'created_at': datetime.now(timezone.utc).isoformat()},
+                               ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
     return path
+
+
+def release_seat(dispatch_id, parent_id, reason):
+    """Free the advisor's seat the registry row holds for a consultation that sent nothing (the runner never started, or
+    the client ended before its output folder held a record: dispatch_registry.consult_not_sent reads an unreadable
+    record as sent). Returns None when the seat is free, else why it is still counted."""
+    if not dispatch_id:
+        return None
+    import dispatch_registry
+    try:
+        dispatch_registry.release(dispatch_id, parent_id, reason[:300], failed=True, not_sent='second_opinion_not_sent')
+    except Exception as exc:     # noqa: BLE001 - said in the notice; the seat then ends with its cadence window
+        return f'{type(exc).__name__}: {exc}'[:200]
+    return None
 
 
 def start(argv):
@@ -152,7 +167,9 @@ def notice(job, result):
                 + (f"The part that arrived is in {result['partial']}: read it as incomplete. " if result.get('partial') else '')
                 + f'Do not send the brief to it again.\n{ADVICE}\n')
     elif status == 'not_sent':
-        body = f"nothing was sent ({result['reason']}), so there is no second opinion this time and its seat is free again.\n"
+        body = (f"nothing was sent ({result['reason']}), so there is no second opinion this time"
+                + (f"; its seat could not be freed ({result['seat']}) and counts until its window ends.\n"
+                   if result.get('seat') else ' and its seat is free again.\n'))
     else:
         body = (f"whether the prompt was sent is not known ({result['reason']}); do not send it again: "
                 f"{result['state']} says what the bridge saw.\n")
@@ -197,6 +214,9 @@ def run(job_path, send=None):
             code = None
     result = dict(outcome(job['out'], code, log.read_text(encoding='utf-8', errors='replace')),
                   out=job['out'], seconds=round(time.monotonic() - started))
+    if result['status'] == 'not_sent' and (held := release_seat(job.get('dispatch_id'), job.get('parent_id'),
+                                                                f"nothing was sent: {result['reason']}")):
+        result['seat'] = held
     text = notice(job, result)
     if job.get('notify') and job.get('parent_id'):
         if send is None:

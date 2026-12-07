@@ -734,7 +734,13 @@ def dry_run_answer(out, args, decision, workspace):
     if bundle.get('provider') in host_placement.REMOTE_SURFACES and (
             remote := remote_workspace(args, decision, bundle, workspace)):
         out = dict(out, remote_workspace=workspace_transfer.preview(remote['state'], remote['chosen']))
-    if (found := second_opinion.route(decision)) is not None:
+    try:
+        found = second_opinion.route(decision)
+    except Exception as exc:    # noqa: BLE001 - as at a launch (with_second_opinion): the dry run's answer stands
+        found = None
+        out = dict(out, second_opinion={'sent': False, 'said': f'No second opinion: it could not be prepared '
+                                                               f'({type(exc).__name__}: {str(exc)[:200]}).'})
+    if found is not None:
         out = dict(out, second_opinion={'sent': False, 'said': (
             second_opinion.DECLINED if getattr(args, 'no_second_opinion', False) else
             second_opinion.held_line(found) if found['why'] else
@@ -1086,17 +1092,25 @@ def send_second_opinion(args, found, decision, task, text, parent, parent_host, 
         chosen = None
     job_id = uuid.uuid4().hex[:16]
     public_data.effect('chatgpt-web second opinion')    # its seat is recorded and its command started: never repeated
-    if decision.get('decision_id'):
-        # The seat is held from now; the client's own submission line later sets its time, and a prompt the client
-        # records as not sent frees it (dispatch_registry.launch_records, consult_not_sent).
-        registry.record_external_launch('chatgpt-web', job_id, f"{decision['decision_id']}/second-opinion", bundle,
-                                        parent_id=parent, task_id=f"{task.get('task_id')}/second-opinion",
-                                        profile=decision.get('task_profile'), brief_path=task.get('brief_path'),
-                                        consult_out=str(target))
+    # The seat is held from now; the client's own submission line later sets its time, and a prompt the client records
+    # as not sent frees it (dispatch_registry.launch_records, consult_not_sent); a runner that never starts, or that ends
+    # with nothing sent, releases it (second_opinion.release_seat).
+    seat = registry.record_external_launch(
+        'chatgpt-web', job_id, f"{decision['decision_id']}/second-opinion", bundle, parent_id=parent,
+        task_id=f"{task.get('task_id')}/second-opinion", profile=decision.get('task_profile'),
+        brief_path=task.get('brief_path'), consult_out=str(target)) if decision.get('decision_id') else None
     notify = parent_host == 'paseo' and bool(parent)
-    job = second_opinion.write_job(job_id, entry.argv('chatgpt-web', *given), target, parent_id=parent, notify=notify,
-                                   label=found['label'], title=getattr(args, 'title', None) or title_of(text))
-    argv = entry.argv('second-opinion', '--job', str(job))
+    background = notify and not host_job.ends_children()
+    try:
+        job = second_opinion.write_job(job_id, entry.argv('chatgpt-web', *given), target, parent_id=parent,
+                                       notify=notify, label=found['label'],
+                                       title=getattr(args, 'title', None) or title_of(text),
+                                       dispatch_id=(seat or {}).get('dispatch_id'))
+        argv = entry.argv('second-opinion', '--job', str(job))
+        pid = second_opinion.start(argv) if background else None
+    except Exception as exc:
+        second_opinion.release_seat((seat or {}).get('dispatch_id'), parent, f'the runner did not start: {exc}')
+        raise
     reads = (f" and commit {remote['state']['commit'][:10]}" + (
         f" through branch {chosen['planned']['branch']} of the private transfer repository {chosen['planned']['repo']} "
         '(pushed right before it sends, removed when the answer is complete)' if chosen.get('mode') == 'transfer' else
@@ -1104,8 +1118,7 @@ def send_second_opinion(args, found, decision, task, text, parent, parent_host, 
              if remote else '')
     head = f"Second opinion: {found['label']} reads this brief{reads}."
     out = {'sent': None, 'job': str(job), 'out': str(target), 'prompt_file': str(prompt_file)}
-    if notify and not host_job.ends_children():
-        pid = second_opinion.start(argv)
+    if background:
         return dict(out, sent=True, pid=pid, said=(
             f'{head} Sent in the background (pid {pid}); its answer comes to you as a message when it is complete '
             f'(GPT-6 Pro takes about 10 minutes or more). {second_opinion.ADVICE}'))
@@ -2335,7 +2348,6 @@ def _run(args, judge):
     if args.dry_run:
         return dry_run_answer(out, args, decision, canonical_ws), 0
     bundle = decision.get('selected_bundle') or {}
-    provider = bundle.get('provider')
     if decision.get('choice') in (None, 'none') or not bundle:
         return dict(out, launched=False, dispatch_mode='none', caller_action='execute_self_or_ask_user',
                     next=decision.get('next') or none_next(decision)), 2
@@ -2343,10 +2355,9 @@ def _run(args, judge):
         wait = (decision.get('decision') or {}).get('start_after_hours')
         return dict(out, launched=False, dispatch_mode='defer', caller_action='wait_for_reset',
                     start_after_hours=wait, next=defer_next(decision, wait, named=bool(named_route_given(args)))), 2
-    brief_text = text
     res, code = _launch(args, judge, out, decision, task, text, parent, parent_host, parent_address, canonical_ws,
                         parent_model)
-    return with_second_opinion(args, res, code, decision, task, brief_text, parent, parent_host, canonical_ws)
+    return with_second_opinion(args, res, code, decision, task, text, parent, parent_host, canonical_ws)
 
 
 def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_address, canonical_ws, parent_model):

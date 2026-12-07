@@ -631,7 +631,8 @@ def _public_ancestor(workspace, commit, probe):
 def review_change(state, probe=answers_a_stranger):
     """What a second reader of a review is told of the change, read from git: the base it compares the workspace's commit
     with (for a public commit its first parent there; else the newest commit of its history a public remote holds), the
-    commits between them and the sendable files that differ with their line counts. None without a commit."""
+    commits between them (their messages only when the commit is public: an unpushed commit's history stays on this
+    machine, transfer_repo) and the sendable files that differ with their line counts. None without a commit."""
     workspace, commit = state['dir'], state.get('commit')
     if not commit:
         return None
@@ -653,7 +654,8 @@ def review_change(state, probe=answers_a_stranger):
                 files.append((name, added, removed))
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         return {'commit': commit, 'base': None, 'no_base': f'git could not compare it with a base ({exc})'}
-    return {'commit': commit, 'base': base, 'commits': commits, 'files': files}
+    return {'commit': commit, 'base': base, 'commits': commits if state.get('fetch') else None, 'count': len(commits),
+            'files': files}
 
 
 def review_section(change, chosen):
@@ -670,17 +672,26 @@ def review_section(change, chosen):
         lines.append(f"- No base you can read: {change['no_base']}. Review the files as the commit holds them, and say "
                      'which findings would need the earlier version to confirm.')
         return '\n'.join(lines) + '\n'
-    lines.append(f"- Base: {base['commit']} of {base['url']}, read through your connector at that full sha.")
+    reads = chosen.get('mode') in ('fetch', 'transfer')     # the consultation's connector is granted (consult_reading)
+    lines.append(f"- Base: {base['commit']} of {base['url']}, " + (
+        'read through your connector at that full sha.' if reads else
+        'which you cannot read in this conversation: review the files as the commit holds them, and say which findings '
+        'would need the earlier version to confirm.'))
     commits = change['commits']
-    lines.append(f'- Commits between them, newest first ({len(commits)}):')
-    lines += [f'  {sha[:12]} {subject}' for sha, subject in commits[:REVIEW_COMMITS]]
-    if len(commits) > REVIEW_COMMITS:
-        lines.append(f'  and {len(commits) - REVIEW_COMMITS} older ones')
+    if commits is None:
+        lines.append(f"- Commits between them: {change['count']}, on this machine only; their messages are not sent.")
+    else:
+        lines.append(f'- Commits between them, newest first ({len(commits)}):')
+        lines += [f'  {sha[:12]} {subject}' for sha, subject in commits[:REVIEW_COMMITS]]
+        if len(commits) > REVIEW_COMMITS:
+            lines.append(f'  and {len(commits) - REVIEW_COMMITS} older ones')
     files = change['files']
     lines.append(f'- Files that differ between them, lines added and removed ({len(files)}):')
     lines += [f'  {name} +{added} -{removed}' for name, added, removed in files[:REVIEW_FILES]]
     if len(files) > REVIEW_FILES:
         lines.append(f'  and {len(files) - REVIEW_FILES} more')
+    if not reads:
+        return '\n'.join(lines) + '\n'
     lines.append('- Comparing two commits through your connector returns counts per file and no patch text'
                  + (', and the base and the commit are in two different repositories here' if chosen.get('mode') != 'fetch'
                     else '') + ': to see a change, read the file at the base and at the commit by line ranges, a few '
