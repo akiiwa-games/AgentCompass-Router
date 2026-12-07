@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 import unpack_files
 
@@ -40,6 +41,21 @@ class UnpackTests(unittest.TestCase):
         reply = f'=== FILE: a.txt sha256={sha} ===\nno newline\n=== END FILE ===\n'
         self.assertEqual(unpack_files.unpack(reply, self.out), [('a.txt', 'ok')])
         self.assertEqual((self.out / 'a.txt').read_bytes(), b'no newline')
+
+    def test_a_file_holding_the_end_marker_comes_back_whole_or_is_refused_by_that_name(self):
+        # Rule (unpack_files.parse): a block ends where its content matches its sha256, so a file that holds the line
+        # `=== END FILE ===` comes back whole; when no end matches, the refusal names the marker, not a bare mismatch.
+        content = 'before\n=== END FILE ===\nafter\n'
+        reply = block('doc.md', content) + block('b.py', 'y = 2\n')
+        self.assertEqual(unpack_files.unpack(reply, self.out), [('doc.md', 'ok'), ('b.py', 'ok')])
+        self.assertEqual((self.out / 'doc.md').read_text(encoding='utf-8'), content)
+        root = Path(self.directory.name) / 'ws'
+        root.mkdir()
+        manifest = {'root': str(root), 'apply': True, 'files': {}}
+        with unittest.mock.patch.object(unpack_files, 'git_ignores', return_value=False):
+            said = unpack_files.apply(block('doc.md', content, claimed='0' * 64), manifest)
+        self.assertEqual(said, [('doc.md', 'marker')])
+        self.assertFalse((root / 'doc.md').exists())
 
     def test_a_wrong_hash_writes_nothing_unless_asked_to_keep_it_unverified(self):
         reply = block('a.py', 'x = 1\n', claimed='0' * 64)
