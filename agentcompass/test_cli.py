@@ -88,7 +88,7 @@ class CliTests(unittest.TestCase):
 
         data_dir, refs_dir = test_refresh_entry.build_calibration_fixture(self.home / "cal-fixture")
         done = self.run_cli("data", "refresh", "--no-fetch", "--data", str(data_dir), "--references", str(refs_dir))
-        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        self.assertIn(done.returncode, test_refresh_entry.RAN, done.stderr + done.stdout)
         for name in (
             "public-measurements.json",
             "five-axis-scores.json",
@@ -98,7 +98,7 @@ class CliTests(unittest.TestCase):
             self.assertTrue((refs_dir / name).is_file(), name)
         before_scores = (refs_dir / "five-axis-scores.json").read_bytes()
         done_again = self.run_cli("data", "refresh", "--no-fetch", "--data", str(data_dir), "--references", str(refs_dir))
-        self.assertEqual(done_again.returncode, 0, done_again.stderr + done_again.stdout)
+        self.assertIn(done_again.returncode, test_refresh_entry.RAN, done_again.stderr + done_again.stdout)
         self.assertEqual((refs_dir / "five-axis-scores.json").read_bytes(), before_scores)
 
         # Outside a git checkout, the commands that write shipped files refuse and point an install at `data --refresh`;

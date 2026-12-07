@@ -46,8 +46,8 @@ in this skill's directory. It reads `~/.dot2api/client.json` unless `DOT2API_BAS
 - `status --task-id <id>` reads the task once without waiting (or waits up to `--wait <seconds>` if given) and prints `status`, `attempts` and the ages; pass `--apply-to <workspace_dir>` or `--output <reply.md>` to apply returned files as soon as `status` sees `completed`.
 
 **Work on a workspace (`agentcompass roll --workspace <dir>` chose Dot).** The parent names no file and writes no
-transfer command. `roll` reads from git what the workspace holds and sends only what git tracks or would track (never an
-ignored file, one named as credentials or keys, or one that is not text): Dot fetches a public, pushed commit itself
+transfer command. `roll` reads from git what the workspace holds and sends only what git tracks (never an
+ignored file, one git does not track yet, one named as credentials or keys, or one that is not text): Dot fetches a public, pushed commit itself
 (`git fetch --depth=1 <https address> <commit>`, no credential) and the uncommitted files ride in the packet, or, for a
 private repository, an unpushed commit or no remote, every file rides in the packet (`--files-from <list> --base-dir
 <dir>`), each only within one packet (45,000 bytes). `roll` writes a manifest of what Dot was shown; its `next_argv` is

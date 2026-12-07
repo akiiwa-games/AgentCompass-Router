@@ -13,8 +13,9 @@ SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 app = importlib.util.module_from_spec(SPEC)
 LOADER.exec_module(app)
 
-ALL_RUNNING = dict(dot="运行中", web="运行中", float="运行中",
-                   easytier="运行中（2 个对端）", muse=app.DISABLED)
+ALL_RUNNING = dict(dot=app.Status("运行中", "ok"), web=app.Status("运行中", "ok"), float=app.Status("运行中", "ok"),
+                   easytier=app.Status("运行中（2 个对端）", "ok"), muse=app.Status(app.DISABLED, "idle"))
+STOPPED = app.Status("已停止", "stopped")
 
 
 def setUpModule():
@@ -332,13 +333,21 @@ class IconTests(TrayTestCase):
         self.assertEqual(app.draw_icon().getpixel(self.STATUS)[:3], app.STATUS_COLOURS["ok"])
         app.PRIORITY = {"label": "优先中：Astra", "entries": [{"id": "a"}], "targets": []}
         self.assertEqual(app.draw_icon().getpixel(self.STATUS)[:3], app.STATUS_COLOURS["attention"])
-        app.STATE["float"] = "已停止"
+        app.STATE["float"] = STOPPED
         self.assertEqual(app.draw_icon().getpixel(self.STATUS)[:3], app.STATUS_COLOURS["error"])
 
     def test_a_stopped_plugin_is_an_error_but_a_disabled_one_is_not(self):
         self.assertEqual(app.health(), "ok")
-        app.STATE["dot"] = "已停止"
+        app.STATE["dot"] = STOPPED
         self.assertEqual(app.health(), "error")
+        app.PLUGINS["dot2api"]["enabled"] = False
+        self.assertEqual(app.health(), "ok")
+
+    def test_a_dot_with_a_fault_is_never_shown_as_normal(self):
+        for kind in ("warn", "error"):
+            app.STATE["dot"] = app.Status("any words", kind)
+            self.assertNotEqual(app.draw_icon().getpixel(self.STATUS)[:3], app.STATUS_COLOURS["ok"])
+            self.assertNotIn("正常", app.title())
         app.PLUGINS["dot2api"]["enabled"] = False
         self.assertEqual(app.health(), "ok")
 
@@ -348,7 +357,7 @@ class IconTests(TrayTestCase):
         self.assertTrue(title.startswith("AgentCompass · 正常"))
         self.assertNotIn("Web", title)
         self.assertIn("Dot 运行中", title)
-        app.STATE.update({key: "x" * 40 for key in ALL_RUNNING if key != "monitor"})
+        app.STATE.update({key: app.Status("x" * 40, "ok") for key in ALL_RUNNING if key != "monitor"})
         self.assertLessEqual(len(app.title()), app.TITLE_LIMIT)
 
     def test_on_demand_grok_bot_has_no_runtime_status_in_title(self):
@@ -362,13 +371,14 @@ class RefreshTests(TrayTestCase):
         probe = mock.patch.object(app.easytier, "snapshot", return_value={"state": "running", "pids": [1], "peers": None})
         probe.start()
         self.addCleanup(probe.stop)
-        label = mock.patch.object(app.easytier, "label", return_value="运行中（2 个对端）")
+        label = mock.patch.object(app.easytier, "label", return_value=app.Status("运行中（2 个对端）", "ok"))
         label.start()
         self.addCleanup(label.stop)
 
     def labels(self, **overrides):
-        values = {"dot_label": "运行中", "chatgpt_label": "运行中",
-                  "usage_float_label": "运行中"}
+        running = app.Status("运行中", "ok")
+        values = {"dot_label": running, "chatgpt_label": running,
+                  "usage_float_label": running}
         values.update(overrides)
         return mock.patch.multiple(app.services, **{name: (lambda v=value: v) for name, value in values.items()})
 
@@ -380,7 +390,7 @@ class RefreshTests(TrayTestCase):
 
     def test_a_change_redraws_the_icon_retitles_it_and_rebuilds_the_menu(self):
         icon = mock.Mock()
-        with self.labels(chatgpt_label="已停止"):
+        with self.labels(chatgpt_label=STOPPED):
             app.refresh(icon)
         self.assertEqual(app.STATE["web"], "已停止")
         self.assertIn("Web 已停止", icon.title)
@@ -456,6 +466,30 @@ class WatchTests(TrayTestCase):
         renew, thread = self.run_watch_once()
         renew.assert_not_called()
         thread.assert_not_called()
+
+    def test_a_step_that_raises_is_logged_and_never_stops_the_steps_after_it(self):
+        broken = mock.Mock(side_effect=TypeError("broke"))
+        failing = mock.patch.dict(app.FAILING, clear=True)
+        failing.start()
+        self.addCleanup(failing.stop)
+        with mock.patch.object(app, "log_error") as logged, \
+                mock.patch.object(app.services, "renew_dot_tokens", broken):
+            renew, thread = self.run_watch_once()
+        renew.assert_called_once_with()
+        self.assertIs(thread.call_args.kwargs["target"], app.reconnect_dot)
+        logged.assert_called_once_with(broken.side_effect)
+        with mock.patch.object(app, "log_error"), mock.patch.object(app.services, "repair_tunnel", broken), \
+                mock.patch.object(app.dot_reconnect, "reconnect", return_value=None) as reconnect:
+            app.reconnect_dot(mock.Mock())
+        reconnect.assert_called_once_with()
+
+    def test_a_step_that_keeps_failing_the_same_way_is_logged_once_until_it_changes_or_succeeds(self):
+        outcomes = [OSError("a"), OSError("a"), OSError("b"), None, OSError("b")]
+        step = mock.Mock(side_effect=outcomes)
+        with mock.patch.dict(app.FAILING, clear=True), mock.patch.object(app, "log_error") as logged:
+            for _ in outcomes:
+                app.attempt("step", step)
+        self.assertEqual([call.args[0] for call in logged.call_args_list], [outcomes[0], outcomes[2], outcomes[4]])
 
     def test_every_main_exit_stops_periodic_children_including_wm_stop_and_icon_error(self):
         for outcome in (lambda _setup: None, RuntimeError("icon loop crashed")):

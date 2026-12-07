@@ -13,7 +13,7 @@
       "secondary_kind": "none",
       "secondary_level": 0,
       "access": "write",
-      "needs_repo_files": false,
+      "needs_repo_files": true,
       "local_only": true,
       "needs_visual": false,
       "wants_fast": false,

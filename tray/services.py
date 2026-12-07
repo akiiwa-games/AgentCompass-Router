@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from i18n import translate as _tr
+from i18n import Status, translate as _tr
 
 import csv
 from datetime import datetime, timedelta, timezone
@@ -625,63 +625,75 @@ def stop_muse2api() -> str:
     return _tr("已停止 Muse2API")
 
 
-def muse_label() -> str:
+def muse_label() -> Status:
     if "muse2api" in UPDATING_COMPONENTS:
-        return _tr("更新中")
+        return Status(_tr("更新中"), "warn")
     if not gateways.muse_built():
-        return _tr("未安装")
+        return Status(_tr("未安装"), "idle")
     if muse_ready():
-        return _tr("运行中")
-    return _tr("启动中") if listener_pid(gateways.MUSE_PORT) is not None else _tr("已停止")
+        return Status(_tr("运行中"), "ok")
+    if listener_pid(gateways.MUSE_PORT) is not None:
+        return Status(_tr("启动中"), "warn")
+    return Status(_tr("已停止"), "stopped")
 
 
+# A fault takes the Dot out of dispatch: "error" needs the user's repair, "warn" ends by the tray or one click.
 DOT_FAULT_LABELS = {
-    "dot_credential_expired": "凭据已过期，等待自动续期",
-    "dot_credential_revoked": "凭据已被撤销",
-    "dot_credential_unknown": "凭据不在数据库中",
-    "dot_plugin_not_connected": "Dot 未连接到当前地址",
-    "dot_paused_in_chatgpt": "Dot 在 ChatGPT 中已暂停",
+    "dot_credential_expired": ("凭据已过期，等待自动续期", "warn"),
+    "dot_credential_revoked": ("凭据已被撤销", "error"),
+    "dot_credential_unknown": ("凭据不在数据库中", "error"),
+    "dot_plugin_not_connected": ("Dot 未连接到当前地址", "warn"),
+    "dot_paused_in_chatgpt": ("Dot 在 ChatGPT 中已暂停", "warn"),
 }
 
 
-def dot_label() -> str:
+def dot_label() -> Status:
     if not dot_ready():
-        return _tr("启动失败：{0}").format(_dot_start_failure) if _dot_start_failure else _tr("已停止")
+        if _dot_start_failure:
+            return Status(_tr("启动失败：{0}").format(_dot_start_failure), "error")
+        return Status(_tr("已停止"), "stopped")
     import dot_health
     fault = dot_health.credential_fault(Path.home(), os.environ) or dot_health.plugin_fault(
         Path.home(), STATE_DIR, bridge_installed=(bridge_home() / "config.json").is_file())
     if fault:
-        return _tr(DOT_FAULT_LABELS[fault])
+        text, kind = DOT_FAULT_LABELS[fault]
+        return Status(_tr(text), kind)
     if not tunnel_pids():
-        return _tr("服务已开，隧道未开")
-    return _tr("隧道无响应，将自动重建") if _tunnel_down_since is not None else _tr("运行中")
+        return Status(_tr("服务已开，隧道未开"), "warn")
+    if _tunnel_down_since is not None:
+        return Status(_tr("隧道无响应，将自动重建"), "warn")
+    return Status(_tr("运行中"), "ok")
 
 
-def chatgpt_label() -> str:
+def chatgpt_label() -> Status:
     if chatgpt_ready():
         import provider_inventory
         if provider_inventory.consult_blocker(bridge_home()):
-            return _tr("运行中，模型选不上")
-        return _tr("运行中")
-    return _tr("启动中") if chatgpt_main_pid() is not None else _tr("已停止")
+            return Status(_tr("运行中，模型选不上"), "warn")
+        return Status(_tr("运行中"), "ok")
+    if chatgpt_main_pid() is not None:
+        return Status(_tr("启动中"), "warn")
+    return Status(_tr("已停止"), "stopped")
 
 
 def node_path() -> Path:
     return runtime_paths.node_path()
 
 
-def usage_float_label() -> str:
+def usage_float_label() -> Status:
     try:
         directory = Path(os.environ.get("ROUTER_STATE_DIR") or STATE_DIR)
         status = json.loads((directory / "mpv-provision-status.json").read_text(encoding="utf-8"))
         if status.get("status") in ("warning", "interrupted"):
-            return status["message"]
+            return Status(status["message"], "warn")
     except (OSError, ValueError, KeyError):
         pass
     if local_controls.read_snapshot("usage-float"):
-        return _tr("运行中")
+        return Status(_tr("运行中"), "ok")
     child = _component_children.get("usage-float")
-    return _tr("启动中") if child and child.poll() is None else _tr("已停止")
+    if child and child.poll() is None:
+        return Status(_tr("启动中"), "warn")
+    return Status(_tr("已停止"), "stopped")
 
 
 def stop_component_ui(component: str, timeout: float = 15) -> str:
@@ -829,10 +841,11 @@ def plugin_stop(plugin_id: str) -> str:
     raise ValueError(f"unknown plugin {plugin_id}")
 
 
-def plugin_label(plugin_id: str) -> str:
+def plugin_label(plugin_id: str) -> Status:
     if plugin_id == 'grok-bot':
         import grok_bot_cli
-        return grok_bot_cli.snapshot()['label']
+        reading = grok_bot_cli.snapshot()
+        return Status(reading['label'], reading['kind'])
     return {"dot2api": dot_label, "chatgpt-web": chatgpt_label, "muse2api": muse_label,
             "easytier": lambda: easytier.label(easytier.snapshot()), "usage-float": usage_float_label}[plugin_id]()
 
@@ -929,15 +942,16 @@ def _submit_renewal(expires: float) -> None:
 
 
 TOKEN_RENEW_WINDOW = 7 * 24 * 60 * 60
-_token_renewal_failure = ""
+TOKEN_FAILURE_REPEAT = 24 * 60 * 60
+_token_renewal_failures: dict[str, tuple[str, float]] = {}    # principal -> (failure, when the user was told)
 
 
 def _dot_cli(*arguments: str) -> str:
     done = run_hidden([str(uv_path()), "run", "--directory", str(DOT_ROOT), "--no-sync", "dot2api",
                       "--data-dir", str(LOG_DIR / "data"), *arguments])
     if done.returncode != 0:
-        raise RuntimeError((done.stderr or done.stdout).strip().splitlines()[-1][:200] if (done.stderr or done.stdout).strip()
-                           else f"exit {done.returncode}")
+        lines = done.stderr.strip().splitlines()    # never stdout: token-issue prints the token there
+        raise RuntimeError(lines[-1][:200] if lines else f"exit {done.returncode}")
     return done.stdout.strip()
 
 
@@ -953,35 +967,40 @@ def renew_dot_tokens(now: float | None = None) -> str | None:
     The caller token goes to client.json, only when that file names this machine's service (a remote service's key is
     not in this database). The Dot token goes to connect.json with its MCP link, which the reconnect (dot_reconnect)
     then gives to the Dot. Each token is issued and saved on its own, so one that cannot be issued never costs the
-    other. The old tokens run to their own end. Tokens are written by the files that own them and never printed or logged."""
-    global _token_renewal_failure
+    other. The message names each token renewed or failed; a failure that lasts is said again every day. The old tokens run to their own end. Tokens are written by the files that own them and never
+    printed or logged."""
     import dot_health
     now = time.time() if now is None else now
     database = LOG_DIR / "data" / "dot2api.sqlite3"
     client_path, connect_path = LOG_DIR / "client.json", LOG_DIR / "connect.json"
     if not (database.is_file() and client_path.is_file() and connect_path.is_file()):
         return None
-    renewed = []
-    try:
-        client = json.loads(client_path.read_text(encoding="utf-8"))
-        connect = json.loads(connect_path.read_text(encoding="utf-8"))
-        for principal, holder, path, field in (("api", client, client_path, "api_key"), ("dot", connect, connect_path, "dot_token")):
-            if principal == "api" and not dot_health.is_local_service(client.get("base_url")):
-                continue
-            row = dot_health.token_row(database, str(holder.get(field) or ""))
-            if row is not None and not row[1] and row[0] - now >= TOKEN_RENEW_WINDOW:
-                continue
-            holder[field] = _dot_cli("token-issue", "--principal", principal)
-            if field == "dot_token" and connect.get("public_base_url"):
-                connect["mcp_url"] = f"{connect['public_base_url']}/mcp/{holder[field]}"
-            _write_json(path, holder)
-            renewed.append(principal)
-    except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
-        failure = str(error)[:200]
-        told, _token_renewal_failure = _token_renewal_failure, failure
-        return None if told == failure else _tr("Dot2API 凭据续期失败：{0}").format(failure)
-    _token_renewal_failure = ""
-    return _tr("Dot2API 凭据已续期") if renewed else None
+    renewed, to_tell = [], []
+    for principal, name, path, field in (("api", "调用方令牌", client_path, "api_key"),
+                                         ("dot", "Dot 令牌", connect_path, "dot_token")):
+        try:
+            holder = json.loads(path.read_text(encoding="utf-8"))
+            if principal != "api" or dot_health.is_local_service(holder.get("base_url")):
+                row = dot_health.token_row(database, str(holder.get(field) or ""))
+                if row is None or row[1] or row[0] - now < TOKEN_RENEW_WINDOW:
+                    holder[field] = _dot_cli("token-issue", "--principal", principal)
+                    if field == "dot_token" and holder.get("public_base_url"):
+                        holder["mcp_url"] = f"{holder['public_base_url']}/mcp/{holder[field]}"
+                    _write_json(path, holder)
+                    renewed.append(_tr(name))
+        except Exception as error:    # whatever stops one token must not stop the other
+            failure = str(error)[:200]
+            told, told_at = _token_renewal_failures.get(principal, ("", 0.0))
+            if failure != told or now - told_at >= TOKEN_FAILURE_REPEAT:
+                _token_renewal_failures[principal] = (failure, now)
+                to_tell.append((_tr(name), failure))
+        else:
+            _token_renewal_failures.pop(principal, None)
+    said = [_tr("Dot2API 已续期：{0}").format(_tr("、").join(renewed))] if renewed else []
+    if to_tell:    # shortened so that both names fit in one notification
+        said.append(_tr("Dot2API 凭据续期失败：{0}").format(
+            "；".join(_tr("{0}：{1}").format(name, failure[:160 // len(to_tell)]) for name, failure in to_tell)))
+    return "；".join(said) or None
 
 
 def maintain_subscription() -> str | None:
