@@ -22,6 +22,7 @@ from pathlib import Path
 
 import sandbox_check as sc   # staged next to this file: the provider usage fixture and the venv's network guard
 
+ROOT = Path(__file__).resolve().parent.parent
 RUNNER = "--runner" in sys.argv       # a GitHub runner: the product step only, the installer given on the command line, no sandbox folders
 IN, OUT = Path(r"C:\in"), Path(r"C:\out")
 RUNNER_ARGS = None
@@ -1394,6 +1395,20 @@ def shell(command, env, stdin=None, label=None):
     return run(["cmd", "/d", "/c", command], env=env, stdin=stdin, label=label or command.split()[0])
 
 
+def seed_usage():
+    """Runner only. `record` accepts an account with a current quota reading, and the sandbox guest's earlier steps leave one. Here the
+    collector of this checkout reads the two usage endpoints from sandbox_check's local fixture (its guard refuses every other name),
+    so the dummy sign-ins reach no provider, and the installed commands read the cache it stored."""
+    guard = BASE / "netguard"
+    guard.mkdir(exist_ok=True)
+    fixture = sc.Fixture().__enter__()
+    USAGE_FIXTURE.append(fixture)
+    sc.write_netguard([guard], fixture.url, [fixture.server.server_address[1]], OUT / "net.jsonl")
+    env = base_env(PYTHONPATH=os.pathsep.join([str(guard), str(ROOT)]), HTTP_PROXY=None, HTTPS_PROXY=None, ALL_PROXY=None, NO_PROXY=None)
+    done = run([sys.executable, "-X", "utf8", "-m", "agentcompass", "usage", "--force"], env=env, cwd=ROOT, label="usage-seed")
+    check("both accounts were read from the local fixture before `record`", done.returncode == 0 and bool(fixture.requests), (done.stdout[-400:] + done.stderr[-300:]))
+
+
 def g_product():
     """W02: the installer alone is the product. No Python on PATH: install, new shell, setup, gate hook, upgrade, uninstall."""
     if ONLY and "product" not in ONLY:
@@ -1495,6 +1510,8 @@ def g_product():
     check("an unrouted sub-agent launch is denied by the installed gate hook (no Python, router_command is 'agentcompass')",
           done.returncode == 0 and first == "deny" and "agentcompass roll" in done.stdout and "app\\current\\agentcompass" not in done.stdout,
           done.stdout[:300] + done.stderr[-300:])
+    if RUNNER:
+        seed_usage()
     rec = shell('agentcompass record --provider claude --account claude --model claude-sonnet-5-5 --effort high --constraint user_override --basis W02-gate-test',
                 env, label="record")
     second, done = verdict()
