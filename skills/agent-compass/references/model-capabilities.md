@@ -19,7 +19,7 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | `claude-opus-4-7` | -0.05 | -0.77 | -1.50~ | -2.58 | -0.26~ | 25.245 | yes |
 | `claude-opus-4-8` | -0.20 | -1.32 | -2.19~ | -2.40 | -0.77~ | 25.245 | yes |
 | `claude-opus-5` | -0.14 | -1.29 | -1.31~ | -1.01 | -0.56 | 25.245 | yes |
-| `claude-opus-5-5` | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 28.0 | yes |
+| `claude-opus-5-5` | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 29.4 | yes |
 | `claude-sonnet-4-6` | -0.28 | -1.91 | -3.14~ | -2.49 | -1.08~ | 23.559 | yes |
 | `claude-sonnet-5` | -0.38 | -2.33 | -2.14 | -2.23 | -2.00~ | 15.706 | yes |
 | `claude-sonnet-5-5` | -0.04 | -2.14 | -0.89 | -0.59 | -1.69 | 20.25 | yes |
@@ -50,9 +50,9 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | `gemini-3.7-flash` | -0.14 | -0.84 | -2.43 | -1.40 | -0.19~ | 5.455 | yes |
 | `gemini-3.8-flash-high` | -0.08 | -0.80 | -2.12 | -1.42 | -0.12 | 5.294 | yes |
 | `gemini-4-argon-high` | 0.12 | 0.15 | -0.76 | -0.58 | -1.12u | 6.0 | yes |
-| `gemini-4-carbon` | 0.16 | -0.03 | 0.00u | -0.03 | -1.70u | 8.463 | yes |
+| `gemini-4-carbon` | 0.16 | -0.03 | 0.00u | -0.03 | -1.70u | 11.705 | yes |
 | `gemini-4-hydrogen-high` | -0.13 | -0.71 | -1.27~ | -0.45 | -0.35~ | 17.094 | yes |
-| `gemini-4-neon` | 0.15 | 0.11~ | -0.65~ | -0.26~ | -0.90~ | 15.41 | yes |
+| `gemini-4-neon` | 0.15 | 0.11~ | -0.65~ | -0.26~ | -0.90~ | 16.245 | yes |
 | `gemini-pro-orchestrator` | 0.09 | -0.20~ | -0.32~ | -0.14~ | -1.22~ | 10.089 | unknown |
 | `gemini-pro-orchestrator-argon` | 0.06 | -0.06~ | -0.81~ | -0.55~ | -0.79~ | 7.795 | unknown |
 | `gemini-pro-orchestrator-neon` | 0.08 | -0.10~ | -0.81~ | -0.31~ | -0.62~ | 15.815 | unknown |

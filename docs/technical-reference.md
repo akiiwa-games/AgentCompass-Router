@@ -57,7 +57,7 @@ larger model's), and, last, an ability facet with no source from the model's own
 value at every effort (own-curve interpolation, else the panel's median effort step; `minimal` and `ultra` from the fleet's step
 next to them, `none`, reasoning switched off, from the fleet's own readings at none; `default` reads the declared effort, High), and no curve
 inverts along effort: High is the anchor, ability never falls and responsiveness never rises as effort rises, Time/Task never
-shortens (rules and formulas in [`calibration/README.md`](../skills/agent-compass/calibration/README.md)). Release
+shortens (rules and formulas in [`calibration/README.md`](../audit/calibration/README.md)). Release
 verification checks the result against saved gateway catalogs (`audit/gateway_coverage.py`; `audit/gateway-catalogs/*.json`, rows
 `{provider, model, efforts}` only; the Magpie catalog is built from Magpie's source by `audit/magpie_catalog.py`, one documented
 command, the same bytes for the same checkout): every gated offered (model, effort) is scored at that effort or is on
@@ -70,7 +70,7 @@ entry that is covered or ungated fails too; each entry names its missing input a
 that enumerates the callable model ids, the file's `id_lists`; a moving `-latest` pointer; special-purpose; each with the
 maker's dated notice), is a printed report, never a failure. The same check refuses an alias whose two names the saved
 models.dev listings tell apart (`audit/models-dev-names.json`, written by `audit/magpie_catalog.py --names-out`; rule in
-[`calibration/README.md`](../skills/agent-compass/calibration/README.md), To add a model), and does not count as covered a pair
+[`calibration/README.md`](../audit/calibration/README.md), To add a model), and does not count as covered a pair
 whose provider's own listing gives the name another canonical id than the ids of the row it resolves to (its own, and the
 undated ids of the names moved to it: a listing repeating a moved name is that row; known-gap kind
 `other_weights_on_provider`, both ids on the entry), the row being the one `accounts.json` `provider_names` makes it on
@@ -106,14 +106,7 @@ shipped beside the declaration (`capacity_measured`), both lower bounds, either 
 above; once known it is priced, waits and recovers like any
 window ([free pools](../skills/agent-compass/references/router-internals.md#2-how-the-allocator-scores-candidates)). A named model matches over every bundle existing on the addressed accounts before any preference, availability or effort filter (`account_fleet.pin_pool` -> `pin_matching_bundles`: a bare name names every bundle of its `row_key` across accounts, a prefixed `P/rest` obeys `P`—advertised spelling or `P`'s account, provider, `bundle_providers` or Magpie preset `bundle_presets`—a prefix naming nothing in the pool is dropped in `_unrecognized_prefix_matches` and `rest` is read from the start, and a pin with an empty `/` or `:` segment or incomplete `auto:` id is refused at the caller boundary as `invalid_model_pin` while an already-stored malformed override stays inert until expiry, never comparing a resolved row id against a raw spelling or re-resolving a row key as a name; when a named model's matching bundles are held back only by resetting quota windows or `cadence`, `plan` defers to its earliest-starting bundle rather than substituting another model or blocking, and returns `choice: none` / `named_model_unavailable` only when every matching bundle is excluded by a fact; [Pins](../skills/agent-compass/references/router-internals.md#model-names-efforts-and-pins)).
 A metered USD account is not one of those resetting windows. The account, the spend reading, the balance, and the leftover-field cleanup are defined in [Metered USD](#metered-usd).
-Panel membership is declared (owner, 2026-11-18): `calibration_panel.members` in `accounts.json`, a dated maintainer list only
-the owner changes (definition: [`calibration/README.md`](../skills/agent-compass/calibration/README.md)). A new row, even one
-every board lists, is scored against the panel and never joins it, so it moves no panel score and no target (it can raise a
-ceiling). A change of members moves `sd_panel`, `t1` and `t2`, and with them the level-2 cap and the exchange rate between
-ability and quota cost, so `agentcompass data refresh` (and `five_axis.py`) compares the declared panel with the shipped
-`five-axis-scores.json`: when the members differ it prints the added and removed models and, per category and
-facet, the old and new `sd_panel`, `t1`, `t2` and ceiling, then exits 3 (refused) and writes nothing unless `--accept-panel-change` is
-passed. An accepted change is recorded in `anchor.panel_change` (date, added, removed, shifts) and carried forward until the next.
+The shipped panel and targets are fixed declarations. A new model does not change the existing panel or targets.
 Category scores live in [`skills/agent-compass/references/five-axis-scores.json`](../skills/agent-compass/references/five-axis-scores.json),
 and plan window structure in [`skills/agent-compass/references/plan-templates.json`](../skills/agent-compass/references/plan-templates.json).
 
@@ -149,6 +142,19 @@ agentcompass doctor
 1. **Re-run `agentcompass setup`** (`agentcompass setup --yes --hooks`) — refreshes global rule blocks, skill links, and `PreToolUse` / `tool_call` hooks.
 2. **Edit the file as the message says** — an `accounts.<name>.allowed_cwd` next to a `cwd_regex` (remove the `allowed_cwd`; this widens the account to what the `cwd_regex` allows, because v0.5.0 applied both) or one that is not carried (write the `cwd_regex`), a `host-policy.json` with a field or list shape this version does not know (no released version wrote one), an entry of `user-scores.json` the message names, or a `host-rules` overlay that uses `@@ROUTE_JUDGE@@` alone.
 3. **Delete a named file**, with what the deletion discards printed next to it: `accounts-override.json` without `schema_version` (the v0.1.0 full copy; discards every account choice in it, the tray writes a new file), `host-policy.json` (discards which accounts take part in automatic routing on this machine; every account does again), `user-scores.json` (discards your own scores), a host-rules overlay (the shipped default rules are used), `router-overrides.json` (the temporary priorities it holds), `provider-inventory.json` that cannot be read (discards which credentials you removed in the launcher), `dispatch.sqlite3` that sqlite cannot read (the recorded decisions and the reservations of running workers).
+
+### Local reference values
+Use the existing `agentcompass score set` for capability scores. For capacity, hourly cost, duration, and quota weights, edit `reference-overrides.json` under `~/.agent-compass` (or `ROUTER_STATE_DIR`):
+
+```json
+{
+  "models": {"example-model": {"usd_per_hour": 10, "duration": {"high": 1.2}}},
+  "capacity": {"antigravity": {"pro": {"gemini-weekly": 120}}},
+  "quota_weights": {"antigravity": {"example-model": {"gemini-weekly": 1.5}}}
+}
+```
+
+Use the catalogue model ID, plan/window IDs and router effort labels. Omit values you don't want to override; `"*"` is a weight for all windows of that family unless overridden by a specific local window; a local wildcard also replaces public per-window weights. Duration remains relative to the reference anchor. Values must be finite and positive. These edits win over the shipped or newer published figures. The file is local, is never rewritten by an update, and is never published.
 
 ### Metered USD
 
@@ -213,7 +219,7 @@ Companion repositories and runtime directories are separate local checkouts or i
 | Path | Description |
 |---|---|
 | `agentcompass/` | Public console package (`agentcompass`), checkout vs. installed path resolution (`locations.py`), `doctor.py`, and canonical loopback ports (`ports.py`). |
-| `skills/` | Agent skills (`agent-compass`, `dot-subagent`, `chatgpt-pro-consult`), including the split allocator modules (`allocator`, `account_fleet`, `task_intake`, `axis_scores`, `quota_economy`, `quota_pools`, `quota_overrides`, `candidate_eval`, `candidate_ranking`, `ledger_snapshot`, `worker_sessions`), the CLI stages (`route_judge`) with their owner modules (`scorer_client`, `decision_ledger`, `subscription_cli`, `usage_reading`, `env_vars`), dispatch/usage scripts, and `calibration/` (`agentcompass data refresh`). |
+| `skills/` | Agent skills (`agent-compass`, `dot-subagent`, `chatgpt-pro-consult`), including the split allocator modules (`allocator`, `account_fleet`, `task_intake`, `axis_scores`, `quota_economy`, `quota_pools`, `quota_overrides`, `candidate_eval`, `candidate_ranking`, `ledger_snapshot`, `worker_sessions`), the CLI stages (`route_judge`) with their owner modules (`scorer_client`, `decision_ledger`, `subscription_cli`, `usage_reading`, `env_vars`), dispatch/usage scripts. |
 | `setup/` | Onboarding (`onboard.py`), global host rule and skill sync (`sync_host_globals.py`, `host_rules.py`), `PreToolUse` / `tool_call` spawn and rotation gate (`router_gate_hook.py`), and Paseo SDK dispatch bridge (`paseo_dispatch_bridge.mjs`). |
 | `tray/` | Windows tray (`app.pyw`), decision console shell (`router_window.py`) and page mixins (`panel_scoring.py`, `panel_quota.py`, `panel_policy.py`, `panel_models.py`, `panel_strategy.py`, `panel_system.py`, `panel_plugins.py`, `panel_widgets.py`), Tk-free view model (`router_data.py`), `radar_chart.py`, `quota_line.py`, `decision_theatre.py`, updaters, and service supervisor. |
 | `packaging/` & `audit/` | Wheel/PyInstaller/Inno Setup bundling (`app_bundle.py`, `app_bootstrap.py`, `check_payload.py`), behavioral harnesses (`verify_release.py`, `sandbox_check.py`, `guest_check.py`, `foreign_machine_check.py`, `zero_dispatch_check.py`), read-only ledger compliance audit (`audit/router_audit.py`), the maintainer calibration report (`audit/calibration_report.py`), and the gateway coverage check (`audit/gateway_coverage.py` over `audit/gateway-catalogs/`, the known-gap and out-of-scope lists; `audit/magpie_catalog.py` builds the Magpie catalog). |
@@ -401,7 +407,7 @@ pytest -n auto                              # regression: the full suite, only b
 
 **CI (`.github/workflows/ci.yml`, on push to `main` and on pull requests):**
 
-- `tests` (`windows-latest`): installs `-e ".[dev,tray,calibration]"` and runs `pytest -n auto -m "not slow"`, the fast suite under the same hermetic setup (`conftest.py`, `hermetic_run.py`). Tests marked `slow` (real subprocesses, packaging, sandbox checks, real Tk main loops) are not run there.
+- `tests` (`windows-latest`): installs `-e ".[dev,tray]"` and runs `pytest -n auto -m "not slow"`, the fast suite under the same hermetic setup (`conftest.py`, `hermetic_run.py`). Tests marked `slow` (real subprocesses, packaging, sandbox checks, real Tk main loops) are not run there.
 - `posix-cli` (`ubuntu-latest`): builds the wheel, installs it into a fresh virtualenv and runs `agentcompass plan --demo --dry-run` and `agentcompass doctor`, the macOS / Linux CLI path of the README.
 - Packaging, sandbox and tray-installer checks stay in `release.yml` (tag push, or `gh workflow run release.yml --ref <branch>` before a tag: every job runs, the `release` job only for a tag). Its `installer-check` job (`windows-latest`) installs the `tray-installer` artifact that the release would publish and runs the installer's install → use → uninstall check on that fresh machine: `python -X utf8 packaging/guest_check.py --runner --installer <setup.exe> --version <v> --out <dir>`, the `product` step of the Windows Sandbox check: no Python on the new-shell `PATH`, the `cli` folder on the user `PATH`, `agentcompass --version`, `doctor` and `plan --demo --dry-run` in a new shell, `/SETUP=hooks` (skill links, rules, gate hook without Python), a routed and an unrouted launch through the installed gate hook, an in-place upgrade, and an uninstall that removes the `PATH` entry, links and hooks. The runner has network, so every program the install puts down, and `node`, is blocked from it by Windows Firewall rules created before the install (the installed tray starts through its scheduled task, outside the check's environment), and the check shows a rule holds, also for the cli started as setup's usage collector is (interpreter form, an environment without proxy variables); a hook answer counts as an allow only as exit 0 plus a JSON object without a refusal. The report lists what that leaves uncovered (the tray's scheduled start and background collection run but offline; the usage reading `record` needs is seeded by this checkout's collector, as setup). Its report is the `installer-check-report` artifact and the job summary; the `release` job needs the job. What a runner cannot give and the sandbox check still asserts (a machine with no network, no Git and no Python at all: a runner has all three, so the check leaves Python off the `PATH` it starts commands with and blocks the installed programs from the network; the Herdr `hc` runtime, which is not on the image; the tray's windows, the `installer` step's Inno Setup build and the guest's clean-profile and fixture-CLI isolation assertions) is run only by hand: `python -X utf8 packaging/verify_release.py --with-windows-sandbox` or `packaging/windows_sandbox_check.py --connect`. `python -X utf8 packaging/verify_release.py` runs the pre-release verification with the running interpreter, which must have the dev and tray extras installed (it names any missing module and stops); its report goes to `verify-release-report/` in the repository root unless `--report` says otherwise.
 - Lint: `[tool.ruff]` in `pyproject.toml` selects only defect rules (syntax errors, undefined names, unused imports and variables). `ruff check` is not a CI step until the tree is clean under that rule set.

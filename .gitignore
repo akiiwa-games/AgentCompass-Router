@@ -39,7 +39,11 @@
 !/audit/v070-bundle-ids.json
 !/audit/gateway-catalogs/
 !/audit/gateway-catalogs/*.json
+!/audit/calibration/
+!/audit/calibration/**
 !/audit/calibrate/
+!/audit/calibration/
+!/audit/calibration/**
 !/audit/calibrate/**
 !/setup/
 /setup/*

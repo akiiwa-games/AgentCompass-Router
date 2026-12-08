@@ -3,10 +3,10 @@
 No code path reads the boards at run time; between releases only what the maintainer publishes moves
 (../references/router-internals.md, Reference data). These checks hold the reference files to the data provenance
 rule: every declaration in accounts.json and plan-templates.json is a dated public citation or a dated maintainer
-declaration, and references/user-scores.json holds maintainer scores only. `agentcompass data refresh` runs them
-before it writes and after it rebuilds, `data publish` and every install run them before accepting a set
+declaration, and references/user-scores.json holds maintainer scores only. `data publish` and an install run them before accepting a published set
 (public_data.accept); axis_scores.py applies the declaration checks to the entries it reads.
 """
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -591,12 +591,81 @@ def validate_references(directory=REFERENCES):
             check(read(name))
         except ValueError as exc:
             raise ValueError(f'{directory / name} is invalid: {exc}') from None
-    if (directory / 'public-measurements.json').is_file():
-        meas = read('public-measurements.json')
+    f = directory / 'five-axis-scores.json'
+    if f.is_file():
+        scores = read(f.name)
         try:
-            validate_measurements_provenance(meas)
-            if (directory / 'five-axis-scores.json').is_file():
-                validate_five_axis_provenance(read('five-axis-scores.json'), meas)
-                validate_scores_against_floors(read('user-scores.json'), read('accounts.json'), read('five-axis-scores.json'), meas)
+            validate_fixed_figures(scores)
+            validate_scores_against_floors(read('user-scores.json'), read('accounts.json'), scores,
+                {'sources': {'aa.ttfa': {'scale': scores.get('response_floor_scale', {})}}})
         except ValueError as exc:
-            raise ValueError(f'{directory} measurements or five-axis scores are invalid: {exc}') from None
+            raise ValueError(f'{f} is invalid: {exc}') from None
+
+
+def validate_fixed_figures(doc):
+    """The current values, not a comparison with a generator or a fetch, are the release inputs."""
+    def cited(rec):
+        if not isinstance(rec, dict) or not _ISO_DATE.fullmatch(str(rec.get('as_of') or '')):
+            return False
+        return str(rec.get('url') or '').startswith('https://') or (
+            rec.get('kind') == 'maintainer' and bool(rec.get('statement') or rec.get('method')))
+
+    def require(ok, where):
+        if not ok:
+            raise ValueError(f'{where} needs a dated source (HTTPS URL or dated maintainer declaration)')
+
+    def numeric_tree(value, path):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                yield from numeric_tree(child, f'{path}.{key}')
+        elif value is not None:
+            require(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value), path)
+            yield path, value
+
+    for name, row in (doc.get('models') or {}).items():
+        where = f'models.{name}'
+        inherited = row.get('inherited_figures') or {}
+        explicit = row.get('figure_sources') or {}
+        baseline = doc.get('fixed_baseline')
+        duration = row.get('duration_multiplier') or {}
+        values = []
+        for effort, value in (duration.get('by_effort') or {}).items():
+            key = f'duration_multiplier.by_effort.{effort}'
+            require(bool((duration.get('basis_by_effort') or {}).get(effort, {}).get('method')), f'{where}.{key} basis')
+            require(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0,
+                    f'{where}.{key}')
+            values.append((key, value))
+        for category, cell in (row.get('axes') or {}).items():
+            prefix = f'axes.{category}'
+            for key in ('value', 'by_effort', 'by_level'):
+                # Tier-level cells may also carry descriptive metadata outside the numeric effort map.
+                datum = cell.get(key)
+                if key == 'by_level' and isinstance(datum, dict):
+                    for level, spec in datum.items():
+                        for field in ('value', 'by_effort'):
+                            values.extend(numeric_tree((spec or {}).get(field), f'{prefix}.{key}.{level}.{field}'))
+                else:
+                    values.extend(numeric_tree(datum, f'{prefix}.{key}'))
+            for facet, sub in (cell.get('facets') or {}).items():
+                for key in ('value', 'by_effort'):
+                    values.extend(numeric_tree(sub.get(key), f'{prefix}.facets.{facet}.{key}'))
+        hourly = row.get('usd_per_hour') or {}
+        if hourly.get('value') is not None:
+            values.extend(numeric_tree(hourly['value'], 'usd_per_hour.value'))
+        for key, value in values:
+            if key == 'usd_per_hour.value' and (key not in inherited and any(cited(rec) and rec.get('value') == value
+                                                              for rec in (hourly.get('sources') or {}).values())):
+                continue
+            digest = hashlib.sha256(json.dumps([key, value], separators=(',', ':')).encode()).hexdigest()
+            require(cited(explicit.get(key)) or (cited(baseline) and inherited.get(key) == digest), f'{where}.{key}')
+    for family, plans in (doc.get('capacity') or {}).items():
+        for plan, windows in plans.items():
+            for wid, row in windows.items():
+                if row.get('capacity_usd') is not None:
+                    require(any(cited(r) for r in row.get('sources') or ()), f'capacity.{family}.{plan}.{wid}')
+    for family, models in (doc.get('quota_weights') or {}).items():
+        for model, windows in models.items():
+            for wid, row in windows.items():
+                value = row.get('value')
+                require(cited(row) and not isinstance(value, bool) and isinstance(value, (int, float))
+                        and math.isfinite(value) and value > 0, f'quota_weights.{family}.{model}.{wid}')

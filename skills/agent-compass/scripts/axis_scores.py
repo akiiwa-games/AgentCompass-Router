@@ -13,6 +13,7 @@ import provider_inventory
 import public_data
 import reference_provenance
 import user_scores
+import reference_overrides
 import account_fleet
 
 
@@ -92,7 +93,7 @@ def require_current_schema(data):
     if schema != FIVE_AXIS_SCHEMA:
         raise ValueError(
             f'five-axis-scores.json has schema {schema!r}; this code reads {FIVE_AXIS_SCHEMA} (level 3 is the panel maximum '
-            'there). In an install, update AgentCompass; in a checkout run `python -X utf8 agentcompass data refresh --no-fetch`.')
+            'there). Update AgentCompass or restore the reference set for this checkout.')
 
 
 def validate_axis_demand(raw):
@@ -537,6 +538,8 @@ def five_axis_overlay(accounts, data=None, *, read_local_state=True, public_scor
     now = now or datetime.now(timezone.utc)
     cfg_path = five_axis_config(accounts.get('scoring')).get('path')
     data = data if explicit_data else load_five_axis(cfg_path)
+    templates = provider_inventory.shipped_plan_templates()
+    overrides = reference_overrides.load(accounts, data, templates) if read_local_state else {}
     out = copy.deepcopy(accounts)
     rows = data.get('models') or {}
     for name, info in (out.get('models') or {}).items():
@@ -548,6 +551,11 @@ def five_axis_overlay(accounts, data=None, *, read_local_state=True, public_scor
         fast = (row or {}).get('fast_mode') or {'status': 'not_offered'}
         dur_row = (row or {}).get('duration_multiplier') or {}
         price = (row or {}).get('price')       # public list price, USD per million tokens (aa.price, else openrouter.price)
+        manual = overrides.get('models', {}).get(name, {})
+        usd = manual.get('usd_per_hour', usd)
+        for effort, value in manual.get('duration', {}).items():
+            dur_row = {**dur_row, 'by_effort': {**dur_row.get('by_effort', {}), effort: value},
+                       'basis_by_effort': {**dur_row.get('basis_by_effort', {}), effort: {'method': 'user'}}}
         cats = (row or {}).get('axes') or {}
         info['five_axis'] = {'effort_readings': dict(data['effort_readings']),
                              'categories': {a: cats[a] for a in FIVE_AXES if isinstance(cats.get(a), dict)},
@@ -569,9 +577,10 @@ def five_axis_overlay(accounts, data=None, *, read_local_state=True, public_scor
     local_spend, local_unpriced, local_unreadable = opencode_local_spend(
         out.get('models') or {}, out.get('_discovery'), read_local_db=bool(read_local_state))
     community = data.get('capacity') or {}
+    quota_weights = data.get('quota_weights') or {}
     cap_rules = _capacity_rules(out)
     rule_families = {fam for fam, _ in cap_rules}
-    shipped_templates = provider_inventory.shipped_plan_templates()
+    shipped_templates = templates
     families_by_account = {}
     for name, spec in (out.get('accounts') or {}).items():
         if not isinstance(spec, dict):
@@ -705,6 +714,17 @@ def five_axis_overlay(accounts, data=None, *, read_local_state=True, public_scor
             # fills only a missing one.
             caps[FREE_WINDOW] = free_period['capacity_usd']
             cap_sources[FREE_WINDOW] = {**free_period['source'], 'plan': plan or None}
+        for wid, value in overrides.get('capacity', {}).get(cap_family, {}).get(plan, {}).items():
+            if wid in spec['windows']:
+                caps[wid] = value
+                cap_sources[wid] = {'status': 'user', 'plan': plan}
+        spec['quota_weights'] = quota_weights.get(cap_family, {})
+        custom = overrides.get('quota_weights', {}).get(cap_family, {})
+        if custom:
+            spec['quota_weights'] = {**spec['quota_weights'], **{
+                model: {**({} if '*' in weights else spec['quota_weights'].get(model, {})),
+                        **{w: {'value': v} for w, v in weights.items()}}
+                for model, weights in custom.items()}}
         spec['capacity_usd'] = caps
         if unpublished:
             for wid in spec['windows']:

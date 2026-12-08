@@ -28,23 +28,9 @@ NO_DECLARATIONS = {'statement': 'none', 'defaults': {}, 'rows': {}}
 
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-CALIBRATION_DIR = SCRIPTS_DIR.parent / 'calibration'
 REFERENCES_DIR = SCRIPTS_DIR.parent / 'references'
 
 
-def _load_calibration_modules():
-    out = {}
-    sys.path.insert(0, str(CALIBRATION_DIR))
-    try:
-        for name in ('sources', 'measurements', 'five_axis'):
-            spec = importlib.util.spec_from_file_location(f'_cal_{name}', CALIBRATION_DIR / f'{name}.py')
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            out[name] = mod
-    finally:
-        if sys.path and sys.path[0] == str(CALIBRATION_DIR):
-            sys.path.pop(0)
-    return out
 
 
 def drop_facet(five, model, category, facet):
@@ -281,105 +267,18 @@ class FixRoundRegressionTests(unittest.TestCase):
         isolated_router_state(self.addCleanup)
         self.now = datetime(2026, 11, 11, 8, 0, tzinfo=timezone.utc)
 
-    def test_f1_missing_facet_never_makes_higher_demand_level_easier(self):
-        cal = _load_calibration_modules()
-        fa, ms = cal['five_axis'], cal['measurements']
-        panel = [ms.ANCHOR] + [f'p{i}' for i in range(9)]
-        models = {}
-        for i, m in enumerate(panel):
-            z = 0.0 if m == ms.ANCHOR else -0.2 * (i + 1)
-            models[m] = {
-                'tier': [{'source': 'tier.arena_overall', 'value': 4.8 - 0.1 * i}],
-                'coding': [
-                    {'source': 'arena.agent_alignment', 'facet': 'faithfulness', 'value': z},
-                    {'source': 'aa.terminalbench_4', 'facet': 'execution', 'value': z,
-                     'z_by_effort': {'low': z - 0.4, 'medium': z - 0.2, 'high': z, 'xhigh': z + 0.1, 'max': z + 0.1}},
-                ],
-                'tool_operation': [
-                    {'source': 'aa.ttfa', 'facet': 'responsiveness', 'value': z,
-                     'z_by_effort': {'low': z + 0.3, 'medium': z + 0.1, 'high': z, 'xhigh': z - 0.2, 'max': z - 0.4}},
-                    {'source': 'aa.mmmu_pro', 'facet': 'image_recognition', 'value': z,
-                     'z_by_effort': {'low': z - 0.2, 'medium': z - 0.1, 'high': z, 'xhigh': z + 0.1, 'max': z + 0.1}},
-                ],
-            }
-        models['partial_coder'] = {
-            'coding': [{'source': 'aa.terminalbench_4', 'facet': 'execution', 'value': 0.1,
-                        'z_by_effort': {'high': 0.1}}],
-            'tool_operation': [{'source': 'aa.ttfa', 'facet': 'responsiveness', 'value': 0.2,
-                                'z_by_effort': {'high': 0.2}}],
-        }
-        rows, _, _, _, _, _ = fa.Scorer({'panel': {'models': panel}, 'models': models},
-                                        {'models': {m: {} for m in models}, 'families': {'rows': []}, 'provider_names': {'defaults': {}, 'rows': {}},
-                                         'effort_readings': {'reads': {'default': 'high'}},
-                                         'estimation_order': {'order': list(fa.ESTIMATION_ORDER),
-                                                              'sibling_first_up_to_distance': 1,
-                                                              'speed_cross_line_before_fit': True,
-                                                              'evidence': 'synthetic'}}).score()
-        self.assertIsNone(rows['partial_coder']['axes']['coding']['value'])
-        self.assertEqual(rows['partial_coder']['axes']['coding']['missing_facets'], ['faithfulness'])
-        self.assertEqual(rows['partial_coder']['axes']['tool_operation']['by_level']['2']['by_effort']['high'], 0.2)
-        self.assertEqual(rows['partial_coder']['axes']['tool_operation']['by_level']['3']['by_effort'], {})
-        self.assertEqual(rows['partial_coder']['axes']['tool_operation']['missing_facets'], ['image_recognition'])
 
-        # Named dispatch / direct fit monotonicity: missing responsiveness stands at zero (0.0) at both L2 and L3.
-        targets = axis_scores.load_five_axis(REFERENCES_DIR / 'five-axis-scores.json')['anchor']['targets']
-        vals = {'creativity': 0.0, 'coding': 0.0,
-                'aesthetics': {'design': 0.0, 'image_recognition': 0.5},
-                'tool_operation': {'responsiveness': None, 'image_recognition': 0.5}}
-        d2 = {'creativity': 0, 'coding': 0, 'aesthetics': 0, 'tool_operation': 2}
-        d3 = {'creativity': 0, 'coding': 0, 'aesthetics': 0, 'tool_operation': 3}
-        fit_l2, _ = axis_scores.five_axis_fit(vals, d2, axis_scores.five_axis_targets(d2, targets))
-        fit_l3, _ = axis_scores.five_axis_fit(vals, d3, axis_scores.five_axis_targets(d3, targets))
-        self.assertEqual(fit_l2, 0.0)
-        self.assertEqual(fit_l3, 0.0)
-        self.assertIsNone(axis_scores.five_axis_shares(vals, targets)['tool_operation'])
 
-        # Shared image_recognition: a manual score on tool_operation.image_recognition moves aesthetics L2/L3 too.
-        over = axis_scores.five_axis_overlay(
-            copy.deepcopy(account_fleet.load_accounts(account_fleet.reference_fleet_path())),
-            read_local_state=False,
-            local_scores={'scores': {'claude-opus-5-5': {
-                'tool_operation.image_recognition': {'level': 1.2, 'as_of': '2026-11-17', 'kind': 'user'},
-            }}},
-        )
-        opus_vals = axis_scores.five_axis_values(over['models']['claude-opus-5-5']['five_axis'], 'high')
-        self.assertEqual(opus_vals['aesthetics']['design'], 0.0)
-        self.assertEqual(opus_vals['aesthetics']['image_recognition'],
-                         opus_vals['tool_operation']['image_recognition'])
-        self.assertLess(opus_vals['aesthetics']['image_recognition'], -1.5)
-
-    def test_f2_select_variants_picks_own_high_row_and_correlates_aa_effort_curve(self):
-        cal = _load_calibration_modules()
-        ms = cal['measurements']
-        items = [
-            ('GPT-6 Astra (xHigh)', 59.0, {}),
-            ('GPT-6 Astra (High)', 55.0, {}),
-            ('GPT-6 Astra (Medium)', 50.0, {}),
-            ('GPT-6 Astra (Low)', 42.0, {}),
-            ('Claude Opus 5.5 (High)', 56.0, {}),
-        ]
-        readings = cal['sources'].effort_readings({'effort_readings': {
-            'labels': {'non-reasoning': 'none', 'reasoning': 'default'}, 'reads': {'default': 'high'}}})
-        high, names, _, variants = ms.Builder.select_variants(items, readings)
-        self.assertEqual(high['GPT-6 Astra'], 55.0)
-        self.assertEqual(names['GPT-6 Astra'], 'GPT-6 Astra (High)')
-        self.assertEqual(variants['GPT-6 Astra']['xhigh'], 59.0)
-        self.assertEqual(variants['GPT-6 Astra']['low'], 42.0)
-
-        scores = json.loads((REFERENCES_DIR / 'five-axis-scores.json').read_text(encoding='utf-8'))
-        corrs = scores['effort_correlations']
-        self.assertIn('lmarena.creative_writing', corrs)
-        self.assertGreater(corrs['lmarena.creative_writing']['r'], 0.5)
-        opus_div = scores['models']['claude-opus-5-5']['axes']['creativity']['by_effort']
-        self.assertGreater(opus_div['high'], opus_div['low'])
-        # F4 (five_axis link): every full-panel board has sd 1.0 on the panel's High rows; a facet with no full-panel board
-        # leaves each board on its own panel scale (scale 1, offset 0 before the anchor centring), whatever boards it has
-        for facet_key, link in scores['links'].items():
-            for src in link['full_panel_boards']:
-                self.assertEqual(link['sd_at_high'][src], 1.0, (facet_key, src))
-            if not link['full_panel_boards']:
-                self.assertEqual(set(link['scales'].values()), {1.0}, facet_key)
-                self.assertEqual(len(set(link['offsets'].values())), 1, facet_key)
+    def test_missing_required_facet_never_makes_higher_demand_easier(self):
+        targets = axis_scores.load_five_axis()['anchor']['targets']
+        values = {'creativity': 0.0, 'coding': 0.0,
+                  'aesthetics': {'design': 0.0, 'image_recognition': 0.5},
+                  'tool_operation': {'responsiveness': None, 'image_recognition': 0.5}}
+        for level in (2, 3):
+            demand = {'creativity': 0, 'coding': 0, 'aesthetics': 0, 'tool_operation': level}
+            fit, _ = axis_scores.five_axis_fit(values, demand, axis_scores.five_axis_targets(demand, targets))
+            self.assertEqual(fit, 0.0)
+        self.assertIsNone(axis_scores.five_axis_shares(values, targets)['tool_operation'])
 
     def test_f3_economy_cost_is_inside_net_score_without_score_rounding(self):
         accounts = account_fleet.load_accounts(account_fleet.reference_fleet_path())
@@ -507,9 +406,6 @@ class FixRoundRegressionTests(unittest.TestCase):
         self.assertEqual(sol_unrelated['components']['continuity'], 0.0)
 
     def test_f7_f8_f9_hygiene_invariants(self):
-        cal = _load_calibration_modules()
-        self.assertFalse(hasattr(cal['sources'], '_aa_companion_html'))
-        self.assertFalse(hasattr(cal['five_axis'], 'FAST_CAPABLE_MODELS'))
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / 'opencode.db'

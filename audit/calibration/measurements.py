@@ -1021,7 +1021,7 @@ class Builder:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--data')
-    ap.add_argument('--out', default=str(OUT))
+    ap.add_argument('--out', required=True)
     args = ap.parse_args()
     doc = Builder(sources.data_dir(args.data), sources.accounts()).build()
     Path(args.out).write_text(json.dumps(doc, indent=1, ensure_ascii=False) + '\n', encoding='utf-8', newline='\n')

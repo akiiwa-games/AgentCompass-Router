@@ -25,14 +25,28 @@ def scoring_effort(bundle, info):
     return bundle.get('effort') or (info or {}).get('fixed_effort')
 
 
+def weight_model(spec, model, accounts):
+    """Resolve aliases only when the window's quota family declares weighted models."""
+    if not spec.get('quota_weights') or not model or model in spec['quota_weights']:
+        return model
+    import account_fleet
+    return account_fleet.canonical(model, accounts)
+
+
+def window_weight(spec, wid, model):
+    """Metered quota dollars per list-price dollar; absent declarations leave list-price spend unchanged."""
+    row = (spec.get('quota_weights') or {}).get(model) or {}
+    return (row.get(wid) or row.get('*') or {}).get('value', 1.0)
+
+
 def unit_rate(spec, wid, model, info=None):
     """Percent of the window this bundle spends per worker-hour, or None when the window has no cited capacity: the hour's
     list-price dollars (the model's `usd_per_hour`, a rate, so effort is in the hours and not here) over the window's
-    dollars (`capacity_usd`). A model with no cited usd is unpriced: 0.0, and rule B keeps it out of automatic routing on a
+    dollars (`capacity_usd`), after the window's declared per-model weight. A model with no cited usd is unpriced: 0.0, and rule B keeps it out of automatic routing on a
     metered account."""
     capacity, usd = capacity_usd(spec, wid), (info or {}).get('usd_per_hour')
     if capacity and usd:
-        return 100 * usd / capacity
+        return 100 * usd * window_weight(spec, wid, model) / capacity
     return 0.0 if usd_unpriced(model, info) else None
 
 
@@ -389,14 +403,17 @@ class FiveAxisEconomy:
             w_spend = c.get('_five_window_spend')
             spend = float(w_spend) if w_spend is not None else float(c.get('expected_usd') or 0.0)
             hours = 0.0 if c.get('_five_cadence_instant') else float(c.get('_five_econ_hours') or c.get('expected_hours') or 0.0)
-            entry = {'cand': c, 'qsrc': qsrc, 'startable': not c.get('_five_long_wait'),
-                     'spend': spend, 'states': states, 'hours': hours,
+            spec = quota_pools.serving_spec(c['bundle']['account'], accounts)
+            model = weight_model(spec, c['bundle']['model'], accounts)
+            weighted = {wid: spend * window_weight(spec, wid, model) for wid in states}
+            entry = {'window_spend': weighted, 'cand': c, 'qsrc': qsrc, 'startable': not c.get('_five_long_wait'),
+                     'states': states, 'hours': hours,
                      'fits': fit_cache[key] + (float(c['components'].get('fit') or 0.0),)}
             self.entries.append(entry)
             fast = c.get('_five_fast_candidate')
-            peak = max(entry['spend'], float(fast['step_usd']) if fast else 0.0)
+            peak = max(spend, float(fast['step_usd']) if fast else 0.0)
             for wid in states:
-                self.spend_max[(qsrc, wid)] = max(self.spend_max.get((qsrc, wid), 0.0), peak)
+                self.spend_max[(qsrc, wid)] = max(self.spend_max.get((qsrc, wid), 0.0), peak * window_weight(spec, wid, model))
         drawn = {}
         for e in self.entries:
             for wid in e['states']:
@@ -406,7 +423,7 @@ class FiveAxisEconomy:
 
     def rec(self, entry, wid):
         st, cap = entry['states'][wid]
-        return self.member_records((entry['qsrc'], wid), st, cap, entry['spend'])
+        return self.member_records((entry['qsrc'], wid), st, cap, entry['window_spend'][wid])
 
     def record(self, wkey, st, cap, share=1.0):
         """The window's recovery record with its burst size `lump_usd` attached (None when the window is unreadable). A
@@ -452,13 +469,13 @@ class FiveAxisEconomy:
         key = (wkey, tau)
         got = self._lumps.get(key)
         if got is None:
-            own = [e for e in (self.points.get(wkey) or []) if e['spend'] > 0]
+            own = [e for e in (self.points.get(wkey) or []) if e['window_spend'][wkey[1]] > 0]
             total = 0.0
             for gi in range(len(self.grid)):
                 if own:
-                    top = max(own, key=lambda e: (round(e['fits'][gi], 9), -e['spend']))
+                    top = max(own, key=lambda e: (round(e['fits'][gi], 9), -e['window_spend'][wkey[1]]))
                     share = 1.0 if top['hours'] <= 0 or tau == float('inf') else min(1.0, tau / top['hours'])
-                    total += top['spend'] * share
+                    total += top['window_spend'][wkey[1]] * share
             cap = max((float(e['states'][wkey[1]][1]) for e in own), default=0.0)
             got = self._lumps[key] = min(cap, total / len(self.grid)) if own else 0.0
         return got
@@ -473,7 +490,7 @@ class FiveAxisEconomy:
             own = self.points.get(wkey) or []
             hulls = []
             for gi in range(len(self.grid)):
-                pts = [(e['spend'], e['fits'][gi]) for e in own if e['spend'] > 0]
+                pts = [(e['window_spend'][wkey[1]], e['fits'][gi]) for e in own if e['window_spend'][wkey[1]] > 0]
                 if pts:
                     best = max(f for _, f in pts)
                     hulls.append(five_axis_upper_hull(pts, five_axis_outside_value([(best, a) for a in subs], best)))
@@ -502,8 +519,8 @@ class FiveAxisEconomy:
             if not recs:
                 continue
             ladder = self.ladder(wkey)
-            best = max((p['fits'][self.task_gi] for p in self.points[wkey] if p['spend'] > 0), default=0.0)
-            ladders = [self.ladder(wkey, subs) for subs in self.substitutes(recs, e['spend'])]
+            best = max((p['fits'][self.task_gi] for p in self.points[wkey] if p['window_spend'][wkey[1]] > 0), default=0.0)
+            ladders = [self.ladder(wkey, subs) for subs in self.substitutes(recs, e['window_spend'][wkey[1]])]
             terms = [{'need_probability': five_axis_need_probability(rec, rec['used_usd']),
                       'quota_price': five_axis_quota_price(rec, lad, rec['used_usd']) if lad['steps'] else 0.0}
                      for (_, rec, _), lad in zip(recs, ladders)]
@@ -543,6 +560,7 @@ def pool_record(st, cap, recs):
 
 
 def member_view(m, rec, terms):
+    # Monetary terms here are denominated in quota-equivalent dollars.
     """One pool member's row in a capacity or report block, by its position alone (owner 2026-11-24: the decision
     snapshot written to the ledger keeps no label; the masked label stays on the usage reading the tray hover reads)."""
     return {'position': m.get('position'), 'capacity_usd': round(rec['capacity_usd'], 2),
@@ -584,9 +602,13 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
     econ = FiveAxisEconomy(eligible if pool is None else pool, accounts, policy, task)
     base_hours = max(1e-6, float(task['hours'] or 0.0))
 
-    def eval_windows(c, w_states, own_qsrc, spend, chain_usd, econ_h):
+    def eval_windows(c, w_states, own_qsrc, base_spend, base_chain_usd, econ_h):
         rows = []
+        spec = quota_pools.serving_spec(c['bundle']['account'], accounts)
+        model = weight_model(spec, c['bundle']['model'], accounts)
         for wid, (wspec, st, cap_usd_w, _) in w_states.items():
+            weight = window_weight(spec, wid, model)
+            spend, chain_usd = base_spend * weight, base_chain_usd * weight
             if st.get('short'):
                 rec = five_axis_window_recovery(st, cap_usd_w)
                 recs = []
@@ -609,7 +631,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
                 'remaining': rem, 'full': st['full'], 'after': rem - step_pct, 'step_pct': step_pct, 'chain_pct': chain_pct,
                 'capacity_usd': round(cap_usd_w, 2), 'remaining_usd': round(rem_usd, 2),
                 'reserved_usd': round(st.get('reserved_usd', 0.0), 2),
-                'expected_usd': round(spend, 2), 'chain_usd': round(chain_usd, 2), 'after_usd': round(rem_usd - spend, 2),
+                'expected_quota_usd': round(spend, 2), 'chain_quota_usd': round(chain_usd, 2), 'after_usd': round(rem_usd - spend, 2),
                 'used_usd': round(rec['used_usd'], 2), 'line_now_usd': round(rec['line_now_usd'], 2),
                 'period_hours': None if period is None else round(period, 2),
                 'elapsed_hours': None if period is None else round(period - reset_h, 2),
@@ -635,7 +657,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
                            spend_after_reset=round(sum(g['spend_after'] for g in gots), 2))
                 if st.get('members'):
                     row['members'] = [member_view(m, m_rec, {'quota_price': g['lambda_start'], 'need_start': g['need_start'],
-                                                             'cost': g['cost'], 'spend_usd': spend * share})
+                                                             'cost': g['cost'], 'spend_quota_usd': spend * share})
                                       for (m, m_rec, share), g in zip(recs, gots)]
             rows.append(row)
         if not rows:
@@ -646,7 +668,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
             'windows': [{k: r[k] for k in ('quota_source', 'window', 'capacity_usd', 'used_usd', 'period_hours',
                                            'elapsed_hours', 'cost', 'quota_price', 'need_start',
                                            'need_end', 'spend_before_reset', 'spend_after_reset')}
-                        | {'spend_usd': r['expected_usd'],
+                        | {'spend_usd': r['expected_quota_usd'], 'spend_unit': 'quota_equivalent_usd',
                            'reset_in_hours': None if r['reset_hours'] is None else round(r['reset_hours'], 2)}
                         | ({'members': r['members']} if 'members' in r else {})
                         for r in priced],

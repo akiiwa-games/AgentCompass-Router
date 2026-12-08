@@ -69,46 +69,35 @@ class CliTests(unittest.TestCase):
         command = result['next_action'].split('`', 2)[1]
         import shlex
         # Execute the documented recovery's help in the same isolated home.
+        # The checkout's recovery command names python; give the empty-home fixture only that runtime on PATH.
+        recovery_env = {**self.env, 'PATH': str(Path(sys.executable).parent)}
         recovered = subprocess.run([*shlex.split(command), '-h'], cwd=self.home,
-                                   env=self.env, capture_output=True, text=True, timeout=30)
+                                   env=recovery_env, capture_output=True, text=True, timeout=30)
         self.assertEqual(recovered.returncode, 0, recovered.stderr)
 
-    def test_data_refresh_subcommand_runs_single_entry_and_guards_non_checkout(self):
+    def test_data_help_replaces_source_refresh_and_guards_publish_outside_checkout(self):
+        import io
         from unittest.mock import patch
         from agentcompass import cli
 
-        help_done = self.run_cli("data", "refresh", "-h")
+        help_done = self.run_cli("data", "-h")
         self.assertEqual(help_done.returncode, 0, help_done.stderr)
-        self.assertIn("--no-fetch", help_done.stdout)
+        self.assertIn("data [--refresh]", help_done.stdout)
+        self.assertIn("data publish [--check", help_done.stdout)
+        self.assertNotIn("--no-fetch", help_done.stdout)
+        removed = self.run_cli("data", "refresh")
+        self.assertEqual(removed.returncode, 2, removed.stdout + removed.stderr)
 
-        scripts_dir = ENTRY.parent / "skills" / "agent-compass" / "scripts"
-        if str(scripts_dir) not in sys.path:
-            sys.path.insert(0, str(scripts_dir))
-        import test_refresh_entry
+        err = io.StringIO()
+        with patch.object(cli.locations, "checkout_root", return_value=None), patch("sys.stderr", err):
+            self.assertEqual(cli.data_command(["publish"]), 2)
+        self.assertIn("agentcompass data --refresh", err.getvalue())
 
-        data_dir, refs_dir = test_refresh_entry.build_calibration_fixture(self.home / "cal-fixture")
-        done = self.run_cli("data", "refresh", "--no-fetch", "--data", str(data_dir), "--references", str(refs_dir))
-        self.assertIn(done.returncode, test_refresh_entry.RAN, done.stderr + done.stdout)
-        for name in (
-            "public-measurements.json",
-            "five-axis-scores.json",
-            "model-capabilities.json",
-            "model-capabilities.md",
-        ):
-            self.assertTrue((refs_dir / name).is_file(), name)
-        before_scores = (refs_dir / "five-axis-scores.json").read_bytes()
-        done_again = self.run_cli("data", "refresh", "--no-fetch", "--data", str(data_dir), "--references", str(refs_dir))
-        self.assertIn(done_again.returncode, test_refresh_entry.RAN, done_again.stderr + done_again.stdout)
-        self.assertEqual((refs_dir / "five-axis-scores.json").read_bytes(), before_scores)
-
-        # Outside a git checkout, the commands that write shipped files refuse and point an install at `data --refresh`;
-        # `data publish --check` only reads, so it runs anywhere.
-        import io
-        for argv in (["refresh", "--no-fetch"], ["publish"]):
-            err = io.StringIO()
-            with patch.object(cli.locations, "checkout_root", return_value=None), patch("sys.stderr", err):
-                self.assertEqual(cli.data_command(argv), 2, argv)
-            self.assertIn("agentcompass data --refresh", err.getvalue())
+        # A check is read-only and does not require a checkout or a publication.
+        with patch.object(cli.locations, "checkout_root", return_value=None), \
+                patch.object(cli.subprocess, "call", return_value=0) as call:
+            self.assertEqual(cli.data_command(["publish", "--check"]), 0)
+        self.assertEqual(call.call_args.args[0][-2:], ["publish", "--check"])
 
     def test_data_status_and_refresh_report_the_set_in_effect_and_keep_the_channel_state(self):
         """Rule (router-internals, Reference data): `agentcompass data` prints which set routing reads; `data --refresh`,
@@ -126,8 +115,6 @@ class CliTests(unittest.TestCase):
         self.assertEqual(refreshed.returncode, 0, refreshed.stderr)
         self.assertEqual(json.loads(refreshed.stdout)["refresh"]["status"], "disabled")
         self.assertTrue(old_set.is_dir() and (state / "public-data-config.json").is_file())
-        checked = self.run_cli("data", "publish", "--check")
-        self.assertEqual(checked.returncode, 0, checked.stderr)
 
 
 if __name__ == "__main__":

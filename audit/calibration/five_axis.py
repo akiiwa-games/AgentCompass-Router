@@ -2984,7 +2984,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--measurements', default=str(measurements.OUT))
     ap.add_argument('--distrust', action='append', default=[], help='a source id to leave out of every field (repeatable)')
-    ap.add_argument('--out', default=str(OUT))
+    ap.add_argument('--out', required=True)
     ap.add_argument('--accept-panel-change', action='store_true',
                     help='write the document although the panel members differ from the file being replaced')
     args = ap.parse_args()

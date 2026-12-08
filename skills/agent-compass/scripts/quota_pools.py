@@ -50,6 +50,12 @@ def _hold_is_newer(rec, prev):
     return False
 
 
+def serving_spec(account, accounts):
+    """The overlay on each account carries the weights of its effective quota family."""
+    specs = accounts.get('accounts') or {}
+    return specs.get(account) or specs.get(provider_inventory.quota_source(account, accounts)) or {}
+
+
 def inflight_reserved_usd(account, spec, wid, wspec, state, win_cap_usd, records, accounts, policy, now):
     """Hold API-equivalent budget only for live dispatch leases, once per dispatch ID.
 
@@ -76,7 +82,9 @@ def inflight_reserved_usd(account, spec, wid, wspec, state, win_cap_usd, records
             continue
         amount = rec.get('expected_usd')
         if isinstance(amount, (int, float)) and not isinstance(amount, bool) and amount > 0:
-            active[rec['dispatch_id']] = float(amount)
+            model = quota_economy.weight_model(spec, bundle.get('model'), accounts)
+            weight = quota_economy.window_weight(spec, wid, model)
+            active[rec['dispatch_id']] = float(amount) * weight
     return sum(active.values())
 
 

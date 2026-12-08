@@ -21,9 +21,8 @@ Raw downloads stay outside git (default: ~/.cache/agentcompass-calibration, or A
 
 `fetch` writes `fetch-manifest.json` beside the downloads: each file's url, fetched_at (UTC), sha256 and size, or the
 error when a source could not be fetched. A source that fails is recorded as missing, never replaced by an older copy.
-The Artificial Analysis release pages are fetched by `fetch_releases` (`agentcompass data refresh` runs it after `fetch`)
-into the same directory and manifest, as `aa-release-<slug>.html`, under the same rule. The fetching refresh then records in
-the manifest the catalogue rows the snapshot was read for (`release_rows`, round 9): the rows of the release.
+The Artificial Analysis release pages are fetched by `fetch_releases` (optional separate evidence capture)
+into the same directory and manifest, as `aa-release-<slug>.html`, under the same rule.
 """
 import argparse
 import bisect
@@ -68,7 +67,7 @@ AA_RELEASE_FILE = 'aa-release-{}.html'
 AA_RELEASE_NAME = re.compile(rf'aa-release-(?P<slug>{AA_SLUG})\.html')     # the file name AA_RELEASE_FILE gives a slug
 MANIFEST = 'fetch-manifest.json'
 RELEASE_ROWS = 'release_rows'    # the manifest's record of the release's rows (release_rows)
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2] / 'skills' / 'agent-compass'
 ACCOUNTS = REPO / 'references' / 'accounts.json'
 AGENT = {'User-Agent': 'Mozilla/5.0 (agentcompass calibration)'}
 

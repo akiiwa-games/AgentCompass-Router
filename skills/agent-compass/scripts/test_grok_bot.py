@@ -457,7 +457,16 @@ class GrokBotTests(unittest.TestCase):
         self.assertEqual(snapshot['accounts']['grok-bot']['status'], 'missing_configuration')
 
     def test_detected_plan_runtime_rules_scarcity_exhaustion_and_unknown_tier_exclusion(self):
+        from copy import deepcopy
         import axis_scores
+
+        data = deepcopy(axis_scores.load_five_axis())
+        # Price the fixture's own Grok row, independently of Opus and future reference changes.
+        grok_rate = 24.0
+        data['models']['grok-bot']['usd_per_hour']['value'] = grok_rate
+        for plan in data['capacity']['claude'].values():
+            if 'seven_day' in plan:
+                plan['seven_day']['capacity_usd'] = 300.0
         now = datetime(2026, 11, 12, 4, tzinfo=timezone.utc)
         home = self.root / 'tier-home'
         (home / '.grok').mkdir(parents=True, exist_ok=True)
@@ -514,40 +523,39 @@ class GrokBotTests(unittest.TestCase):
             }
             fleet = provider_inventory.apply(account_fleet.load_accounts(account_fleet.reference_fleet_path()), snap)
             usage = usage_reading.usage_snapshot(cache_path, accounts=['grok-bot', 'claude'], now=now)
-            res = allocator.plan(task, usage, now=now, accounts=fleet, records=[], overrides=[],
-                                 host_policy_config=host_policy_cfg, read_local_state=read_local)
-            return next(c for c in res['ranking'] if c['id'] == 'grok_bot'), fleet
+            with patch.object(axis_scores, 'load_five_axis', return_value=data):
+                res = allocator.plan(task, usage, now=now, accounts=fleet, records=[], overrides=[],
+                                     host_policy_config=host_policy_cfg, read_local_state=read_local)
+            return next(c for c in res['ranking'] if c['id'] == 'grok_bot')
 
         # Rule: undetectable tier -> surfaced Mode-B exclusion naming unknown plan and the collector's reason.
-        unknown_cand, _ = evaluate_grok_bot(None, 4.0, tier_error='settings HTTP 500; user HTTP 503')
+        unknown_cand = evaluate_grok_bot(None, 4.0, tier_error='settings HTTP 500; user HTTP 503')
         unknown_excl = ' '.join(unknown_cand['excluded'])
         self.assertIn('capacity_unknown', unknown_excl)
         self.assertIn('plan unknown', unknown_excl)
         self.assertIn('settings HTTP 500', unknown_excl)
 
         # Rule: detected tier -> eligible in public defaults even when local host-policy excludes grok-bot on disk;
-        # usd/h equals Opus 5.5's; nearest-Claude-plan scaling evidence is surfaced; higher used_pct -> higher opportunity cost.
+        # Uses Grok's cited rate, shows the nearest-plan scaling evidence, and costs more at higher used_pct.
         local_policy = self.root / 'host-policy.json'
         local_policy.write_text(json.dumps({'allowed_accounts': ['claude']}))
         with patch.object(allocator.host_policy, 'POLICY_PATH', local_policy, create=True):
-            low_cand, low_fleet = evaluate_grok_bot('SuperGrok', 5.0, host_policy_cfg=None, read_local=False)
-            high_cand, _ = evaluate_grok_bot('SuperGrok', 85.0, host_policy_cfg=None, read_local=False)
+            low_cand = evaluate_grok_bot('SuperGrok', 5.0, host_policy_cfg=None, read_local=False)
+            high_cand = evaluate_grok_bot('SuperGrok', 85.0, host_policy_cfg=None, read_local=False)
         self.assertEqual(low_cand['excluded'], [])
         self.assertEqual(high_cand['excluded'], [])
-        overlaid = axis_scores.five_axis_overlay(low_fleet)
-        self.assertAlmostEqual(low_cand['five_axis_price']['usd_per_hour'],
-                               overlaid['models']['claude-opus-5-5']['usd_per_hour'], places=3)
+        self.assertEqual(low_cand['five_axis_price']['usd_per_hour'], grok_rate)
         self.assertIn('nearest plan by price is claude/pro', ' '.join(low_cand['notes']))
         self.assertIn('grok/premium', ' '.join(low_cand['notes']))
         self.assertNotIn('grok/supergrok', ' '.join(low_cand['notes']))
         self.assertGreater(high_cand['components']['opportunity_cost'], low_cand['components']['opportunity_cost'])
 
         # Rule: exhausted credits window with an observed reset waits on `credits`; with no observed reset it excludes.
-        exhausted_cand, _ = evaluate_grok_bot('SuperGrok', 99.0, host_policy_cfg=None, read_local=False)
+        exhausted_cand = evaluate_grok_bot('SuperGrok', 99.0, host_policy_cfg=None, read_local=False)
         self.assertEqual(exhausted_cand['excluded'], [], exhausted_cand['excluded'])
         self.assertEqual(exhausted_cand['waiting_on'], 'credits')
         self.assertAlmostEqual(exhausted_cand['available_in_hours'], 120.0, places=2)
-        unobserved_reset_cand, _ = evaluate_grok_bot('SuperGrok', 99.0, host_policy_cfg=None, read_local=False,
+        unobserved_reset_cand = evaluate_grok_bot('SuperGrok', 99.0, host_policy_cfg=None, read_local=False,
                                                      resets_at=None)
         self.assertTrue(unobserved_reset_cand['excluded'])
         self.assertIsNone(unobserved_reset_cand['available_in_hours'])
