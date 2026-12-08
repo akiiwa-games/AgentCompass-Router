@@ -221,3 +221,50 @@ class AStoppedBridgeKeepsTheLastReading(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TheJobBranchIsImported(Base):
+    """Work through the private transfer repository (the `import` form): the run pushes the job branch right before it
+    sends and the tool imports it by its address; an import the account's app refuses with no word of its own takes the
+    account out of transfer work and sends nothing."""
+
+    def planned(self):
+        plan = self.root / 'transfer-plan.json'
+        plan.write_text(json.dumps({'repo': 'o/t', 'job': 'j1'}), encoding='utf-8')
+        manifest = self.root / 'manifest.json'
+        manifest.write_text(json.dumps({'files': {}}), encoding='utf-8')
+        _, run_dir = gemini_task.prepare('gemini-app-a', 'do it\n', manifest=manifest, runs_dir=self.root / 'runs',
+                                         transfer_plan=plan)
+        return run_dir
+
+    def test_the_job_branch_is_pushed_right_before_the_send_and_imported_by_its_address(self):
+        order, calls = [], []
+        tool = self.fake_tool({'status': 'timeout_or_pending', 'submitted': True}, calls)
+
+        def run_tool(args, *rest, **kw):
+            order.append(('tool', args[0], args[args.index('--import-repo') + 1] if '--import-repo' in args else None))
+            return tool(args, *rest, **kw)
+        pushed = {'repo': 'o/t', 'branch': 'agentcompass/j1', 'tree': 'f' * 40, 'left_out': {}}
+        with patch.object(gemini_task, '_tool', run_tool), \
+                patch('transfer_repo.push_planned', side_effect=lambda p: order.append(('push',)) or pushed), \
+                patch('workspace_transfer.record_push', side_effect=lambda m, p: order.append(('record', p['tree']))), \
+                patch('transfer_repo.remove', return_value=True):
+            gemini_task.run(self.planned(), environ=self.env)
+        self.assertEqual(order, [('push',), ('record', 'f' * 40),
+                                 ('tool', 'run', 'https://github.com/o/t/tree/agentcompass/j1')])
+
+    def test_an_import_refused_without_a_word_takes_the_account_out_of_transfer_work_and_sends_nothing(self):
+        pushed = {'repo': 'o/t', 'branch': 'agentcompass/j1', 'tree': 'f' * 40, 'left_out': {}}
+        for call, marked in (({'code': 13, 'said': None}, True), ({'code': 3, 'said': 'too large (1111)'}, False)):
+            with self.subTest(call=call):
+                state = {'status': 'import_failed', 'final': True, 'submitted': False, 'import_call': call,
+                         'message': 'the import call failed'}
+                with patch.object(gemini_task, '_tool', self.fake_tool(state, [])), \
+                        patch('transfer_repo.push_planned', return_value=pushed), \
+                        patch('workspace_transfer.record_push'), \
+                        patch('transfer_repo.remove', return_value=True) as removed, \
+                        patch('transfer_repo.mark_unreadable') as mark:
+                    answer, code = gemini_task.run(self.planned(), environ=self.env)
+                self.assertEqual((answer['status'], answer['do_not_resend'], code), ('import_failed', False, 1))
+                self.assertEqual(mark.called, marked)
+                self.assertIn(('o/t', 'agentcompass/j1'), [c.args[:2] for c in removed.call_args_list[1:]])

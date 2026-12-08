@@ -342,10 +342,14 @@ def transfer(abilities, found, writing):
             why.append('this worker declares no way to read the transfer repository (transfer_repository)')
         elif not carried:
             why.append(found['no_transfer'])
-        elif reads['form'] == 'archive' and carried['bytes'] > reads['files_bytes']:
+        elif reads.get('files_bytes') and carried['bytes'] > reads['files_bytes']:
             why.append(f"the commit's {carried['files']} file(s) that may leave hold {carried['bytes']} bytes, more than "
                        f"this worker is declared to read through the transfer repository (at most {reads['files_bytes']}: "
                        f"{reads['files_bytes_reason']})")
+        elif reads.get('files_count') and carried['files'] > reads['files_count']:
+            why.append(f"the commit has {carried['files']} file(s) that may leave, more than this worker is declared to "
+                       f"read through the transfer repository (at most {reads['files_count']}: "
+                       f"{reads['files_count_reason']})")
         elif found['changed'] and not fits(found['changed_bytes']):
             why.append(f"the commit can go through the transfer repository, but the {found['changed']} locally changed "
                        f"file(s) ({found['changed_bytes']} bytes as a packet) do not fit beside it")
@@ -383,11 +387,15 @@ def manifest(state, chosen, abilities, writing):
     root = Path(state['dir'])
     seen = set(packet(state, chosen))
     if chosen['mode'] in ('fetch', 'transfer'):
-        # A fetch brings every file of the public commit; the transfer repository only the files that may leave.
+        # A fetch brings every file of the public commit; the transfer repository only the files that may leave, and
+        # in a tree form not those it leaves out by their path (transfer_repo.form_left_out).
         differs = set(state['changed']) | set(state['deleted'])
         pool = state['files'] if chosen['mode'] == 'transfer' else (*state['files'], *state['held_back'])
+        if chosen['mode'] == 'transfer':
+            differs |= set(transfer_repo.form_left_out(chosen.get('form'), list(pool)))
         seen |= {n for n in pool if n not in differs and (root / n).is_file() and not (root / n).is_symlink()}
-    pushed = chosen.get('pushed') or {}
+    # The import form pushes in the launch's own command, right before it sends (record_push adds the tree then).
+    pushed = chosen.get('pushed') or ({**chosen['planned'], 'tree': None} if chosen.get('planned') else {})
     return {'schema': 'agent-compass.workspace-transfer/1', 'root': state['dir'], 'apply': bool(writing),
             'mode': chosen['mode'], 'commit': state['commit'] if chosen['mode'] in ('fetch', 'transfer') else None,
             # The tree the runner must report (section): the return is taken only from a reply that shows it. With a
@@ -412,7 +420,7 @@ def not_seen(state, chosen):
     held = state['held_back']
     if chosen['mode'] == 'transfer':     # and what the commit itself holds that never leaves
         held = {**held, **(chosen.get('pushed') or state['transfer'])['left_out'],
-                **(state['transfer']['workflows'] if chosen['form'] == 'branch' else {})}
+                **transfer_repo.form_left_out(chosen['form'], [*state['transfer'].get('workflows', {}), *state['files']])}
     if chosen['mode'] == 'fetch':
         # The others are in the public commit; a submodule's files are not, and the fetch does not bring them.
         held = {n: why for n, why in held.items() if n in state['changed'] or why == SUBMODULE}
@@ -437,6 +445,14 @@ def section(state, chosen, abilities, writing):
                          'versions: write each over the fetched one at its relative path before you start.')
         if state['deleted']:
             lines.append('- Deleted in the workspace, so delete them after the checkout: ' + ', '.join(state['deleted']) + '.')
+    elif chosen['mode'] == 'transfer' and chosen.get('form') == 'import':
+        lines += import_lines(state, chosen['planned'], abilities['transfer_repository'])
+        if sent:
+            lines.append(f'- The {len(sent)} file(s) under "Input Files" below are the workspace\'s own uncommitted '
+                         'versions: write each over the unpacked one at its relative path after you report the tree.')
+        if state['deleted']:
+            lines.append('- Deleted in the workspace, so delete them after you report the tree: '
+                         + ', '.join(state['deleted']) + '.')
     elif chosen['mode'] == 'transfer':
         pushed, reads = chosen['pushed'], abilities['transfer_repository']
         lines += [f"- Get it from the user's private GitHub repository `{pushed['repo']}`, branch `{pushed['branch']}`, "
@@ -477,6 +493,26 @@ def section(state, chosen, abilities, writing):
     return '\n'.join(lines) + '\n'
 
 
+def import_lines(state, planned, reads):
+    """How a runner whose app imports the branch (the `import` form) gets its copy and shows it holds exactly the files
+    that left this machine: it unpacks the archive the import put on its computer and reports the git tree those files
+    make. The tree itself is not told to it (the push happens right before the send, and a tree it was told could be
+    repeated without reading a file): the return is taken only from a reply whose tree matches the push's
+    (dot-subagent run_dot_task.apply_workspace_reply)."""
+    run_x = planned.get('executable') or []
+    chmod = f" && git update-index --chmod=+x -- {' '.join(run_x)}" if run_x else ''
+    return [f"- The user's private GitHub repository `{planned['repo']}`, branch `{planned['branch']}`, which the user "
+            f"connected to you on purpose, is attached to this task through {reads['reads_by']}: an archive of that "
+            'branch is on your computer among the files uploaded to you (one top-level folder inside). It holds the '
+            f"files of the workspace's commit {state['commit']} that may leave the user's machine. Use only that "
+            'attachment: ask for no token or key, and write nothing to any repository.',
+            '- Unpack it with your own code into a new empty directory and work in its top-level folder (`work` below). '
+            f"Before you change anything, in `work`: `git init -q && printf '%s\\n' '{transfer_repo.VERBATIM}' > "
+            f".git/info/attributes && git add -A -f{chmod} && git write-tree`, and report what it prints as one line "
+            '`TRANSFER TREE <tree>`. It shows you hold exactly the files that left the user\'s machine; nothing you '
+            'return is taken without it. If you cannot run it, say so and why.']
+
+
 def return_lines(pushed):
     """How a runner that changed its copy returns the change through the return branch of the transfer repository:
     one git patch against the tree it was given, written by its own code in parts, and two short reply lines."""
@@ -508,6 +544,19 @@ def said(state, chosen, abilities, writing, label):
         sees = (f"commit {fetch['commit'][:10]} of {fetch['url']}, which it fetches itself"
                 + (f', and the {len(sent)} file(s) changed here since that commit, sent in the packet ({size} bytes)' if sent else '')
                 + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here" if state['deleted'] else ''))
+    elif chosen['mode'] == 'transfer' and chosen.get('form') == 'import':
+        planned = chosen['planned']
+        sees = (f"the {state['transfer']['files']} file(s) of commit {state['commit'][:10]} that may leave this machine "
+                '(less any found not to be UTF-8 text when they are read, and the paths the import form leaves out), '
+                f"which next_argv pushes right before it sends, to branch {planned['branch']} of the private transfer "
+                f"repository {planned['repo']} (one commit with no parent: nothing else of the repository), and which "
+                f"reach the runner's computer through {abilities['transfer_repository']['reads_by']}; it rebuilds their "
+                'git tree there and reports it, and is not told it'
+                + (f', and the {len(sent)} file(s) changed here since that commit, sent in the packet ({size} bytes)' if sent else '')
+                + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here" if state['deleted'] else '')
+                + '. next_argv takes the result only from a reply that reports the tree of what it pushed. The branch is '
+                'removed when next_argv collects the result, sees the task failed or sends nothing, else after '
+                f"{transfer_repo.KEEP_SECONDS // 3600} h")
     elif chosen['mode'] == 'transfer':
         pushed = chosen['pushed']
         sees = (f"the {pushed['files']} file(s) of commit {state['commit'][:10]} that may leave this machine "
@@ -744,6 +793,17 @@ def review_section(change, chosen):
                  + (", or page through a single commit's own patch" if chosen.get('mode') == 'fetch' else '') + '. Read '
                  'what the brief asks about first; you need not read every file.')
     return '\n'.join(lines) + '\n'
+
+
+def record_push(manifest_path, pushed):
+    """The push of a launch that pushes right before it sends (the `import` form) into its manifest: the repository,
+    branch and tree the reply must report, and no file the push left out (one found not to be text) counts as seen."""
+    path = Path(manifest_path)
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    doc['transfer'] = {'repo': pushed['repo'], 'branch': pushed['branch'], 'tree': pushed['tree']}
+    doc['files'] = {n: d for n, d in doc['files'].items() if n not in pushed.get('left_out', {})}
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
+    return doc
 
 
 def write_plan(directory, state, chosen, abilities, writing):

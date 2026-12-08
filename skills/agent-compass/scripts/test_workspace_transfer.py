@@ -25,6 +25,7 @@ import host_placement
 import roll
 import scorer_client
 import task_intake
+import transfer_repo
 import test_dispatch as td
 import test_roll_answers as tra
 import workspace_transfer as wt
@@ -550,3 +551,30 @@ class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AnAccountThatCouldNotReadTheTransferRepositoryIsOutOfThatWorkForAWhile(Base):
+    def test_it_is_out_only_of_work_through_that_repository_and_only_until_its_time(self):
+        # Rule (candidate_eval, transfer_repo.unreadable): an account seen unable to read the transfer repository (its
+        # import failed with no word of its app's) is out of work that reaches it through that repository, with the
+        # reason said; other work is not touched, and it ends by its time, no person clearing it.
+        imports = dict(ABLE, transfer_repository={'form': 'import', 'reads_by': 'its app', 'files_bytes': 10 ** 8,
+                                                  'files_bytes_reason': 'measured'})
+        accounts = copy.deepcopy(self.accounts)
+        for model in self.remote_rows(accounts):
+            accounts['models'][model]['workspace_access'] = dict(imports)
+        through = dict(SMALL, bytes=10 ** 7, transfer={'files': 3, 'bytes': 4000})
+        task = dict(tra.with_profile({'work_kind': 'code_implementation', 'difficulty': 'hard', 'expected_hours': 0.5}),
+                    needs={'workspace': through})
+        plan = allocator.plan(task, self.usage, self.now, accounts=accounts)
+        for candidate in plan['ranking']:
+            if candidate['bundle']['model'] in self.remote_rows(accounts):
+                transfer_repo.mark_unreadable(candidate['bundle']['account'], 'the import call failed with code 13')
+        out = lambda needs: {m: [r for r in rs if 'seen unable to read it' in r]       # noqa: E731
+                             for m, rs in self.exclusions(needs, accounts).items()}
+        self.assertTrue(out({'workspace': through}))
+        self.assertTrue(all(out({'workspace': through}).values()), out({'workspace': through}))
+        self.assertFalse(any(out({'workspace': SMALL}).values()))
+        later = transfer_repo.time.time() + transfer_repo.UNREADABLE_SECONDS
+        with patch.object(transfer_repo.time, 'time', return_value=later):
+            self.assertFalse(any(out({'workspace': through}).values()))

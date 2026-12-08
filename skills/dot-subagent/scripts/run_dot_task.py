@@ -265,6 +265,14 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     saved = manifest_path.with_name("reply.md")
     saved.write_text(message, encoding="utf-8", newline="\n")
     tree = (manifest.get("transfer") or {}).get("tree")
+    if manifest.get("transfer") and not tree:
+        # A transfer whose push never reached the manifest (it pushes right before the send: workspace_transfer
+        # record_push) has no tree to check the reply against, so nothing of it is taken.
+        print("ERROR: the manifest names a transfer but no git tree of what was pushed, so the reply cannot be shown to "
+              "be work on the files that left this machine and it is not taken"
+              + ("; nothing was written" if manifest.get("apply") else "") + f". The reply is kept at {saved}",
+              file=sys.stderr)
+        return EXIT_FAILED
     if tree and tree not in message:
         # The runner was told to unpack the transfer and report its git tree: a reply without it is not shown to be
         # work on the files that left this machine (a part fetched wrong, or another commit).

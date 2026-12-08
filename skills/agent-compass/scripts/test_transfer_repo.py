@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import gzip
 import tempfile
@@ -496,3 +497,82 @@ class ABranchIsPushedOnlyForALaunchThatHappens(Configured):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+IMPORT = {'form': 'import', 'reads_by': 'its app', 'files_bytes': 5000, 'files_bytes_reason': 'measured',
+          'files_count': 3, 'files_count_reason': 'documented'}
+
+
+class TheImportFormGivesTheRunnerTheFilesByteForByte(Configured):
+    def test_the_import_form_leaves_out_gitattributes_and_workflows_and_says_so(self):
+        # Rule (transfer_repo.form_left_out): GitHub builds the archive an import hands over by the branch's
+        # .gitattributes (export-ignore, export-subst, line endings), and a workflow would run in the transfer repository,
+        # so the import form pushes neither and the runner is told; the files it pushes reach the runner byte for byte.
+        ws = repository(self.root / 'w', {'a.py': 'x = 1\n', 'sub/.gitattributes': '* export-ignore\n',
+                                          '.github/workflows/ci.yml': 'on: push\n'})
+        commit = subprocess.run(['git', '-C', str(ws), 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                                check=True).stdout.strip()
+        built = tr.snapshot(ws, commit, {}, 'import')
+        self.assertEqual(sorted(e[0] for e in built['entries']), ['.gitignore', 'a.py'])
+        self.assertEqual(set(built['left_out']), {'sub/.gitattributes', '.github/workflows/ci.yml'})
+        self.assertIn('sub/.gitattributes', [e[0] for e in tr.snapshot(ws, commit, {}, 'branch')['entries']])
+        self.configure()
+        state = wt.read(ws, probe=lambda address: False, reach=lambda w, c, h: tr.reach(w, c, h, run=private))
+        told = ' '.join(wt.not_seen(state, {'mode': 'transfer', 'form': 'import'}))
+        self.assertIn('sub/.gitattributes', told)
+        self.assertIn('ci.yml', told)
+
+
+class AnImportIsTakenByItsDeclaration(unittest.TestCase):
+    def test_an_import_is_taken_only_within_its_declared_bytes_and_files_and_the_reason_is_said(self):
+        # Rule (workspace_transfer.transfer): the bound an import declares (files_bytes, files_count) keeps a larger
+        # commit here, with the declared reason said.
+        found = dict(SMALL, bytes=10 ** 7, transfer={'files': 3, 'bytes': 5000})
+        self.assertEqual(wt.transfer(dict(ABLE, transfer_repository=IMPORT), found, True)['form'], 'import')
+        for over, reason in (({'files': 3, 'bytes': 5001}, 'measured'), ({'files': 4, 'bytes': 10}, 'documented')):
+            refused = wt.transfer(dict(ABLE, transfer_repository=IMPORT), dict(found, transfer=over), True)['refused']
+            self.assertIn('more than this worker is declared to read', refused)
+            self.assertIn(reason, refused)
+
+    def test_an_import_declares_its_byte_bound_and_any_file_bound_with_their_reasons(self):
+        # Rule (reference_provenance._transfer_reading): form import names its bounds with a reason each.
+        accounts = json.loads((REFERENCES / 'accounts.json').read_text(encoding='utf-8'))
+        holder, declared = next((m, s['workspace_access']) for m, s in accounts['models'].items()
+                                if isinstance(s, dict) and (s.get('workspace_access') or {}).get('returns_files'))
+
+        def check(reads):
+            reference_provenance.validate_accounts_provenance({**accounts, 'models': {**accounts['models'], holder: {
+                **accounts['models'][holder], 'workspace_access': dict(declared, transfer_repository=reads)}}})
+
+        check(IMPORT)
+        check({k: v for k, v in IMPORT.items() if not k.startswith('files_count')})
+        for broken in ({k: v for k, v in IMPORT.items() if k != 'files_bytes'}, dict(IMPORT, files_count=0),
+                       {k: v for k, v in IMPORT.items() if k != 'files_count_reason'}, dict(IMPORT, part_bytes=3)):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                check(broken)
+
+
+class AReturnIsTakenOnlyAgainstTheTreeOfWhatWasPushed(Configured):
+    def test_the_import_runner_is_never_told_the_tree_and_a_manifest_without_the_pushed_tree_takes_no_reply(self):
+        # Rule (workspace_transfer.import_lines, record_push; run_dot_task.apply_workspace_reply): the runner rebuilds the
+        # tree from what it received and is not told it, so a reply that carries it shows it read the files; until the
+        # push is recorded in the manifest there is no tree to check, and no reply is taken.
+        ws = repository(self.root / 'w', {'a.py': 'x = 1\n', 'run.sh': 'echo\n'})
+        self.configure()
+        state = wt.read(ws, probe=lambda address: False, reach=lambda w, c, h: tr.reach(w, c, h, run=private))
+        chosen = {'mode': 'transfer', 'form': 'import', 'overlay': False,
+                  'planned': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j1', 'executable': ['run.sh']}}
+        tree = tr.snapshot(ws, state['commit'], {}, 'import')['tree']
+        told = wt.section(state, chosen, dict(ABLE, transfer_repository=IMPORT), True)
+        self.assertNotIn(tree, told)
+        self.assertIn('TRANSFER TREE', told)
+        self.assertIn('--chmod=+x -- run.sh', told)
+        _, manifest = wt.write_plan(self.root / 'plan', state, chosen, dict(ABLE, transfer_repository=IMPORT), True)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'dot-subagent' / 'scripts'))
+        import run_dot_task
+        reply = f'TRANSFER TREE {tree}\n'
+        self.assertEqual(run_dot_task.apply_workspace_reply(reply, manifest), run_dot_task.EXIT_FAILED)
+        recorded = wt.record_push(manifest, {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j1', 'tree': tree,
+                                             'left_out': {'a.py': 'not text'}})
+        self.assertEqual((recorded['transfer']['tree'], 'a.py' in recorded['files']), (tree, False))
+        self.assertEqual(run_dot_task.apply_workspace_reply('no tree here\n', manifest), run_dot_task.EXIT_FAILED)

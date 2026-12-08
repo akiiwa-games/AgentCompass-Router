@@ -16,10 +16,15 @@ here runs. With it, a commit that no stranger can fetch reaches a runner whose d
   itself, its history and its other files are never pushed.
 - `push` writes one commit with no parent on a new branch `agentcompass/<job>` of the transfer repository, never forced
   and never on another branch, in the form the runner declares it reads (`form`): `branch`, a tree of exactly those
-  files, for a reader that reads files at a branch through its connector; `archive`, the files as one gzip tar archive in
-  base64 text parts, for a runner whose connector returns whole text blobs and that rebuilds the tree on its own computer
-  (it checks the tree id to show it holds exactly those files). It records the push before it is made (one file per push in `transfer-pushes/`); `remove` deletes such a branch, and only one this module
+  files, for a reader that reads files at a branch through its connector; `import`, the same tree, for a runner whose
+  app imports the branch by its address and hands it to the runner's computer as GitHub's archive of it (the runner
+  rebuilds the tree id from what it received, so the archive must hold the files byte for byte: IMPORT_LEFT_OUT);
+  `archive`, the files as one gzip tar archive in base64 text parts, for a runner whose connector returns whole text
+  blobs and that rebuilds the tree on its own computer (it checks the tree id to show it holds exactly those files). It records the push before it is made (one file per push in `transfer-pushes/`); `remove` deletes such a branch, and only one this module
   recorded. The push and the deletion use the user's own `gh` login on this machine; no credential goes to a runner.
+- `unreadable` says whether an account was seen unable to read the transfer repository (its import failed:
+  `mark_unreadable`): a local fact of that account, never a shipped default, that ends by itself after UNREADABLE_SECONDS
+  or when a run of that account is seen reading it (`readable`).
 - `collected` removes the branch a transfer manifest names (the result was collected, or the task was seen failed);
   `sweep` removes every recorded branch older than KEEP_SECONDS, at each push, each collection and each tray collector
   tick (tray/usage_collect.py), so a branch whose task nobody collects ends by its age without another transfer.
@@ -266,10 +271,31 @@ def workflows(entries):
     return {path: WORKFLOW_WHY for path, *_ in entries if path.startswith(WORKFLOWS)}
 
 
+# The forms that push the files as a tree at their own paths (the others push an archive in parts).
+TREE_FORMS = ('branch', 'import')
+# In the `import` form GitHub builds the archive the runner receives (`git archive` of the branch), and a
+# .gitattributes file there changes what it holds: export-ignore drops files, export-subst rewrites them, eol and text
+# attributes convert line endings. Left out, the archive holds every pushed file byte for byte, so the tree the runner
+# rebuilds from it is the pushed tree (measured 2026-12-08: a 476-file branch's GitHub archive gave its tree exactly).
+IMPORT_LEFT_OUT = ('.gitattributes',)
+IMPORT_WHY = ('a .gitattributes file: GitHub builds the archive the runner imports by it (export-ignore, export-subst, '
+              'line endings), so the import form leaves it out and the archive holds the other files byte for byte')
+
+
+def form_left_out(form, names):
+    """{path: why} of the paths a form leaves out by where they are (`names`: paths, or entries whose first item is the
+    path): workflows in a tree form, and .gitattributes files in the import form."""
+    paths = [n if isinstance(n, str) else n[0] for n in names]
+    out = workflows([(p,) for p in paths]) if form in TREE_FORMS else {}
+    if form == 'import':
+        out.update({p: IMPORT_WHY for p in paths if p.rsplit('/', 1)[-1] in IMPORT_LEFT_OUT})
+    return out
+
+
 def _candidates(entries, held_back, form=None):
     """(entries that may leave in `form` by name and mode, {path: why} of the others)."""
     kept, left = [], {}
-    running = workflows(entries) if form == 'branch' else {}
+    running = form_left_out(form, entries)
     for path, mode, blob, size in entries:
         why = workspace_transfer.entry_held_back(path, mode) or held_back.get(path) or running.get(path)
         if why:
@@ -283,16 +309,19 @@ class TooLarge(ValueError):
     """The commit's files that may leave exceed the bound the runner declares: nothing was read or pushed."""
 
 
-def snapshot(workspace, commit, held_back, form, bound=None):
-    """What a launch pushes for `commit` in `form` ('archive' or 'branch'). `held_back` ({name: why}, the working tree's
-    reading) is added to what each entry of the commit says (workspace_transfer.entry_held_back), and the files' bytes
-    are checked against `bound` before any is read (TooLarge). {'entries': [(path, mode, blob id)], 'tree', 'files',
+def snapshot(workspace, commit, held_back, form, bound=None, count=None):
+    """What a launch pushes for `commit` in `form` ('archive', 'branch' or 'import'). `held_back` ({name: why}, the
+    working tree's reading) is added to what each entry of the commit says (workspace_transfer.entry_held_back), and the
+    files' bytes and number are checked against `bound` and `count` before any is read (TooLarge). {'entries': [(path, mode, blob id)], 'tree', 'files',
     'bytes', 'archive' (gzip tar bytes, for an archive), 'left_out': {path: why}, 'objects': the object directory}."""
     kept, left = _candidates(listing(workspace, commit), held_back, form)
     total = sum(size or 0 for _, _, _, size in kept)
     if bound is not None and total > bound:
         raise TooLarge(f"the commit's {len(kept)} file(s) that may leave hold {total} bytes, more than the {bound} the "
                        'runner is declared to read')
+    if count is not None and len(kept) > count:
+        raise TooLarge(f"the commit has {len(kept)} file(s) that may leave, more than the {count} the runner is declared "
+                       'to read')
     contents = _blobs(workspace, sorted({blob for _, _, blob, _ in kept}))
     entries = []
     for path, mode, blob, _ in kept:
@@ -333,7 +362,7 @@ def reach(workspace, commit, held_back, run=gh_routing):
     """For routing: whether the configured transfer repository can carry `commit` of `workspace`. None when none is
     configured, {'why': ...} when it cannot, else {'repo', 'files', 'bytes', 'left_out', 'workflows'}: the files that
     may leave by name and mode and their sizes (an upper bound: a file found not to be text at the launch stays out too,
-    and the `branch` form leaves out `workflows`), and the others with why. No file is read."""
+    and a tree form leaves out more by path, form_left_out), and the others with why. No file is read."""
     repo = configured()
     if not repo:
         return None
@@ -377,7 +406,7 @@ def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=N
         missing = return_branch_missing(repo, place['branch'], run)
         if missing:
             raise NoReturnBranch(missing)
-    built = snapshot(workspace, commit, held_back, form, reads.get('files_bytes'))
+    built = snapshot(workspace, commit, held_back, form, reads.get('files_bytes'), reads.get('files_count'))
     parts = parts_of(built['archive'], reads['part_bytes']) if form == 'archive' else []
     listed = [{'name': f'part_{n:03d}.b64.txt', 'bytes': len(p), 'sha256': hashlib.sha256(p).hexdigest(),
                'blob': blob_id(p)} for n, p in enumerate(parts, 1)]
@@ -535,3 +564,56 @@ def collected(manifest, run=gh, keep_returns=False):
     if pushed.get('repo') and pushed.get('branch'):
         remove(pushed['repo'], pushed['branch'], run=run, keep_returns=keep_returns)
     sweep(run=run)
+
+
+# ---- an account seen unable to read the transfer repository -------------------------------------------------------
+# A runner whose app reads the transfer repository through the user's own link to GitHub (the `import` form) reads it
+# only when that link exists on the account that runs it and reaches the repository; that is a local fact of the
+# account, found by trying. An account whose read failed is out of transfer work until UNREADABLE_SECONDS pass (a failed
+# import costs seconds and no task, so trying again after that is cheap) or a run of that account is seen reading it.
+UNREADABLE_FILE = 'transfer-unreadable.json'
+UNREADABLE_SECONDS = 6 * 3600
+
+
+def _unreadable_path():
+    return state_dir() / UNREADABLE_FILE
+
+
+def _unreadable_doc():
+    try:
+        doc = json.loads(_unreadable_path().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def unreadable(account, now=None):
+    """Why `account` is out of transfer work ({'why', 'at', 'until'}), or None: seen unable to read the transfer
+    repository less than UNREADABLE_SECONDS ago and not seen reading it since."""
+    seen = _unreadable_doc().get(str(account))
+    stamp = time.time() if now is None else now
+    if not isinstance(seen, dict) or not isinstance(seen.get('at'), (int, float)) or stamp - seen['at'] >= UNREADABLE_SECONDS:
+        return None
+    return {'why': str(seen.get('why') or 'its read of the transfer repository failed'), 'at': seen['at'],
+            'until': seen['at'] + UNREADABLE_SECONDS}
+
+
+def _change_unreadable(change):
+    path = _unreadable_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with override_store.locked(path):
+        doc = _unreadable_doc()
+        change(doc)
+        override_store.write(path, doc)
+
+
+def mark_unreadable(account, why, now=None):
+    """`account` was seen unable to read the transfer repository (`why`, in the words of what failed)."""
+    stamp = time.time() if now is None else now
+    _change_unreadable(lambda doc: doc.__setitem__(str(account), {'why': str(why)[:600], 'at': stamp}))
+
+
+def readable(account):
+    """A run of `account` was seen reading the transfer repository: whatever said it could not ends now."""
+    if str(account) in _unreadable_doc():
+        _change_unreadable(lambda doc: doc.pop(str(account), None))
