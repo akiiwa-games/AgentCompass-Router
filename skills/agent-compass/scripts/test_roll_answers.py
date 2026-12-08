@@ -1565,7 +1565,7 @@ class NamedRouteFactRefusalTests(unittest.TestCase):
                 if by_size:
                     # The reading changed between the record and the launch: roll answers the re-check's refusal the same
                     # way (prepare raises it; nothing is launched).
-                    with patch.object(route_judge, '_check_named_plan_row'):
+                    with patch.object(route_judge, '_check_named_plan_row', return_value=None):
                         code_p, ans_p = self.run_cli('roll', '--task', 'Review architecture', '--hours', str(hours),
                                                      *self.NAMED_FLAGS)
                     self.assertEqual((code_p, ans_p['status'], ans_p.get('caller_action')), (2, 'blocked', 'tell_user'),
