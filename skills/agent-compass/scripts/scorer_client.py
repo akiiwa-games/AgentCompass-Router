@@ -166,7 +166,7 @@ def scorer_schema(capabilities=None):
 def load_classifier_cases():
     try:
         doc = public_data.document(CLASSIFIER_CASES_PATH)
-        return {k: doc[k] for k in ('route_definitions', 'dimension_rubric', 'calibration_cases') if k in doc}
+        return {k: doc[k] for k in ('route_definitions', 'dimension_rubric', 'calibration_cases', 'failure_scope_cases') if k in doc}
     except (OSError, ValueError):
         return {}
 

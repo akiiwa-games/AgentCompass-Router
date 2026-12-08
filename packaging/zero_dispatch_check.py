@@ -104,7 +104,8 @@ class ScorerServer:
                 if isinstance(question, dict) and "provider_message" in question:
                     entry = ERROR_SCOPES.get(str(question.get("provider_message") or "").strip(), {"scope": "unknown"})
                     answer = {"scope": entry["scope"], "reason": "fixture reading of the worker's error",
-                              "quota_exhausted": entry.get("quota_exhausted", False), "subscription_inactive": False}
+                              "quota_exhausted": entry.get("quota_exhausted", False), "subscription_inactive": False,
+                              "authentication_failed": False}
                     return self._send(200, {"choices": [{"message": {"content": json.dumps(answer)}}]})
                 if "SCORER-FAIL" in user:
                     return self._send(500, {"error": "fixture scorer failure"})

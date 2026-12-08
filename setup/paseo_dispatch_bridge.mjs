@@ -137,6 +137,7 @@ export function continuationVerdict(agentId, env = process.env, dispatchId = nul
     const args = [...argv.slice(1), agentId ?? '', ...(dispatchId ? [dispatchId] : [])];
     try { child = spawn(argv[0], args, {windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env}); }
     catch { resolve(unknown); return; }
+    // The verdict reads only; the watcher settles the saved failure after it delivers the notice.
     const timer = setTimeout(() => child.kill(), 10000);
     child.stdout.on('data', chunk => { if (output.length < 4096) output += chunk; });
     child.once('error', () => {clearTimeout(timer); resolve(unknown);});
@@ -977,7 +978,7 @@ export async function notificationStep(client, record, persist, now = Date.now()
   }
   if (!record.pending) {
     if (event) {
-      // The verdict can read this terminal receipt before fallback or registry settlement.
+      // Keep the terminal available for ordinary settlement even if notice delivery fails.
       if (event.key === 'terminal' && record.terminal?.failure_code === TURN_FAILED_CODE) persist();
       const text = await composeNotice(client, record, event);
       // A timeline that could not be read is not an empty reply. Leave the record and try on the next poll.

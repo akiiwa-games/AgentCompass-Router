@@ -23,6 +23,43 @@
     "task_count": "`\"1\"` for a single task, including multi-step sequential workflows (`diagnose -> fix -> test -> report`) or homogeneous batch inspection of many items into one output. `\"2\"`, `\"3\"`, or `\">3\"` ONLY when bundling independent deliverables that separate workers could produce in parallel.",
     "expected_hours": "Measured active agent time (maintainer, 2026-12-08, medians of dispatches): quick check, runbook, single-diff audit, or screenshot check = 0.13h; standard investigation, bug fix, batch visual audit, or 1-5 file feature with tests = 0.17h; wide 8+ file refactor or broad web survey = 0.25h; multi-stage build or sustained live loop = 0.6h or more."
   },
+  "failure_scope_cases": [
+    {
+      "message": "The inference gateway says the account's credentials were rejected and the account must sign in again.",
+      "scope": "account",
+      "quota_exhausted": false,
+      "subscription_inactive": false,
+      "authentication_failed": true
+    },
+    {
+      "message": "The provider says the account used up its monthly credits.",
+      "scope": "account",
+      "quota_exhausted": true,
+      "subscription_inactive": false,
+      "authentication_failed": false
+    },
+    {
+      "message": "The provider says the account's subscription ended.",
+      "scope": "account",
+      "quota_exhausted": false,
+      "subscription_inactive": true,
+      "authentication_failed": false
+    },
+    {
+      "message": "The inference gateway reports an upstream connection timeout and asks the client to retry.",
+      "scope": "transient",
+      "quota_exhausted": false,
+      "subscription_inactive": false,
+      "authentication_failed": false
+    },
+    {
+      "message": "A tool used in the task failed to sign in to an unrelated website.",
+      "scope": "none",
+      "quota_exhausted": false,
+      "subscription_inactive": false,
+      "authentication_failed": false
+    }
+  ],
   "calibration_cases": [
     {
       "id": "ideation_cross_domain_mechanism_l3",
