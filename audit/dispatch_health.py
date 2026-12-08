@@ -98,6 +98,13 @@ def _last_event_reason(row: dict) -> str:
     return code_token(raw, default="unclassified_failure")
 
 
+def _relaunch_completed(row: dict, states: dict) -> bool:
+    """The router relaunched this failed dispatch and the relaunch completed: the work was done, by another route."""
+    handled = (row.get("fallback") or {}).get("handled") or {}
+    return any(isinstance(entry, dict) and entry.get("action") == "relaunched"
+               and states.get(entry.get("dispatch_id")) == "completed" for entry in handled.values())
+
+
 def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> dict:
     if not db_path.is_file():
         return {"present": False, "db_size_mb": 0.0, "total_in_window": 0}
@@ -133,6 +140,10 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
     parent_not_found_decs: set[str] = set()
     real_failures: collections.Counter[str] = collections.Counter()
     failing_parents: collections.Counter[str] = collections.Counter()
+    # A failure the router relaunched to a completed dispatch cost a retry, not the work: counted, never an alert.
+    states = {r.get("dispatch_id"): r.get("state") for _, r in rows}
+    recovered = 0
+    failed_last_day = 0
     fallback_failures = 0
     stuck_open = 0
 
@@ -155,9 +166,12 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
             if "parent_agent_not_found" in reason and base_id in cli_decisions:
                 fallback_failures += 1
                 parent_not_found_decs.add(base_id)
+            elif _relaunch_completed(r, states):
+                recovered += 1
             else:
                 real_failures[reason] += 1
                 failing_parents[str(r.get("parent_id") or "none")[:8]] += 1
+                failed_last_day += ts >= now - dt.timedelta(days=1)
         elif state in OPEN_STATES:
             age_h = (now - ts).total_seconds() / 3600
             lease = parse_ts(r.get("lease_until"))
@@ -187,6 +201,8 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
         "real_failed_total": sum(real_failures.values()),
         "real_failed_by_reason": dict(real_failures.most_common(10)),
         "real_failed_by_parent": dict(failing_parents.most_common(5)),
+        "real_failed_last_day": failed_last_day,
+        "recovered_by_relaunch": recovered,
         "expired_by_mode": dict(expired_breakdown),
         "stuck_open_count": stuck_open,
     }
@@ -446,7 +462,12 @@ def build_findings(data: dict) -> list[dict]:
         by_parent = "; ".join(f"{k} ×{v}" for k, v in (disp.get("real_failed_by_parent") or {}).items())
         add("crit", "reliability", "real_dispatch_failures",
             f"检测到 {disp['real_failed_total']} 次真实派发失败（已剔除由 CLI 接手的 parent_agent_not_found 降级）",
-            f"{top}。按父会话：{by_parent}")
+            f"{top}。按父会话：{by_parent}。近 24 小时新增 {disp.get('real_failed_last_day', 0)} 次。")
+
+    if disp.get("recovered_by_relaunch", 0) > 0:
+        add("info", "reliability", "failures_recovered_by_relaunch",
+            f"{disp['recovered_by_relaunch']} 次首轮失败由 router 重派后完成",
+            "未计入真实派发失败。")
 
     if disp.get("stuck_open_count", 0) > 0:
         add("warn", "reliability", "stuck_open_dispatches",

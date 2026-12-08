@@ -183,6 +183,31 @@ class DispatchHealthTests(unittest.TestCase):
             self.assertIn("维度 2：BUG 与可靠性巡检", md)
             self.assertIn("真实派发失败 vs 非 Paseo 降级预检失败", md)
 
+    def test_a_failure_the_router_relaunched_to_completion_is_counted_and_is_no_alert(self):
+        # Rule: a failed dispatch whose relaunch completed cost a retry, not the work; one whose relaunch failed, or
+        # that nothing followed, is a real failure.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            recent = (NOW - dt.timedelta(hours=1)).isoformat()
+
+            def failed(name, follow=None):
+                handled = {name: {"action": "relaunched", "dispatch_id": follow}} if follow else {}
+                return {"dispatch_id": name, "decision_id": f"dec-{name}", "state": "failed", "created_at": recent,
+                        "failure_code": "provider_turn_failed", "fallback": {"handled": handled} if handled else {},
+                        "events": [{"state": "failed"}]}
+
+            _init_db(state / "dispatch.sqlite3", [
+                failed("d-saved", "d-saved-next"),
+                {"dispatch_id": "d-saved-next", "decision_id": "dec-d-saved", "state": "completed", "created_at": recent,
+                 "events": [{"state": "completed"}]},
+                failed("d-lost", "d-lost-next"),
+                failed("d-lost-next"),
+            ])
+            disp = health.analyze_dispatches(state / "dispatch.sqlite3", NOW - dt.timedelta(days=7), NOW)
+            self.assertEqual(disp["recovered_by_relaunch"], 1)
+            self.assertEqual(disp["real_failed_total"], 2)
+            self.assertEqual(disp["real_failed_last_day"], 2)
+
     def test_handles_missing_dispatches_table_unreadable_cache_and_rejects_out_in_state_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
