@@ -80,8 +80,10 @@ on a provider that declares nothing must be the default's row or repeat the name
 another row on a listing that only repeats the name is refused (`declaration_violations`), counted on each run as listings
 under a default, under a provider's declaration and under neither. `quota_cost` is the quota economy: the part of the
 task's spend that lands over the recovery line of the account's quota window, priced in panel-SD score units. The window's
-price comes from a value ladder built over the demand grid `quota_economy.FIVE_AXIS_DEMAND_GRID` (levels 0–3 on the thinking
-categories), and its level-3 points read the fit with the ceiling as cap. So a model that raises a ceiling moves quota prices
+price comes from a value ladder of the candidates that draw it, built over the demand grid
+`quota_economy.FIVE_AXIS_DEMAND_GRID` (levels 0–3 on the thinking categories): a window is priced on its own account's quota
+only, and no other account's candidates, room or price enter it (an account with room is cheaper by its own price). Its
+level-3 points read the fit with the ceiling as cap. So a model that raises a ceiling moves quota prices
 for every task, at every demand level, not only for level-3 tasks. Measured on the test fixtures when the ceilings were
 introduced (2026-11-13), the fit unchanged: the Claude window priced at 0.02511 before and 0.01043 after (`Fleet` fixture,
 Claude and Codex 60% used). Equal net scores
