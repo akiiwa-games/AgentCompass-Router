@@ -1469,6 +1469,20 @@ def check_guard(cli_exe):
     status = (parse(probe.stdout).get("refresh") or {}).get("status")
     check("the block holds: the installed `data --refresh`, started without the proxy, cannot reach the published-data host", status == "failed",
           probe.stdout[-400:] + probe.stderr[-200:])
+    # Setup's usage collector is started as `[sys.executable, "-I", "-X", "utf8", script, "--once"]` with an environment built from PATH,
+    # SYSTEMROOT, PATHEXT, TEMP, TMP and the home settings (setup/onboard.py `collect_usage_once`, `detection_environ`): no proxy variable. In
+    # the installer that executable is the cli, the program under the rule. The same interpreter form, in that environment, tries one
+    # TCP connection to a public host (a connect only, nothing is sent).
+    scrubbed = {k: v for k, v in base_env().items() if k.upper() in ("PATH", "SYSTEMROOT", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA")}
+    code = ("import socket\n"
+            "try:\n"
+            "    socket.create_connection(('raw.githubusercontent.com', 443), timeout=15).close()\n"
+            "    print('reached')\n"
+            "except OSError as exc:\n"
+            "    print('blocked', type(exc).__name__)\n")
+    child = run([cli_exe, "-I", "-X", "utf8", "-c", code], env=scrubbed, label="firewall-child")
+    check("the block holds for setup's usage collector: the cli, started as setup starts it (interpreter form, scrubbed environment), cannot connect out",
+          child.returncode == 0 and child.stdout.strip().startswith("blocked"), child.stdout[-200:] + child.stderr[-300:])
 
 
 def seed_usage():
