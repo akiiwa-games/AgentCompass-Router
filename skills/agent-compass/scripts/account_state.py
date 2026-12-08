@@ -5,8 +5,8 @@
 `usage_failing`  the reading failed (any error, no reading): listed at once, dispatch carries a warning, and the
                  account is excluded once its last good reading is older than `exclude_after_hours` (default 6).
                  An old reading is not a failure while the collector keeps finding the surface the reading needs not
-                 running (SURFACE_DOWN, a web bridge that starts only for a run): the last reading stands, read like
-                 any reading that is not current (a window past its reset is unknown, one before it holds what it showed).
+                 running (SURFACE_DOWN, a web bridge that starts only for a run): the last reading stands, a window
+                 before its reset holding what it showed and one past it read as renewed (quota_pools.renewed_after_reset).
 `auth_failed`    the provider refused the credentials (401/403): excluded at once.
 `surface_failing` a web surface (ChatGPT Web) could not select and verify its model on the last try: excluded at once,
                  until the bridge version changes or the hold lapses (provider_inventory.consult_blocker).
@@ -195,8 +195,9 @@ def warning(name, row):
         lines.append(f"{name}: agy_account_flapping ({row.get('reason')}); excluded from dispatch until one account "
                      f"stays signed in. Fix: {AGY_FLAPPING_FIX}")
     elif status == READY and row.get(SURFACE_DOWN):
-        lines.append(f"{name}: its usage surface was not running at {row[SURFACE_DOWN]}; routed on the reading of "
-                     f"{row.get('last_success_at')} (a window past its reset is unknown until the next reading)")
+        lines.append(f"{name}: routed on an assumed renewal since the reading of {row.get('last_success_at')} (a window "
+                     f"past its reset reads as renewed, the next reset one window length later); its usage surface was "
+                     f"not running at {row[SURFACE_DOWN]}")
     if row.get('data_error'):
         lines.append(f"{name}: data error: {row['data_error']}")
     return lines

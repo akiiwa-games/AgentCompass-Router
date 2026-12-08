@@ -823,8 +823,14 @@ def evaluate_bundle(bundle, task, ctx):
                 # Priced from the last successful reading of this reset period (owner decision of round 13b): labelled
                 # with its read time so plan, roll and the tray say how old the quota figure is.
                 result['components']['reading_at'] = acct_usage['fetched_at']
-                result['notes'].append(f"{wid}: priced from the reading taken at {acct_usage['fetched_at']} "
-                                       f"(the latest read did not succeed; it is the last good reading of this reset period)")
+                if acct_usage.get('surface_down_at'):
+                    result['components']['surface_down_at'] = acct_usage['surface_down_at']
+                    result['notes'].append(f"{wid}: priced from the reading taken at {acct_usage['fetched_at']}, a window "
+                                           f"past its reset assumed renewed (its surface was not running at "
+                                           f"{acct_usage['surface_down_at']})")
+                else:
+                    result['notes'].append(f"{wid}: priced from the reading taken at {acct_usage['fetched_at']} "
+                                           f"(the latest read did not succeed; it is the last good reading of this reset period)")
         if spec.get('capacity_unknown') and not result.get('_five_axis_windows'):
             err = 'capacity_unknown (quota unknown, spend unpriced)'
             plan_suffix = f"; plan unknown ({spec['plan_unknown_reason']})" if spec.get('plan_unknown_reason') else ''

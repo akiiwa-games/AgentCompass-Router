@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import time
 
+import account_state
 import env_vars
 import provider_inventory
 import usage_cache
@@ -340,6 +341,10 @@ def usage_snapshot(path=None, accounts=None, now=None, max_age_seconds=MAX_AGE_S
             'flag_conflict': bool(age is not None and age > FLAG_CONFLICT_SECONDS
                                   and row.get('stale') is False),
             'windows': windows,
+            # The surface the reading needs was found not running after it (account_state.surface_down): a reading
+            # that failed for any other reason never carries this (its row has an error or is unavailable).
+            **({'surface_down_at': down} if not row.get('error') and row.get('available') is not False
+               and (down := account_state.surface_down(row, now)) else {}),
             'subscription_expires_at': None,
             **({'rate_limited_until': rate_limited_until} if rate_limited_until else {}),
             **({'billing': row['billing']} if isinstance(row.get('billing'), str) else {}),

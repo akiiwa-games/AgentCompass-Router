@@ -298,6 +298,24 @@ class StateTests(Machine):
         self.cache(age_hours=20, codex={account_state.SURFACE_DOWN: down(3)})
         self.assertEqual((self.row()['status'], self.row()['reason']), (account_state.USAGE_FAILING, 'reading_too_old'))
 
+    def test_a_window_past_its_reset_reads_renewed_only_while_its_surface_is_recorded_down(self):
+        # Rule (quota_pools.renewed_after_reset): with its surface recorded down, a window past its reset is renewed, 0%
+        # used, its next reset whole window lengths later; a reading that failed otherwise (an error) keeps no cycle.
+        import quota_pools
+        self.codex_login('pro')
+        passed = (self.now - timedelta(hours=7)).isoformat()
+        down = {account_state.SURFACE_DOWN: (self.now - timedelta(minutes=10)).isoformat(),
+                'windows': [{'id': 'current', 'label': 'current', 'used_pct': 90.0, 'resets_at': passed}]}
+        for row, renewed in ((down, True), ({**down, 'error': 'read failed'}, False)):
+            self.cache(age_hours=20, codex=row)
+            usage = usage_reading.usage_snapshot(accounts=['codex'], now=self.now)['accounts']['codex']
+            got = quota_pools.cycle_observation({'id': 'current', 'hours': 5}, usage['windows'][0], usage, self.now)
+            if not renewed:
+                self.assertIsNone(got)
+                continue
+            self.assertEqual((got['used_pct'], got['reset_time_passed']), (0.0, False))
+            self.assertEqual(datetime.fromisoformat(got['resets_at']), datetime.fromisoformat(passed) + timedelta(hours=10))
+
     def test_ten_days_without_a_reading_is_excluded(self):
         self.codex_login('pro')
         self.cache(age_hours=240, codex={})
