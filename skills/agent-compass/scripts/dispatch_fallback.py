@@ -260,6 +260,7 @@ class Chain:
         self.launch = launch
         self.access, self.workspace, self.cwd = access, workspace, cwd
         self.root = root
+        self.reads = None    # roll.DecisionReads of this chain's relaunches, made when the first is planned
         fallback = (root or {}).get('fallback') or {}
         self.attempts = [dict(a) for a in fallback.get('attempts') or ()]
         if root is not None and not self.attempts:
@@ -576,7 +577,7 @@ class Chain:
         try:
             new = registry.prepare(decision['decision_id'], self.task, dict(
                 self.launch, initialPrompt=relaunch_prompt(self.launch['initialPrompt'], self.attempts)),
-                usage_reading.usage_snapshot(None), access=self.access,
+                decision.get('usage') or usage_reading.usage_snapshot(None), access=self.access,
                 workspace=self.workspace, cwd=self.cwd,
                 attempt={'attempt_of': self.root_id, 'attempt': len(self.attempts) + 1,
                          'previous_attempt': (row or {}).get('dispatch_id')} if self.root else None)
@@ -793,12 +794,16 @@ class Chain:
                                   hours=None,
                                   keep_whole=(f'AgentCompass relaunch of dispatch {self.root_id}: the original roll '
                                               'kept this brief whole') if profile.get('multi_task') else None)
+        # The relaunch is decided on a quota reading taken for it, as a roll's launch is (roll.reread), within the
+        # reading time of this chain's own relaunches.
+        reads = self.reads = self.reads or roll.DecisionReads()
         for _ in range(len(excluded) + 64):
             # The stored allocation task, as AgentCompass keeps it: never through a caller's entry (plan_stage), whose
             # rewrite of the router's own marks would bind the new decision to another task than the one prepared.
             decision, _ = self.judge.plan_task(self.task, args, sorted(excluded))
             if decision.get('error'):
                 raise NotReplanned(decision['error'])
+            decision = roll.reread(decision, args, self.judge, reads, self.task)
             bundle = decision.get('selected_bundle') or {}
             if (decision.get('choice') in (None, 'none', 'split') or not bundle
                     or (decision.get('decision') or {}).get('action') == 'defer'

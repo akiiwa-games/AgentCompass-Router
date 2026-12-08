@@ -21,6 +21,7 @@ import pytest
 import allocator
 import account_fleet
 import axis_scores
+import decision_reading
 import provider_inventory
 import quota_economy
 import quota_pools
@@ -36,9 +37,11 @@ from router_test_support import isolated_router_state, profile, profile_for, tem
 
 def fake_owners(test):
     """The usage reading and subscription CLI a fake-judge roll runs with: the test's usage, this environment, and the
-    CLI name itself as its command."""
+    CLI name itself as its command. The test's usage is the reading held, so a roll decides on it without a live read
+    (the reread of a decision is covered by test_decision_reading.py)."""
     stack = ExitStack()
     stack.enter_context(patch.object(usage_reading, 'usage_snapshot', side_effect=lambda *_, **__: test.usage))
+    stack.enter_context(patch.object(decision_reading, 'held_is_recent', return_value=True))
     stack.enter_context(patch.object(subscription_cli, 'subscription_env', side_effect=lambda account=None: dict(os.environ)))
     stack.enter_context(patch.object(subscription_cli, 'cli_prefix', side_effect=lambda name: [name]))
     return stack
@@ -5779,6 +5782,27 @@ class ContinuationRollTests(unittest.TestCase):
         b2.write_text('# Gate check, refusing window\n', encoding='utf-8')
         res, code = resume(b2, gate=(roll, '_worker_gate_refusal', {'return_value': 'quota window five_hour is unavailable'}))
         self.assertEqual((code, res['status'], res['cause']), (2, 'blocked', 'resume_worker_gated'), res)
+        # The worker's quota gate reads the quota the turn is decided on: a fresh reading of its route comes first, so a
+        # window the provider already reset is not refused on the cache's old meter (roll's explicit preflight).
+        b2b = self.root / 'g2b.md'
+        b2b.write_text('# Gate check, the reading comes before the gate\n', encoding='utf-8')
+        order = []
+
+        def gate(worker, usage_cache_path=None, accounts=None):
+            order.append('gate')
+            return None
+
+        def reading(source, timeout=None):
+            order.append(f'read:{source}')
+            return {'source': source, 'read_at': 'now', 'seconds': 0.0, 'ok': True, 'reason': None}
+        # The harness names its usage file (ROUTER_USAGE_CACHE), which no collection refreshes: this block stands for the
+        # collector's own file, the one a fresh reading writes.
+        with patch.object(decision_reading, 'refreshable', return_value=True), \
+                patch.object(decision_reading, 'held_is_recent', return_value=False), \
+                patch.object(decision_reading, 'read', side_effect=reading):
+            resume(b2b, gate=(roll, '_worker_gate_refusal', {'side_effect': gate}))
+        self.assertIn('gate', order, order)
+        self.assertTrue(order[0].startswith('read:') and order.index(order[0]) < order.index('gate'), order)
         b3 = self.root / 'g3.md'
         b3.write_text('# Gate check, model the account no longer offers\n', encoding='utf-8')
         import live_models
@@ -6309,3 +6333,75 @@ class ContinuationRollTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DecisionRereadBindingTests(unittest.TestCase):
+    """A roll whose route is decided again on a quota reading (roll.reread) launches the task it was given: the decision
+    is bound to the reviewed task (the digest prepare checks), and the classified allocation task only scores it."""
+    setUp = DispatchTests.setUp
+
+    def test_a_reread_decision_is_bound_to_the_task_the_launch_prepares(self):
+        # Rule (dispatch_registry.prepare): a decision's task digest is the digest of the task prepare is given. An
+        # ordinary roll has no caller profile: the classifier adds one, and the reading taken for the decision is read
+        # again and re-planned. The launch must still prepare the task the caller reviewed, and proceed.
+        import argparse
+        import decision_reading
+        import roll
+        import route_judge
+        import scorer_client
+        import usage_reading
+        import usage_core
+        task = {k: v for k, v in self.task.items() if k not in ('profile', 'expected_hours', 'work_kind', 'difficulty')}
+        task = dict(task, hours_source='classifier_estimate')
+        brief = self.root / 'task.md'
+        brief.write_bytes(b'# Reread binding\n\nKeep only the current rules.\n')
+        args = argparse.Namespace(brief=brief, file=[], apply_to=None, local_only=None, hours=None, title=None,
+                                  workspace=None, task_id=task['task_id'], parent_id=None, parent_host=None,
+                                  parent_address=None, provider=None, model=None, effort=None, basis=None,
+                                  usage_cache=None, dry_run=False, verbose=True, fast=False, keep_whole=None,
+                                  access=None, account=None, new_worker=True, resume=None, constraint=None,
+                                  score=False, no_score=False, score_timeout=10, can_wait_hours=None, wait=0)
+        # The quota transport: the cache's row is five minutes old until the forced read, which then answers fresh.
+        read_now = {'done': False}
+        stale = copy.deepcopy(self.usage)
+        for row in stale['accounts'].values():
+            row['status'], row['observation_age_seconds'] = 'stale', 300.0
+        fresh = copy.deepcopy(self.usage)
+
+        def snapshot(*_, **__):
+            return fresh if read_now['done'] else stale
+
+        def transport(source, timeout=None):
+            read_now['done'] = True
+            return {'source': source, 'read_at': self.now.isoformat(), 'seconds': 0.0, 'ok': True, 'reason': None}
+
+        presented = {}
+        real_prepare = registry.prepare
+
+        def spy_prepare(decision_id, task_given, *more, **kwargs):
+            presented['task'], presented['decision_id'] = task_given, decision_id
+            return real_prepare(decision_id, task_given, *more, **kwargs)
+
+        def receipt(dispatch_id, parent_id, **_):
+            return {'dispatch_id': dispatch_id, 'state': 'launching'}
+
+        self.enterContext(patch.object(account_fleet, 'load_accounts', return_value=self.accounts))
+        self.enterContext(patch.object(scorer_client, 'score_task',
+                                       return_value=(profile_for(self.task), {'source': 'system_one', 'model': 'fixture-scorer'})))
+        self.enterContext(patch.object(usage_reading, 'usage_snapshot', side_effect=snapshot))
+        self.enterContext(patch.object(decision_reading, 'refreshable', return_value=True))
+        self.enterContext(patch.object(decision_reading, 'held_is_recent', return_value=False))
+        self.enterContext(patch.object(decision_reading, 'read', side_effect=transport))
+        self.enterContext(patch.object(registry, 'prepare', side_effect=spy_prepare))
+        self.enterContext(patch.object(flow, 'launch', side_effect=receipt))
+        self.enterContext(patch.object(flow, 'paseo_reachable', return_value=True))
+        self.enterContext(patch.object(roll, 'WORKER_PROMPTS_DIR', self.root / 'worker-prompts'))
+        self.enterContext(patch.object(roll, 'RESULTS_DIR', self.root / 'roll-results'))
+        self.enterContext(patch.dict(os.environ, {'PASEO_AGENT_ID': 'parent-a', 'ROUTER_PARENT_AGENT_ID': ''}))
+        result, code = roll.run(args, route_judge)
+        self.assertIn('task', presented, result)
+        binding = registry.decision_record(presented['decision_id'])
+        self.assertEqual(binding['task_hash'], registry.digest(presented['task']), result)
+        self.assertTrue(read_now['done'], 'the forced read of the chosen route did not run')
+        self.assertIn(result.get('status'), ('launched', 'pending'), result)
+        self.assertTrue(any(r['decision_id'] == presented['decision_id'] for r in registry.read_dispatches()), result)

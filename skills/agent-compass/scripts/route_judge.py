@@ -961,14 +961,16 @@ def plan_stage(document, args):
     return plan_task(task, args, document.get('unavailable'))
 
 
-def plan_task(task, args, unavailable=None):
+def plan_task(task, args, unavailable=None, bound_task=None):
     """Classify (when the task has no profile and args allow it), allocate and record a task already in AgentCompass's
     own shape: a caller's document after `plan_stage`'s entry, or a task AgentCompass stored itself, such as the
     allocation task of a decision a relaunch plans again (dispatch_fallback). A stored task never passes the caller's
     entry a second time: that entry refuses or rewrites what only AgentCompass sets (`task_intake.check_caller_task`,
     `own_local_only_mark`), and the decision recorded here is bound to exactly the task it is given
-    (`dispatch_registry.prepare` compares its hash). `unavailable`: bundle ids out of this plan."""
-    reviewed_task = task
+    (`dispatch_registry.prepare` compares its hash). `unavailable`: bundle ids out of this plan. `bound_task`: the task
+    the decision is bound to (the one its launch prepares, as the caller reviewed it) when `task` is the classified
+    allocation task of a decision made again: the classification scores, and the binding stays on the reviewed task."""
+    reviewed_task = task if bound_task is None else bound_task
     started = time.monotonic()
     if not getattr(args, 'dry_run', False):
         import provider_retry
