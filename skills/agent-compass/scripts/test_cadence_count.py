@@ -177,11 +177,12 @@ class RegistryLaunchRecords(unittest.TestCase):
             registry.save(connection, stored)
         self.assertEqual(self.counted(), 0)
 
-    def test_a_consultation_the_bridge_did_not_send_holds_no_seat_and_one_it_cannot_read_does(self):
+    def test_a_consultation_the_bridge_did_not_send_holds_no_seat_and_one_with_no_record_only_while_it_could_send(self):
         # Rule (dispatch_registry.launch_record, consult_not_sent): a seat is used by a prompt that was submitted. The
         # bridge's own `state.json` says which (`prepared` and `ui_preflight_failed` were never sent); a row whose
-        # record cannot be read keeps its seat. A row written before it stored its folder is read from the folder roll
-        # named next to its brief at its launch.
+        # record cannot be read keeps its seat only for the client's time to send (CONSULT_SEND_SECONDS), so a command
+        # handed over and never run holds none after it. A row written before it stored its folder is read from the
+        # folder roll named next to its brief at its launch.
         base = Path(self.path).parent
         launched = NOW - timedelta(hours=1)
         brief = base / 'brief.md'
@@ -196,19 +197,24 @@ class RegistryLaunchRecords(unittest.TestCase):
                 'chatgpt-web', name, f'decision-{name}', BUNDLE, brief_path=str(brief),
                 consult_out=str(folder) if stored else None, now=launched, path=self.path)
 
-        sent = ('submission_attempted', 'completed', 'unresolved', 'incomplete', None)   # None: no record to read
+        sent = ('submission_attempted', 'completed', 'unresolved', 'incomplete')
         held = 0
-        for status in (*sent, 'prepared', 'ui_preflight_failed', 'ui_surface_busy', 'not_sent'):
+        for status in (*sent, None, 'prepared', 'ui_preflight_failed', 'ui_surface_busy', 'not_sent'):   # None: no record
             row = consult(f'stored-{status}', status)
             held += status in sent
             self.assertEqual(registry.launch_record(row, NOW)['at'] is not None, status in sent, status)
         old = consult('old-failed', 'ui_preflight_failed', stored=False)
         self.assertIsNone(registry.launch_record(old, NOW)['at'])
         self.assertEqual(self.counted(), held)
-        # No folder to be found next to its brief: the row cannot be told from the launch, so it keeps its seat.
+        # No record yet (a handed-over command not run, or no folder next to its brief): held while the client could
+        # still send, and not after.
+        unrun = consult('stored-unrun', None)
         lost = registry.record_external_launch('chatgpt-web', 'lost', 'decision-lost', BUNDLE, brief_path=str(base / 'gone.md'),
                                                now=launched, path=self.path)
-        self.assertIsNotNone(registry.launch_record(lost, NOW)['at'])
+        sending = launched + timedelta(seconds=registry.CONSULT_SEND_SECONDS - 60)
+        for row in (unrun, lost):
+            self.assertIsNotNone(registry.launch_record(row, sending)['at'])
+            self.assertIsNone(registry.launch_record(row, NOW)['at'])
 
     def test_every_prompt_the_consultation_client_submitted_holds_a_seat_whichever_entry_ran_it(self):
         # Rule (consult_bridge.record_submission, dispatch_registry.consult_submissions): the count holds every prompt the

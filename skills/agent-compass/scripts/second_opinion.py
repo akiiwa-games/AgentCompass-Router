@@ -112,9 +112,9 @@ def write_job(job_id, command, out, *, parent_id, notify, label, title, dispatch
 
 
 def release_seat(dispatch_id, parent_id, reason):
-    """Free the advisor's seat the registry row holds for a consultation that sent nothing (the runner never started, or
-    the client ended before its output folder held a record: dispatch_registry.consult_not_sent reads an unreadable
-    record as sent). Returns None when the seat is free, else why it is still counted."""
+    """Free at once the advisor's seat the registry row holds for a consultation that sent nothing (the runner never
+    started, or the client ended before its output folder held a record, which dispatch_registry.consult_not_sent holds
+    for the client's time to send). Returns None when the seat is free, else why it is still counted."""
     if not dispatch_id:
         return None
     import dispatch_registry

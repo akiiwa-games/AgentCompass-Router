@@ -1099,9 +1099,10 @@ def send_second_opinion(args, found, decision, task, text, parent, parent_host, 
         given += ['--answer-note', workspace_transfer.RAN_NOTHING]
         chosen = None
     public_data.effect('chatgpt-web second opinion')    # its seat is recorded and its command started: never repeated
-    # The seat is held from now; the client's own submission line later sets its time, and a prompt the client records
-    # as not sent frees it (dispatch_registry.launch_records, consult_not_sent); a runner that never starts, or that ends
-    # with nothing sent, releases it (second_opinion.release_seat).
+    # The seat is held from now while the client could still send; its own submission line later sets its time, and a
+    # prompt the client records as not sent, or no record past its time to send, frees it (dispatch_registry.launch_records,
+    # consult_not_sent); a runner that never starts, or that ends with nothing sent, releases it at once
+    # (second_opinion.release_seat).
     seat = registry.record_external_launch(
         'chatgpt-web', job_id, f"{decision['decision_id']}/second-opinion", bundle, parent_id=parent,
         task_id=f"{task.get('task_id')}/second-opinion", profile=decision.get('task_profile'),
