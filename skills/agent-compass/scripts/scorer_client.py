@@ -534,8 +534,9 @@ def profile_questions(capabilities):
 
 
 def profile_state(task):
-    """What the questions are asked about: the whole task text and the dimension rubric."""
-    return {'task': scorer_task_fields(task), 'rubric_notes': load_classifier_cases().get('dimension_rubric') or {}}
+    """What the questions are asked about: the whole task text, the dimension rubric and the system this machine runs."""
+    return {'this_machine_runs': host_system(), 'task': scorer_task_fields(task),
+            'rubric_notes': load_classifier_cases().get('dimension_rubric') or {}}
 
 
 def build_jev_request(task, capabilities, model=JEV_DEFAULT_MODEL):

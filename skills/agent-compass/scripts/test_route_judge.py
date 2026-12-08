@@ -757,6 +757,11 @@ class SystemOneScorerTests(unittest.TestCase):
         for system in ('Windows', 'Linux'):
             with patch.object(scorer_client.platform, 'system', return_value=system):
                 prompts[system] = scorer_client.scorer_prompt(task)
+                # every backend: the text prompt, the OpenAI-compatible request, and both typed requests
+                self.assertIn(f'This machine runs: {system}.\n',
+                              scorer_client.build_openai_request(task, {}, 'm')['messages'][1]['content'])
+                self.assertEqual(scorer_client.build_jev_request(task, self.capabilities)['state']['this_machine_runs'], system)
+                self.assertEqual(json.loads(scorer_client.build_decisions_request(task, self.capabilities)['input'])['this_machine_runs'], system)
             self.assertIn(f'This machine runs: {system}.\n', prompts[system])
         self.assertNotEqual(prompts['Windows'], prompts['Linux'])      # so a cached answer is never reused across systems
         for text in (scorer_client.SCORER_PROMPT, task_intake.LOCAL_ONLY_QUESTION, scorer_client.PROFILE_NOUL_QUESTIONS['local_only']):
@@ -1117,7 +1122,7 @@ class SelectableScorerTests(unittest.TestCase):
 
     def test_jev_request_matches_typesafe_systemone_contract(self):
         request = scorer_client.build_jev_request(self.task, self.capabilities)
-        self.assertEqual((request['model'], set(request['state'])), ('jev-latest', {'task', 'rubric_notes'}))
+        self.assertEqual((request['model'], set(request['state'])), ('jev-latest', {'this_machine_runs', 'task', 'rubric_notes'}))
         self.assertEqual(request['state']['task'], {'objective': self.task['objective']})
         self.assertIn('access_and_local_only', request['state']['rubric_notes'])
         questions = request['questions']
