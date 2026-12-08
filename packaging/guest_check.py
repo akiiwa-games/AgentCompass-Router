@@ -1397,15 +1397,16 @@ def shell(command, env, stdin=None, label=None):
 
 def seed_usage():
     """Runner only. `record` accepts an account with a current quota reading, and the sandbox guest's earlier steps leave one. Here the
-    collector of this checkout reads the two usage endpoints from sandbox_check's local fixture (its guard refuses every other name),
-    so the dummy sign-ins reach no provider, and the installed commands read the cache it stored."""
-    guard = BASE / "netguard"
-    guard.mkdir(exist_ok=True)
+    collector of this checkout runs in a venv whose guard (sandbox_check's, as in the wheel step) sends the two usage endpoints to the local
+    fixture and refuses every other name, so the dummy sign-ins reach no provider, and the installed commands read the cache it stored."""
+    seed = BASE / "seed-venv"
+    made = run([sys.executable, "-m", "venv", "--without-pip", seed], label="seed-venv")
+    check("a throw-away venv for the usage collector", made.returncode == 0, made.stderr[-300:])
     fixture = sc.Fixture().__enter__()
     USAGE_FIXTURE.append(fixture)
-    sc.write_netguard([guard], fixture.url, [fixture.server.server_address[1]], OUT / "net.jsonl")
-    env = base_env(PYTHONPATH=os.pathsep.join([str(guard), str(ROOT)]), HTTP_PROXY=None, HTTPS_PROXY=None, ALL_PROXY=None, NO_PROXY=None)
-    done = run([sys.executable, "-X", "utf8", "-m", "agentcompass", "usage", "--force"], env=env, cwd=ROOT, label="usage-seed")
+    sc.write_netguard([seed / "Lib" / "site-packages"], fixture.url, [fixture.server.server_address[1]], OUT / "net.jsonl")
+    env = base_env(HTTP_PROXY=None, HTTPS_PROXY=None, ALL_PROXY=None, NO_PROXY=None)
+    done = run([seed / "Scripts" / "python.exe", "-X", "utf8", "-m", "agentcompass", "usage", "--force"], env=env, cwd=ROOT, label="usage-seed")
     check("both accounts were read from the local fixture before `record`", done.returncode == 0 and bool(fixture.requests), (done.stdout[-400:] + done.stderr[-300:]))
 
 
