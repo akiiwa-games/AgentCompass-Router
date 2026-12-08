@@ -407,13 +407,27 @@ EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_PENDING, EXIT_OWNER = 0, 1, 2, 3, 4
 UNREADABLE_CALL = 13
 
 
-def _push(facts):
+def _read_transfer_plan(facts):
+    """(plan, None) when `facts['transfer_plan']` names a readable plan with `repo` and `job`, else (None, why)."""
+    try:
+        plan = json.loads(Path(facts['transfer_plan']).read_text(encoding='utf-8'))
+        if not isinstance(plan, dict) or not plan.get('repo') or not plan.get('job'):
+            raise ValueError('missing repo or job')
+        return plan, None
+    except (OSError, ValueError, TypeError) as exc:
+        return None, f"the transfer plan {facts['transfer_plan']} could not be read ({exc})."
+
+
+def _push(facts, plan=None):
     """Right before a send: push the run's planned job branch (transfer_repo.push_planned) and record it in the
     manifest (workspace_transfer.record_push). A leftover of an earlier unsent attempt is removed first. Returns
     (the tool's import arguments, None) or (None, why nothing could be pushed)."""
     import transfer_repo
     import workspace_transfer
-    plan = json.loads(Path(facts['transfer_plan']).read_text(encoding='utf-8'))
+    if plan is None:
+        plan, refused = _read_transfer_plan(facts)
+        if refused:
+            return None, refused
     transfer_repo.remove(plan['repo'], transfer_repo.BRANCH_PREFIX + plan['job'])
     try:
         pushed = transfer_repo.push_planned(facts['transfer_plan'])
@@ -443,11 +457,17 @@ def _settle_transfer(facts):
 STARTING = 'starting.json'
 
 
-def _unknown(run_dir, why):
+def _unknown(run_dir, why, state=None):
+    url = str((state or {}).get('conversation_url') or '')
+    collectable = bool(CONVERSATION.match(url))
     return ({'status': 'outcome_unknown', 'run': str(run_dir), 'do_not_resend': True,
-             'next': f'A start of this run began to send ({why}) and left no word of whether the prompt was sent. It is '
-                     'never sent again from here: the owner finds it among the Gemini app\'s recent tasks. A job branch '
-                     'it pushed stays until the transfer repository\'s sweep removes it by its age.'}, EXIT_FAILED)
+             **({'conversation_url': url} if collectable else {}),
+             'next': (f'A start of this run began to send ({why}) and did not end by itself. Run this command again '
+                      'to collect the task by its conversation\'s address; the prompt is never sent again.'
+                      if collectable else
+                      f'A start of this run began to send ({why}) and left no word of whether the prompt was sent. It is '
+                      'never sent again from here: the owner finds it among the Gemini app\'s recent tasks. A job branch '
+                      'it pushed stays until the transfer repository\'s sweep removes it by its age.')}, EXIT_FAILED)
 
 
 def run(run_dir, wait=WAIT_SECONDS, environ=None):
@@ -482,12 +502,13 @@ def _run(run_dir, wait, environ):
     last = attempts[-1] if attempts else None
     state = _state(last) if last else None
     url = str((state or {}).get('conversation_url') or '')
-    sending = False
+    sending, collecting = False, False
     try:
         if state and state.get('status') == 'completed':
             # Collected before. When its files could not all be written (a reply whose formatting broke a hash), the
             # answer is read again from the conversation; it is never sent again.
             if facts.get('manifest') and _applied(last) not in (None, EXIT_OK) and CONVERSATION.match(url):
+                collecting = True
                 _tool(['collect', '--out', str(last), '--wait', str(wait), '--again', '--stop-started'],
                       wait + RUN_GRACE_SECONDS, environ)
         elif last is not None and not not_sent(state):
@@ -497,21 +518,28 @@ def _run(run_dir, wait, environ):
                          'next': 'The prompt may have been sent (its runner sent it, or did not end by itself) and its '
                                  'conversation has no address to collect it by. Do not send it again: the owner finds '
                                  'it among the Gemini app\'s recent tasks.'}, EXIT_FAILED)
+            collecting = True
             _tool(['collect', '--out', str(last), '--wait', str(wait), '--stop-started'], wait + RUN_GRACE_SECONDS, environ)
         else:
             absent = missing(environ=environ)       # found before anything is held, pushed or sent
             if absent:
                 return {'status': 'tool_unavailable', 'run': str(run_dir), 'do_not_resend': False, 'next': absent}, EXIT_FAILED
+            plan = None
+            if facts.get('transfer_plan'):
+                plan, refused = _read_transfer_plan(facts)
+                if refused:
+                    return ({'status': 'transfer_push_failed', 'run': str(run_dir), 'do_not_resend': False,
+                             'next': 'Nothing was sent: ' + refused + ' Then run this command again.'}, EXIT_FAILED)
             blocked = _take_workspace(facts, run_id)
             if blocked:
                 return dict(blocked, run=str(run_dir)), EXIT_FAILED
             last = run_dir / f'attempt-{len(attempts) + 1}'
             (run_dir / STARTING).write_text(json.dumps({'attempt': last.name}) + '\n', encoding='utf-8', newline='\n')
             importing = []
-            if facts.get('transfer_plan'):
-                importing, refused = _push(facts)
+            if plan is not None:
+                importing, refused = _push(facts, plan)
                 if refused:
-                    (run_dir / STARTING).unlink()
+                    (run_dir / STARTING).unlink(missing_ok=True)
                     _registry_note('not_sent', run_id)
                     return ({'status': 'transfer_push_failed', 'run': str(run_dir), 'do_not_resend': False,
                              'next': 'Nothing was sent: ' + refused + ' Then run this command again.'}, EXIT_FAILED)
@@ -531,15 +559,19 @@ def _run(run_dir, wait, environ):
                          'its conversation\'s address when the page gave one, and never sends the prompt again.'},
                 EXIT_PENDING)
     except OSError as exc:
-        if _state(last) is None:
-            if not sending:
-                return {'status': 'tool_unavailable', 'run': str(run_dir), 'do_not_resend': True, 'next': str(exc)}, EXIT_FAILED
-            if not isinstance(exc, ToolNotStarted):
-                return _unknown(run_dir, str(exc))      # it ran: what it did is unknown, so nothing is settled
-            (run_dir / STARTING).unlink()
+        if collecting:
+            kind = 'tool_unavailable' if isinstance(exc, ToolNotStarted) else 'runner_error'
+            return ({'status': kind, 'run': str(run_dir), 'attempt': last.name, 'do_not_resend': True,
+                     'next': f'Could not collect the task ({exc}). The prompt is not sent again; run this command '
+                             'again once the tool can run.'}, EXIT_FAILED)
+        if not sending or isinstance(exc, ToolNotStarted):
+            (run_dir / STARTING).unlink(missing_ok=True)
             _registry_note('not_sent', run_id)
             _settle_transfer(facts)
             return {'status': 'tool_unavailable', 'run': str(run_dir), 'do_not_resend': False, 'next': str(exc)}, EXIT_FAILED
+        current = _state(last)
+        if not not_sent(current):
+            return _unknown(run_dir, str(exc), current)     # it ran and did not end before sending: nothing is settled
     state = _state(last) or {}
     status = state.get('status') or 'runner_error'
     sent = not not_sent(state)
@@ -603,8 +635,10 @@ def _run(run_dir, wait, environ):
         answer['next'] = ('The task is still running in the cloud. Run this command again later to collect it; the '
                           'prompt is not sent again.')
         return answer, EXIT_PENDING
+    if sent and not state.get('final'):
+        return _unknown(run_dir, state.get('message') or f'its runner did not end by itself ({status})', state)
     # Not sent (account_busy, bridge_unavailable, an error before sending): this command may run again, and the
-    # workspace is free meanwhile. Sent, or may have been, and failed: never resent.
+    # workspace is free meanwhile. Sent and ended by itself (`final`) with a failure: never resent.
     answer['message'] = state.get('message')
     answer['next'] = ('Run this command again later: the prompt was not sent.' if not sent else
                       'The prompt was sent, or may have been, and the run failed; do not send it again (conversation_url).')

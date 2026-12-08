@@ -133,6 +133,24 @@ class ASentPromptIsNeverSentAgain(Base):
         self.assertEqual(calls, ['run', 'collect'])
         self.assertIn('--again', collected[1])
 
+    def test_a_collect_that_could_not_run_says_so_instead_of_rereading_the_old_state(self):
+        # Rule (gemini_task.run): when `collect` does not start or exits without a JSON answer, the call fails saying so
+        # (never re-reading the old state as still pending) and keeps `do_not_resend`.
+        run_dir = self.prepared()
+        pending = {'status': 'timeout_or_pending', 'submitted': True,
+                   'conversation_url': 'https://gemini.google.com/app/0123456789abcdef'}
+        with patch.object(gemini_task, '_tool', self.fake_tool(pending, [])):
+            self.assertEqual(gemini_task.run(run_dir, wait=1, environ=self.env)[1], gemini_task.EXIT_PENDING)
+        for failure in (FileNotFoundError('python'), subprocess.CompletedProcess([], 1, stdout='Traceback', stderr='')):
+            with self.subTest(failure=type(failure).__name__), \
+                    patch('gemini_task.subprocess.run', side_effect=[failure]), \
+                    patch.object(gemini_task, '_registry_note') as noted:
+                answer, code = gemini_task.run(run_dir, wait=1, environ=self.env)
+            self.assertEqual(code, gemini_task.EXIT_FAILED)
+            self.assertNotEqual(answer['status'], 'timeout_or_pending')
+            self.assertTrue(answer['do_not_resend'])
+            self.assertFalse(noted.called)
+
 
 class OwnerStatusesReachTheParent(Base):
     def test_each_owner_status_is_an_owner_action_not_a_failure_to_retry(self):
@@ -318,3 +336,63 @@ class AnUnknownOutcomeIsNeverSettledEarly(Base):
                 self.assertEqual(answer['do_not_resend'], unknown)
                 if unknown:
                     self.assertEqual((push.call_count, again['do_not_resend']), (1, True))
+
+    def test_a_runner_that_wrote_send_started_and_did_not_end_by_itself_is_unknown_until_collected(self):
+        # Rule (gemini_task.run): an attempt whose state says sending began without `final` is an unknown outcome, not a
+        # failed run: neither the registry nor the transfer branch is settled early, it is never sent again, and a
+        # later collection settles both.
+        pushed = {'repo': 'o/t', 'branch': 'agentcompass/j1', 'tree': 'f' * 40, 'left_out': {}}
+        url = 'https://gemini.google.com/app/0123456789abcdef'
+        run_dir = self.planned()
+
+        def crashed_after_send_started(args, timeout, environ=None, home=None):
+            out = Path(args[args.index('--out') + 1])
+            out.mkdir(parents=True, exist_ok=True)
+            (out / 'state.json').write_text(
+                json.dumps({'status': 'sending', 'send_started': True, 'final': False, 'conversation_url': url}),
+                encoding='utf-8')
+            raise OSError('gemini_app.py run exited 1 without a JSON answer')
+
+        with patch.object(gemini_task, '_tool', crashed_after_send_started), \
+                patch('transfer_repo.push_planned', return_value=pushed) as push, \
+                patch('workspace_transfer.record_push'), \
+                patch('transfer_repo.remove', return_value=True) as removed, \
+                patch.object(gemini_task, '_registry_note') as noted:
+            first, code = gemini_task.run(run_dir, environ=self.env)
+        self.assertEqual((first['status'], first['do_not_resend'], code), ('outcome_unknown', True, gemini_task.EXIT_FAILED))
+        self.assertEqual(removed.call_count, 1)             # only the leftover check before the push
+        self.assertFalse(any(c.args[0] in ('failed', 'not_sent') for c in noted.call_args_list))
+
+        calls = []
+        done = {'status': 'completed', 'submitted': True, 'send_started': True, 'final': True, 'conversation_url': url}
+        with patch.object(gemini_task, '_tool', self.fake_tool(done, calls, 'Done.\n')), \
+                patch.object(gemini_task, '_apply', return_value=0), \
+                patch('transfer_repo.push_planned', return_value=pushed) as push_again, \
+                patch('transfer_repo.remove', return_value=True) as removed_on_collect, \
+                patch.object(gemini_task, '_registry_note') as noted_on_collect:
+            collected, code = gemini_task.run(run_dir, environ=self.env)
+        self.assertEqual((calls, push_again.called, code), (['collect'], False, gemini_task.EXIT_OK))
+        self.assertEqual(collected['status'], 'completed')
+        self.assertTrue(any(c.args[0] == 'completed' for c in noted_on_collect.call_args_list))
+        self.assertTrue(removed_on_collect.called)
+
+    def test_an_unreadable_transfer_plan_does_not_leave_the_run_outcome_unknown(self):
+        # Rule (gemini_task.run): a transfer plan that cannot be read before pushing fails before anything is pushed or
+        # sent and leaves no STARTING marker behind, so a retry does not answer outcome_unknown.
+        run_dir = self.planned()
+        plan_path = Path(json.loads((run_dir / 'run.json').read_text(encoding='utf-8'))['transfer_plan'])
+        saved = plan_path.read_text(encoding='utf-8')
+        plan_path.unlink()
+        answer, code = gemini_task.run(run_dir, environ=self.env)
+        self.assertEqual((answer['status'], answer['do_not_resend'], code),
+                         ('transfer_push_failed', False, gemini_task.EXIT_FAILED))
+        self.assertFalse((run_dir / gemini_task.STARTING).exists())
+        plan_path.write_text(saved, encoding='utf-8')
+        pushed = {'repo': 'o/t', 'branch': 'agentcompass/j1', 'tree': 'f' * 40, 'left_out': {}}
+        calls = []
+        with patch.object(gemini_task, '_tool', self.fake_tool({'status': 'timeout_or_pending', 'submitted': True}, calls)), \
+                patch('transfer_repo.push_planned', return_value=pushed), \
+                patch('workspace_transfer.record_push'), \
+                patch('transfer_repo.remove', return_value=True):
+            retried, retry_code = gemini_task.run(run_dir, environ=self.env)
+        self.assertEqual((calls, retried['status'], retry_code), (['run'], 'timeout_or_pending', gemini_task.EXIT_PENDING))

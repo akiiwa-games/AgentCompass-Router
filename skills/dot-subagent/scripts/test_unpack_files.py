@@ -129,7 +129,8 @@ class WorkspaceReturnTests(unittest.TestCase):
         self.assertEqual(unpack_files.apply(reply, self.manifest),
                          [('a.py', 'ok'), ('b.py', 'changed_locally'), ('unsent.py', 'changed_locally'), ('new/c.py', 'ok'),
                           ('../out.py', 'unsafe'), ('linked/e.py', 'unsafe'), ('d.py', 'mismatch')])
-        self.assertEqual((self.root / 'a.py').read_bytes(), b'x = 2\n')
+        self.assertEqual((self.root / 'a.py').read_bytes(), b'x = 2\r\n')
+        self.assertEqual((self.root / 'new' / 'c.py').read_bytes(), b'z = 1\n')
         self.assertEqual((self.root / 'b.py').read_bytes(), b'y = 2  # edited here after the work was sent\n')
         self.assertEqual((self.root / 'unsent.py').read_bytes(), b'mine\n')
         self.assertEqual({p.name for p in self.base.iterdir()}, {'ws', 'elsewhere'})
@@ -191,7 +192,7 @@ class WorkspaceReturnTests(unittest.TestCase):
         registry.release_external_claim(entered, path=db)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(run_dot_task.apply_workspace_reply(reply, plan, 'task_lapsed'), 0)
-        self.assertEqual((self.root / 'a.py').read_bytes(), b'x = 2\n')
+        self.assertEqual((self.root / 'a.py').read_bytes(), b'x = 2\r\n')
         self.assertEqual(registry.writers_at(str(self.root), path=db), [])
         held = registry.claim_external_workspace('dot', 'd-held', str(self.root), 600, path=db)
         registry.record_external_launch('dot', 'task_held', 'd-held', {}, cwd=str(self.root), claim=held, path=db)
@@ -213,6 +214,17 @@ class WorkspaceReturnTests(unittest.TestCase):
             self.assertIn(where, said.getvalue())
             self.assertIn('not verified on this machine', said.getvalue())
         self.assertEqual((self.root / 'a.py').read_bytes(), b'x = 1\r\n')
+
+    def test_replacing_a_crlf_file_keeps_crlf_while_an_lf_or_new_file_stays_lf(self):
+        # Rule (unpack_files.apply): a returned LF block replacing a CRLF file here keeps CRLF line endings; an LF file
+        # here and a newly created file stay LF.
+        reply = block('a.py', 'x = 2\ny = 3\n') + block('b.py', 'y = 2\nz = 3\n') + block('new.py', 'n = 1\nm = 2\n')
+        with unittest.mock.patch.object(unpack_files, 'git_ignores', return_value=False):
+            self.assertEqual(unpack_files.apply(reply, self.manifest),
+                             [('a.py', 'ok'), ('b.py', 'ok'), ('new.py', 'ok')])
+        self.assertEqual((self.root / 'a.py').read_bytes(), b'x = 2\r\ny = 3\r\n')
+        self.assertEqual((self.root / 'b.py').read_bytes(), b'y = 2\nz = 3\n')
+        self.assertEqual((self.root / 'new.py').read_bytes(), b'n = 1\nm = 2\n')
 
 
 if __name__ == '__main__':

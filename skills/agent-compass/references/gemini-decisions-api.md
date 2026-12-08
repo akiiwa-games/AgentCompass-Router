@@ -9,8 +9,9 @@ Like [TypeSafe Jev](jev-api.md), it may be selected as the
 `POST {base_url}/v1beta/decisions` (default `https://generativelanguage.googleapis.com`, model `gemini-decision-1`)
 with the key in the `x-goog-api-key` header. The request carries:
 
-- `input`: the whole task text and the dimension rubric, one JSON object serialized as text (the API takes a JSON
-  object only as text). Nothing is cut or summarized.
+- `input`: the whole task text, the dimension rubric and the system this machine runs (`this_machine_runs`,
+  `scorer_client.host_system`), one JSON object serialized as text (the API takes a JSON object only as text). Nothing
+  is cut or summarized.
 - `questions`: the same 11-question set Jev gets. `choice` questions for `work_kind`, `secondary_kind` (`none` or a
   second distinct atomic kind), the effort band, `access` and `task_count` (`1`, `2`, `3`, `>3`); `score` questions for
   `primary_level` (`1..3`) and `secondary_level` (`0..3`); `noul` questions for `needs_repo_files`, `local_only`, `needs_visual` and

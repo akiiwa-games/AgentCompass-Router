@@ -74,15 +74,25 @@ def test_a_write_to_the_real_state_is_refused_and_fails_the_test():
     del hermetic.VIOLATIONS[before:]        # recorded as expected; the per-test check would fail this test otherwise
 
 
-def test_terminating_a_process_the_run_did_not_start_is_refused():
+def test_terminating_a_process_the_run_did_not_start_is_refused(monkeypatch):
     before = len(hermetic.VIOLATIONS)
     # Use a real foreign PID for the existence/ancestry check, but never send it a real signal.
     pid = 4 if os.name == 'nt' else 1
     assert not hermetic._ours(pid)
-    # Exercise the direct os.kill audit check without invoking the underlying syscall.
-    for signal in (0, 15):
+    # On POSIX, os.kill(pid, 0) sends no signal (an existence probe) and is allowed in any scope; on Windows signal 0
+    # is CTRL_C_EVENT, so it is refused like every real signal.
+    refused_signals = (0, 15) if os.name == 'nt' else (15,)
+    if os.name == 'posix':
+        hermetic._audit('os.kill', (pid, 0))
+    for signal in refused_signals:
         with pytest.raises(hermetic.HermeticViolation, match='os.kill of pid'):
             hermetic._audit('os.kill', (pid, signal))
+    with monkeypatch.context() as posix_view:
+        posix_view.setattr(hermetic.os, 'name', 'posix')
+        assert not getattr(hermetic._process_probe, 'active', False)
+        hermetic._audit('os.kill', (pid, 0))
+        with pytest.raises(hermetic.HermeticViolation, match='os.kill of pid'):
+            hermetic._audit('os.kill', (pid, 15))
 
     # Exercise the same psutil wrapper used by terminate/kill/send_signal/suspend.
     def must_not_run(self):
@@ -95,7 +105,7 @@ def test_terminating_a_process_the_run_did_not_start_is_refused():
     for action in (foreign.terminate, foreign.kill):
         with pytest.raises(hermetic.HermeticViolation):
             action()
-    assert len(hermetic.VIOLATIONS) == before + 8
+    assert len(hermetic.VIOLATIONS) == before + len(refused_signals) + 1 + 6
     del hermetic.VIOLATIONS[before:]
 
 

@@ -252,11 +252,11 @@ def _audit(event, args):
             if idx < len(args) and _protected(args[idx]):
                 _refuse(f'{event} {os.fsdecode(args[idx])}')
     elif event == 'os.kill':
-        # psutil's POSIX existence probe uses kill(pid, 0). Only the guard's own thread may
-        # make that probe here. Signal 0 is not a harmless probe on Windows.
+        # On POSIX, kill(pid, 0) sends no signal (psutil and callers use it as an existence probe); on Windows,
+        # signal 0 is CTRL_C_EVENT, a real signal, so it is refused like any other signal to a foreign process.
+        if os.name == 'posix' and args[1] == 0:
+            return
         if getattr(_process_probe, 'active', False):
-            if os.name == 'posix' and args[1] == 0:
-                return
             _refuse(f'os.kill of pid {args[0]} during a process ownership probe')
         if not _ours(args[0]):
             _refuse(f'os.kill of pid {args[0]}')
