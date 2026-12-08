@@ -3,7 +3,7 @@
  "generated_at": "2026-12-07T00:00:00+00:00",
  "measurements_sha256": "1b37e164ca2ef046301cadcd60115d58b0b233ea84ee9e8930bc7f833080fe18",
  "distrusted_sources": [],
- "method": "Category scores, usd_per_hour, duration and plan capacity from `references/public-measurements.json`.",
+ "method": "Fixed reference values, maintained by hand. Unchanged v0.7.15 values retain their recorded derivations and evidence.",
  "estimate_fits": {
   "creativity.creative_writing~tier": {
    "a": -0.8047,
@@ -77,106 +77,62 @@
   "claude": {
    "pro": {
     "five_hour": {
+     "capacity_usd": 14,
      "unit": "usd",
-     "capacity_usd": 13.58,
      "status": "ok",
-     "rung": 1,
-     "as_of": "2026-11-16",
-     "merge": "median of 1 value(s), rung 1",
+     "as_of": "2026-12-07",
      "sources": [
       {
-       "source": "community.wokey.claude",
        "kind": "community",
-       "value": 13.58,
        "url": "https://wokey.ai/claude-usage-limits",
-       "as_of": "2026-11-16",
-       "fetched_at": "2026-11-18T12:37:54+00:00",
-       "method": "weekly value / full five-hour windows per week (both from the page)",
-       "rung": 1
+       "as_of": "2026-12-07",
+       "statement": "Community observations Nov 30–Dec 7, 138 accounts; USD at list price."
       }
-     ],
-     "reference_model": "claude-opus-5-5",
-     "ref_hours": 0.5
+     ]
     },
     "seven_day": {
+     "capacity_usd": 170,
      "unit": "usd",
-     "capacity_usd": 163.0,
      "status": "ok",
-     "rung": 1,
-     "as_of": "2026-11-16",
-     "merge": "median of 1 value(s), rung 1",
+     "as_of": "2026-12-07",
      "sources": [
       {
-       "source": "community.wokey.claude",
        "kind": "community",
-       "value": 163.0,
        "url": "https://wokey.ai/claude-usage-limits",
-       "as_of": "2026-11-16",
-       "fetched_at": "2026-11-18T12:37:54+00:00",
-       "method": "median measured account week at API rates (cache included)",
-       "rung": 1
+       "as_of": "2026-12-07",
+       "statement": "Community observations Nov 30–Dec 7, 138 accounts; USD at list price."
       }
-     ],
-     "reference_model": "claude-opus-5-5",
-     "ref_hours": 5.8
+     ]
     }
    },
    "max5": {
     "five_hour": {
+     "capacity_usd": 63,
      "unit": "usd",
-     "capacity_usd": 110.0,
      "status": "ok",
-     "rung": 1,
-     "as_of": "2026-10-10",
-     "merge": "median of 1 value(s), rung 1",
+     "as_of": "2026-12-07",
      "sources": [
       {
-       "source": "community.finops.claude_max20",
        "kind": "community",
-       "value": 110.0,
-       "url": "https://finopsllm.com/research/claude-max-20x-vs-5x-weekly-limit",
-       "as_of": "2026-10-10",
-       "fetched_at": "2026-11-18T12:37:55+00:00",
-       "method": "midpoint of the two full Max 5x sessions the page measured at the 5-hour limit",
-       "rung": 1
+       "url": "https://wokey.ai/claude-usage-limits",
+       "as_of": "2026-12-07",
+       "statement": "Community observations Nov 30–Dec 7, 10 accounts; USD at list price."
       }
-     ],
-     "reference_model": "claude-opus-5-5",
-     "ref_hours": 3.9,
-     "cross_check": {
-      "rung": 3,
-      "value": 67.9,
-      "method": "5 x claude/pro five_hour (The Max plan includes five times the Pro plan's usage every five hours and every week)",
-      "ratio_to_value": 0.62
-     }
+     ]
     },
     "seven_day": {
+     "capacity_usd": 785,
      "unit": "usd",
-     "capacity_usd": 1217.0,
      "status": "ok",
-     "rung": 1,
-     "as_of": "2026-10-10",
-     "merge": "median of 1 value(s), rung 1",
+     "as_of": "2026-12-07",
      "sources": [
       {
-       "source": "community.finops.claude_max20",
        "kind": "community",
-       "value": 1217.0,
-       "url": "https://finopsllm.com/research/claude-max-20x-vs-5x-weekly-limit",
-       "as_of": "2026-10-10",
-       "fetched_at": "2026-11-18T12:37:55+00:00",
-       "method": "measured lower bound: the busiest Max 5x week, scaled by the page to the current 125% limits, never reached the weekly cap",
-       "rung": 1
+       "url": "https://wokey.ai/claude-usage-limits",
+       "as_of": "2026-12-07",
+       "statement": "Community observations Nov 30–Dec 7, 10 accounts; USD at list price."
       }
-     ],
-     "reference_model": "claude-opus-5-5",
-     "ref_hours": 43.5,
-     "cross_check": {
-      "rung": 3,
-      "value": 815.0,
-      "method": "5 x claude/pro seven_day (The Max plan includes five times the Pro plan's usage every five hours and every week)",
-      "ratio_to_value": 0.67
-     }
+     ]
     },
     "weekly_fable": {
      "unit": "usd",
@@ -222,58 +178,32 @@
    },
    "max20": {
     "five_hour": {
+     "capacity_usd": 256,
      "unit": "usd",
-     "capacity_usd": 281.43,
      "status": "ok",
-     "rung": 1,
-     "as_of": "2026-11-16",
-     "merge": "median of 1 value(s), rung 1",
+     "as_of": "2026-12-07",
      "sources": [
       {
-       "source": "community.wokey.claude",
        "kind": "community",
-       "value": 281.43,
        "url": "https://wokey.ai/claude-usage-limits",
-       "as_of": "2026-11-16",
-       "fetched_at": "2026-11-18T12:37:54+00:00",
-       "method": "weekly value / full five-hour windows per week (both from the page)",
-       "rung": 1
+       "as_of": "2026-12-07",
+       "statement": "Community observations Nov 30–Dec 7, 115 accounts; USD at list price."
       }
-     ],
-     "reference_model": "claude-opus-5-5",
-     "ref_hours": 10.1
+     ]
     },
     "seven_day": {
+     "capacity_usd": 1590,
      "unit": "usd",
-     "capacity_usd": 1718.0,
      "status": "ok",
-     "rung": 1,
-     "as_of": "2026-11-16",
-     "merge": "median of 2 value(s), rung 1",
+     "as_of": "2026-12-07",
      "sources": [
       {
-       "source": "community.wokey.claude",
        "kind": "community",
-       "value": 1576.0,
        "url": "https://wokey.ai/claude-usage-limits",
-       "as_of": "2026-11-16",
-       "fetched_at": "2026-11-18T12:37:54+00:00",
-       "method": "median measured account week at API rates (cache included)",
-       "rung": 1
-      },
-      {
-       "source": "community.finops.claude_max20",
-       "kind": "community",
-       "value": 1860.0,
-       "url": "https://finopsllm.com/research/claude-max-20x-vs-5x-weekly-limit",
-       "as_of": "2026-10-10",
-       "fetched_at": "2026-11-18T12:37:55+00:00",
-       "method": "one heavy user's measured full week at API-equivalent prices",
-       "rung": 1
+       "as_of": "2026-12-07",
+       "statement": "Community observations Nov 30–Dec 7, 115 accounts; USD at list price."
       }
-     ],
-     "reference_model": "claude-opus-5-5",
-     "ref_hours": 61.4
+     ]
     },
     "weekly_fable": {
      "unit": "usd",
@@ -427,58 +357,32 @@
   "codex": {
    "plus": {
     "usage": {
+     "capacity_usd": 53,
      "unit": "usd",
-     "capacity_usd": 57.0,
      "status": "ok",
-     "rung": 1,
-     "as_of": "2026-11-16",
-     "merge": "median of 2 value(s), rung 1",
+     "as_of": "2026-12-07",
      "sources": [
       {
-       "source": "community.wokey.codex",
        "kind": "community",
-       "value": 47.0,
        "url": "https://wokey.ai/codex-usage-limits",
-       "as_of": "2026-11-16",
-       "fetched_at": "2026-11-18T12:37:54+00:00",
-       "method": "median measured account week at API rates (cache included)",
-       "rung": 1
-      },
-      {
-       "source": "community.finops.codex_plus",
-       "kind": "community",
-       "value": 67.0,
-       "url": "https://finopsllm.com/research/codex-usage-limits-chatgpt-pro",
-       "as_of": "2026-10-10",
-       "fetched_at": "2026-11-18T12:37:55+00:00",
-       "method": "median of measured full weekly windows at API prices",
-       "rung": 1
+       "as_of": "2026-12-07",
+       "statement": "Community observations, 36 accounts; USD at list price."
       }
-     ],
-     "reference_model": "gpt-6.1-sol",
-     "ref_hours": 7.6
+     ]
     },
     "five_hour": {
+     "capacity_usd": 8.3,
      "unit": "usd",
-     "capacity_usd": 7.46,
      "status": "ok",
-     "rung": 1,
-     "as_of": "2026-11-16",
-     "merge": "median of 1 value(s), rung 1",
+     "as_of": "2026-12-07",
      "sources": [
       {
-       "source": "community.wokey.codex",
        "kind": "community",
-       "value": 7.46,
        "url": "https://wokey.ai/codex-usage-limits",
-       "as_of": "2026-11-16",
-       "fetched_at": "2026-11-18T12:37:54+00:00",
-       "method": "weekly value / full five-hour windows per week (both from the page)",
-       "rung": 1
+       "as_of": "2026-12-07",
+       "statement": "Community observations, 36 accounts; USD at list price."
       }
-     ],
-     "reference_model": "gpt-6.1-sol",
-     "ref_hours": 1.0
+     ]
     }
    },
    "team": {
@@ -581,110 +485,50 @@
    },
    "pro": {
     "usage": {
+     "capacity_usd": 1095,
      "unit": "usd",
-     "capacity_usd": 693.0,
      "status": "ok",
-     "rung": 1,
-     "as_of": "2026-11-16",
-     "merge": "median of 2 value(s), rung 1",
+     "as_of": "2026-12-07",
      "sources": [
       {
-       "source": "community.wokey.codex",
        "kind": "community",
-       "value": 736.0,
        "url": "https://wokey.ai/codex-usage-limits",
-       "as_of": "2026-11-16",
-       "fetched_at": "2026-11-18T12:37:54+00:00",
-       "method": "median measured account week at API rates (cache included)",
-       "rung": 1
-      },
-      {
-       "source": "community.inventive.codex",
-       "kind": "community",
-       "value": 650.0,
-       "url": "https://inventivehq.com/blog/codex-subscription-usage-measured",
-       "as_of": "2026-10-04",
-       "fetched_at": "2026-11-18T12:37:56+00:00",
-       "method": "measured weekly window at API prices",
-       "rung": 1
+       "as_of": "2026-12-07",
+       "statement": "Community observations, 14 accounts; USD at list price."
       }
-     ],
-     "reference_model": "gpt-6.1-sol",
-     "ref_hours": 91.8
+     ]
     }
    }
   },
   "antigravity": {
    "ultra20": {
     "gemini-5h": {
+     "capacity_usd": 600,
      "unit": "usd",
-     "capacity_usd": 400.0,
      "status": "ok",
-     "rung": 3,
-     "as_of": "2026-09-08",
-     "merge": "median of 1 value(s), rung 3",
+     "as_of": "2026-12-05",
      "sources": [
       {
-       "source": "vendor.google.ultra",
-       "kind": "derived",
-       "value": 400.0,
-       "url": "https://support.google.com/googleone/answer/16286513?hl=en",
-       "as_of": "2026-11-18",
-       "fetched_at": "2026-11-18T12:37:57+00:00",
-       "method": "20 x antigravity/pro gemini-5h (Based on your specific Google AI Ultra plan, you get 5x or 20x usage quota in Gemini and Google Antigravity compared to the Google AI Pro plan)",
-       "derived_from": [
-        {
-         "source": "community.eneasf.antigravity",
-         "kind": "community",
-         "value": 20.0,
-         "url": "https://raw.githubusercontent.com/eneasf/antigravity-token-dashboard/main/docs/FINDINGS.md",
-         "as_of": "2026-09-08",
-         "fetched_at": "2026-11-18T12:37:57+00:00",
-         "method": "Google AI Pro Gemini 5-hour allowance at Google API rates, calibrated against the empirical Connect-RPC limits of one telemetry harness (about 93% cache reads)",
-         "rung": 1
-        }
-       ],
-       "rests_on_as_of": "2026-09-08",
-       "rung": 3
+       "kind": "community",
+       "url": "https://wokey.ai/antigravity-limits",
+       "as_of": "2026-12-05",
+       "statement": "Community observations Dec 1–5, 38 accounts; Gemini token spend at list-price baseline."
       }
-     ],
-     "reference_model": "gemini-4-argon-high",
-     "ref_hours": 66.7
+     ]
     },
     "gemini-weekly": {
+     "capacity_usd": 2190,
      "unit": "usd",
-     "capacity_usd": 2580.0,
      "status": "ok",
-     "rung": 3,
-     "as_of": "2026-09-08",
-     "merge": "median of 1 value(s), rung 3",
+     "as_of": "2026-12-05",
      "sources": [
       {
-       "source": "vendor.google.ultra",
-       "kind": "derived",
-       "value": 2580.0,
-       "url": "https://support.google.com/googleone/answer/16286513?hl=en",
-       "as_of": "2026-11-18",
-       "fetched_at": "2026-11-18T12:37:57+00:00",
-       "method": "20 x antigravity/pro gemini-weekly (Based on your specific Google AI Ultra plan, you get 5x or 20x usage quota in Gemini and Google Antigravity compared to the Google AI Pro plan)",
-       "derived_from": [
-        {
-         "source": "community.eneasf.antigravity",
-         "kind": "community",
-         "value": 129.0,
-         "url": "https://raw.githubusercontent.com/eneasf/antigravity-token-dashboard/main/docs/FINDINGS.md",
-         "as_of": "2026-09-08",
-         "fetched_at": "2026-11-18T12:37:57+00:00",
-         "method": "Google AI Pro Gemini weekly allowance at Google API rates, calibrated against empirical limits (weekly exhaustion recorded by the harness)",
-         "rung": 1
-        }
-       ],
-       "rests_on_as_of": "2026-09-08",
-       "rung": 3
+       "kind": "community",
+       "url": "https://wokey.ai/antigravity-limits",
+       "as_of": "2026-12-05",
+       "statement": "Community observations Dec 1–5, 33 accounts; Gemini token spend at list-price baseline."
       }
-     ],
-     "reference_model": "gemini-4-argon-high",
-     "ref_hours": 430.0
+     ]
     },
     "3p-5h": {
      "unit": "usd",
@@ -803,70 +647,70 @@
      "ref_hours": 107.5
     },
     "3p-5h": {
+     "capacity_usd": 11.9,
      "unit": "usd",
-     "capacity_usd": null,
-     "status": "error",
-     "rung": null,
-     "sources": [],
-     "reference_model": "claude-opus-5-5",
-     "ref_hours": null,
-     "as_of": null
+     "status": "ok",
+     "as_of": "2026-12-05",
+     "sources": [
+      {
+       "kind": "community",
+       "url": "https://wokey.ai/antigravity-limits",
+       "as_of": "2026-12-05",
+       "statement": "One account, third-party Claude pool only; conservative lower endpoint of the reported band."
+      }
+     ],
+     "range_usd": [
+      11.9,
+      12.8
+     ]
     },
     "3p-weekly": {
+     "capacity_usd": 24,
      "unit": "usd",
-     "capacity_usd": null,
-     "status": "error",
-     "rung": null,
-     "sources": [],
-     "reference_model": "claude-opus-5-5",
-     "ref_hours": null,
-     "as_of": null
+     "status": "ok",
+     "as_of": "2026-12-05",
+     "sources": [
+      {
+       "kind": "community",
+       "url": "https://wokey.ai/antigravity-limits",
+       "as_of": "2026-12-05",
+       "statement": "One account, third-party Claude pool only; conservative lower endpoint of the reported band."
+      }
+     ],
+     "range_usd": [
+      24,
+      26
+     ]
     }
    },
    "pro": {
     "gemini-5h": {
+     "capacity_usd": 30,
      "unit": "usd",
-     "capacity_usd": 20.0,
      "status": "ok",
-     "rung": 1,
-     "as_of": "2026-09-08",
-     "merge": "median of 1 value(s), rung 1",
+     "as_of": "2026-12-05",
      "sources": [
       {
-       "source": "community.eneasf.antigravity",
        "kind": "community",
-       "value": 20.0,
-       "url": "https://raw.githubusercontent.com/eneasf/antigravity-token-dashboard/main/docs/FINDINGS.md",
-       "as_of": "2026-09-08",
-       "fetched_at": "2026-11-18T12:37:57+00:00",
-       "method": "Google AI Pro Gemini 5-hour allowance at Google API rates, calibrated against the empirical Connect-RPC limits of one telemetry harness (about 93% cache reads)",
-       "rung": 1
+       "url": "https://wokey.ai/antigravity-limits",
+       "as_of": "2026-12-05",
+       "statement": "Community observations Dec 1–5, 23 accounts; Gemini token spend at list-price baseline."
       }
-     ],
-     "reference_model": "gemini-4-argon-high",
-     "ref_hours": 3.3
+     ]
     },
     "gemini-weekly": {
+     "capacity_usd": 121,
      "unit": "usd",
-     "capacity_usd": 129.0,
      "status": "ok",
-     "rung": 1,
-     "as_of": "2026-09-08",
-     "merge": "median of 1 value(s), rung 1",
+     "as_of": "2026-12-05",
      "sources": [
       {
-       "source": "community.eneasf.antigravity",
        "kind": "community",
-       "value": 129.0,
-       "url": "https://raw.githubusercontent.com/eneasf/antigravity-token-dashboard/main/docs/FINDINGS.md",
-       "as_of": "2026-09-08",
-       "fetched_at": "2026-11-18T12:37:57+00:00",
-       "method": "Google AI Pro Gemini weekly allowance at Google API rates, calibrated against empirical limits (weekly exhaustion recorded by the harness)",
-       "rung": 1
+       "url": "https://wokey.ai/antigravity-limits",
+       "as_of": "2026-12-05",
+       "statement": "Community observations Dec 1–5, 23 accounts; Gemini token spend at list-price baseline."
       }
-     ],
-     "reference_model": "gemini-4-argon-high",
-     "ref_hours": 21.5
+     ]
     },
     "3p-5h": {
      "unit": "usd",
@@ -4442,6 +4286,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -4619,7 +4469,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-fable-5-1": {
    "axes": {
@@ -5465,7 +5321,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-fable-5-2": {
    "axes": {
@@ -6253,7 +6115,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-opus-5-5": {
    "axes": {
@@ -6928,29 +6796,25 @@
    },
    "missing_axes": [],
    "usd_per_hour": {
-    "value": 28.0,
+    "value": 29.4,
     "status": "ok",
-    "merge": "arena.agent_sessions: High listing",
+    "kind": "benchmark",
+    "fallback": false,
     "used": [
      "arena.agent_sessions"
     ],
     "sources": {
      "arena.agent_sessions": {
-      "value": 28.0,
-      "how": "High listing",
-      "kind": "community",
-      "as_of": "2026-11-13",
+      "kind": "benchmark",
       "url": "https://arena.ai/leaderboard/agent",
-      "method": "arena.ai Agent / Overall: Cost/Task (P50) / Time/Task (P50) x 60",
+      "as_of": "2026-12-04",
+      "statement": "high: USD 2.45 median task cost / 5 median minutes × 60.",
+      "value": 29.4,
       "by_effort": {
-       "max": 21.818,
-       "high": 28.0
-      },
-      "sessions": 14649
+       "high": 29.4
+      }
      }
-    },
-    "kind": "community",
-    "fallback": false
+    }
    },
    "duration_multiplier": {
     "status": "ok",
@@ -7102,7 +6966,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-6.1-sol": {
    "axes": {
@@ -7986,7 +7856,13 @@
      "level": "yellow",
      "effect": "fast mode is not priced or enabled from a policy multiplier on the five-axis path"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-6.2-sol": {
    "axes": {
@@ -8576,6 +8452,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -8744,7 +8626,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-6-astra": {
    "axes": {
@@ -9637,7 +9525,13 @@
      "level": "yellow",
      "effect": "fast mode is not priced or enabled from a policy multiplier on the five-axis path"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-6.2-astra": {
    "axes": {
@@ -10257,6 +10151,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -10425,7 +10325,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-4-argon-high": {
    "axes": {
@@ -11332,7 +11238,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-4-hydrogen-high": {
    "axes": {
@@ -12171,7 +12083,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-pro-orchestrator": {
    "axes": {
@@ -12882,7 +12800,13 @@
      "level": "red_if_vision_demanded",
      "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-pro-orchestrator-argon": {
    "axes": {
@@ -13594,7 +13518,13 @@
      "level": "red_if_vision_demanded",
      "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-pro-orchestrator-neon": {
    "axes": {
@@ -14304,7 +14234,13 @@
      "level": "red_if_vision_demanded",
      "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-sonnet-5-5": {
    "axes": {
@@ -15143,7 +15079,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "grok-4.7": {
    "axes": {
@@ -16118,7 +16060,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-3.8-flash-high": {
    "axes": {
@@ -17010,7 +16958,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "grok-bot": {
    "axes": {
@@ -17472,7 +17426,13 @@
      "level": "red_if_demanded",
      "effect": "no value: a task that demands this category leaves automatic routing for the model (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "dot": {
    "axes": {
@@ -17905,7 +17865,13 @@
      "level": "red_if_demanded",
      "effect": "no value: a task that demands this category leaves automatic routing for the model (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-task": {
    "axes": {
@@ -18405,7 +18371,13 @@
      "level": "red_if_demanded",
      "effect": "no value: a task that demands this category leaves automatic routing for the model (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-6-pro": {
    "axes": {
@@ -19069,7 +19041,13 @@
      "level": "red_if_metered",
      "effect": "out of automatic routing on any quota-pool or metered account; a named dispatch runs with its cost unpriced"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-haiku-5-5": {
    "axes": {
@@ -19855,7 +19833,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-6.1-terra": {
    "axes": {
@@ -20689,7 +20673,13 @@
      "level": "yellow",
      "effect": "fast mode is not priced or enabled from a policy multiplier on the five-axis path"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-6-sol": {
    "axes": {
@@ -21598,7 +21588,13 @@
      "level": "yellow",
      "effect": "fast mode is not priced or enabled from a policy multiplier on the five-axis path"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-6-luna": {
    "axes": {
@@ -22494,7 +22490,13 @@
      "level": "yellow",
      "effect": "fast mode is not priced or enabled from a policy multiplier on the five-axis path"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-5.6-sol": {
    "axes": {
@@ -23340,7 +23342,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-5.6-terra": {
    "axes": {
@@ -24170,7 +24178,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-5.6-luna": {
    "axes": {
@@ -24889,6 +24903,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -25035,7 +25055,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "grok-4.7-build-fast": {
    "axes": {
@@ -25732,7 +25758,13 @@
      "level": "red_if_vision_demanded",
      "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "deepseek-v4-pro": {
    "axes": {
@@ -26490,7 +26522,13 @@
      "level": "red_if_metered",
      "effect": "out of automatic routing on any quota-pool or metered account; a named dispatch runs with its cost unpriced"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-5.3": {
    "axes": {
@@ -27460,7 +27498,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-5.3-flash-free": {
    "axes": {
@@ -28379,7 +28423,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3-coder-next": {
    "axes": {
@@ -28796,7 +28846,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.8-max": {
    "axes": {
@@ -29696,7 +29752,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "kimi-k3.1-pro": {
    "axes": {
@@ -30617,7 +30679,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "kimi-k3": {
    "axes": {
@@ -31580,7 +31648,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "minimax-m3": {
    "axes": {
@@ -32488,7 +32562,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "minimax-m3.1-flash": {
    "axes": {
@@ -33334,7 +33414,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "doubao-seed-2-1-pro-260628": {
    "axes": {
@@ -33508,7 +33594,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "mimo-v2.6-pro": {
    "axes": {
@@ -34388,7 +34480,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "mimo-v2.6-flash-free": {
    "axes": {
@@ -35256,7 +35354,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "nemotron-3-ultra-free": {
    "axes": {
@@ -36068,7 +36172,13 @@
      "level": "red_if_vision_demanded",
      "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "nemotron-3.5-super-vl-free": {
    "axes": {
@@ -36923,7 +37033,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "nemotron-3.5-lightning-free": {
    "axes": {
@@ -37770,7 +37886,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "mistral-large-4": {
    "axes": {
@@ -38543,7 +38665,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "muse-wonder-1.0": {
    "axes": {
@@ -39483,7 +39611,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "beam-free": {
    "axes": {
@@ -40183,7 +40317,13 @@
      "level": "red_if_demanded",
      "effect": "missing facet with no estimate: excluded under mode B at levels requiring this facet"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "flint-40b-free": {
    "axes": {
@@ -40357,7 +40497,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-haiku-4-5": {
    "axes": {
@@ -40978,6 +41124,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -41143,7 +41295,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-opus-4-6": {
    "axes": {
@@ -41871,6 +42029,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -42028,7 +42192,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-sonnet-4-6": {
    "axes": {
@@ -42773,6 +42943,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -42930,7 +43106,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-5.2": {
    "axes": {
@@ -43798,7 +43980,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-oss-120b": {
    "axes": {
@@ -44649,7 +44837,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-3.1-flash-lite": {
    "axes": {
@@ -45393,6 +45587,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -45580,7 +45780,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "kimi-k2.7-code": {
    "axes": {
@@ -46173,6 +46379,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -46294,7 +46506,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.6-plus": {
    "axes": {
@@ -47111,6 +47329,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -47291,7 +47515,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-opus-4-7": {
    "axes": {
@@ -47996,6 +48226,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -48151,7 +48387,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-opus-4-8": {
    "axes": {
@@ -48906,6 +49148,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -49065,7 +49313,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "grok-4.5": {
    "axes": {
@@ -49808,6 +50062,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -49979,7 +50239,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "grok-4.6": {
    "axes": {
@@ -50849,7 +51115,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-3.1-pro-preview": {
    "axes": {
@@ -51731,7 +52003,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-3.7-flash": {
    "axes": {
@@ -52634,7 +52912,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "kimi-k2.6": {
    "axes": {
@@ -53369,6 +53653,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -53551,7 +53841,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.7-max": {
    "axes": {
@@ -54385,7 +54681,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3-flash-2025-07-28": {
    "axes": {
@@ -55086,7 +55388,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-4-carbon": {
    "axes": {
@@ -55776,28 +56084,25 @@
    },
    "missing_axes": [],
    "usd_per_hour": {
-    "value": 8.463,
+    "value": 11.705,
     "status": "ok",
-    "merge": "arena.agent_sessions: High listing",
+    "kind": "benchmark",
+    "fallback": false,
     "used": [
      "arena.agent_sessions"
     ],
     "sources": {
      "arena.agent_sessions": {
-      "value": 8.463,
-      "how": "High listing",
-      "kind": "community",
-      "as_of": "2026-11-13",
+      "kind": "benchmark",
       "url": "https://arena.ai/leaderboard/agent",
-      "method": "arena.ai Agent / Overall: Cost/Task (P50) / Time/Task (P50) x 60",
+      "as_of": "2026-12-04",
+      "statement": "high: USD 2.38 median task cost / 12.2 median minutes × 60.",
+      "value": 11.705,
       "by_effort": {
-       "high": 8.463
-      },
-      "sessions": 64218
+       "high": 11.705
+      }
      }
-    },
-    "kind": "community",
-    "fallback": false
+    }
    },
    "duration_multiplier": {
     "status": "ok",
@@ -55964,7 +56269,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-4-neon": {
    "axes": {
@@ -56615,90 +56926,24 @@
    },
    "missing_axes": [],
    "usd_per_hour": {
-    "value": 15.41,
+    "value": 16.245,
     "status": "ok",
-    "merge": "fallback (not listed on arena.ai Agent / Overall): derived.community_mix: High listing; put on the arena.agent_sessions scale: divided by the fleet's median ratio 1.6821 of the two sources over the 46 rows that have both",
+    "kind": "benchmark",
+    "fallback": false,
     "used": [
-     "derived.community_mix"
+     "arena.agent_sessions"
     ],
     "sources": {
-     "derived.community_mix": {
-      "value": 25.922,
-      "how": "High listing",
-      "kind": "derived",
-      "as_of": "2026-11-16",
-      "url": "https://artificialanalysis.ai/leaderboards/models",
-      "method": "AA output speed x community token mix at AA list prices",
+     "arena.agent_sessions": {
+      "kind": "benchmark",
+      "url": "https://arena.ai/leaderboard/agent",
+      "as_of": "2026-12-04",
+      "statement": "xhigh: USD 2.87 median task cost / 10.6 median minutes × 60.",
+      "value": 16.245,
       "by_effort": {
-       "high": 25.922,
-       "low": 24.811,
-       "medium": 25.736,
-       "xhigh": 28.067
+       "xhigh": 16.245
       }
      }
-    },
-    "kind": "derived",
-    "fallback": true,
-    "estimated": true,
-    "on_primary_scale": {
-     "ratio": 1.6821,
-     "n": 46,
-     "spread": {
-      "min": 0.6672,
-      "p10": 1.1386,
-      "p90": 3.502,
-      "max": 7.3489
-     },
-     "rows": [
-      "claude-fable-5",
-      "claude-fable-5-1",
-      "claude-fable-5-2",
-      "claude-haiku-5-5",
-      "claude-opus-5",
-      "claude-opus-5-5",
-      "claude-sonnet-5",
-      "claude-sonnet-5-5",
-      "deepseek-v4.1-flash-1017",
-      "gemini-3.1-pro-preview",
-      "gemini-3.8-flash-high",
-      "gemini-4-argon-high",
-      "gemini-4-carbon",
-      "gemini-4-hydrogen-high",
-      "glm-5.2",
-      "glm-5.3",
-      "glm-5.3-flash",
-      "glm-5.3-flash-free",
-      "gpt-5.6-sol",
-      "gpt-5.6-terra",
-      "gpt-6-astra",
-      "gpt-6-luna",
-      "gpt-6-sol",
-      "gpt-6.1-sol",
-      "gpt-6.1-terra",
-      "grok-4.6",
-      "grok-4.7",
-      "hy3",
-      "hy4",
-      "kimi-k3",
-      "kimi-k3.1-pro",
-      "mimo-v2.6-flash-free",
-      "mimo-v2.6-pro",
-      "minimax-m3",
-      "minimax-m3.1-flash",
-      "mistral-large-4",
-      "muse-ember",
-      "muse-spark-1.3",
-      "muse-wonder-1.0",
-      "nemotron-3-ultra-free",
-      "qwen3.7-max",
-      "qwen3.7-plus",
-      "qwen3.8-27b",
-      "qwen3.8-max",
-      "qwen4-max",
-      "step-5-preview"
-     ],
-     "of": "derived.community_mix / arena.agent_sessions",
-     "fallback_value": 25.922
     }
    },
    "duration_multiplier": {
@@ -56876,7 +57121,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "step-5-preview": {
    "axes": {
@@ -57744,7 +57995,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "hy3": {
    "axes": {
@@ -58597,7 +58854,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "hy4": {
    "axes": {
@@ -59462,7 +59725,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "hy4-flash": {
    "axes": {
@@ -60151,6 +60420,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -60358,7 +60633,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "hy4-preview": {
    "axes": {
@@ -61186,7 +61467,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "muse-ember": {
    "axes": {
@@ -62048,7 +62335,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "muse-spark-1.3": {
    "axes": {
@@ -62949,7 +63242,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "muse-spark-open": {
    "axes": {
@@ -63801,6 +64100,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -63957,7 +64262,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.8-omni-flash": {
    "axes": {
@@ -64631,6 +64942,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -64841,7 +65158,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.8-flash": {
    "axes": {
@@ -65515,6 +65838,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -65725,7 +66054,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.8-27b": {
    "axes": {
@@ -66618,7 +66953,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen4-max": {
    "axes": {
@@ -67480,7 +67821,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "deepseek-v4-flash-promo": {
    "axes": {
@@ -68421,7 +68768,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "deepseek-v4.1-flash-promo": {
    "axes": {
@@ -69223,7 +69576,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "kimi-k2.8-preview": {
    "axes": {
@@ -70015,7 +70374,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-5.3-flashx": {
    "axes": {
@@ -70842,6 +71207,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -71022,7 +71393,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-3.6-flash": {
    "axes": {
@@ -71761,6 +72138,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -71939,7 +72322,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-5.2": {
    "axes": {
@@ -72728,7 +73117,13 @@
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-5.2-pro": {
    "axes": {
@@ -73264,7 +73659,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-5.4": {
    "axes": {
@@ -74050,7 +74451,13 @@
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-5.4-mini": {
    "axes": {
@@ -74817,7 +75224,13 @@
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-5.4-pro": {
    "axes": {
@@ -75415,7 +75828,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-5.5": {
    "axes": {
@@ -76483,7 +76902,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-5.5-pro": {
    "axes": {
@@ -77370,7 +77795,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gpt-oss-20b": {
    "axes": {
@@ -78225,7 +78656,13 @@
      "level": "red_if_metered",
      "effect": "out of automatic routing on any quota-pool or metered account; a named dispatch runs with its cost unpriced"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-opus-4-5": {
    "axes": {
@@ -78923,6 +79360,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -79077,7 +79520,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-2.5-flash-lite": {
    "axes": {
@@ -79780,6 +80229,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -79950,7 +80405,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-3-flash-preview": {
    "axes": {
@@ -80697,6 +81158,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -80873,7 +81340,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-3.5-flash-lite": {
    "axes": {
@@ -81598,6 +82071,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -81763,7 +82242,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemma-4-26b-a4b-it": {
    "axes": {
@@ -82509,7 +82994,13 @@
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemma-4-31b-it": {
    "axes": {
@@ -83273,7 +83764,13 @@
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-4.5": {
    "axes": {
@@ -83962,6 +84459,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -84137,7 +84640,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-4.5-air": {
    "axes": {
@@ -84945,7 +85454,13 @@
      "level": "red_if_metered",
      "effect": "out of automatic routing on any quota-pool or metered account; a named dispatch runs with its cost unpriced"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-4.5-flash": {
    "axes": {
@@ -85693,7 +86208,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-4.5v": {
    "axes": {
@@ -86397,6 +86918,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -86572,7 +87099,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-4.6": {
    "axes": {
@@ -87263,6 +87796,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -87439,7 +87978,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-4.6v": {
    "axes": {
@@ -88130,6 +88675,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -88305,7 +88856,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-4.6v-flash": {
    "axes": {
@@ -89097,7 +89654,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-4.7": {
    "axes": {
@@ -89807,6 +90370,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -89983,7 +90552,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-4.7-flash": {
    "axes": {
@@ -90702,6 +91277,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -90882,7 +91463,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-4.7-flashx": {
    "axes": {
@@ -91636,7 +92223,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-5": {
    "axes": {
@@ -92337,6 +92930,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -92513,7 +93112,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-5.1": {
    "axes": {
@@ -93222,6 +93827,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -93398,7 +94009,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-5v-turbo": {
    "axes": {
@@ -94103,6 +94720,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -94274,7 +94897,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "kimi-for-coding-highspeed": {
    "axes": {
@@ -94856,7 +95485,13 @@
      "level": "red_if_vision_demanded",
      "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen-max": {
    "axes": {
@@ -95484,7 +96119,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen-plus": {
    "axes": {
@@ -96323,6 +96964,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -96509,7 +97156,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3-coder-flash": {
    "axes": {
@@ -97153,7 +97806,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3-vl-plus": {
    "axes": {
@@ -97922,7 +98581,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3-omni-flash": {
    "axes": {
@@ -98623,7 +99288,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.5-122b-a10b": {
    "axes": {
@@ -99490,7 +100161,13 @@
      "level": "red_if_metered",
      "effect": "out of automatic routing on any quota-pool or metered account; a named dispatch runs with its cost unpriced"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.5-27b": {
    "axes": {
@@ -100333,7 +101010,13 @@
      "level": "red_if_metered",
      "effect": "out of automatic routing on any quota-pool or metered account; a named dispatch runs with its cost unpriced"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.5-35b-a3b": {
    "axes": {
@@ -101159,7 +101842,13 @@
      "level": "red_if_metered",
      "effect": "out of automatic routing on any quota-pool or metered account; a named dispatch runs with its cost unpriced"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.5-397b-a17b": {
    "axes": {
@@ -102077,7 +102766,13 @@
      "level": "red_if_metered",
      "effect": "out of automatic routing on any quota-pool or metered account; a named dispatch runs with its cost unpriced"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.5-flash": {
    "axes": {
@@ -102967,7 +103662,13 @@
      "level": "red_if_vision_demanded",
      "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.5-plus": {
    "axes": {
@@ -103760,7 +104461,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.6-27b": {
    "axes": {
@@ -104652,7 +105359,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.6-35b-a3b": {
    "axes": {
@@ -105543,7 +106256,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.6-flash": {
    "axes": {
@@ -106436,7 +107155,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.7-flash": {
    "axes": {
@@ -107189,6 +107914,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -107395,7 +108126,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "qwen3.7-plus": {
    "axes": {
@@ -108279,7 +109016,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "codestral-2508": {
    "axes": {
@@ -108809,6 +109552,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -108927,7 +109676,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "ministral-14b-2512": {
    "axes": {
@@ -109472,6 +110227,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -109609,7 +110370,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "ministral-3b-2512": {
    "axes": {
@@ -110154,6 +110921,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -110291,7 +111064,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "ministral-8b-2512": {
    "axes": {
@@ -110836,6 +111615,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -110973,7 +111758,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "mistral-small-2603": {
    "axes": {
@@ -111569,6 +112360,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -111739,7 +112536,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "voxtral-small-2507": {
    "axes": {
@@ -111913,7 +112716,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "grok-4.20-0309-reasoning": {
    "axes": {
@@ -112652,7 +113461,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "grok-4.20-0309-non-reasoning": {
    "axes": {
@@ -113250,7 +114065,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "grok-4.20-multi-agent-0309": {
    "axes": {
@@ -113989,7 +114810,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "grok-4.3": {
    "axes": {
@@ -114712,6 +115539,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -114883,7 +115716,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "grok-build-0.1": {
    "axes": {
@@ -115496,6 +116335,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -115620,7 +116465,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "step-3.5-flash": {
    "axes": {
@@ -116248,6 +117099,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -116458,7 +117315,13 @@
      "level": "red_if_vision_demanded",
      "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "step-3.5-flash-2603": {
    "axes": {
@@ -117084,6 +117947,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -117293,7 +118162,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "step-3.7-flash": {
    "axes": {
@@ -117949,6 +118824,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -118151,7 +119032,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "mimo-v2.5": {
    "axes": {
@@ -118883,6 +119770,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -119062,7 +119955,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "mimo-v2.5-pro": {
    "axes": {
@@ -119766,6 +120665,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -119941,7 +120846,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "doubao-seed-2.0-mini": {
    "axes": {
@@ -120115,7 +121026,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "doubao-seed-2.1-lite": {
    "axes": {
@@ -120289,7 +121206,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "doubao-seed-2.1-pro": {
    "axes": {
@@ -120463,7 +121386,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "doubao-seed-evolving": {
    "axes": {
@@ -120637,7 +121566,13 @@
      "level": "yellow",
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "deepseek-v4.1-flash-economy": {
    "axes": {
@@ -121439,7 +122374,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-fable-5": {
    "axes": {
@@ -122317,7 +123258,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-opus-5": {
    "axes": {
@@ -123207,7 +124154,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "claude-sonnet-5": {
    "axes": {
@@ -124118,7 +125071,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "deepseek-v4-flash": {
    "axes": {
@@ -124972,6 +125931,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -125151,7 +126116,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "deepseek-v4-pro-0813": {
    "axes": {
@@ -126066,7 +127037,13 @@
      "level": "yellow",
      "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "deepseek-v4.1-flash": {
    "axes": {
@@ -126854,6 +127831,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -127029,7 +128012,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "deepseek-v4.1-flash-1017": {
    "axes": {
@@ -127985,7 +128974,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "gemini-3.5-flash": {
    "axes": {
@@ -128709,6 +129704,12 @@
       "input": 0.07359,
       "output": 0.00641
      }
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -128887,7 +129888,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "glm-5.3-flash": {
    "axes": {
@@ -129747,7 +130754,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "kimi-k3.1-pro-highspeed": {
    "axes": {
@@ -130462,7 +131475,13 @@
      "level": "red_if_vision_demanded",
      "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     }
-   ]
+   ],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   },
   "mimo-v2.6-pro-ultraspeed": {
    "axes": {
@@ -131057,6 +132076,12 @@
     },
     "speed": {
      "bound": "lower: at the base's tokens an hour (no ratio stated)"
+    },
+    "fixed_source": {
+     "kind": "maintainer",
+     "as_of": "2026-12-08",
+     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
     }
    },
    "duration_multiplier": {
@@ -131232,7 +132257,13 @@
     },
     "aa_only": false
    },
-   "data_errors": []
+   "data_errors": [],
+   "fixed_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-08",
+    "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+    "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+   }
   }
  },
  "data_errors": [
@@ -132573,5 +133604,81 @@
    "level": "red_if_vision_demanded",
    "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
   }
- ]
+ ],
+ "fixed_baseline": {
+  "kind": "maintainer",
+  "as_of": "2026-12-08",
+  "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
+  "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
+ },
+ "response_floor_scale": {
+  "anchor": "claude-opus-5-5",
+  "anchor_raw": -3.016847,
+  "sd_panel": 0.763853,
+  "n_panel": 12,
+  "core": true
+ },
+ "quota_weights": {
+  "antigravity": {
+   "gemini-4-carbon": {
+    "gemini-5h": {
+     "value": 3,
+     "kind": "community",
+     "url": "https://wokey.ai/antigravity-limits",
+     "as_of": "2026-12-05",
+     "statement": "Relative to list-priced spend in the Gemini pool; observations Dec 1–5."
+    },
+    "gemini-weekly": {
+     "value": 3,
+     "kind": "community",
+     "url": "https://wokey.ai/antigravity-limits",
+     "as_of": "2026-12-05",
+     "statement": "Relative to list-priced spend in the Gemini pool; observations Dec 1–5."
+    }
+   },
+   "gemini-4-neon": {
+    "gemini-5h": {
+     "value": 1,
+     "kind": "community",
+     "url": "https://wokey.ai/antigravity-limits",
+     "as_of": "2026-12-05",
+     "statement": "Relative to list-priced spend in the Gemini pool; observations Dec 1–5."
+    },
+    "gemini-weekly": {
+     "value": 1,
+     "kind": "community",
+     "url": "https://wokey.ai/antigravity-limits",
+     "as_of": "2026-12-05",
+     "statement": "Relative to list-priced spend in the Gemini pool; observations Dec 1–5."
+    }
+   },
+   "gemini-4-hydrogen-high": {
+    "gemini-5h": {
+     "value": 1,
+     "kind": "community",
+     "url": "https://wokey.ai/antigravity-limits",
+     "as_of": "2026-12-05",
+     "statement": "Relative to list-priced spend in the Gemini pool; observations Dec 1–5."
+    },
+    "gemini-weekly": {
+     "value": 1,
+     "kind": "community",
+     "url": "https://wokey.ai/antigravity-limits",
+     "as_of": "2026-12-05",
+     "statement": "Relative to list-priced spend in the Gemini pool; observations Dec 1–5."
+    }
+   }
+  },
+  "claude": {
+   "claude-opus-5-5": {
+    "*": {
+     "value": 0.6,
+     "kind": "community",
+     "url": "https://wokey.ai/claude-usage-limits",
+     "as_of": "2026-12-07",
+     "statement": "Approximate relative per-token usage on first-party Claude windows. Fable 5.2 has no numeric weight reported."
+    }
+   }
+  }
+ }
 }

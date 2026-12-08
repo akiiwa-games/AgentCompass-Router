@@ -65,7 +65,6 @@ the published reference data: a change merged to `main` and published (`agentcom
 4. Rebuild and validate the shipped data (any hand-edit to `accounts.json` or `classifier-cases.json` needs it):
 
    ```powershell
-   python -X utf8 agentcompass data refresh --no-fetch
    python -X utf8 agentcompass data publish
    ```
 

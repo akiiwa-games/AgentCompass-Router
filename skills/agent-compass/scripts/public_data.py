@@ -4,8 +4,7 @@ Every install ships the reference set under references/ (FILES) with references/
 sha256 of every file, the data schema and the publication time. The maintainer publishes a set on purpose with
 `agentcompass data publish`, which accepts the set (accept: this code's own readers load it and an offline plan
 completes with it) and writes it to published/<schema>/ at the repository root, beside nothing else. Editing
-references/ publishes nothing. No board is read here: the fetching refresh of the boards runs once, when a release is
-prepared (calibration/refresh.py).
+references/ publishes nothing. No upstream boards are read here. Maintainers edit the fixed values before publishing.
 
 An install fetches the manifest of the schema it reads from the repository's main branch over plain HTTPS (no
 credentials, proxies from the environment) into <state dir>/public-data/, verifies every hash and runs the same
@@ -1077,7 +1076,6 @@ def summary_line(report):
 
 USAGE = """usage: agentcompass data [--refresh]
        agentcompass data publish [--check [--since REV] [--release] | --check-released]
-       agentcompass data refresh [--no-fetch] [--data DIR] [--report FILE] [--distrust SOURCE] [--model ID ...]
 
 Shows which reference data (accounts.json, plan-templates.json, classifier-cases.json, five-axis-scores.json,
 user-scores.json) routing reads: the copy shipped with this install, or a newer set the maintainer published for this
@@ -1094,7 +1092,6 @@ Maintainers (in a git checkout):
                                      --release: and what references/ ships. Sets of older schemas are frozen.
   agentcompass data publish --check-released
                                      run every released reader of this schema (tags v*) against the published set
-  agentcompass data refresh ...      rebuild the calibrated data; the fetching refresh runs once, when a release is prepared
 Off switch: AGENTCOMPASS_PUBLIC_DATA=off, or {"enabled": false} in ~/.agent-compass/public-data-config.json.
 """
 

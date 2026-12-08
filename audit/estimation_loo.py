@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'skills' / 'agent-compass' / 'calibration'))
+sys.path.insert(0, str(ROOT / 'audit' / 'calibration'))
 sys.path.insert(0, str(ROOT / 'skills' / 'agent-compass' / 'scripts'))
 import five_axis as fa  # noqa: E402
 import series  # noqa: E402
@@ -157,7 +157,7 @@ def instrumented(cells):
 def measure(references=REFERENCES):
     """The leave-one-out cells of the shipped references: [{model, facet, effort, truth, est: {method: {value, ...}}}]."""
     refs = Path(references)
-    raw = (refs / 'public-measurements.json').read_bytes()
+    raw = (ROOT / 'audit' / 'calibration' / 'public-measurements.v0715.json').read_bytes()
     shipped = json.loads((refs / 'five-axis-scores.json').read_text(encoding='utf-8-sig'))
     acc = json.loads((refs / 'accounts.json').read_text(encoding='utf-8-sig'))
     plans = json.loads((refs / 'plan-templates.json').read_text(encoding='utf-8-sig'))

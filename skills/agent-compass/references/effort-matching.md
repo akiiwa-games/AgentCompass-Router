@@ -6,7 +6,7 @@ the spend at that effort. Effort is not a function of task level, and no gate or
 
 ## Model side: per-effort scores and Time/Task
 
-Per-effort capability and duration live in `references/five-axis-scores.json` (`calibration/five_axis.py`):
+Per-effort capability and duration live in `references/five-axis-scores.json`:
 
 - **Per-effort board readings.** Artificial Analysis boards (`aa.terminalbench_4`, `aa.frontiercode_2`, `aa.mmmu_pro`, and `aa.ttfa` read as `-ln(seconds)`) publish separate rows per effort (`low`, `medium`, `high`, `xhigh`, `max`). Missing efforts on an AA board are filled from the nearest same-series sibling's step on that board, else the fleet median step (`n >= 3`), else held at the nearest listed effort.
 - **Single-variant boards.** Boards that list one variant per model (`arena.agent_code`, `arena.agent_alignment`, `lmarena.*`, `designarena.*`) shift across efforts using the model's (or same-series sibling's) AA curve on the same facet when an AA board measures that facet; when none does, the board stays flat across efforts and its status is marked `measured_partial`.

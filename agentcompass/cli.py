@@ -42,7 +42,7 @@ install and health:
   setup       first-run onboarding (--dry-run previews)
   uninstall   undo what setup changed
   doctor      read-only report of Python, CLIs, accounts, cache, reference data, plugins, ports, hooks and upgrade checks
-  data        which reference data routing reads (shipped, or published between releases); `data --refresh` checks now; maintainers: `data publish [--check]`, `data refresh [--no-fetch] [--accept-panel-change] [--model ID]` in a checkout
+  data        show, check or publish the fixed reference set; `data --refresh` checks now
 
 other stages: score, scorer, dispatch, launch
 follow-up of a roll result (its next_argv already spells these): dot status, grok-bot status, chatgpt-web, gemini-task run, herdr status, second-opinion
@@ -125,9 +125,8 @@ def usage_command(args: list[str]) -> int:
 
 
 def data_command(args: list[str]) -> int:
-    """Show or check the published reference data (`public_data.py`), publish it, or rebuild the calibrated data
-    (`calibration/refresh.py`). Writing either needs a git checkout."""
-    if args[:1] in (["refresh"], ["publish"]):
+    """Show, check or publish the fixed reference set (`public_data.py`)."""
+    if args[:1] == ["publish"]:
         rest = args[1:]
         checkout = locations.checkout_root()
         in_git_checkout = checkout is not None and (checkout / ".git").exists()
@@ -139,12 +138,6 @@ def data_command(args: list[str]) -> int:
                 "To check for newer published data in an install, run: agentcompass data --refresh\n"
             )
             return 2
-    if args[:1] == ["refresh"]:
-        script = locations.skill_root() / "agent-compass" / "calibration" / "refresh.py"
-        if not script.is_file():
-            sys.stderr.write(f"calibration/refresh.py was not found ({script})\n")
-            return 2
-        return subprocess.call([sys.executable, "-X", "utf8", str(script), *args[1:]])
     script = locations.skill_root() / "agent-compass" / "scripts" / "public_data.py"
     if not script.is_file():
         sys.stderr.write(f"public_data.py was not found ({script})\n")
