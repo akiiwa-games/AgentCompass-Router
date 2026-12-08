@@ -376,7 +376,9 @@ def preview(state, chosen):
         carried = state['transfer']
         out.update(repo=carried['repo'], form=chosen['form'], commit=state['commit'], files=carried['files'],
                    bytes=carried['bytes'], left_out=carried['left_out'],
-                   branch=f'{transfer_repo.BRANCH_PREFIX}<job>, named and pushed only by the launch')
+                   branch=f'{transfer_repo.BRANCH_PREFIX}<job>, ' + (
+                       "named by the launch and pushed by its next_argv right before it sends" if chosen['form'] == 'import'
+                       else 'named and pushed only by the launch'))
     return out
 
 
