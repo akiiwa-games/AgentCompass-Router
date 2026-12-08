@@ -1,4 +1,5 @@
 """Runs INSIDE a Windows Sandbox guest, as the guest's logged-in user (stdlib only, staged python).
+Its `product` step also runs alone on a GitHub Windows runner (`--runner`): the release workflow's install check.
 
 The guest is a throw-away Windows with no network: it is the one place where the user's own PATH, USERPROFILE and registry
 may be changed freely. This script plays a person on a clean machine: install the wheel, set up, sign in with dummy
@@ -6,6 +7,7 @@ credentials, route work (fixture provider CLIs stand in for codex/claude), run t
 uninstall. Results go to C:\\out\\results.json (rewritten after every check), logs to C:\\out\\logs.
 
     C:\\in\\python\\python.exe C:\\in\\guest\\guest_check.py
+    python -X utf8 packaging/guest_check.py --runner --installer dist/AgentCompass-tray-setup.exe --version 0.7.14 --out installer-check-report
 """
 import json
 import os
@@ -20,10 +22,22 @@ from pathlib import Path
 
 import sandbox_check as sc   # staged next to this file: the provider usage fixture and the venv's network guard
 
+RUNNER = "--runner" in sys.argv       # a GitHub runner: the product step only, the installer given on the command line, no sandbox folders
 IN, OUT = Path(r"C:\in"), Path(r"C:\out")
+RUNNER_ARGS = None
+if RUNNER:
+    import argparse
+    _parser = argparse.ArgumentParser(description="the installer's install, use and uninstall check on a GitHub Windows runner")
+    _parser.add_argument("--runner", action="store_true")
+    _parser.add_argument("--installer", type=Path, required=True, help="the built AgentCompass-tray-setup.exe")
+    _parser.add_argument("--version", required=True, help="the version the installer was built for")
+    _parser.add_argument("--out", type=Path, required=True, help="results.json, report.md and the command logs go here")
+    RUNNER_ARGS = _parser.parse_args()
+    OUT = RUNNER_ARGS.out.resolve()
+    RUNNER_ARGS.installer = RUNNER_ARGS.installer.resolve()
 LOGS = OUT / "logs"
 HOME = Path(os.path.expanduser("~"))
-HOST_HOME = Path(Path(__file__).with_name("host-home.txt").read_text(encoding="utf-8").strip())   # staged by windows_sandbox_check.py
+HOST_HOME = None if RUNNER else Path(Path(__file__).with_name("host-home.txt").read_text(encoding="utf-8").strip())   # staged by windows_sandbox_check.py
 BASE = HOME / "agent compass test"
 BIN = BASE / "fixtures" / "bin"
 STATE = BASE / "fixtures" / "state"
@@ -60,6 +74,12 @@ def check(name, condition, detail=""):
 def base_env(**extra):
     env = dict(os.environ)
     env.update({"PYTHONUTF8": "1", "ROUTER_SCORE_CACHE": "off", "AGENTCOMPASS_PUBLIC_DATA": "off", "FIXTURE_SCORER": "1", "FIXTURE_STATE": str(STATE), "FIXTURE_BIN": str(BIN)})
+    if RUNNER:
+        # A runner has network, Python and git; the product is run as a person without them. Provider HTTP and the update check
+        # of the installed commands go to a closed local port, and the commands start from the machine PATH without any Python.
+        env.update({"HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9", "NO_PROXY": ""})
+        env = {k: v for k, v in env.items() if not k.upper().startswith(("PYTHON", "VIRTUAL_ENV"))}
+        env["PATH"] = clean_path()
     env.update({k: v for k, v in extra.items() if v is not None})
     for key in [k for k, v in extra.items() if v is None]:
         env.pop(key, None)
@@ -1353,12 +1373,20 @@ def user_path_entries():
     return [p for p in registry_path(winreg.HKEY_CURRENT_USER, "Environment").split(os.pathsep) if p]
 
 
+def clean_path():
+    """The machine PATH, then the user PATH, from the registry. On a runner, the folders that hold a Python launcher are left out: the
+    image installs Python machine-wide, and the product must work on a PATH without it (the sandbox guest has none to leave out)."""
+    machine = registry_path(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+    entries = [os.path.expandvars(p) for p in (machine.split(os.pathsep) + user_path_entries()) if p]
+    if RUNNER:
+        entries = [p for p in entries if not any((Path(p) / n).exists() for n in ("python.exe", "python3.exe", "py.exe"))]
+    return os.pathsep.join(entries)
+
+
 def new_shell_env():
     """What a terminal opened now would get: PATH from the registry (machine, then user), no Python of ours anywhere."""
-    machine = registry_path(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
-    path = os.pathsep.join(os.path.expandvars(p) for p in (machine.split(os.pathsep) + user_path_entries()) if p)
     env = {k: v for k, v in base_env().items() if not k.upper().startswith(("PYTHON", "VIRTUAL_ENV"))}
-    env["PATH"] = path
+    env["PATH"] = clean_path()
     return env
 
 
@@ -1371,8 +1399,8 @@ def g_product():
     if ONLY and "product" not in ONLY:
         return
     section("Installer as the whole product: agentcompass.exe on PATH, setup and gate hook with no Python")
-    setup_exe = BUILD / "dist" / "AgentCompass-tray-setup.exe"
-    staged = next((IN / "inno").glob("innosetup-*.exe"), None)
+    setup_exe = RUNNER_ARGS.installer if RUNNER else BUILD / "dist" / "AgentCompass-tray-setup.exe"
+    staged = None if RUNNER else next((IN / "inno").glob("innosetup-*.exe"), None)
     if not setup_exe.is_file() and staged is not None:
         if not (INNO_DIR / "ISCC.exe").is_file():
             run([staged, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", f"/DIR={INNO_DIR}"], label="inno-setup", timeout=600)
@@ -1385,7 +1413,7 @@ def g_product():
     check("the installer built from this tree is available", setup_exe.is_file(), setup_exe)
     if not setup_exe.is_file():
         return
-    version = (IN / "inno" / "version.txt").read_text(encoding="utf-8").strip()
+    version = RUNNER_ARGS.version if RUNNER else (IN / "inno" / "version.txt").read_text(encoding="utf-8").strip()
     cli_dir = INSTALL_DIR / "cli"
     cli_exe = cli_dir / "agentcompass.exe"
 
@@ -1503,19 +1531,37 @@ def g_product():
     check("a new shell no longer finds agentcompass", gone.returncode != 0, gone.stdout[:200])
 
 
+def runner_report():
+    lines = ["# Installer check on a runner", ""]
+    last = None
+    for r in results:
+        if r["section"] != last:
+            lines.append(f"\n### {r['section']} {r['title']}")
+            last = r["section"]
+        lines.append(f"- {'ok  ' if r['ok'] else 'FAIL'} {r['name']}" + ("" if r["ok"] else f" — {r['detail']}"))
+    (OUT / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    only = sys.argv[1:]
-    ONLY[:] = only
-    for step in (g_isolation, g_stage, g_install, g_setup_and_uninstall, g_herdr, g_gui_probe, g_gui_tray, g_installer, g_product):
-        if only and step.__name__[2:] not in only and step.__name__ not in ("g_isolation", "g_stage", "g_install"):
-            continue
+    if RUNNER:
+        BASE.mkdir(parents=True, exist_ok=True)       # the working folder of every command; in the sandbox g_stage makes it
+        ONLY[:] = ["product"]
+        steps = (g_product,)
+    else:
+        only = sys.argv[1:]
+        ONLY[:] = only
+        steps = tuple(step for step in (g_isolation, g_stage, g_install, g_setup_and_uninstall, g_herdr, g_gui_probe, g_gui_tray, g_installer, g_product)
+                      if not only or step.__name__[2:] in only or step.__name__ in ("g_isolation", "g_stage", "g_install"))
+    for step in steps:
         try:
             step()
         except Exception:
             import traceback
             check(f"{step.__name__} ran to the end", False, traceback.format_exc()[-700:])
     save()
+    if RUNNER:
+        runner_report()
     (OUT / "DONE").write_text("done", encoding="utf-8")
     return sum(1 for r in results if not r["ok"])
 
