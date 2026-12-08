@@ -2,6 +2,23 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.15 - 2026-12-08
+
+- The Gemini app's Task mode reads work on a commit no stranger can fetch. Its row declares the private transfer repository in a new form, `import`: `agentcompass gemini-task run` pushes the job branch right before it sends, the app imports it by its address, and the branch is removed when the run ends. Bounds: 100 MB (the app's stated limit) and 5,000 files (the vendor's page). The account's Gemini must have GitHub linked and Google's GitHub app installed on that repository; an account whose import is refused for that reason leaves this kind of work for 6 hours, or until it is seen importing, and the brief rolls on to another route. A named route is not refused by that record.
+- A change such a Task returns is written only when its reply reports, on one `TRANSFER TREE` line, the git tree of the files it received and that equals the tree that was pushed; the Task is never told the tree. A reply writes no path that was left out of what the runner was given.
+- One start of a Gemini Task run at a time. A start that began to send and did not end by itself answers `outcome_unknown` and is never sent again: with a conversation address the same command collects it, without one its branch ends with the 24-hour sweep. A collection that fails says so (`runner_error`, `tool_unavailable`) instead of repeating the last status.
+- The hours the classifier budgets for a task are the measured active time of dispatches in each band: 0.13, 0.17, 0.25 and 0.62 hours, where the bands were 0.1, 0.5, 2.0 and 4.0. Work budgeted at 2 or 4 hours was read as not fitting a five-hour window that holds it several times over, which excluded the stronger models of a small plan. Pass `--hours` for work that is known to run long.
+- A quota window is priced on its own account's quota only. Its value ladder no longer starts at what other accounts could do with the room they have, which let one account read as unused (the Gemini app, on its estimated weekly capacity) cut every other window's price to about four tenths. `system.quota_windows` and a candidate's components no longer carry `outside_fit` and `substitute_slack`.
+- An account whose usage is read from a surface that is not running (the Gemini app's browser) stays in routing on its last reading instead of leaving as `reading_too_old`. While the surface is recorded down, a window past its reset is read as renewed; `plan`, `roll` and the tray card's hover say it is an assumption, not a reading. A launch that finds the allowance used up latches the window until the reset the page gave.
+- The classifier is told which system this machine runs. Work that needs an operating system this machine does not run is not `local_only`, so it can go to a runner that has it.
+- Tray: a quota refresh the user asked for that fails marks that card "refresh failed", greys the old reading and gives the collector's reason and the next step on hover; a login the provider rejected says to sign in again in that provider's own CLI or app. Cards that read fine are not marked, and the mark clears on the next good read.
+- Release process: the installer's install, use and uninstall check runs on a fresh GitHub Windows runner (`release.yml` job `installer-check`) and the `release` job needs it. The Windows Sandbox check stays as a tool to run by hand.
+- Tray: reading the Gemini app's usage, and the transfer repository's sweep, no longer open a console window that takes the focus every few minutes. A Gemini app card refreshes without starting its browser, and the assumed-renewal hover shows only on a window that is read that way.
+- The record of an account seen unable to read the transfer repository is passed only for an account the user names, not for a model named on any account, and `roll` and `record` say so in `warnings`.
+- A returned file keeps the line endings of the file it replaces.
+- The test run's process guard no longer recurses on Linux and allows the POSIX liveness probe `kill(pid, 0)`.
+- Reference data schema 11 (the `import` form). Installs of v0.7.14 keep the set published for schema 10.
+
 ## v0.7.14 - 2026-12-08
 
 - Work on a `--workspace` can go to a runner on a computer of its own. `--workspace` no longer marks work local-only: the classifier answers a new required profile field, `needs_repo_files`, and `local_only` is narrowed to work that must run on this machine. A runner takes the work as its declared `workspace_access` allows: it fetches a public pushed commit itself, or receives the files as a packet within its measured bound. The reference set is schema 10.
