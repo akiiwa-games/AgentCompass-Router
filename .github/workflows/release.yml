@@ -53,7 +53,8 @@ jobs:
   # local fixture, nothing leaves the runner. Recovery: fix the cause named in the failed assertion and tag again. A broken
   # sandbox or missing dependency fails the job too (a release is rare; an unchecked wheel costs more than a re-run). The job also
   # builds the PyInstaller tray from an isolated copy and runs its `--run-component` entries against the same fixture; the Inno
-  # installer, startup entries and GUI windows are listed as not executed in the report, never as passed.
+  # installer, startup entries and GUI windows are listed as not executed in the report, never as passed. The installer is installed and
+  # uninstalled by the `installer-check` job below.
   sandbox:
     needs: wheel
     runs-on: windows-latest
@@ -137,18 +138,6 @@ jobs:
         with:
           name: tray-installer
           path: installer
-      - name: TEMP diagnostics
-        shell: pwsh
-        run: |
-          "python on machine path:"; (Get-Command python,git,node,hc -All -ErrorAction SilentlyContinue | Select-Object Name,Source | Out-String)
-          "session:"; query session 2>&1 | Out-String
-          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-          try { $b = New-Object System.Drawing.Bitmap 200,200; $g=[System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); "screenshot ok: " + [System.Windows.Forms.SystemInformation]::PrimaryMonitorSize } catch { "screenshot failed: $_" }
-          try { (Invoke-WebRequest https://github.com -UseBasicParsing -TimeoutSec 10).StatusCode } catch { "no net: $_" }
-          [Environment]::GetEnvironmentVariable("Path","Machine") -split ";" | Where-Object { Test-Path (Join-Path $_ "python.exe") }
-          "AppX/WindowsApps python alias:"; Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\python.exe"
-          [Environment]::GetEnvironmentVariable("Path","User")
-          exit 0
       - name: Install, use and uninstall the built installer
         shell: bash
         run: |
