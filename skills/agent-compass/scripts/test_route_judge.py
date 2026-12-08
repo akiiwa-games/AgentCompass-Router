@@ -1193,7 +1193,7 @@ class SelectableScorerTests(unittest.TestCase):
     def test_jev_answers_effort_band_in_the_same_request(self):
         answers = {**JEV_RESPONSE['answers'], 'effort_band': {'choice': 'multi_file'}}
         profile = scorer_client.parse_profile_answers({'answers': answers})
-        self.assertEqual(profile['expected_hours'], 2.0)
+        self.assertEqual(profile['expected_hours'], scorer_client.PROFILE_EFFORT_BANDS['multi_file'][0])
         for value in ('minutes', None):  # unknown or missing answers omit expected_hours instead of inventing one
             plain = scorer_client.parse_profile_answers({'answers': {**answers, 'effort_band': {'choice': value}}})
             self.assertNotIn('expected_hours', plain)

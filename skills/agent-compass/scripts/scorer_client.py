@@ -454,11 +454,13 @@ PROFILE_SCORE_QUESTIONS = {
 }
 # Neither API has a number primitive, so expected_hours is a choice among bands, each with the hours the LLM scorers'
 # schema describes for the same band.
+# Hours of a band: the median active time of this project's own dispatches the classifier put in it (maintainer
+# measurement, 2026-12-08: 45, 245, 145 and 17 dispatches; the bands were 0.1, 0.5, 2.0 and 4.0 before it).
 PROFILE_EFFORT_BANDS = {
-    'quick': (0.1, 'Quick check, CLI runbook, trivial config tweak, or focused single-diff/screenshot inspection (~0.1-0.25h).'),
-    'module': (0.5, 'Standard investigation, bug fix, batch audit, or 1-5 file feature with unit tests (~0.3-0.7h).'),
-    'multi_file': (2.0, 'Wide cross-module refactor (8+ files), open-web synthesis, or architecture blueprint (~1-3h).'),
-    'long': (4.0, 'Long multi-stage build, migration, or sustained multi-hour live loop (4h+).'),
+    'quick': (0.13, 'Quick check, CLI runbook, trivial config tweak, or focused single-diff/screenshot inspection.'),
+    'module': (0.17, 'Standard investigation, bug fix, batch audit, or 1-5 file feature with unit tests.'),
+    'multi_file': (0.25, 'Wide cross-module refactor (8+ files), open-web synthesis, or architecture blueprint.'),
+    'long': (0.62, 'Long multi-stage build, migration, or sustained live loop.'),
 }
 PROFILE_NOUL_QUESTIONS = {
     'needs_repo_files': (

@@ -145,10 +145,10 @@ TASK_PROFILE_SCHEMA = {
         'needs_visual': {'type': 'boolean', 'description': NEEDS_VISUAL_QUESTION},
         'wants_fast': {'type': 'boolean', 'description': WANTS_FAST_QUESTION},
         'expected_hours': {'type': 'number', 'minimum': HOURS_RANGE[0], 'maximum': HOURS_RANGE[1], 'description': (
-            'Active worker-hours this task needs at an ordinary agent pace (quick check, runbook, or small review = 0.1-0.25; '
-            'standard investigation, bug fix, or 1-5 file feature with tests = 0.3-0.6; wide 8+ file refactor or broad survey = '
-            '1-3; multi-stage build or sustained live loop = 4 or more). Estimate work, never money, quota or balances; '
-            'brief length and boilerplate add nothing. Use 0.5 when the text gives no basis.')},
+            'Active worker-hours this task needs at an ordinary agent pace (quick check, runbook, or small review = 0.05-0.2; '
+            'standard investigation, bug fix, or 1-5 file feature with tests = 0.1-0.35; wide 8+ file refactor or broad survey = '
+            '0.15-0.4; multi-stage build or sustained live loop = 0.5-0.8). Estimate work, never money, quota or balances; '
+            'brief length and boilerplate add nothing. Use 0.17 when the text gives no basis.')},
         'task_count': {'type': 'string', 'enum': list(TASK_COUNTS), 'description': TASK_COUNT_QUESTION},
     },
     'required': [
