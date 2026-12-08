@@ -1470,7 +1470,7 @@ def _stage_result(args):
         result = {**accounts['_discovery'], 'host_policy_sync': accounts.get('_host_policy_sync'),
                   'public_data': public_data.status()}
         import provider_retry
-        holds = {k: provider_retry.describe(v) for k, v in provider_retry.active().items() if v.get('sign_in_at')}
+        holds = {k: provider_retry.describe(v) for k, v in provider_retry.active().items() if 'sign_in_at' in v}
         if holds:
             result['inference_authentication_holds'] = holds
         code = 0

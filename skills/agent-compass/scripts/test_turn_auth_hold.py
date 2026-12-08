@@ -31,7 +31,7 @@ def hold_store(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def discovered_provider(monkeypatch):
     monkeypatch.setattr(provider_inventory, 'discover', lambda: {
-        'accounts': {ACCOUNT: {'provider': PLACE}}, 'saved': []})
+        'accounts': {ACCOUNT: {'family': PLACE}}, 'saved': []})
 
 
 def record(message='opaque refusal', dispatch_id='dispatch-one', at=NOW, answer=AUTH, code='provider_turn_failed'):
@@ -148,7 +148,7 @@ def test_continuation_and_notice_keep_auth_independent_of_context():
             patch.object(provider_retry, 'classify_scope', return_value=AUTH) as classifier, \
             patch.object(dispatch_registry, 'watcher_receipt', return_value={'terminal': terminal}), \
             patch.object(worker_sessions, 'rotation_threshold', return_value=2000000):
-        # Fallback is off and the hold has not been written; the watcher asks about its own saved receipt.
+        # Settlement and the notice verdict are separate: the latter can only read already-classified facts.
         for state, expected in (
             ({'telemetry_status': 'unknown', 'telemetry_reason': 'session_log_unavailable'}, 'unknown'),
             ({'compacted_tokens': 1500000, 'context_tokens': 1000000}, 'rotate'),
@@ -160,8 +160,37 @@ def test_continuation_and_notice_keep_auth_independent_of_context():
                     verdict = worker_sessions.continuation_verdict('worker')
                 assert verdict.startswith(f'Continuation: {expected}')
                 assert f'sign in again in {PLACE}' in verdict
-                worker_sessions.record_notice_failure('worker', 'dispatch-one')
+                dispatch_registry.classify_provider_failure('dispatch-one', terminal)
                 notice_verdict = worker_sessions.continuation_verdict('worker', 'dispatch-one')
                 assert notice_verdict.startswith(f'Continuation: {expected}')
                 assert f'sign in again in {PLACE}' in notice_verdict
         classifier.assert_called_once()
+
+
+def test_notice_cli_preserves_telemetry_verdict_when_registry_is_busy(capsys):
+    import runpy
+    import sqlite3
+    import sys
+    import worker_sessions
+    with patch.object(provider_retry, 'dispatch_scope', return_value=None), \
+            patch.object(dispatch_registry, 'read_dispatches', side_effect=sqlite3.OperationalError('locked')), \
+            patch.object(sys, 'argv', ['worker_sessions.py', 'worker', 'dispatch-one']):
+        # Run the actual CLI. The real telemetry can be absent here; it still must emit its own verdict.
+        runpy.run_path(worker_sessions.__file__, run_name='__main__')
+    line = capsys.readouterr().out
+    assert line.startswith('Continuation: unknown (')
+    assert 'verdict_unavailable' not in line
+
+
+@pytest.mark.parametrize(('inventory', 'place'), [
+    ({'accounts': {ACCOUNT: {'provider': 'gateway-alias', 'family': 'claude'}}}, 'claude'),
+    ({'accounts': {}}, None),
+])
+def test_sign_in_place_is_not_a_route_alias(inventory, place):
+    with patch.object(provider_inventory, 'discover', return_value=inventory):
+        hold = record()
+        cue = provider_retry.auth_receipt('dispatch-one')
+    assert hold.get('sign_in_at') == place
+    assert 'gateway-alias' not in cue
+    assert ('sign in again in claude' if place else 'sign in to the configured account again') in cue
+    assert provider_retry.reason(BUNDLE, provider_retry.active(now=NOW)).startswith(provider_retry.AUTH_PREFIX)

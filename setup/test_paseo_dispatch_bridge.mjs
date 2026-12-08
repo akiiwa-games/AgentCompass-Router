@@ -3346,3 +3346,13 @@ test('a retried second-opinion notice whose id is already in the parent timeline
   assert.equal((await sendNotice(client, notice)).sent, true);
   assert.equal(sent.length, 1);
 });
+
+test('a terminal dispatch continuation verdict has the same deadline as telemetry alone', async () => {
+  const budget = 10000;
+  const argv = [process.execPath, '-e', 'setTimeout(() => console.log("Continuation: too late"), 10500)', '--'];
+  const start = Date.now();
+  const text = await continuationVerdict('worker',
+    {...process.env, AGENTCOMPASS_CONTINUATION_ARGV: JSON.stringify(argv)}, 'd1');
+  assert.match(text, /^Continuation: unknown \(verdict_unavailable\)/);
+  assert.ok(Date.now() - start < budget + 2500);
+});

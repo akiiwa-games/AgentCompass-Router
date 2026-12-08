@@ -219,27 +219,7 @@ def continuation_verdict(agent_id, dispatch_id=None):
     return verdict + '\n' + rule
 
 
-def record_notice_failure(agent_id, dispatch_id):
-    """The watcher saved its terminal before composing the parent notice. Run the same admitted effect as
-    observe/sweep even with fallback off. The verdict itself remains a read-only query."""
-    import dispatch_registry as registry
-    import provider_retry
-
-    if not provider_retry.enabled() or provider_retry.dispatch_scope(dispatch_id) is not None:
-        return
-    row = next((r for r in registry.read_dispatches() if r.get('dispatch_id') == dispatch_id
-                and r.get('agent_id') in (None, agent_id)), None)
-    terminal = (registry.watcher_receipt(dispatch_id) or {}).get('terminal')
-    if row and isinstance(terminal, dict) and terminal.get('failure_code') == provider_retry.TURN_FAILED_CODE:
-        registry.classify_provider_failure(dispatch_id, terminal)
-
-
 if __name__ == '__main__':
     agent_id = sys.argv[1] if len(sys.argv) > 1 else ''
     dispatch_id = sys.argv[2] if len(sys.argv) > 2 else None
-    if dispatch_id:
-        try:
-            record_notice_failure(agent_id, dispatch_id)
-        except (OSError, ValueError):
-            pass  # Best effort: ordinary registry observation or the sweep can record it later.
     print(continuation_verdict(agent_id, dispatch_id))

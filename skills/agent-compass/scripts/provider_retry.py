@@ -349,11 +349,11 @@ def sign_in_location(bundle):
         if any(item.get('source') == 'magpie_config' and item.get('removal_pauses')
                and account in (item.get('bound_to') or ()) for item in inventory.get('saved') or ()):
             return 'Magpie'
-        if provider := row.get('provider') or row.get('family'):
-            return provider
+        if isinstance(row.get('family'), str) and row['family']:
+            return row['family']
     except (OSError, ValueError):
         pass
-    return bundle.get('provider') or account
+    return None
 
 
 def turn_error_text(message):
@@ -520,8 +520,8 @@ def _record(bundle, failure, dispatch_id, at, classify, path, accounts, account,
     message = turn_error_text(failure.get('provider_message'))
     scope, meta = (classify or classify_scope)(account, provider, model, message, code)
     scope = scope if scope in SCOPES else 'unknown'
-    auth = (sign_in_location(bundle)
-            if code == TURN_FAILED_CODE and flagged(scope, meta, 'authentication_failed') else None)
+    auth = code == TURN_FAILED_CODE and flagged(scope, meta, 'authentication_failed')
+    place = sign_in_location(bundle) if auth else None
     at = _time(at) or _time(failure.get('at')) or datetime.now(timezone.utc)
     # A used-up quota the classifier scoped `account` is not a provider hold: it is the exhaustion of the windows the
     # bundle draws, latched with the reset the message states (quota_exhaustion owns both); a lapsed subscription it
@@ -543,7 +543,7 @@ def _record(bundle, failure, dispatch_id, at, classify, path, accounts, account,
         if dispatch_id in doc['dispatches']:
             return None
         doc['dispatches'][dispatch_id] = {'at': at.isoformat(), 'scope': scope,
-                                          **({'sign_in_at': auth} if auth else {}),
+                                          **({'sign_in_at': place} if auth else {}),
                                           **({'quota_exhausted': True} if quota else {}),
                                           **({'subscription_inactive': True} if lapsed else {})}
         if scope in NO_HOLD or quota or lapsed:
@@ -563,7 +563,7 @@ def _record(bundle, failure, dispatch_id, at, classify, path, accounts, account,
         previous = entries.get(held) if isinstance(entries.get(held), dict) else {}
         # A weaker failure or a late receipt cannot overwrite a newer authentication fact.
         observed = _time(previous.get('observed_at'))
-        if previous.get('sign_in_at') and observed and (
+        if 'sign_in_at' in previous and observed and (
                 observed > at or (not auth and (due_at(previous) or at) > at)):
             override_store.write(path, doc)
             return None
@@ -582,7 +582,7 @@ def _record(bundle, failure, dispatch_id, at, classify, path, accounts, account,
                  'observed_at': at.isoformat(), 'streak': streak, 'retry_at': retry.isoformat(),
                  'source': dispatch_id}
         if auth:
-            entry['sign_in_at'] = auth
+            entry['sign_in_at'] = place
         if pool:
             # A pool hold covers the pool; a model hold remembers its pool, so lifting the pool lifts it too.
             entry.update({'pool': pool} if wide else {'pool_id': pool['id']})
@@ -631,7 +631,7 @@ def scope_account_holds(accounts, *, path=None):
     except PermissionError:
         return []
     plans = {k: _account_hold_pools(v, accounts) for k, v in entries.items()
-             if _account_hold(v) and not v.get('sign_in_at') and not hold_pool(v) and k == key(v.get('account'))}
+             if _account_hold(v) and 'sign_in_at' not in v and not hold_pool(v) and k == key(v.get('account'))}
     plans = {k: pools for k, pools in plans.items() if pools}
     if not plans:
         return []
@@ -642,7 +642,7 @@ def scope_account_holds(accounts, *, path=None):
         for k, pools in plans.items():
             entry = doc['entries'].get(k)
             # Compare-and-swap: a hold rewritten or recorded again since the read is left for the next pass.
-            if not (isinstance(entry, dict) and not entry.get('sign_in_at') and not hold_pool(entry)
+            if not (isinstance(entry, dict) and 'sign_in_at' not in entry and not hold_pool(entry)
                     and entry.get('observed_at') == entries[k].get('observed_at')):
                 continue
             doc['entries'].pop(k)
@@ -719,9 +719,14 @@ def retry_text(entry):
     return f"next retry at {due.isoformat() if due else 'unknown'}"
 
 
+def sign_in_advice(entry):
+    place = entry.get('sign_in_at')
+    return f'sign in again in {place} for this account' if place else 'sign in to the configured account again'
+
+
 def describe(entry):
-    if entry.get('sign_in_at'):
-        return (f"{AUTH_PREFIX} on account {entry['account']}: sign in again in {entry['sign_in_at']}; "
+    if 'sign_in_at' in entry:
+        return (f"{AUTH_PREFIX} on account {entry['account']}: {sign_in_advice(entry)}; "
                 f"{retry_text(entry)}")
     pool = hold_pool(entry)
     scope = f"quota pool {pool['id']} of the account" if pool else 'account' if _account_hold(entry) else 'model'
@@ -741,7 +746,7 @@ def reason(bundle, entries):
 def auth_reason(account, now=None):
     """The account's inference-auth fact; unlike an ordinary hold it cannot be bypassed by naming a route."""
     entry = active(now=now).get(key(account))
-    return describe(entry) if entry and entry.get('sign_in_at') else None
+    return describe(entry) if entry and 'sign_in_at' in entry else None
 
 
 def auth_receipt(dispatch_id, path=None):
@@ -752,8 +757,8 @@ def auth_receipt(dispatch_id, path=None):
         entry = _read(path or store_path())['dispatches'].get(dispatch_id)
     except OSError:
         return None
-    if isinstance(entry, dict) and entry.get('sign_in_at'):
-        return f"sign in again in {entry['sign_in_at']} for this account"
+    if isinstance(entry, dict) and 'sign_in_at' in entry:
+        return sign_in_advice(entry)
     return None
 
 
@@ -790,7 +795,7 @@ def clear(account, model=None, *, include_account=False, launched_at=None, path=
         doc = _read(path)
         members = set(_pool_members(doc['entries'], account, pool)) if pool is not None else None
         keys = [k for k, v in doc['entries'].items() if isinstance(v, dict) and v.get('account') == account
-                and not v.get('sign_in_at')
+                and 'sign_in_at' not in v
                 and (k in members if members is not None else wanted(v))
                 and (launched_at is None or (launched and (_time(v.get('observed_at')) or launched) < launched))]
         if not keys:
@@ -802,7 +807,7 @@ def clear(account, model=None, *, include_account=False, launched_at=None, path=
 
 
 def _lifts(entry, last_good, credential_key):
-    if not _account_hold(entry) or entry.get('sign_in_at'):
+    if not _account_hold(entry) or 'sign_in_at' in entry:
         return False
     held_key = entry.get('credential_key')
     if held_key and credential_key and held_key != credential_key:
