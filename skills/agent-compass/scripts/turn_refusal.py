@@ -120,6 +120,29 @@ def worker_row(agent_id, stored):
     return next((r for r in stored if isinstance(r, dict) and labelled and r.get('dispatch_id') == labelled), None)
 
 
+def worker_authentication(agent_id, dispatch_id=None):
+    """Safe account auth advice independent of context, including the notice's own unprocessed receipt."""
+    stored = registry.read_dispatches()
+    if dispatch_id:
+        row = next((r for r in stored if r.get('dispatch_id') == dispatch_id
+                    and r.get('agent_id') in (None, agent_id)), None)
+    else:
+        row = worker_row(agent_id, stored)
+    bundle = (row or {}).get('bundle') or {}
+    account = bundle.get('account')
+    if not account:
+        return None
+    if dispatch_id:
+        if advice := provider_retry.auth_receipt(dispatch_id):
+            return f"Account {account}: {advice}"
+        terminal = (registry.watcher_receipt(dispatch_id) or {}).get('terminal')
+        if registry.admits_provider_failure(row, terminal) and terminal['failure_code'] == provider_retry.TURN_FAILED_CODE:
+            message = provider_retry.turn_error_text(terminal.get('provider_message'))
+            if location := provider_retry.turn_authentication(message):
+                return f"Account {account} could not authenticate: sign in again in {location}"
+    return provider_retry.auth_reason(account)
+
+
 def own_failure(row):
     """The provider's message when this worker's last turn ended in a provider failure, `True` when it did without a
     message, else None. Read from the settled row's failure code, or until the row settles from the watcher's receipt:

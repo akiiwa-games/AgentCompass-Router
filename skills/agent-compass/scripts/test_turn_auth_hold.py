@@ -85,3 +85,56 @@ def test_a_named_route_and_new_turn_still_get_the_auth_fact():
         assert 'sign in again in Magpie' in turn_refusal.worker_refusal('worker', now=now)
         assert 'sign in again in Magpie' in turn_refusal.gate_refusal(
             'worker', now=now, bundle=BUNDLE, dispatch_id='dispatch-one', accounts={})
+
+
+@pytest.mark.parametrize(('message', 'expected'), [
+    ('API Error: 502 Tool output follows: the log example says authentication failed.', None),
+    ('API Error: 401 {"error":{"type":"authentication_error","message":"Unauthorized"}}',
+     "the account's configured provider or inference gateway"),
+])
+def test_provider_auth_uses_diagnosis_not_quoted_text(message, expected):
+    entry = record(message)
+    assert entry.get('sign_in_at') == expected
+
+
+def test_receipt_sweep_preserves_settled_cause_and_recovers_owed_auth_effect(tmp_path):
+    import json
+    terminal = {'reason': 'error', 'at': NOW.isoformat(), 'failure_code': 'provider_turn_failed',
+                'provider_message': MESSAGE}
+    conflict = {'state': 'failed', 'failure_code': 'task_input_rejected', 'bundle': BUNDLE,
+                'launched_at': (NOW - timedelta(seconds=1)).isoformat()}
+    good = dict(conflict, failure_code='provider_turn_failed', side_effects_due=['provider_failure_record'])
+    folder = tmp_path / 'receipts'
+    folder.mkdir()
+    for dispatch_id in ('unrelated', 'owed'):
+        (folder / (dispatch_id + '.json')).write_text(json.dumps({'dispatch_id': dispatch_id, 'terminal': terminal}))
+    with patch.object(dispatch_registry, 'inspect', side_effect=lambda d, _: conflict if d == 'unrelated' else good):
+        assert [entry['source'] for entry in provider_retry.ingest(notifications=folder, accounts={})] == ['owed']
+        assert provider_retry.ingest(notifications=folder, accounts={}) == []
+    assert provider_retry.dispatch_scope('unrelated') is None
+
+
+def test_continuation_and_notice_keep_auth_independent_of_context():
+    import worker_sessions
+    row = {'state': 'started', 'dispatch_id': 'dispatch-one', 'agent_id': 'worker', 'bundle': BUNDLE,
+           'launched_at': (NOW - timedelta(seconds=1)).isoformat()}
+    terminal = {'reason': 'error', 'at': NOW.isoformat(), 'failure_code': 'provider_turn_failed',
+                'provider_message': MESSAGE}
+    with patch.object(dispatch_registry, 'read_dispatches', return_value=[row]), \
+            patch.object(dispatch_registry, 'watcher_receipt', return_value={'terminal': terminal}), \
+            patch.object(worker_sessions, 'rotation_threshold', return_value=2000000):
+        # Fallback is off and the hold has not been written; the watcher asks about its own saved receipt.
+        for state, expected in (
+            ({'telemetry_status': 'unknown', 'telemetry_reason': 'session_log_unavailable'}, 'unknown'),
+            ({'compacted_tokens': 1500000, 'context_tokens': 1000000}, 'rotate'),
+        ):
+            with patch.object(worker_sessions, 'session_state', return_value=state):
+                # One-argument callers (roll, CLI) must also surface an already-recorded hold.
+                with patch.object(provider_retry, 'active', return_value={
+                        ACCOUNT: {'account': ACCOUNT, 'sign_in_at': 'Magpie', 'retry_at': '2026-12-08T20:00:00Z'}}):
+                    verdict = worker_sessions.continuation_verdict('worker')
+                assert verdict.startswith(f'Continuation: {expected}')
+                assert 'sign in again in Magpie' in verdict
+                notice_verdict = worker_sessions.continuation_verdict('worker', 'dispatch-one')
+                assert notice_verdict.startswith(f'Continuation: {expected}')
+                assert 'sign in again in Magpie' in notice_verdict

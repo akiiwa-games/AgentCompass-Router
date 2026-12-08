@@ -100,10 +100,11 @@ _AUTH_ERROR = re.compile(
     r'^(?:\[system error\]\s*)?(?:api error\s*:\s*|(?:http(?: error)?|error)\s*:?[ \t]+)'
     r'(?:401|403|502)\b\s*[:\-]?\s*', re.I)
 _AUTH_REASON = re.compile(
-    r'\b(?:could not authenticate (?:this|the|your) account|'
-    r'(?:account |provider )?authentication (?:failed|required)|'
+    r'(?:Claude Code )?could not authenticate (?:this|the|your) account(?=[.;]|$)'
+    r'|(?:(?:account |provider )?authentication (?:failed|required)|'
     r'(?:invalid|expired|revoked) (?:api[ -]key|(?:access |oauth )?token|credentials)|'
-    r'(?:sign[ -]?in|login) (?:is )?required)\b', re.I)
+    r'(?:sign[ -]?in|login) (?:is )?required)(?=[:.;]|$)', re.I)
+_AUTH_TYPES = frozenset({'authentication_error', 'invalid_api_key', 'invalid_token', 'expired_token'})
 
 
 CLEAR_COMMAND = 'agentcompass hold --clear'
@@ -333,9 +334,20 @@ def validate_scope(answer):
 def turn_authentication(message):
     """Return a safe sign-in location for an explicit provider authentication error, not a raw error or URL."""
     envelope = _AUTH_ERROR.match(message or '')
-    if not envelope or not _AUTH_REASON.search(message, envelope.end()):
+    if not envelope:
         return None
-    if re.search(r'\bsign in again in magpie\b', message, re.I):
+    detail = message[envelope.end():]
+    direct = _AUTH_REASON.match(detail)
+    if not direct:
+        try:
+            body = json.loads(detail)
+        except (ValueError, RecursionError):
+            return None
+        error = body.get('error') if isinstance(body, dict) else None
+        if not isinstance(error, dict) or not any(
+                isinstance(error.get(key), str) and error[key] in _AUTH_TYPES for key in ('type', 'code')):
+            return None
+    if direct and re.match(r'[.;]\s*sign in again in magpie\b', detail[direct.end():], re.I):
         return 'Magpie'
     return "the account's configured provider or inference gateway"
 
@@ -840,7 +852,7 @@ def ingest(*, classify=None, registry_path=None, notifications=None, path=None, 
             row = dispatch_registry.inspect(dispatch_id, registry_path)
         except (ValueError, OSError):
             continue
-        if not isinstance(row.get('launched_at'), str) or not dispatch_registry.provider_failed(terminal, row['launched_at']):
+        if not dispatch_registry.admits_provider_failure(row, terminal):
             continue
         if accounts is None:
             try:   # read once for every sighting, to place each failed model in its pool

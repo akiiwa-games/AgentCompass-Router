@@ -177,7 +177,7 @@ def worker_worn(worker, policy):
     return worker_historical_tokens(worker) >= limit
 
 
-def continuation_verdict(agent_id):
+def continuation_verdict(agent_id, dispatch_id=None):
     """Describe the continuation decision without using host window telemetry: rotate at the carried-context
     threshold, roll when a new turn to this worker's account or model would be refused now (`turn_refusal`), else
     same worker."""
@@ -208,8 +208,16 @@ def continuation_verdict(agent_id):
                 verdict = f'Continuation: same worker (carried {size(carried)} of {size(threshold)} rotate_after_carried_tokens).'
     except Exception as exc:
         verdict = f'Continuation: unknown ({exc or "session_state_unavailable"}).'
+    # Continue to report rotation or unknown telemetry as before; authentication is a separate fact.
+    try:
+        import turn_refusal
+        auth = turn_refusal.worker_authentication(agent_id, dispatch_id)
+    except Exception:
+        auth = None
+    if auth and auth not in verdict:
+        verdict += '\nInference authentication: ' + auth + '.'
     return verdict + '\n' + rule
 
 
 if __name__ == '__main__':
-    print(continuation_verdict(sys.argv[1] if len(sys.argv) > 1 else ''))
+    print(continuation_verdict(sys.argv[1] if len(sys.argv) > 1 else '', sys.argv[2] if len(sys.argv) > 2 else None))
