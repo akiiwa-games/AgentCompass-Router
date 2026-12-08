@@ -21,7 +21,7 @@
     "access_and_local_only": "CONTRAST RULE for `access`, `needs_repo_files` & `local_only`: `code_audit` is ALWAYS `access: \"read-only\"` (even when saving a review report file); `code_implementation` and `frontend_ui` on a repository's files are ALWAYS `access: \"write\"`. `needs_repo_files` and `local_only` are two separate facts. `needs_repo_files: true` when the work reads, runs, reviews, or changes existing un-inlined files of the project repository (source, tests, docs, a diff or branch); `false` when inputs are inlined or from the public web, even if a workspace header or local output path is named. `local_only: true` ONLY when the work needs this machine itself, which a copy of the repository on another computer cannot give: its running processes, daemons, or local services (`127.0.0.1`), its desktop GUI or installed applications (the tray, an emulator, a local browser window), its hardware, its credentials or signed-in accounts, other hosts or servers reached with the access this machine holds (`ssh` to a host, a VPS, a Perforce or deployment server), behaviour specific to the operating system it runs (`Windows-only` on a Windows machine), or files outside the one project repository or ignored by git (logs, caches, databases, state directories, captures under `var/`, another repository or directory of this machine). Editing code, running the repository's own tests, or reviewing a diff is `needs_repo_files: true, local_only: false`; naming a file of a GUI or daemon component (`tray/deploy.py`) does not make the work need the running component. Work that needs an operating system this machine does not run (a Linux run on a Windows machine) is `local_only: false`: this machine cannot do it, so a computer that runs that system must; answer from what else the work needs of this machine.",
     "wants_fast": "CONTRAST RULE for `wants_fast`: `true` ONLY when affirmatively requesting fast mode, priority tier, urgent/ASAP turnaround, or a pre-reset quota sprint (`pre-reset sprint`, `before quota resets`, `重置前冲刺`) without negation. `false` when negated (`Do NOT use fast mode`, `no rush`), when fast/immediate only describes an in-task step (`click Save immediately`), or when unmentioned.",
     "task_count": "`\"1\"` for a single task, including multi-step sequential workflows (`diagnose -> fix -> test -> report`) or homogeneous batch inspection of many items into one output. `\"2\"`, `\"3\"`, or `\">3\"` ONLY when bundling independent deliverables that separate workers could produce in parallel.",
-    "expected_hours": "Measured agent pace: quick check, runbook, single-diff audit, or screenshot check = 0.1-0.25h; standard investigation, bug fix, batch visual audit, or 1-5 file feature with tests = 0.3-0.6h; wide 8+ file refactor or broad web survey = 0.8-2.5h; multi-stage build or sustained multi-hour live loop = 2.5-4h+."
+    "expected_hours": "Measured active agent time (maintainer, 2026-12-08, medians of dispatches): quick check, runbook, single-diff audit, or screenshot check = 0.13h; standard investigation, bug fix, batch visual audit, or 1-5 file feature with tests = 0.17h; wide 8+ file refactor or broad web survey = 0.25h; multi-stage build or sustained live loop = 0.6h or more."
   },
   "calibration_cases": [
     {
@@ -37,7 +37,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.6,
+        "expected_hours": 0.17,
         "task_count": "1"
       }
     },
@@ -54,7 +54,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.35,
+        "expected_hours": 0.17,
         "task_count": "1"
       }
     },
@@ -71,7 +71,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.8,
+        "expected_hours": 0.25,
         "task_count": "1"
       }
     },
@@ -88,7 +88,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.7,
+        "expected_hours": 0.17,
         "task_count": "1"
       }
     },
@@ -105,7 +105,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.15,
+        "expected_hours": 0.13,
         "task_count": "1"
       }
     },
@@ -122,7 +122,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.4,
+        "expected_hours": 0.17,
         "task_count": "1"
       }
     },
@@ -139,7 +139,7 @@
         "local_only": true,
         "needs_visual": false,
         "wants_fast": true,
-        "expected_hours": 1.2,
+        "expected_hours": 0.25,
         "task_count": "1"
       }
     },
@@ -156,7 +156,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 1.5,
+        "expected_hours": 0.25,
         "task_count": "1"
       }
     },
@@ -173,7 +173,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 1.5,
+        "expected_hours": 0.25,
         "task_count": "1"
       }
     },
@@ -190,7 +190,7 @@
         "local_only": true,
         "needs_visual": true,
         "wants_fast": false,
-        "expected_hours": 0.7,
+        "expected_hours": 0.17,
         "task_count": "1"
       }
     },
@@ -207,7 +207,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.35,
+        "expected_hours": 0.17,
         "task_count": "1"
       }
     },
@@ -224,7 +224,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.9,
+        "expected_hours": 0.25,
         "task_count": "1"
       }
     },
@@ -241,7 +241,7 @@
         "local_only": true,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.6,
+        "expected_hours": 0.17,
         "task_count": "1"
       }
     },
@@ -258,7 +258,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.15,
+        "expected_hours": 0.13,
         "task_count": "1"
       }
     },
@@ -275,7 +275,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.45,
+        "expected_hours": 0.17,
         "task_count": "1"
       }
     },
@@ -292,7 +292,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 1.0,
+        "expected_hours": 0.25,
         "task_count": "1"
       }
     },
@@ -309,7 +309,7 @@
         "local_only": true,
         "needs_visual": true,
         "wants_fast": false,
-        "expected_hours": 0.15,
+        "expected_hours": 0.13,
         "task_count": "1"
       }
     },
@@ -326,7 +326,7 @@
         "local_only": false,
         "needs_visual": true,
         "wants_fast": false,
-        "expected_hours": 0.35,
+        "expected_hours": 0.17,
         "task_count": "1"
       }
     },
@@ -343,7 +343,7 @@
         "local_only": true,
         "needs_visual": true,
         "wants_fast": false,
-        "expected_hours": 0.8,
+        "expected_hours": 0.25,
         "task_count": "1"
       }
     },
@@ -360,7 +360,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.1,
+        "expected_hours": 0.13,
         "task_count": "1"
       }
     },
@@ -377,7 +377,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.25,
+        "expected_hours": 0.13,
         "task_count": "1"
       }
     },
@@ -394,7 +394,7 @@
         "local_only": true,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 2.0,
+        "expected_hours": 0.62,
         "task_count": "1"
       }
     },
@@ -411,7 +411,7 @@
         "local_only": true,
         "needs_visual": true,
         "wants_fast": false,
-        "expected_hours": 0.15,
+        "expected_hours": 0.13,
         "task_count": "1"
       }
     },
@@ -428,7 +428,7 @@
         "local_only": true,
         "needs_visual": true,
         "wants_fast": false,
-        "expected_hours": 2.5,
+        "expected_hours": 0.62,
         "task_count": "1"
       }
     },
@@ -445,7 +445,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 0.8,
+        "expected_hours": 0.25,
         "task_count": "2"
       }
     },
@@ -462,7 +462,7 @@
         "local_only": false,
         "needs_visual": false,
         "wants_fast": false,
-        "expected_hours": 1.5,
+        "expected_hours": 0.25,
         "task_count": "3"
       }
     },
@@ -479,7 +479,7 @@
         "local_only": true,
         "needs_visual": true,
         "wants_fast": false,
-        "expected_hours": 2.5,
+        "expected_hours": 0.62,
         "task_count": ">3"
       }
     }

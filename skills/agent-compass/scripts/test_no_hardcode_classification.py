@@ -1263,9 +1263,16 @@ class PhrasingInvarianceAndBlockedFallbackTests(unittest.TestCase):
                 fast=False, no_score=False, score=True, score_timeout=5, keep_whole=None,
             )
             baseline = None
+            fixed = self.now
+
+            class Clock(datetime):      # one clock for every text: a price moves with the time left in a window
+                @classmethod
+                def now(cls, tz=None):
+                    return fixed
+
             for idx, text in enumerate(TASK_TEXT_CORPUS):
                 scored_prof = dict(prof, reason=text[:200])
-                with patch.object(scorer_client, 'score_task', return_value=(scored_prof, {'source': 'system_one', 'model': 'm'})), \
+                with patch.object(scorer_client, 'score_task', return_value=(scored_prof, {'source': 'system_one', 'model': 'm'})),                         patch.object(router, 'datetime', Clock), \
                         patch.object(decision_ledger, 'read_ledger', return_value=[]), \
                         patch.object(decision_ledger, 'append_ledger'):
                     doc = {
