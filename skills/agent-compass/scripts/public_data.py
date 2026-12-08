@@ -52,7 +52,7 @@ import state_upgrade  # noqa: E402
 # by an install whose SCHEMA_VERSION is N, from published/N/. Bump it with any change after which an installed reader
 # of the previous schema would misread data written for this code (a new required field, a renamed key, a changed
 # meaning); `publish --check-released` runs every released reader of this schema against a new publication.
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 # Schema 7 (2026-11-18, v0.7.0): level 3 is the panel maximum. five-axis-scores.json is `agent-compass.five-axis-scores/6`
 # and user-scores.json `schema_version = 3`.
 # Schema 8 (2026-11-19, v0.7.1): a value at every (model, effort) a host offers, `none` to `ultra`. five-axis-scores.json
@@ -66,6 +66,10 @@ SCHEMA_VERSION = 10
 # itself; the rubric and every case of classifier-cases.json are written for the two questions. A schema-9 reader asks
 # only `local_only`, so cases that answer it false for work on a repository's files would teach it to let that work go
 # to a remote runner with the brief alone.
+# Schema 11 (2026-12-08): a runner's `workspace_access.transfer_repository` may be `form: import` (an app imports the
+# job branch; bounds `files_bytes` and `files_count` with their reasons). A schema-10 reader knows the forms `branch`
+# and `archive` only and refuses accounts.json; the classifier rubric also names the system this machine runs, which a
+# schema-10 reader does not tell its classifier.
 UPDATE_APP = 'update AgentCompass to the latest release to receive new reference data'
 # What a run-time reader reads (router-internals.md, Reference data). Left out on purpose: level-3-conversion.json (the
 # frozen conversion of the user-scores upgrade step, owned with that code), public-measurements.json (read only by the
