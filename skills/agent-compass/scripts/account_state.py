@@ -4,6 +4,9 @@
 `plan_inactive`  the plan is free, expired, cancelled or unpaid, or a launch reported that: excluded at once.
 `usage_failing`  the reading failed (any error, no reading): listed at once, dispatch carries a warning, and the
                  account is excluded once its last good reading is older than `exclude_after_hours` (default 6).
+                 An old reading is not a failure while the collector keeps finding the surface the reading needs not
+                 running (SURFACE_DOWN, a web bridge that starts only for a run): the last reading stands, read like
+                 any reading that is not current (a window past its reset is unknown, one before it holds what it showed).
 `auth_failed`    the provider refused the credentials (401/403): excluded at once.
 `surface_failing` a web surface (ChatGPT Web) could not select and verify its model on the last try: excluded at once,
                  until the bridge version changes or the hold lapses (provider_inventory.consult_blocker).
@@ -33,6 +36,9 @@ EXCLUDE_AFTER_ENV = 'AGENTCOMPASS_USAGE_FAILING_EXCLUDE_HOURS'
 # Twice the longest polling cadence the router accepts (usage_cache.POLL_MAX_SECONDS): a reading this old without an
 # error means nothing is reading the account any more.
 READING_TOO_OLD_SECONDS = 2 * 3600
+# The time the collector last found the surface a reading needs not running (it kept the last reading): written on the
+# cache row by the account's reader, gone with the next good reading (usage_core.mark_surface_down).
+SURFACE_DOWN = 'surface_down_at'
 # States an account list must keep showing even when the account cannot take work.
 LISTED_STATES = (READY, PLAN_INACTIVE, USAGE_FAILING, AUTH_FAILED, AGY_ACCOUNT_FLAPPING, SURFACE_FAILING)
 # Plan names that mean the subscription gives no quota, whichever source reported them.
@@ -106,9 +112,19 @@ def reading(row, now):
         return 'no_reading: usage came back empty', None
     if fetched is None:
         return 'no_reading: reading has no time', None
-    if (now - fetched).total_seconds() > READING_TOO_OLD_SECONDS:
+    if (now - fetched).total_seconds() > READING_TOO_OLD_SECONDS and not surface_down(row, now):
         return 'reading_too_old', last
     return None, last
+
+
+def surface_down(row, now):
+    """The time the collector last found this reading's surface not running, when that was after the reading and
+    recent enough that something is still reading the account (READING_TOO_OLD_SECONDS); else None."""
+    row = row if isinstance(row, dict) else {}
+    down, fetched = _time(row.get(SURFACE_DOWN)), _time(row.get('fetched_at'))
+    if down is None or fetched is None or down <= fetched or not 0 <= (now - down).total_seconds() <= READING_TOO_OLD_SECONDS:
+        return None
+    return down.isoformat()
 
 
 def exclude_after_hours(environ=None, override_doc=None):
@@ -178,6 +194,9 @@ def warning(name, row):
     elif status == AGY_ACCOUNT_FLAPPING:
         lines.append(f"{name}: agy_account_flapping ({row.get('reason')}); excluded from dispatch until one account "
                      f"stays signed in. Fix: {AGY_FLAPPING_FIX}")
+    elif status == READY and row.get(SURFACE_DOWN):
+        lines.append(f"{name}: its usage surface was not running at {row[SURFACE_DOWN]}; routed on the reading of "
+                     f"{row.get('last_success_at')} (a window past its reset is unknown until the next reading)")
     if row.get('data_error'):
         lines.append(f"{name}: data error: {row['data_error']}")
     return lines

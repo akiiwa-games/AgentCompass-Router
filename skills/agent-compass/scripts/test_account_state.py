@@ -286,6 +286,18 @@ class StateTests(Machine):
         self.cache(age_hours=10 / 60, codex={'error': '更新失败'})
         self.assertEqual(self.row()['status'], account_state.USAGE_FAILING)
 
+    def test_an_old_reading_stands_while_the_collector_finds_its_surface_not_running(self):
+        # Rule (account_state.reading / surface_down): a reading kept because its surface was not running is not
+        # reading_too_old while that finding is recent; once nothing has looked for READING_TOO_OLD_SECONDS it is.
+        self.codex_login('pro')
+        down = lambda hours: (self.now - timedelta(hours=hours)).isoformat()
+        self.cache(age_hours=20, codex={account_state.SURFACE_DOWN: down(0.5)})
+        row = self.row()
+        self.assertTrue(account_state.dispatchable(row), row)
+        self.assertEqual(row[account_state.SURFACE_DOWN], down(0.5))
+        self.cache(age_hours=20, codex={account_state.SURFACE_DOWN: down(3)})
+        self.assertEqual((self.row()['status'], self.row()['reason']), (account_state.USAGE_FAILING, 'reading_too_old'))
+
     def test_ten_days_without_a_reading_is_excluded(self):
         self.codex_login('pro')
         self.cache(age_hours=240, codex={})

@@ -2,7 +2,7 @@
 a usage card without a percentage is no reading; a sent prompt is never sent again, nor one whose runner was killed;
 the runner's bridge is released when this side times it out; a status that needs the owner reaches the parent as an
 owner action; `limit_reached` latches the account until its reset; a completed run says where it ran; a reply whose files
-did not verify is read again from the conversation; a stopped bridge keeps the last reading.
+did not verify is read again from the conversation; a stopped bridge keeps the last reading and the account routable.
 No test says which route wins.
 """
 from datetime import datetime, timedelta, timezone
@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import subprocess
 
+import account_state
 import gemini_task
 import quota_exhaustion
 import usage_core
@@ -163,6 +164,16 @@ class TheLimitLatches(Base):
         self.assertEqual(row['resets_at'][:16], reading['windows']['current-usage']['resets_at'][:16])
         self.assertEqual(answer['latched']['windows'], ['current'])
 
+    def test_the_latch_reads_the_page_the_run_read_while_its_bridge_was_up(self):
+        # Rule (gemini_task.latch_limit): the run's own reading decides the latch; a bridge the run already stopped
+        # answers a new read with no windows, which would latch the whole account to a re-probe instead of the reset.
+        soon = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
+        usage = {'status': 'ok', 'plan': 'ULTRA', 'windows': {'current-usage': {'percent_used': 100, 'resets_at': soon},
+                                                              'weekly-usage': {'percent_used': 40, 'resets_at': None}}}
+        with patch.object(gemini_task, '_tool', self.fake_tool({'status': 'limit_reached', 'usage': usage}, [])),                 patch.object(gemini_task, 'read_usage', return_value={'status': 'bridge_stopped'}),                 patch.object(gemini_task, '_keep_reading'):
+            answer, _ = gemini_task.run(self.prepared(), wait=1, environ=self.env)
+        self.assertEqual((answer['latched']['windows'], answer['latched']['resets_at']), (['current'], soon))
+
 
 class TheResultSaysWhereItRan(Base):
     def test_a_completed_run_names_the_computer_it_ran_on_and_that_nothing_ran_here(self):
@@ -185,6 +196,9 @@ class AStoppedBridgeKeepsTheLastReading(Base):
         with patch.object(gemini_task, 'read_usage', return_value={'status': 'bridge_stopped'}):
             kept = usage_core.fetch_gemini_app_usage('gemini-app-a')
         self.assertEqual((kept.fetched_at, kept.windows[0].used_pct), ('2026-12-07T08:00:00+00:00', 7.0))
+        # ... and says it found the bridge stopped, so the old reading stays a reading (account_state.SURFACE_DOWN).
+        row = usage_core.load_usage_cache()['providers']['gemini-app-a']
+        self.assertIsNone(account_state.reading(row, datetime.now(timezone.utc))[0])
 
 
 if __name__ == '__main__':

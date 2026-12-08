@@ -909,6 +909,18 @@ def mark_provider_stale(provider_id: str, error: str, status: int | None = None,
     update_usage_cache(update)
 
 
+def mark_surface_down(provider_id: str) -> None:
+    """The collector found the surface this account's reading needs not running and kept the last reading: the time it
+    looked goes on the cached row (account_state.SURFACE_DOWN), which the next good reading replaces whole."""
+    import account_state
+    key = provider_credential_key(provider_id)
+    def update(cache):
+        row = (cache.get('providers') or {}).get(provider_id)
+        if isinstance(row, dict) and row.get('credential_key') == key and not row.get('error'):
+            row[account_state.SURFACE_DOWN] = datetime.now(timezone.utc).isoformat()
+    update_usage_cache(update)
+
+
 def claude_in_backoff(provider_id: str = "claude") -> bool:
     cache = load_usage_cache()
     if cache.get(f'{provider_id}_backoff_credential_key') != provider_credential_key(provider_id):
@@ -2567,6 +2579,7 @@ def fetch_gemini_app_usage(provider_id: str) -> ProviderUsage:
     if status == "bridge_stopped":
         kept = cache_get_provider(provider_id)
         if kept is not None:
+            mark_surface_down(provider_id)
             return kept
     if status != "ok":
         code = status if isinstance(status, str) and re.fullmatch(r"[a-z_]{1,40}", status) else "read_failed"

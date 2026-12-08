@@ -12,7 +12,9 @@ The tool stays in its own repository and is found here at run time, never config
 - `read_usage` / `usage_windows`: the tool's background `usage --if-running`, the allowance page's two windows
   (`current`, `weekly`) in percent with their reset times, read like any other account's windows by the usage
   collector. It never starts a stopped bridge (Chrome shows a window while it starts), so the collector keeps the
-  last reading with its time until a bridge is up; a task run reads the allowance at its end (`run`).
+  last reading with its time until a bridge is up, and says it found the bridge stopped (usage_core.mark_surface_down):
+  the account stays routable on that reading (account_state.SURFACE_DOWN); a task run starts the bridge, and reads the
+  allowance at its end (`run`).
 
 A launch (`prepare`, from roll) writes the prompt and the run's facts into a run directory and hands the parent one
 command (`agentcompass gemini-task run --run <dir>`), which sends the prompt once, waits for the task, applies the files
@@ -330,15 +332,17 @@ def _keep_reading(account, answer):
         pass
 
 
-def latch_limit(account, environ=None):
+def latch_limit(account, environ=None, reading=None):
     """A `limit_reached` answer: the account's windows the page shows used up latch until their reset, like any
     confirmed quota failure (quota_exhaustion); with none shown used up, the whole account until the soonest reset.
-    No latch waits for a person: each ends by its reset time."""
+    The page is the run's own reading, taken while its bridge was up (`reading`); only without one is it read now, which
+    a bridge the run already stopped answers with no windows. No latch waits for a person: each ends by its reset time."""
     import quota_exhaustion
-    try:
-        reading = read_usage(account, environ)
-    except (OSError, subprocess.TimeoutExpired):
-        reading = {}
+    if not (isinstance(reading, dict) and reading.get('status') == 'ok'):
+        try:
+            reading = read_usage(account, environ)
+        except (OSError, subprocess.TimeoutExpired):
+            reading = {}
     _, windows = usage_windows(reading) if reading.get('status') == 'ok' else (None, [])
     out = [w for w in windows if w['used_pct'] >= 100]
     resets = sorted(w['resets_at'] for w in (out or windows) if w.get('resets_at'))
@@ -447,7 +451,7 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None):
         _registry_note('not_sent' if not sent else 'open', run_id)
         return answer, EXIT_OWNER
     if status == 'limit_reached':
-        answer['latched'] = latch_limit(account, environ)
+        answer['latched'] = latch_limit(account, environ, state.get('usage'))
         answer['next'] = ('The account is at its Gemini app usage limit; the route stays out of routing until the reset '
                           '(latched). Roll the brief again: another route takes it.')
         _registry_note('not_sent' if not sent else 'failed', run_id, 'gemini_task_limit_reached')

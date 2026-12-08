@@ -1895,6 +1895,9 @@ def _usage_reading(name, row, rows, group, cache_rows, now, override_doc):
     times = sorted(last for _, last in found if last)
     problem, last_good = (None, max(good)) if good else (found[0][0], times[-1] if times else None)
     row['last_success_at'] = last_good
+    down = [d for d in (account_state.surface_down(cache_rows.get(other), now) for other in group) if d]
+    if problem is None and down:
+        row[account_state.SURFACE_DOWN] = max(down)
     return True, problem, last_good
 
 
