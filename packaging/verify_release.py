@@ -11,8 +11,9 @@ Runs the full pre-release verification suite:
   4. The release ships the published reference set of its data schema, and every released reader of that schema
      accepts it (`agentcompass data publish --check --release` and `--check-released`, as the release workflow runs them)
   5. Unit/regression suites across setup/, skills/agent-compass/scripts/, tray/, and usage-float/
-  6. Optional real Windows Sandbox installer + tray verification (W01, --with-windows-sandbox), including the installer
-     alone as the product (guest step `product`: no Python on PATH, new-shell CLI, setup, gate hook, upgrade, uninstall)
+  6. The installer's install -> use -> uninstall check is not run here: it runs on a GitHub Windows runner (the
+     `installer-check` job of release.yml; before a tag: `gh workflow run release.yml --ref <pushed branch>`).
+     Optional by hand: real Windows Sandbox installer + tray verification (W01, --with-windows-sandbox)
 """
 from __future__ import annotations
 
@@ -67,7 +68,7 @@ def _run_step(name: str, argv: list[str], cwd: Path = ROOT) -> dict:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--wheel", type=Path, help="Existing wheel to verify.")
-    parser.add_argument("--with-windows-sandbox", action="store_true", help="Also run windows_sandbox_check.py --connect (W01).")
+    parser.add_argument("--with-windows-sandbox", action="store_true", help="By hand only: also run windows_sandbox_check.py --connect (W01) on this machine. The release check runs on a runner.")
     parser.add_argument("--report", type=Path, default=ROOT / "verify-release-report")
     args = parser.parse_args(argv)
 

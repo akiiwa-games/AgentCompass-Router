@@ -1,4 +1,5 @@
 """Runs INSIDE a Windows Sandbox guest, as the guest's logged-in user (stdlib only, staged python).
+Its `product` step also runs alone on a GitHub Windows runner (`--runner`): the release workflow's install check.
 
 The guest is a throw-away Windows with no network: it is the one place where the user's own PATH, USERPROFILE and registry
 may be changed freely. This script plays a person on a clean machine: install the wheel, set up, sign in with dummy
@@ -6,6 +7,7 @@ credentials, route work (fixture provider CLIs stand in for codex/claude), run t
 uninstall. Results go to C:\\out\\results.json (rewritten after every check), logs to C:\\out\\logs.
 
     C:\\in\\python\\python.exe C:\\in\\guest\\guest_check.py
+    python -X utf8 packaging/guest_check.py --runner --installer dist/AgentCompass-tray-setup.exe --version 0.7.14 --out installer-check-report
 """
 import json
 import os
@@ -20,10 +22,26 @@ from pathlib import Path
 
 import sandbox_check as sc   # staged next to this file: the provider usage fixture and the venv's network guard
 
+ROOT = Path(__file__).resolve().parent.parent
+RUNNER = "--runner" in sys.argv       # a GitHub runner: the product step only, the installer given on the command line, no sandbox folders
 IN, OUT = Path(r"C:\in"), Path(r"C:\out")
+RUNNER_ARGS = None
+if RUNNER:
+    import argparse
+    _parser = argparse.ArgumentParser(description="the installer's install, use and uninstall check on a GitHub Windows runner")
+    _parser.add_argument("--runner", action="store_true")
+    _parser.add_argument("--installer", type=Path, required=True, help="the built AgentCompass-tray-setup.exe")
+    _parser.add_argument("--version", required=True, help="the version the installer was built for")
+    _parser.add_argument("--out", type=Path, required=True, help="results.json, report.md and the command logs go here")
+    RUNNER_ARGS = _parser.parse_args()
+    OUT = RUNNER_ARGS.out.resolve()
+    RUNNER_ARGS.installer = RUNNER_ARGS.installer.resolve()
 LOGS = OUT / "logs"
 HOME = Path(os.path.expanduser("~"))
-HOST_HOME = Path(Path(__file__).with_name("host-home.txt").read_text(encoding="utf-8").strip())   # staged by windows_sandbox_check.py
+
+
+def host_home():
+    return Path(Path(__file__).with_name("host-home.txt").read_text(encoding="utf-8").strip())   # staged by windows_sandbox_check.py (sandbox mode only)
 BASE = HOME / "agent compass test"
 BIN = BASE / "fixtures" / "bin"
 STATE = BASE / "fixtures" / "state"
@@ -57,9 +75,35 @@ def check(name, condition, detail=""):
     return ok
 
 
+def hook_answer(done):
+    """("allow" | "deny" | "broken", the answer). The gate hook's contract (setup/router_gate_hook.py `main`): exit 0 and one JSON object on
+    stdout; a refusal is `decision: block` with `hookSpecificOutput.permissionDecision: deny`, an allow carries neither. A crash, an empty
+    or malformed answer and half a refusal are "broken": they are never read as an allow."""
+    if done.returncode != 0:
+        return "broken", None
+    try:
+        answer = json.loads(done.stdout.strip())
+    except ValueError:
+        return "broken", None
+    if not isinstance(answer, dict):
+        return "broken", None
+    detail = answer.get("hookSpecificOutput")
+    permission = detail.get("permissionDecision") if isinstance(detail, dict) else None
+    refusing = (answer.get("decision") in ("block", "deny"), permission == "deny")
+    if all(refusing):
+        return "deny", answer
+    return ("broken", answer) if any(refusing) else ("allow", answer)
+
+
 def base_env(**extra):
     env = dict(os.environ)
     env.update({"PYTHONUTF8": "1", "ROUTER_SCORE_CACHE": "off", "AGENTCOMPASS_PUBLIC_DATA": "off", "FIXTURE_SCORER": "1", "FIXTURE_STATE": str(STATE), "FIXTURE_BIN": str(BIN)})
+    if RUNNER:
+        # A runner has network, Python and git; the product is run as a person without them. Provider HTTP and the update check
+        # of the installed commands go to a closed local port, and the commands start from the machine PATH without any Python.
+        env.update({"HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9", "NO_PROXY": ""})
+        env = {k: v for k, v in env.items() if not k.upper().startswith(("PYTHON", "VIRTUAL_ENV"))}
+        env["PATH"] = clean_path()
     env.update({k: v for k, v in extra.items() if v is not None})
     for key in [k for k, v in extra.items() if v is None]:
         env.pop(key, None)
@@ -132,7 +176,7 @@ def agentcompass(*args, **kwargs):
 # ---------------------------------------------------------------------------------------------------------------------
 def g_isolation():
     section("the guest is a clean, offline machine")
-    check("running in the guest profile, not the host profile", HOME.name.lower() != HOST_HOME.name.lower(), str(HOME))
+    check("running in the guest profile, not the host profile", HOME.name.lower() != host_home().name.lower(), str(HOME))
     reached = []
     for host in ("1.1.1.1", "8.8.8.8"):
         try:
@@ -149,7 +193,7 @@ def g_isolation():
     check("names do not resolve", not resolved)
     check("git is not installed in the guest", shutil.which("git") is None, shutil.which("git"))
     check("no real codex or claude exists in the guest", shutil.which("codex") is None and shutil.which("claude") is None, (shutil.which("codex"), shutil.which("claude")))
-    check("the host's home is not visible", not HOST_HOME.exists())
+    check("the host's home is not visible", not host_home().exists())
 
 
 def g_stage():
@@ -1353,12 +1397,20 @@ def user_path_entries():
     return [p for p in registry_path(winreg.HKEY_CURRENT_USER, "Environment").split(os.pathsep) if p]
 
 
+def clean_path():
+    """The machine PATH, then the user PATH, from the registry. On a runner, the folders that hold a Python launcher are left out: the
+    image installs Python machine-wide, and the product must work on a PATH without it (the sandbox guest has none to leave out)."""
+    machine = registry_path(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+    entries = [os.path.expandvars(p) for p in (machine.split(os.pathsep) + user_path_entries()) if p]
+    if RUNNER:
+        entries = [p for p in entries if not any((Path(p) / n).exists() for n in ("python.exe", "python3.exe", "py.exe"))]
+    return os.pathsep.join(entries)
+
+
 def new_shell_env():
     """What a terminal opened now would get: PATH from the registry (machine, then user), no Python of ours anywhere."""
-    machine = registry_path(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
-    path = os.pathsep.join(os.path.expandvars(p) for p in (machine.split(os.pathsep) + user_path_entries()) if p)
     env = {k: v for k, v in base_env().items() if not k.upper().startswith(("PYTHON", "VIRTUAL_ENV"))}
-    env["PATH"] = path
+    env["PATH"] = clean_path()
     return env
 
 
@@ -1366,13 +1418,101 @@ def shell(command, env, stdin=None, label=None):
     return run(["cmd", "/d", "/c", command], env=env, stdin=stdin, label=label or command.split()[0])
 
 
+GUARD_RULE = "agentcompass-installer-check"
+GUARDED: list[Path] = []
+PROXY_VARS = {"HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9"}
+
+
+def guard_network():
+    """Runner only, before the install. A runner has network, and the install starts the tray through its scheduled task, outside this
+    process's environment, with the dummy sign-ins in place: the tray's watcher collects usage and checks for updates at once, and setup's
+    usage collection runs with a scrubbed environment. So outbound traffic of every program the install puts down (the tray and the
+    cli) and of `node` (the tray's plugin helpers) is blocked by Windows Firewall rules, which no environment can bypass; and the
+    user's environment (HKCU, read when the scheduled task starts) names a closed proxy for programs that honour it."""
+    programs = [INSTALL_DIR / "AgentCompass.exe", INSTALL_DIR / "cli" / "agentcompass.exe"]
+    node = shutil.which("node", path=clean_path())
+    if node:
+        programs.append(Path(node))
+    failed = []
+    for program in programs:
+        added = run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={GUARD_RULE}", "dir=out", "action=block", f"program={program}",
+                     "enable=yes", "profile=any"], label="firewall-add")
+        if added.returncode != 0:
+            failed.append(f"{program}: {(added.stdout + added.stderr)[-200:]}")
+    GUARDED.extend(programs)
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as key:
+        for name, value in PROXY_VARS.items():
+            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+    check("outbound traffic of the programs the install puts down, and of node, is blocked by firewall rules", not failed, failed)
+
+
+def unguard_network():
+    """The runner is thrown away after the job; the rules and the user's variables are removed anyway."""
+    run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={GUARD_RULE}"], label="firewall-delete")
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as key:
+        for name in PROXY_VARS:
+            try:
+                winreg.DeleteValue(key, name)
+            except FileNotFoundError:
+                pass
+
+
+def check_guard(cli_exe):
+    """After the install: nothing the install put down escapes the rules, and a rule really blocks (not merely exists)."""
+    exes = [p for p in INSTALL_DIR.rglob("*.exe") if not p.name.lower().startswith("unins")]
+    guarded = {os.path.normcase(str(p)) for p in GUARDED}
+    unguarded = [str(p) for p in exes if os.path.normcase(str(p)) not in guarded]
+    check("every program the install put down, but its uninstaller, is under a firewall block", bool(exes) and not unguarded, unguarded or "no program found")
+    # The one call that would reach a public host (the published-data check, no credential in it), made without the proxy.
+    probe = run([cli_exe, "data", "--refresh"], env=base_env(AGENTCOMPASS_PUBLIC_DATA=None, HTTP_PROXY=None, HTTPS_PROXY=None, ALL_PROXY=None, NO_PROXY=None),
+                label="firewall-probe")
+    status = (parse(probe.stdout).get("refresh") or {}).get("status")
+    check("the block holds: the installed `data --refresh`, started without the proxy, cannot reach the published-data host", status == "failed",
+          probe.stdout[-400:] + probe.stderr[-200:])
+    # Setup's usage collector is started as `[sys.executable, "-I", "-X", "utf8", script, "--once"]` with an environment built from PATH,
+    # SYSTEMROOT, PATHEXT, TEMP, TMP and the home settings (setup/onboard.py `collect_usage_once`, `detection_environ`): no proxy variable. In
+    # the installer that executable is the cli, the program under the rule. The same interpreter form, in that environment, tries one
+    # TCP connection to a public host (a connect only, nothing is sent).
+    scrubbed = {k: v for k, v in base_env().items() if k.upper() in ("PATH", "SYSTEMROOT", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA")}
+    code = ("import socket\n"
+            "try:\n"
+            "    socket.create_connection(('raw.githubusercontent.com', 443), timeout=15).close()\n"
+            "    print('reached')\n"
+            "except OSError as exc:\n"
+            "    print('blocked', type(exc).__name__)\n")
+    child = run([cli_exe, "-I", "-X", "utf8", "-c", code], env=scrubbed, label="firewall-child")
+    check("the block holds for setup's usage collector: the cli, started as setup starts it (interpreter form, scrubbed environment), cannot connect out",
+          child.returncode == 0 and child.stdout.strip().startswith("blocked"), child.stdout[-200:] + child.stderr[-300:])
+
+
+def seed_usage():
+    """Runner only, setup and not coverage. `record` accepts an account with a current quota reading, and the sandbox guest's earlier steps
+    leave one. Here the collector of this checkout (not the installed one: under the firewall block it could not read anything) runs in a
+    venv whose guard (sandbox_check's, as in the wheel step) sends the two usage endpoints to the local fixture and refuses every other
+    name; the installed `usage --show` must then read both accounts as fresh, which is what `record` relies on."""
+    seed = BASE / "seed-venv"
+    made = run([sys.executable, "-m", "venv", "--without-pip", seed], label="seed-venv")
+    check("setup: a throw-away venv for the usage collector", made.returncode == 0, made.stderr[-300:])
+    fixture = sc.Fixture().__enter__()
+    USAGE_FIXTURE.append(fixture)
+    sc.write_netguard([seed / "Lib" / "site-packages"], fixture.url, [fixture.server.server_address[1]], OUT / "net.jsonl")
+    env = base_env(HTTP_PROXY=None, HTTPS_PROXY=None, ALL_PROXY=None, NO_PROXY=None)
+    done = run([seed / "Scripts" / "python.exe", "-X", "utf8", "-m", "agentcompass", "usage", "--force"], env=env, cwd=ROOT, label="usage-seed")
+    wanted = {("chatgpt.com", "/backend-api/wham/usage"), ("api.anthropic.com", "/api/oauth/usage")}
+    asked = {(r["host"], r["path"]) for r in fixture.requests}
+    shown = parse(shell("agentcompass usage --show --accounts codex claude", new_shell_env(), label="usage-show").stdout)
+    fresh = {a: ((shown.get("accounts") or {}).get(a) or {}).get("status") for a in ("codex", "claude")}
+    check("setup: the fixture was asked for both usage endpoints, and the installed `usage --show` reads codex and claude as fresh",
+          done.returncode == 0 and wanted <= asked and set(fresh.values()) == {"fresh"}, {"rc": done.returncode, "asked": sorted(asked), "status": fresh, "out": done.stdout[-200:]})
+
+
 def g_product():
     """W02: the installer alone is the product. No Python on PATH: install, new shell, setup, gate hook, upgrade, uninstall."""
     if ONLY and "product" not in ONLY:
         return
     section("Installer as the whole product: agentcompass.exe on PATH, setup and gate hook with no Python")
-    setup_exe = BUILD / "dist" / "AgentCompass-tray-setup.exe"
-    staged = next((IN / "inno").glob("innosetup-*.exe"), None)
+    setup_exe = RUNNER_ARGS.installer if RUNNER else BUILD / "dist" / "AgentCompass-tray-setup.exe"
+    staged = None if RUNNER else next((IN / "inno").glob("innosetup-*.exe"), None)
     if not setup_exe.is_file() and staged is not None:
         if not (INNO_DIR / "ISCC.exe").is_file():
             run([staged, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", f"/DIR={INNO_DIR}"], label="inno-setup", timeout=600)
@@ -1385,7 +1525,7 @@ def g_product():
     check("the installer built from this tree is available", setup_exe.is_file(), setup_exe)
     if not setup_exe.is_file():
         return
-    version = (IN / "inno" / "version.txt").read_text(encoding="utf-8").strip()
+    version = RUNNER_ARGS.version if RUNNER else (IN / "inno" / "version.txt").read_text(encoding="utf-8").strip()
     cli_dir = INSTALL_DIR / "cli"
     cli_exe = cli_dir / "agentcompass.exe"
 
@@ -1409,10 +1549,14 @@ def g_product():
     no_cli = shell("agentcompass --version", before, label="cli-absent")
     check("and no agentcompass either", no_cli.returncode != 0, no_cli.stdout[:200])
 
+    if RUNNER:
+        guard_network()
     installed = run([setup_exe, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SETUP=hooks", f"/LOG={LOGS / 'product-install.log'}"],
                     label="product-install", timeout=600)
     check("silent install with /SETUP=hooks exits 0 and ships cli\\agentcompass.exe", installed.returncode == 0 and cli_exe.is_file(),
           (installed.stdout + installed.stderr)[-300:])
+    if RUNNER:
+        check_guard(cli_exe)
     entries = user_path_entries()
     check("the user PATH (HKCU\\Environment) starts with the installer's cli folder, once",
           bool(entries) and os.path.normcase(os.path.expandvars(entries[0])) == os.path.normcase(str(cli_dir))
@@ -1462,17 +1606,20 @@ def g_product():
 
     def verdict():
         done = run(argv, env=env, stdin=payload, label="gate-hook")
-        return ((parse(done.stdout) or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), done
+        return hook_answer(done)[0], done
     first, done = verdict()
     check("an unrouted sub-agent launch is denied by the installed gate hook (no Python, router_command is 'agentcompass')",
-          done.returncode == 0 and first == "deny" and "agentcompass roll" in done.stdout and "app\\current\\agentcompass" not in done.stdout,
+          first == "deny" and "agentcompass roll" in done.stdout and "app\\current\\agentcompass" not in done.stdout,
           done.stdout[:300] + done.stderr[-300:])
+    if RUNNER:
+        kill_trays()          # a tray reading at the same moment could replace the seeded readings
+        seed_usage()
     rec = shell('agentcompass record --provider claude --account claude --model claude-sonnet-5-5 --effort high --constraint user_override --basis W02-gate-test',
                 env, label="record")
     second, done = verdict()
-    check("after `agentcompass record` the same launch passes", rec.returncode == 0 and second != "deny", rec.stdout[-200:] + rec.stderr[-200:] + done.stdout[:300])
+    check("after `agentcompass record` the same launch is allowed (exit 0, an answer without a refusal)", rec.returncode == 0 and second == "allow", rec.stdout[-200:] + rec.stderr[-200:] + done.stdout[:300])
     other = run(argv, env=env, stdin=json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "x"}}), label="gate-read")
-    check("an unrelated tool call passes", ((parse(other.stdout) or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny", other.stdout[:200])
+    check("an unrelated tool call passes", hook_answer(other)[0] == "allow", other.stdout[:200] + other.stderr[-200:])
 
     # The tray's one-click update re-runs the same installer silently, without /SETUP.
     upgraded = run([setup_exe, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={LOGS / 'product-upgrade.log'}"], label="product-upgrade", timeout=600)
@@ -1482,7 +1629,7 @@ def g_product():
           and sum(os.path.normcase(os.path.expandvars(p)) == os.path.normcase(str(cli_dir)) for p in entries) == 1, entries)
     check("after the upgrade the skill links still resolve into the bundle", all(p.exists() and p.resolve() == bundle for p in links.values()))
     again, done = verdict()
-    check("after the upgrade the stored hook command still runs (the routed launch still passes)", done.returncode == 0 and again != "deny", done.stdout[:300] + done.stderr[-300:])
+    check("after the upgrade the stored hook command still runs (the routed launch is still allowed)", again == "allow", done.stdout[:300] + done.stderr[-300:])
     ver = shell("agentcompass --version", new_shell_env(), label="version-after-upgrade")
     check("after the upgrade a new shell still runs agentcompass", ver.returncode == 0 and version in ver.stdout, ver.stdout + ver.stderr[-200:])
 
@@ -1503,19 +1650,48 @@ def g_product():
     check("a new shell no longer finds agentcompass", gone.returncode != 0, gone.stdout[:200])
 
 
+def runner_report():
+    lines = ["# Installer check on a runner", ""]
+    last = None
+    for r in results:
+        if r["section"] != last:
+            lines.append(f"\n### {r['section']} {r['title']}")
+            last = r["section"]
+        lines.append(f"- {'ok  ' if r['ok'] else 'FAIL'} {r['name']}" + ("" if r["ok"] else f" — {r['detail']}"))
+    lines += ["", "## Not covered on a runner", "",
+              "- The installed tray starts through its scheduled task and its background usage collection and update check run while the check runs: "
+              "their outbound traffic is blocked (firewall rules on the installed programs and node, a closed proxy in the user's environment), "
+              "so what they would do with an answer is not exercised and no assertion covers it.",
+              "- The installed collector does not run against the usage fixture (the block would stop it): the readings `record` relies on are "
+              "seeded by this checkout's collector, a setup step, and the installed `usage --show` is only read.",
+              "- A program that is neither under the install folder nor `node`, and honours neither the proxy variables nor a rule, is not guarded.",
+              "- The sandbox check's clean-machine assertions (no network, no Git, no Python, no Herdr `hc`, the tray's windows) run only by hand."]
+    (OUT / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    only = sys.argv[1:]
-    ONLY[:] = only
-    for step in (g_isolation, g_stage, g_install, g_setup_and_uninstall, g_herdr, g_gui_probe, g_gui_tray, g_installer, g_product):
-        if only and step.__name__[2:] not in only and step.__name__ not in ("g_isolation", "g_stage", "g_install"):
-            continue
+    if RUNNER:
+        BASE.mkdir(parents=True, exist_ok=True)       # the working folder of every command; in the sandbox g_stage makes it
+        ONLY[:] = ["product"]
+        steps = (g_product,)
+    else:
+        only = sys.argv[1:]
+        ONLY[:] = only
+        steps = tuple(step for step in (g_isolation, g_stage, g_install, g_setup_and_uninstall, g_herdr, g_gui_probe, g_gui_tray, g_installer, g_product)
+                      if not only or step.__name__[2:] in only or step.__name__ in ("g_isolation", "g_stage", "g_install"))
+    for step in steps:
         try:
             step()
         except Exception:
             import traceback
             check(f"{step.__name__} ran to the end", False, traceback.format_exc()[-700:])
+        finally:
+            if RUNNER:
+                unguard_network()
     save()
+    if RUNNER:
+        runner_report()
     (OUT / "DONE").write_text("done", encoding="utf-8")
     return sum(1 for r in results if not r["ok"])
 

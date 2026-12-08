@@ -6,8 +6,9 @@ on:
     tags:
       - "v*"
 
+# Read-only for every job; only the job that publishes the release writes.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   wheel:
@@ -53,7 +54,8 @@ jobs:
   # local fixture, nothing leaves the runner. Recovery: fix the cause named in the failed assertion and tag again. A broken
   # sandbox or missing dependency fails the job too (a release is rare; an unchecked wheel costs more than a re-run). The job also
   # builds the PyInstaller tray from an isolated copy and runs its `--run-component` entries against the same fixture; the Inno
-  # installer, startup entries and GUI windows are listed as not executed in the report, never as passed.
+  # installer, startup entries and GUI windows are listed as not executed in the report, never as passed. The installer is installed and
+  # uninstalled by the `installer-check` job below.
   sandbox:
     needs: wheel
     runs-on: windows-latest
@@ -116,10 +118,53 @@ jobs:
             dist/manifest.json
           if-no-files-found: error
 
+  # Gate contract: it blocks publishing, and only publishing. Failure it stops: an installer that builds but does not install, run or
+  # uninstall on a clean Windows machine (no Python on PATH: the cli folder on the user PATH, setup and the gate hook with no
+  # Python, an in-place upgrade, an uninstall that leaves the PATH entry, the skill links or the hooks behind).
+  # Decision: the `tray-installer` artifact of the job above, the file the release publishes, is installed silently on a fresh
+  # runner and driven as a person would (packaging/guest_check.py --runner, the `product` step of the Windows Sandbox check);
+  # the installed programs and node are blocked from the network by firewall rules (the check says what that leaves uncovered), no secret is read and no write permission is held, nothing is uploaded but the run's own report. What the sandbox
+  # check asserts beyond this step is in docs/technical-reference.md. Recovery: fix the cause named in installer-check-report
+  # and tag again; before a tag, run this workflow by hand on the pushed commit (`gh workflow run release.yml --ref <branch>`).
+  installer-check:
+    needs: tray
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13.7"
+      - uses: actions/download-artifact@v4
+        with:
+          name: tray-installer
+          path: installer
+      - name: Install, use and uninstall the built installer
+        shell: bash
+        run: |
+          sha256sum installer/AgentCompass-tray-setup.exe
+          version="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' agentcompass/__init__.py)"
+          python -X utf8 packaging/guest_check.py --runner --installer installer/AgentCompass-tray-setup.exe --version "$version" --out installer-check-report
+      - name: Show the report
+        if: always()
+        shell: bash
+        run: '[ -f installer-check-report/report.md ] && cat installer-check-report/report.md >> "$GITHUB_STEP_SUMMARY" || true'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-check-report
+          path: installer-check-report/*
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [wheel, tray, sandbox]
+    needs: [wheel, tray, sandbox, installer-check]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
