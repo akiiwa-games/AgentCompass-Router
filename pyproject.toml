@@ -18,7 +18,8 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
 ]
-dependencies = []
+# Windows has no system time-zone database: a reset a provider states in a named zone needs it.
+dependencies = ["tzdata; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
 venice = ["openai>=1.0"]

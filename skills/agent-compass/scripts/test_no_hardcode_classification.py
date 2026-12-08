@@ -221,6 +221,16 @@ REASON_EXEMPT_CONTAINERS = frozenset({
 ALLOWED_TAINT_SINK_STATEMENTS = {
     (
         'skills/agent-compass/scripts/dispatch_registry.py',
+        'admits_provider_failure',
+        "return (isinstance(ending, str) and ending.startswith('paseo_agent_record: ')",
+    ): "reads the prefix the registry itself writes on a failed event's reason (dispatch_registry, Paseo agent record), not task text",
+    (
+        'skills/agent-compass/scripts/provider_retry.py',
+        'describe',
+        "if 'sign_in_at' in entry:",
+    ): 'checks a key of the hold record the router wrote, not task text',
+    (
+        'skills/agent-compass/scripts/dispatch_registry.py',
         '_consult_state',
         "names = [p for p in brief.parent.iterdir() if p.is_dir() and p.name.startswith(f'{brief.stem}-consult-')]",
     ): "finds a consultation's output folders by the brief file's own name (a path, not the task's text)",

@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13.7"
-      - name: Install the package with the dev, tray and calibration extras
+      - name: Install the package with the dev and tray extras
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev,tray]"
