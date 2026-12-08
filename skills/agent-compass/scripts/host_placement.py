@@ -19,8 +19,9 @@ REMOTE_SURFACES = ('dot', 'chatgpt-web', 'grok-bot', 'gemini-app')
 # whatever its row declares.
 TRANSFER_SURFACES = ('dot', 'chatgpt-web', 'gemini-app')
 # Of those, the launchers that push to the user's transfer repository (workspace_transfer.transfer `transfer`) right
-# before their launch: roll.dot, and the consultation's own command (consult_bridge --transfer-plan).
-TRANSFER_REPOSITORY_SURFACES = ('dot', 'chatgpt-web')
+# before their launch: roll.dot, the consultation's own command (consult_bridge --transfer-plan), and the Gemini Task's
+# own command (gemini_task.run: the `import` form).
+TRANSFER_REPOSITORY_SURFACES = ('dot', 'chatgpt-web', 'gemini-app')
 
 
 def _wire_model(bundle):

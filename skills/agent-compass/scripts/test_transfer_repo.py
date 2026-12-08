@@ -491,12 +491,10 @@ class ABranchIsPushedOnlyForALaunchThatHappens(Configured):
         self.assertEqual((shown['mode'], shown['form'], shown['repo']), ('transfer', 'archive', 'owner/dot-transfer'))
         self.assertEqual(roll.compact({'remote_workspace': shown}, 'dry_run', None)['remote_workspace'], shown)
         # A surface whose launcher pushes nothing (host_placement.TRANSFER_REPOSITORY_SURFACES) takes no transfer.
-        self.assertFalse(roll.host_placement.place('gemini-app', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
-        self.assertTrue(roll.host_placement.place('chatgpt-web', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
+        with patch.object(roll.host_placement, 'TRANSFER_REPOSITORY_SURFACES', ('chatgpt-web',)):
+            self.assertFalse(roll.host_placement.place('dot', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
+            self.assertTrue(roll.host_placement.place('chatgpt-web', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
 
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 IMPORT = {'form': 'import', 'reads_by': 'its app', 'files_bytes': 5000, 'files_bytes_reason': 'measured',
@@ -576,3 +574,7 @@ class AReturnIsTakenOnlyAgainstTheTreeOfWhatWasPushed(Configured):
                                              'left_out': {'a.py': 'not text'}})
         self.assertEqual((recorded['transfer']['tree'], 'a.py' in recorded['files']), (tree, False))
         self.assertEqual(run_dot_task.apply_workspace_reply('no tree here\n', manifest), run_dot_task.EXIT_FAILED)
+
+
+if __name__ == '__main__':
+    unittest.main()
