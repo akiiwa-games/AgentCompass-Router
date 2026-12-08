@@ -167,10 +167,12 @@ def collect(message, manifest, saved_dir, get=github_return.gh_get):
     tree, line = reported(message)
     if not tree:
         raise Refused('the reply reports no `RESULT TREE <tree>` line, so what its change gives cannot be checked')
-    if line is None:
+    if line is None or int(line[3]) == 0:
+        # No change to read: the tree it was given says so; an empty change.patch of no parts beside it (the return
+        # recipe run on no change) is the same answer.
         if tree != given:
             raise Refused(f'the reply reports tree {tree}, a change of the tree {given} it was given, but no '
-                          f'`FILE {PATCH} ...` line naming the returned change')
+                          f'`FILE {PATCH} ...` line naming a returned change with parts')
         _mark(saved_dir)
         return []
     saved = Path(saved_dir) / PATCH

@@ -259,7 +259,8 @@ class TheJobBranchIsImported(Base):
         # (the import call's code 13 with nothing on the page) takes it out, for that repository; a worded refusal or
         # another silent code (a transient failure) does not.
         for call, marked in (({'code': 13, 'said': None}, True), ({'code': 3, 'said': 'too large (1111)'}, False),
-                             ({'code': 8, 'said': None}, False)):
+                             ({'code': 8, 'said': None}, False),
+                             ({'code': 13, 'said': 'not found'}, False)):
             with self.subTest(call=call):
                 state = {'status': 'import_failed', 'final': True, 'submitted': False, 'import_call': call,
                          'message': 'the import call failed'}

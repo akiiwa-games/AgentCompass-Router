@@ -179,6 +179,18 @@ class ACollectedChangeIsTheRunnersChangeToTheCommitItWasGiven(unittest.TestCase)
         message, served, _ = self.runner.reply(add=False)
         self.assertEqual(self.collect(message, served), [('\\xffodd.txt', 'not_utf8_name')])
 
+    def test_the_given_tree_with_a_change_of_no_parts_is_no_change(self):
+        # Rule (return_change.collect): a reply that reports the tree it was given changed nothing, also when it names
+        # an empty change.patch of no parts (a runner that ran the return recipe on no change): nothing is fetched or
+        # written and the return is marked read. A changed tree with no parts is refused: there is no change to check.
+        nothing = f'FILE change.patch 0 {hashlib.sha256(b"").hexdigest()} parts=0 gzip=yes\n'
+        self.assertEqual(self.collect(f'RESULT TREE {self.tree}\n{nothing}', {}), [])
+        self.assertTrue((self.saved / return_change.READ_MARK).exists())
+        (self.saved / return_change.READ_MARK).unlink()
+        with self.assertRaises(return_change.Refused) as refused:
+            self.collect(f'RESULT TREE {"1" * 40}\n{nothing}', {})
+        self.assertNotIsInstance(refused.exception, return_change.NotFetched)
+
     def test_a_return_is_never_expanded_beyond_what_the_runner_is_declared_to_carry(self):
         # Rule (return_change.fetch, bound): the patch is decompressed only up to the declared bound (files_bytes),
         # whatever size the reply claims; beyond it the return is refused for good (and marked read, so it is removed).
