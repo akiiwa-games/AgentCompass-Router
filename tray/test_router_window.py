@@ -660,11 +660,14 @@ class SettingsTests(unittest.TestCase):
                 self.assertIn('codex-new', saved['known_accounts'])
                 self.assertIn('claude-lab', saved['known_accounts'])
 
-    def test_usage_refresh_asks_usage_float_for_named_accounts_only(self):
+    def test_usage_refresh_asks_the_collector_for_named_accounts_only(self):
+        from usage_core import ProviderUsage
+
         accounts = {'accounts': {}, '_discovery': {'accounts': {
             'team-main': {'family': 'claude'}, 'team-backup': {'family': 'claude'}, 'dot': {'family': 'dot'}}}}
         with mock.patch.object(account_fleet, 'load_accounts', return_value=accounts), \
-                mock.patch.object(router_data, "collect_usage_now") as collect:
+                mock.patch.object(router_data, "collect_usage_now",
+                                  side_effect=lambda names: [ProviderUsage(n, n) for n in names]) as collect:
             self.assertIn("Team Main", router_data.refresh_usage(["team-main", "dot"]))
             collect.assert_called_once_with(["team-main"])
             collect.reset_mock()

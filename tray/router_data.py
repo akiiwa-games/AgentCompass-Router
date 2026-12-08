@@ -657,14 +657,20 @@ def account_badge(name: str, inventory_row: dict | None, plugin_config: dict, po
 
 
 
+def login_recovery() -> str:
+    return _tr('请在提供方自己的 CLI 或应用中重新登录，再刷新额度')
+
+
 def account_exclusion_recovery(row: dict | None) -> str | None:
     """Concrete next steps for account-level health exclusions."""
     status = (row or {}).get('status')
     if status == 'auth_failed':
-        return _tr('请重新登录 CLI 并刷新额度')
+        return login_recovery()
     if status == 'plan_inactive':
         return _tr('请检查订阅状态并刷新额度')
-    if status in ('usage_failing', 'quota_exhausted'):
+    if status == 'usage_failing':
+        return _tr('请检查提供方状态；若登录已失效，请在提供方自己的 CLI 或应用中重新登录')
+    if status == 'quota_exhausted':
         return _tr('请刷新额度并检查提供方状态')
     return None
 
@@ -987,6 +993,7 @@ def account_cards() -> list[dict]:
                           spent_text if metered_usd and not windows else
                           _tr("API 余额未提供，非无限额度") if spec.get('billing') == 'metered' and not windows else None,
                       "usage_hover": usage_hover,
+                      "login_recovery": login_recovery() if status == "auth_failed" else None,
                       "windows": windows, "bundles": bundle_pills,
                       "host_enabled": bool(pool_allowed(name)),
                       "verified": bool(spec.get("verified", True)),
@@ -1115,11 +1122,11 @@ def usage_providers(names, accounts: dict | None = None) -> list[str]:
     return result
 
 
-def collect_usage_now(providers: list[str]) -> None:
+def collect_usage_now(providers: list[str]):
     """Read these accounts now with the router's own collector (usage_core); Usage Float is not involved."""
     modules()   # installs the skill scripts path
     import usage_core
-    usage_core.fetch_all(providers, force=True)
+    return usage_core.fetch_all(providers, force=True)
 
 
 def refresh_plan_tiers(names=None) -> None:
@@ -1133,25 +1140,48 @@ def refresh_plan_tiers(names=None) -> None:
 
 
 def refresh_usage(accounts: list[str] | None = None, timeout: float = 130) -> str:
-    """Re-read these accounts directly and update the usage cache (~/.agent-compass/usage-cache.json)."""
+    """Re-read the requested accounts; return the summary for command-line callers."""
+    return refresh_usage_result(accounts)[0]
+
+
+def refresh_usage_result(accounts: list[str] | None = None) -> tuple[str, dict[str, str]]:
+    """Re-read usage; return a summary and hover details keyed by failed quota source."""
     if accounts is None:
         accounts = [c["account"] for c in account_cards() if c.get("refreshable")]
     providers = usage_providers(accounts)
-    api_requested = any(name in ('omp', 'dsh') for name in accounts)
-    if api_requested:
+    api_accounts = [name for name in accounts if name in ('omp', 'dsh')]
+    failures = {}
+    read_failure = _tr('无法读取额度，请检查提供方状态')
+    if api_accounts:
         import venice_usage
-        api_result = venice_usage.refresh(STATE_DIR)
+        try:
+            api_result = venice_usage.refresh(STATE_DIR)
+        except Exception:
+            api_result = None
+        if not (api_result or {}).get('available'):
+            failures.update(dict.fromkeys(api_accounts, read_failure))
+    if not providers and not api_accounts:
+        return _tr("该账号没有可刷新的额度来源"), failures
+    if providers:
+        try:
+            refresh_plan_tiers({*accounts, *providers})
+            readings = {item.provider_id: item for item in collect_usage_now(providers)}
+        except Exception:
+            readings = {}
+        import account_state
+        for provider in providers:
+            item = readings.get(provider)
+            if item is None or item.error or not item.available:
+                # A rejection describes this read, not the launch credential's identity. Discovery owns auth_failed.
+                rejected = (item is not None and not account_state.error_means_inactive(item.error_code, item.error_status)
+                            and account_state.usage_refused_credentials({"error_status": item.error_status}))
+                failures[provider] = login_recovery() if rejected else read_failure
+    if failures:
+        labels = "、".join(account_label(name) for name in failures)
+        return _tr('刷新额度失败：{0}').format(labels), failures
     if not providers:
-        if api_requested:
-            return _tr('已刷新 Venice API 余额') if (api_result or {}).get('available') else venice_usage.note(api_result or {})
-        return _tr("该账号没有可刷新的额度来源")
-    try:
-        refresh_plan_tiers({*accounts, *providers})
-        collect_usage_now(providers)
-    except Exception as exc:
-        return _tr('刷新额度失败：{0}').format(f'{exc}')
-    names = "、".join(account_label(a) for a in providers)
-    return _tr('已刷新额度：{0}').format(f'{names}')
+        return _tr('已刷新 Venice API 余额'), failures
+    return _tr('已刷新额度：{0}').format("、".join(account_label(name) for name in providers)), failures
 
 
 LIVE_DISPATCH = ("prepared", "launching", "launched", "started")

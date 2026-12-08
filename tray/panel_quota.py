@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from i18n import translate as _tr, tr
 
+from itertools import chain
 import time
 
 import ui_theme as theme
@@ -203,11 +204,11 @@ def quota_tooltip_text(card: dict, window: dict | None = None, refreshable: bool
 
 
 def _with_usage_hover(text: str, card: dict) -> str:
-    """Append a metered miss reason when the badge does not already carry it."""
-    hover = str(card.get("usage_hover") or "").strip()
-    if not hover or hover in text:
-        return text
-    return f"{text}\n{hover}" if text else hover
+    """Append quota details and recovery instructions not already in the hover."""
+    for detail in (str(card.get("usage_hover") or "").strip(), card.get("login_recovery")):
+        if detail and detail not in text:
+            text = f"{text}\n{detail}" if text else detail
+    return text
 
 
 def ago_text(seconds) -> str:
@@ -374,6 +375,9 @@ class QuotaPage:
         self._configured_quota_cols = 0
         self._quota_last_w = self._quota_last_h = self._quota_last_bbox = None
         self._quota_tip = None
+        self._rendered_quota_cards = []
+        self._quota_refresh_pending = set()
+        self._quota_refresh_failed = {}
 
         # Window-level tiles (usage-float style) + compact 1-line unmetered strip at the bottom.
         self.quota_holder = ttk.Frame(page)
@@ -546,10 +550,63 @@ class QuotaPage:
         )
 
     def refresh_usage(self, accounts=None):
-        def done(_msg):
+        if self.closing:
+            return
+        requested = set(accounts) if accounts is not None else None
+        targets = [
+            card["account"] for card in self._rendered_quota_cards
+            if card.get("refreshable") and card["account"] not in self._quota_refresh_pending
+            and (requested is None or card["account"] in requested)
+        ]
+        if not targets:
+            return
+        data = self.data_module()
+        started_at = time.time()
+        self._quota_refresh_pending.update(targets)
+        self.hide_quota_tip()
+        self.fill_quota_cards(self._rendered_quota_cards)
+
+        def work():
+            try:
+                return data.refresh_usage_result(targets)
+            except Exception:
+                return _tr("刷新失败"), dict.fromkeys(targets, _tr("无法读取额度，请检查提供方状态"))
+
+        def done(result):
+            message, failures = result
+            self._quota_refresh_pending.difference_update(targets)
+            for account in targets:
+                self._quota_refresh_failed.pop(account, None)
+            self._quota_refresh_failed.update({
+                account: (started_at, detail) for account, detail in failures.items()
+            })
+            self.hide_quota_tip()
+            self.fill_quota_cards(self._rendered_quota_cards)
+            self.status.set(message)
             self._cards_cache = None
             self.load_quota(True)
-        self.run(lambda: self.data_module().refresh_usage(accounts), self.say(lambda: done(None)), _tr("正在请求刷新额度…"))
+
+        self.run(work, done, _tr("正在请求刷新额度…"))
+
+    def fill_quota_cards(self, cards):
+        import router_data
+
+        metered = (c for c in cards if c["windows"])
+        unmetered = (c for c in cards if not c["windows"])
+        for widgets, card in chain(zip(self.quota_cards, metered), zip(self.quota_unmetered_cards, unmetered)):
+            account = card["account"]
+            failed = self._quota_refresh_failed.get(account)
+            if failed and card.get("usage_status") == "fresh":
+                fetched = router_data._iso_datetime(card.get("fetched_at"))
+                if fetched is not None and fetched.timestamp() > failed[0]:
+                    # A newer good reading supersedes the failed manual attempt.
+                    self._quota_refresh_failed.pop(account)
+                    failed = None
+            if account in self._quota_refresh_pending:
+                feedback = (_tr("刷新中…"), None)
+            else:
+                feedback = (_tr("刷新失败"), failed[1]) if failed else None
+            self.fill_quota_card(widgets, card, feedback)
 
     def quota_cards_loaded(self, cards):
         self._quota_refreshed = time.monotonic()
@@ -576,10 +633,7 @@ class QuotaPage:
                 self.quota_shape = shape
                 self.quota_cols = None
                 self.layout_quota_cards()
-        for widgets, card in zip(self.quota_cards, metered_cards):
-            self.fill_quota_card(widgets, card)
-        for widgets, card in zip(getattr(self, "quota_unmetered_cards", ()), unmetered_cards):
-            self.fill_quota_card(widgets, card)
+        self.fill_quota_cards(cards)
         if hasattr(self, "quota_updated"):
             read_stamp = quota_reading_stamp(cards)
             if read_stamp:
@@ -751,7 +805,7 @@ class QuotaPage:
         self.run(clear, self.say(lambda: done(None)), _tr("正在清除提供方失败标记…"))
 
     @staticmethod
-    def fill_quota_card(widgets, card):
+    def fill_quota_card(widgets, card, refresh_feedback=None):
         refreshable = bool(widgets.get("refreshable"))
         clear = widgets.get("clear")
         if clear is not None:
@@ -765,8 +819,11 @@ class QuotaPage:
             else:
                 clear.pack_forget()
         widgets["tooltip_text"] = quota_tooltip_text(card, None, refreshable)
+        refresh_stamp, refresh_detail = refresh_feedback or ("", None)
+        if refresh_detail and not card.get("login_recovery") and refresh_detail not in widgets["tooltip_text"]:
+            widgets["tooltip_text"] += f"\n{refresh_detail}"
         is_failing = card.get("status") in ("usage_failing", "plan_inactive", "auth_failed")
-        dot_fg = (theme.AMBER if is_failing or card.get("kind") == "warn"
+        dot_fg = (theme.AMBER if refresh_detail or is_failing or card.get("kind") == "warn"
                   else theme.GREEN if card.get("kind") == "ok"
                   else theme.RED if card.get("kind") == "bad"
                   else theme.FAINT)
@@ -775,16 +832,16 @@ class QuotaPage:
         title = card_title(card)
         # A title that says a state takes the header row; the reading stamp then goes under it, never beside it
         # (beside it the two do not fit a card and the stamp is cut).
-        stamp_below = title != card["label"]
+        stamp_below = bool(refresh_stamp) or title != card["label"]
         if "name" in widgets:
             widgets["name"].configure(text=title)
             if widgets["name"].winfo_manager() == "grid":
                 widgets["name"].grid_configure(row=0, column=1, columnspan=2 if stamp_below else 1, sticky="w")
         if "read_at" in widgets:
-            stamp = card_read_stamp(card)
+            stamp = refresh_stamp or card_read_stamp(card)
             widgets["read_at"].configure(
                 text=stamp,
-                fg=theme.AMBER if is_failing else theme.MUTED,
+                fg=theme.AMBER if refresh_detail or is_failing else theme.MUTED,
                 anchor="w" if stamp_below else "e",
             )
             if widgets["read_at"].winfo_manager() in ("grid", ""):
@@ -800,12 +857,13 @@ class QuotaPage:
             plan = card.get('usage_note') or clip(card.get("plan"), 14)
             badge = short_badge(card.get("badge"))
             if "detail" in widgets:
-                widgets["detail"].configure(text=f"{badge} · {plan}" if plan and plan != "—" else badge)
+                widgets["detail"].configure(text=refresh_stamp or (f"{badge} · {plan}" if plan and plan != "—" else badge),
+                                            fg=theme.AMBER if refresh_detail else theme.MUTED)
             return
         for (w_name, w_share, bar, w_detail), window in zip(widgets["windows"], card["windows"]):
             remaining = window.get("remaining_pct")
             reserved = float(window.get("reserved_pct") or 0.0)
-            is_stale = bool(window.get("stale") or card.get("usage_status") != "fresh" or is_failing)
+            is_stale = bool(window.get("stale") or card.get("usage_status") != "fresh" or is_failing or refresh_detail)
             if window.get("metered_usd"):
                 used = window.get("used_pct")
                 share = None if used is None else max(0.0, min(100.0, float(used)))

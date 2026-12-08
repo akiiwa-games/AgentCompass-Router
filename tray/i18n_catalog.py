@@ -1,7 +1,9 @@
 """English display catalog; numbered placeholders are formatted after translation."""
 
 EN = {
-    "请重新登录 CLI 并刷新额度": "Sign in to the CLI again and refresh usage.",
+    "请在提供方自己的 CLI 或应用中重新登录，再刷新额度": "Sign in again in the provider’s own CLI or app, then refresh quota.",
+    "请检查提供方状态；若登录已失效，请在提供方自己的 CLI 或应用中重新登录":
+        "Check the provider status. If the sign-in has expired, sign in again in the provider’s own CLI or app.",
     "请检查订阅状态并刷新额度": "Check the subscription and refresh usage.",
     "请刷新额度并检查提供方状态": "Refresh usage and check provider status.",
     "没有可派发的模型；请刷新模型列表并检查模型设置": "No dispatchable models; refresh the model list and check model settings.",
@@ -232,6 +234,8 @@ EN = {
     '累计': 'Total',
     '占 {0} 上限': '% of {0} cap',
     '正在读取账号水位…': 'Reading account quota…',
+    '刷新失败': 'Refresh failed',
+    '无法读取额度，请检查提供方状态': 'Could not read quota. Check the provider status.',
     '正在请求刷新额度…': 'Requesting quota refresh…',
     '近期待命': 'Recently idle',
     '遥测不可用': 'Telemetry unavailable',
