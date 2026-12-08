@@ -3,7 +3,7 @@
 Two readers, two contracts:
 
 - The spawn gate (`setup/router_gate_hook.py`) enforces on a parent's new turn to its own worker, and only there:
-  the confirmed-exhaustion latch (`latched`) and a quota window the bundle draws that refuses a launch
+  the inference authentication hold, the confirmed-exhaustion latch (`latched`) and a quota window the bundle draws that refuses a launch
   (`window_refusal`), with the worker's own reservation left out (`without_own`). A message to an agent the caller does
   not own is communication, not dispatch, and is not checked.
 - The continuation verdict (`worker_sessions.continuation_verdict`, via `worker_refusal`) says `roll` for those same
@@ -120,6 +120,29 @@ def worker_row(agent_id, stored):
     return next((r for r in stored if isinstance(r, dict) and labelled and r.get('dispatch_id') == labelled), None)
 
 
+def worker_authentication(agent_id, dispatch_id=None):
+    """Safe account auth advice independent of context, including the notice's own unprocessed receipt."""
+    stored = registry.read_dispatches()
+    if dispatch_id:
+        row = next((r for r in stored if r.get('dispatch_id') == dispatch_id
+                    and r.get('agent_id') in (None, agent_id)), None)
+    else:
+        row = worker_row(agent_id, stored)
+    bundle = (row or {}).get('bundle') or {}
+    account = bundle.get('account')
+    if not account:
+        return None
+    if dispatch_id:
+        if advice := provider_retry.auth_receipt(dispatch_id):
+            return f"Account {account}: {advice}"
+        terminal = (registry.watcher_receipt(dispatch_id) or {}).get('terminal')
+        if registry.admits_provider_failure(row, terminal) and terminal['failure_code'] == provider_retry.TURN_FAILED_CODE:
+            message = provider_retry.turn_error_text(terminal.get('provider_message'))
+            if location := provider_retry.turn_authentication(message):
+                return f"Account {account} could not authenticate: sign in again in {location}"
+    return provider_retry.auth_reason(account)
+
+
 def own_failure(row):
     """The provider's message when this worker's last turn ended in a provider failure, `True` when it did without a
     message, else None. Read from the settled row's failure code, or until the row settles from the watcher's receipt:
@@ -149,7 +172,7 @@ def _quota_gate_refusal(agent_id, account, bundle, dispatch_id, stored, accounts
 def gate_refusal(agent_id, now=None, home=None, usage_cache_path=None, *, bundle=None, dispatch_id=None, accounts=None):
     """Why the spawn gate refuses a new turn to this worker now, else None.
 
-    Checks the gate-enforced quota conditions: confirmed quota exhaustion latch, and refusing quota window
+    Checks inference authentication and the gate-enforced quota conditions: confirmed exhaustion and refusing windows
     (excluding the worker's own reservation).
     """
     now = now or datetime.now(timezone.utc)
@@ -164,6 +187,8 @@ def gate_refusal(agent_id, now=None, home=None, usage_cache_path=None, *, bundle
     if not isinstance(bundle, dict) or not bundle.get('account'):
         raise ValueError('worker_not_resolvable')
     account = bundle['account']
+    if auth := provider_retry.auth_reason(account, now):
+        return auth
     accounts = accounts if accounts is not None else account_fleet.load_accounts()
     return _quota_gate_refusal(agent_id, account, bundle, dispatch_id, stored, accounts, now, home, usage_cache_path)
 
@@ -183,6 +208,8 @@ def worker_refusal(agent_id, now=None, home=None):
     if not isinstance(bundle, dict) or not bundle.get('account'):
         raise ValueError('worker_not_resolvable')
     account, dispatch_id = bundle['account'], row['dispatch_id']
+    if auth := provider_retry.auth_reason(account, now):
+        return auth
     failure = own_failure(row)
     if failure:
         return ('its last turn ended in a provider failure' + (f' ({failure})' if failure is not True else '')

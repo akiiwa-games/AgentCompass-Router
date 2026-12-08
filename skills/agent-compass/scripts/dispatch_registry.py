@@ -592,6 +592,9 @@ def check_launch_quota(bundle, accounts, usage, now):
     import account_fleet
     import fast_modes
     import quota_pools
+    import provider_retry
+    if auth := provider_retry.auth_reason(bundle['account'], now):
+        raise Refused(auth)
     reason = provider_inventory.unavailable_reason(accounts.get('_discovery') or {}, bundle['account'], bundle['provider'])
     if reason:
         raise Refused(reason)
@@ -1273,7 +1276,7 @@ def _queue_side_effects(row, receipt, target):
             due.append(name)
 
     add('provider_hold_clear', target == 'completed' and provider_replied(terminal, launched))
-    add('provider_failure_record', target == 'failed' and provider_failed(terminal, launched))
+    add('provider_failure_record', target == 'failed' and admits_provider_failure(row, terminal))
     add('launch_latches', target == 'completed')
     if due != list(row.get('side_effects_due') or []):
         row['side_effects_due'] = due
@@ -1901,7 +1904,8 @@ def _finish_pending_side_effects(path, now):
         done = []
         if 'provider_failure_record' in due:
             try:
-                provider_retry.record(row.get('bundle'), terminal or {}, dispatch_id=row['dispatch_id'])
+                if admits_provider_failure(row, terminal):
+                    provider_retry.record(row.get('bundle'), terminal, dispatch_id=row['dispatch_id'])
                 done.append('provider_failure_record')
             except Exception:
                 pass
@@ -2769,6 +2773,26 @@ def provider_failed(terminal, launched_at):
         return False
 
 
+def admits_provider_failure(row, terminal):
+    """Only this launch's matching failure can create a hold, including effects owed by a settled row."""
+    launched = row.get('launched_at')
+    if row.get('not_sent') or not isinstance(launched, str) or not provider_failed(terminal, launched):
+        return False
+    state = row.get('state')
+    if state in ('launching', 'launched', 'started', 'expired'):
+        return True
+    if state != 'failed':
+        return False
+    code = row.get('failure_code')
+    if code:
+        return code == terminal['failure_code']
+    # Disk reconciliation may have seen the bound host's error before the watcher persisted its details.
+    ending = next((e.get('reason') for e in reversed(row.get('events') or ()) if e.get('state') == 'failed'), None)
+    return (isinstance(ending, str) and ending.startswith('paseo_agent_record: ')
+            and state_from_receipt(row, {'terminal': terminal})[0] == 'failed'
+            and terminal.get('reason') == 'error')
+
+
 def provider_replied(terminal, launched_at):
     """The bridge's notifier saw this launch's turn end on the model's own reply. Paseo's idle/finished state reads the
     same after a cancel, so only this lifts a provider hold; a terminal without the flag says nothing."""
@@ -2792,8 +2816,7 @@ def classify_provider_failure(dispatch_id, terminal, path=None):
         row = inspect(dispatch_id, path)
     except (ValueError, OSError):
         return None
-    if row.get('state') in TERMINAL or not isinstance(row.get('launched_at'), str) \
-            or not provider_failed(terminal, row['launched_at']):
+    if not admits_provider_failure(row, terminal):
         return None
     try:
         provider_retry.record(row['bundle'], terminal, dispatch_id=dispatch_id)

@@ -127,14 +127,15 @@ export function runFallback(dispatchId, argv = fallbackArgv()) {
 }
 
 // Read the router's session telemetry at notification time, never Paseo's window counters.
-export function continuationVerdict(agentId, env = process.env) {
+export function continuationVerdict(agentId, env = process.env, dispatchId = null) {
   const unknown = "Continuation: unknown (verdict_unavailable).\nA redo or correction of this worker's task goes back to it while the verdict says same worker.";
   let argv;
   try { argv = JSON.parse(env.AGENTCOMPASS_CONTINUATION_ARGV ?? ''); } catch { return Promise.resolve(unknown); }
   if (!Array.isArray(argv) || !argv.length || !argv.every(a => typeof a === 'string' && a)) return Promise.resolve(unknown);
   return new Promise(resolve => {
     let output = '', child;
-    try { child = spawn(argv[0], [...argv.slice(1), agentId ?? ''], {windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env}); }
+    const args = [...argv.slice(1), agentId ?? '', ...(dispatchId ? [dispatchId] : [])];
+    try { child = spawn(argv[0], args, {windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env}); }
     catch { resolve(unknown); return; }
     const timer = setTimeout(() => child.kill(), 10000);
     child.stdout.on('data', chunk => { if (output.length < 4096) output += chunk; });
@@ -724,7 +725,8 @@ export async function composeNotice(client, record, event) {
   return `[AgentCompass worker notification]\nDispatch: ${root ?? record.dispatch_id}\n` +
     (root && root !== record.dispatch_id ? `Attempt dispatch: ${record.dispatch_id}\n` : '') +
     `Worker: ${targetId}\nState: ${final ? record.fallback.result : event.reason}\n` +
-    await continuationVerdict(targetId) + '\n' + body;
+    await continuationVerdict(targetId, process.env,
+      record.terminal?.failure_code === TURN_FAILED_CODE && event.key === 'terminal' ? record.dispatch_id : null) + '\n' + body;
 }
 
 // The tail page, and older pages back to this turn's prompt only while the tail ends in tool calls whose start rows
@@ -975,6 +977,8 @@ export async function notificationStep(client, record, persist, now = Date.now()
   }
   if (!record.pending) {
     if (event) {
+      // The verdict can read this terminal receipt before fallback or registry settlement.
+      if (event.key === 'terminal' && record.terminal?.failure_code === TURN_FAILED_CODE) persist();
       const text = await composeNotice(client, record, event);
       // A timeline that could not be read is not an empty reply. Leave the record and try on the next poll.
       if (typeof text !== 'string') return false;

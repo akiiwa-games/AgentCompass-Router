@@ -1,0 +1,140 @@
+"""Inference authentication is an account fact, independent of usage and naming."""
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import pytest
+
+import account_fleet
+import account_state
+import dispatch_fallback
+import dispatch_registry
+import decision_ledger
+import provider_retry
+import route_judge
+import turn_refusal
+
+NOW = datetime(2026, 12, 8, 14, tzinfo=timezone.utc)
+ACCOUNT = 'fixture-account'
+BUNDLE = {'account': ACCOUNT, 'provider': ACCOUNT, 'model': 'first-model'}
+MESSAGE = ('[System Error] API Error: 502 Claude Code could not authenticate this account; sign in again in magpie. '
+           'This is a server-side issue, usually temporary.')
+
+
+@pytest.fixture(autouse=True)
+def hold_store(tmp_path, monkeypatch):
+    monkeypatch.setenv('ROUTER_PROVIDER_RETRY', str(tmp_path / provider_retry.FILE))
+
+
+def record(message=MESSAGE, dispatch_id='dispatch-one', at=NOW):
+    return provider_retry.record(BUNDLE, {'failure_code': 'provider_turn_failed', 'provider_message': message},
+                                 dispatch_id=dispatch_id, at=at, accounts={},
+                                 classify=lambda *_: ('transient', {}))
+
+
+def test_terminal_auth_error_holds_the_account_not_its_models_or_siblings():
+    row = {'bundle': BUNDLE, 'launched_at': (NOW - timedelta(seconds=1)).isoformat(), 'state': 'started',
+           'agent_id': 'worker', 'dispatch_id': 'dispatch-one'}
+    terminal = {'failure_code': 'provider_turn_failed', 'at': NOW.isoformat(), 'provider_message': MESSAGE}
+    with patch.object(dispatch_registry, 'inspect', return_value=row), \
+            patch.object(provider_retry, 'classify_scope', return_value=('transient', {})) as classifier:
+        assert dispatch_registry.classify_provider_failure(row['dispatch_id'], terminal) == 'account'
+        classifier.assert_not_called()
+    holds = provider_retry.active(now=NOW)
+    other_model = dict(BUNDLE, model='second-model')
+    assert 'sign in again in Magpie' in provider_retry.reason(other_model, holds)
+    assert provider_retry.reason(dict(other_model, account='other-login'), holds) is None
+    assert provider_retry.record(BUNDLE, terminal, dispatch_id='dispatch-one', at=NOW + timedelta(minutes=1)) is None
+    assert record('API Error: 502 upstream timed out', dispatch_id='different')['scope'] == 'transient'
+    failed = dict(row, state='failed', failure_code='provider_turn_failed')
+    assert 'sign in again in Magpie' in dispatch_fallback.failure_of(failed)['detail']
+    with patch.object(decision_ledger, 'LEDGER_WRITES', False), \
+            patch.object(provider_retry, 'active', return_value=holds), \
+            patch.object(account_fleet, 'load_accounts', return_value={'_discovery': {}}):
+        result, _, _ = route_judge._stage_result(route_judge.build_parser().parse_args(['providers']))
+    assert 'sign in again in Magpie' in result['inference_authentication_holds'][ACCOUNT]
+
+
+def test_auth_hold_expires_at_the_existing_account_retry_time_without_a_clear():
+    record()
+    due = NOW + timedelta(hours=account_state.LATCH_RETRY_HOURS)
+    assert provider_retry.reason(BUNDLE, provider_retry.active(now=due - timedelta(microseconds=1)))
+    assert not provider_retry.clear(ACCOUNT)
+    assert provider_retry.reason(BUNDLE, provider_retry.active(now=due)) is None
+
+
+def test_fresh_usage_alone_does_not_lift_an_auth_hold():
+    record()
+    newer = NOW + timedelta(minutes=1)
+    assert not provider_retry.lift_after_reading(ACCOUNT, last_good=newer.isoformat())
+    assert provider_retry.reason(BUNDLE, provider_retry.active(now=newer))
+
+
+def test_a_named_route_and_new_turn_still_get_the_auth_fact():
+    record()
+    now = NOW + timedelta(seconds=1)
+    fleet = account_fleet.load_accounts(account_fleet.reference_fleet_path(), read_only=True)
+    fleet['accounts'][ACCOUNT] = {}
+    refusal = dispatch_registry.launch_fact_refusal(
+        BUNDLE, fleet, {}, now, user_named=True, records=lambda: ())
+    assert isinstance(refusal, dispatch_registry.RouteFactRefused)
+    assert 'sign in again in Magpie' in refusal.cause
+    exclusions = [provider_retry.reason(BUNDLE, provider_retry.active(now=now))]
+    assert dispatch_registry.plan_row_holds({'excluded': exclusions}, named=True) == (exclusions, [])
+    with patch.object(dispatch_registry, 'read_dispatches', return_value=[]), \
+            patch.object(turn_refusal, 'worker_row', return_value={'dispatch_id': 'dispatch-one', 'bundle': BUNDLE}):
+        assert 'sign in again in Magpie' in turn_refusal.worker_refusal('worker', now=now)
+        assert 'sign in again in Magpie' in turn_refusal.gate_refusal(
+            'worker', now=now, bundle=BUNDLE, dispatch_id='dispatch-one', accounts={})
+
+
+@pytest.mark.parametrize(('message', 'expected'), [
+    ('API Error: 502 Tool output follows: the log example says authentication failed.', None),
+    ('API Error: 401 {"error":{"type":"authentication_error","message":"Unauthorized"}}',
+     "the account's configured provider or inference gateway"),
+])
+def test_provider_auth_uses_diagnosis_not_quoted_text(message, expected):
+    entry = record(message)
+    assert entry.get('sign_in_at') == expected
+
+
+def test_receipt_sweep_preserves_settled_cause_and_recovers_owed_auth_effect(tmp_path):
+    import json
+    terminal = {'reason': 'error', 'at': NOW.isoformat(), 'failure_code': 'provider_turn_failed',
+                'provider_message': MESSAGE}
+    conflict = {'state': 'failed', 'failure_code': 'task_input_rejected', 'bundle': BUNDLE,
+                'launched_at': (NOW - timedelta(seconds=1)).isoformat()}
+    good = dict(conflict, failure_code='provider_turn_failed', side_effects_due=['provider_failure_record'])
+    folder = tmp_path / 'receipts'
+    folder.mkdir()
+    for dispatch_id in ('unrelated', 'owed'):
+        (folder / (dispatch_id + '.json')).write_text(json.dumps({'dispatch_id': dispatch_id, 'terminal': terminal}))
+    with patch.object(dispatch_registry, 'inspect', side_effect=lambda d, _: conflict if d == 'unrelated' else good):
+        assert [entry['source'] for entry in provider_retry.ingest(notifications=folder, accounts={})] == ['owed']
+        assert provider_retry.ingest(notifications=folder, accounts={}) == []
+    assert provider_retry.dispatch_scope('unrelated') is None
+
+
+def test_continuation_and_notice_keep_auth_independent_of_context():
+    import worker_sessions
+    row = {'state': 'started', 'dispatch_id': 'dispatch-one', 'agent_id': 'worker', 'bundle': BUNDLE,
+           'launched_at': (NOW - timedelta(seconds=1)).isoformat()}
+    terminal = {'reason': 'error', 'at': NOW.isoformat(), 'failure_code': 'provider_turn_failed',
+                'provider_message': MESSAGE}
+    with patch.object(dispatch_registry, 'read_dispatches', return_value=[row]), \
+            patch.object(dispatch_registry, 'watcher_receipt', return_value={'terminal': terminal}), \
+            patch.object(worker_sessions, 'rotation_threshold', return_value=2000000):
+        # Fallback is off and the hold has not been written; the watcher asks about its own saved receipt.
+        for state, expected in (
+            ({'telemetry_status': 'unknown', 'telemetry_reason': 'session_log_unavailable'}, 'unknown'),
+            ({'compacted_tokens': 1500000, 'context_tokens': 1000000}, 'rotate'),
+        ):
+            with patch.object(worker_sessions, 'session_state', return_value=state):
+                # One-argument callers (roll, CLI) must also surface an already-recorded hold.
+                with patch.object(provider_retry, 'active', return_value={
+                        ACCOUNT: {'account': ACCOUNT, 'sign_in_at': 'Magpie', 'retry_at': '2026-12-08T20:00:00Z'}}):
+                    verdict = worker_sessions.continuation_verdict('worker')
+                assert verdict.startswith(f'Continuation: {expected}')
+                assert 'sign in again in Magpie' in verdict
+                notice_verdict = worker_sessions.continuation_verdict('worker', 'dispatch-one')
+                assert notice_verdict.startswith(f'Continuation: {expected}')
+                assert 'sign in again in Magpie' in notice_verdict

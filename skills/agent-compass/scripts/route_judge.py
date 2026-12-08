@@ -1469,6 +1469,10 @@ def _stage_result(args):
         accounts = account_fleet.load_accounts(read_only=True) if getattr(args, 'dry_run', False) else account_fleet.load_accounts()
         result = {**accounts['_discovery'], 'host_policy_sync': accounts.get('_host_policy_sync'),
                   'public_data': public_data.status()}
+        import provider_retry
+        holds = {k: provider_retry.describe(v) for k, v in provider_retry.active().items() if v.get('sign_in_at')}
+        if holds:
+            result['inference_authentication_holds'] = holds
         code = 0
     elif args.stage == 'usage':
         result = usage_reading.usage_snapshot(args.usage_cache, args.accounts)
