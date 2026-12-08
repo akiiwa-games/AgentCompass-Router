@@ -66,6 +66,8 @@ WORKER_VARIABLES = (
     'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CODEX_SANDBOX', 'CODEX_CI',
     'PI_SESSION_ID', 'OPENCODE_SESSION_ID', 'ORCA_AGENT_SESSION_ID', 'ORCA_TERMINAL_HANDLE',
     'HC_TERMINAL_ID', 'T3_MCP_URL', 'T3_MCP_BEARER_TOKEN',
+    # A provider endpoint the developer's shell routes Claude through: a test must see the first-party default, not a gateway.
+    'ANTHROPIC_BASE_URL',
     'CINDY_INPUT_HANDOFF_ROUTE', 'CINDY_PI_PERMISSION_FILE', 'CINDY_PI_SESSION_ID', 'CINDY_PI_SUBAGENT_RUN_ROOT',
 )
 

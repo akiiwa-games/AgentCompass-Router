@@ -3,7 +3,7 @@
 A launch reads the quota source of the route it chose, once, before that route is launched: a route the user named or
 a worker the caller resumed is read before its one decision (and before the worker's gate, which reads the same cache);
 an automatically chosen route is read where the plan chose it, and the same plan runs again on that reading
-(roll._reread). This module owns what is read and how:
+(roll.reread). This module owns what is read and how:
 
 - one forced collection of one source (`usage_core.collect_local_usage(force=True)`, the collector's own code path,
   which honours the Claude 429 back-off), waited for at most `READ_TIMEOUT_SECONDS` and at most what is left of the
