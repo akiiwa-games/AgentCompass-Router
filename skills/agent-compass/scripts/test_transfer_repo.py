@@ -76,6 +76,36 @@ class OnlyAPrivateSeparateRepositoryCarriesWork(Configured):
         git(ws, 'remote', 'add', 'origin', 'git@github.com:owner/dot-transfer.git')
         self.assertIn('remote of this workspace', tr.reach(ws, commit, {}, run=private)['why'])
 
+    def test_the_own_remote_guard_holds_for_any_url_form_and_refuses_when_the_remotes_cannot_be_read(self):
+        # Rule (transfer_repo.own_remote, permit): a remote of the same <owner>/<name> in any form (an ssh host alias,
+        # ssh on port 443) is the project's own; remotes that cannot be read refuse the push.
+        for url in ('git@github-work:Owner/Dot-Transfer.git', 'ssh://git@ssh.github.com:443/owner/dot-transfer.git/'):
+            ws = repository(self.root / str(abs(hash(url))), {'a.py': 'x = 1\n'})
+            git(ws, 'remote', 'add', 'origin', url)
+            with self.subTest(url=url):
+                self.assertIn('remote of this workspace', tr.permit(ws, 'owner/dot-transfer', run=private))
+        plain = self.root / 'not-a-repository'
+        plain.mkdir()
+        self.assertIn('could not be read', tr.permit(str(plain), 'owner/dot-transfer', run=private))
+
+    def test_routing_waits_for_the_visibility_read_only_as_long_as_its_probe_and_no_answer_excludes(self):
+        # Rule (transfer_repo.reach, gh_routing): routing's gh call is bounded by workspace_transfer.PROBE_SECONDS, and
+        # a gh that does not answer within it leaves the transfer out with that reason.
+        ws = repository(self.root / 'ws', {'a.py': 'x = 1\n'})
+        commit = subprocess.run(['git', '-C', ws, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        self.configure()
+        waited, real = [], subprocess.run
+
+        def hanging(command, **kw):
+            if command[0] != 'gh':
+                return real(command, **kw)
+            waited.append(kw['timeout'])
+            raise subprocess.TimeoutExpired(command, kw['timeout'])
+        with patch.object(tr.shutil, 'which', return_value='gh'), patch.object(tr.subprocess, 'run', hanging):
+            why = tr.reach(ws, commit, {})['why']
+        self.assertEqual(waited, [wt.PROBE_SECONDS])
+        self.assertIn(f'did not answer within {wt.PROBE_SECONDS} s', why)
+
 
     def test_the_push_asks_again_and_carries_the_transfer_identity_whatever_the_environment_says(self):
         # Rule (transfer_repo.push, _git_push): the permission is asked again at the push, and nothing is built or

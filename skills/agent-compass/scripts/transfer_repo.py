@@ -120,9 +120,17 @@ def gh(*args, timeout=GH_SECONDS):
         return 127, '', 'gh is not installed'
     try:
         proc = subprocess.run([executable, *args], capture_output=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        return 1, '', f'gh did not answer within {timeout:g} s'
+    except OSError as exc:
         return 1, '', str(exc)
     return proc.returncode, proc.stdout.decode('utf-8', 'replace'), proc.stderr.decode('utf-8', 'replace')
+
+
+def gh_routing(*args):
+    """gh as routing asks it (reach): bounded like routing's one other network request (workspace_transfer
+    PROBE_SECONDS), so a gh that hangs costs a routing decision seconds, not a minute; no answer excludes the runner."""
+    return gh(*args, timeout=workspace_transfer.PROBE_SECONDS)
 
 
 def visibility(repo, run=gh):
@@ -155,16 +163,20 @@ def remote_url(repo):
 
 
 def own_remote(workspace, repo):
-    """Whether `repo` is one of the workspace's own remotes (any URL form of github.com/<repo>)."""
+    """Whether `repo` is one of the workspace's own remotes, or None when the remotes cannot be read. A remote counts
+    when its URL ends in <owner>/<name> (`.git` optional) whatever the host and form (https, scp-like, ssh:// on any
+    port, a host alias of the user's ssh configuration), since which host an alias names cannot be known here."""
     try:
         proc = subprocess.run(['git', '-C', workspace, 'remote', '-v'], capture_output=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    wanted = repo.lower()
+        return None
+    if proc.returncode != 0:
+        return None
+    wanted = repo.lower().split('/')
     for line in proc.stdout.decode('utf-8', 'replace').splitlines():
-        url = (line.split() + ['', ''])[1].lower()
-        found = re.search(r'github\.com[:/]+([^/]+/[^/]+?)(?:\.git)?/?$', url)
-        if found and found.group(1) == wanted:
+        url = (line.split() + ['', ''])[1].lower().rstrip('/')
+        url = url[:-len('.git')] if url.endswith('.git') else url
+        if re.split(r'[:/\\]+', url)[-2:] == wanted:
             return True
     return False
 
@@ -172,7 +184,11 @@ def own_remote(workspace, repo):
 def permit(workspace, repo, run=gh):
     """Why `repo` may not take a push from `workspace`, or None: only a repository GitHub calls private (not public, not
     internal, not unreadable) that is not one of the workspace's own remotes. Asked at routing and again at the push."""
-    if own_remote(workspace, repo):
+    own = own_remote(workspace, repo)
+    if own is None:
+        return (f"this workspace's git remotes could not be read, so it is not known that the configured transfer "
+                f'repository {repo} is not one of them; work is pushed only to a separate private transfer repository')
+    if own:
         return (f'the configured transfer repository {repo} is a remote of this workspace itself; work is pushed only to '
                 'a separate private transfer repository')
     seen = visibility(repo, run)
@@ -313,7 +329,7 @@ def blob_id(data):
     return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
 
 
-def reach(workspace, commit, held_back, run=gh):
+def reach(workspace, commit, held_back, run=gh_routing):
     """For routing: whether the configured transfer repository can carry `commit` of `workspace`. None when none is
     configured, {'why': ...} when it cannot, else {'repo', 'files', 'bytes', 'left_out', 'workflows'}: the files that
     may leave by name and mode and their sizes (an upper bound: a file found not to be text at the launch stays out too,
