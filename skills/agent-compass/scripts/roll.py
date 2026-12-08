@@ -2160,23 +2160,44 @@ class DecisionReads:
     """The quota readings one roll takes to decide its route (decision_reading), the warnings a failed one leaves, and the
     first route a fresh reading passed over. One per roll: the decision and its reread share it."""
 
-    def __init__(self):
+    def __init__(self, explicit=None):
+        # `explicit`: the --usage-cache file the decision reads (None: the collector's own), the one file every
+        # freshness check and every plan of this roll reads.
+        self.explicit = explicit
         self.readings, self.warnings, self.attempted, self.first_route = [], [], set(), None
+        self.waited = 0.0          # seconds this roll has waited for readings; the whole roll is bounded by ROLL_READ_SECONDS
+        self.budget_warned = False
 
     def due(self, account, args):
-        """The quota source to read for `account` now, or None: no dry run, no account, an unmetered account, a source
-        already read in this roll, or a reading held that is recent enough to decide on."""
+        """The quota source to read for `account` now, or None: no dry run, no account, an unmetered account, a named
+        cache file (not the collector's: nothing can refresh it), a source already read in this roll, or a row held
+        that is recent enough to decide on. A source that is due when the roll's reading time is spent is not read, with
+        one warning."""
         if getattr(args, 'dry_run', False) or not account:
             return None
         if not decision_reading.reads_quota(account, account_fleet.load_accounts(read_only=True)):
             return None
+        if not decision_reading.refreshable(self.explicit):
+            return None
         source = decision_reading.quota_source(account)
-        return None if source in self.attempted or decision_reading.held_is_recent(source) else source
+        if source in self.attempted or decision_reading.held_is_recent(source, self.explicit):
+            return None
+        if self.waited >= decision_reading.ROLL_READ_SECONDS:
+            if not self.budget_warned:
+                self.budget_warned = True
+                self.warnings.append(
+                    f'This roll has waited {decision_reading.ROLL_READ_SECONDS} s for quota readings, so the reading of '
+                    f'{source} was not taken; the decision stands on the usage snapshot it was made on, which the launch uses too.')
+            return None
+        return source
 
     def read(self, source):
-        """One forced reading of `source`; True when it was taken. A failed one leaves its warning and nothing else."""
+        """One forced reading of `source`, waited for within what is left of the roll's reading time; True when it was
+        taken. A failed one leaves its warning and nothing else."""
         self.attempted.add(source)
-        record = decision_reading.read(source)
+        left = decision_reading.ROLL_READ_SECONDS - self.waited
+        record = decision_reading.read(source, timeout=min(decision_reading.READ_TIMEOUT_SECONDS, left))
+        self.waited += record['seconds']
         self.readings.append(record)
         if not record['ok']:
             self.warnings.append(decision_reading.warning(record))
@@ -2186,6 +2207,13 @@ class DecisionReads:
         passed = self.first_route if self.first_route not in (None, bundle_id) else None
         return {'readings': [{k: r[k] for k in ('source', 'read_at', 'seconds', 'ok', 'reason')} for r in self.readings],
                 **({'passed_over': passed} if passed else {})}
+
+
+def decision_usage(decision, args):
+    """The usage snapshot the launch checks: the one the decision was made on (its plan's `usage`), so the launch and
+    the decision see the same rows, and a collection that finishes later cannot change this launch's answer. A decision
+    without one (a record of an earlier shape) reads the cache as it stands."""
+    return decision.get('usage') or usage_reading.usage_snapshot(getattr(args, 'usage_cache', None))
 
 
 def _launchable(decision):
@@ -2203,7 +2231,7 @@ def _replan_args(args):
                               keep_whole=getattr(args, 'keep_whole', None))
 
 
-def _reread(decision, args, judge, reads):
+def reread(decision, args, judge, reads):
     """The automatic route, read where the plan chose it. A reading taken now is decided on by the same plan, run again
     over the allocation task the decision stored (never a new classification); this repeats for each source the new
     route reaches that this roll has not read. A failed reading keeps the decision it was made on."""
@@ -2221,17 +2249,14 @@ def _reread(decision, args, judge, reads):
 
 def _decide(args, judge, task, explicit_id, matched_worker, reads):
     """This roll's route decision. A route the caller names, or a worker it resumes, is read before its one decision,
-    which the reading cannot replace; an automatic route is read and re-planned (_reread). Returns (decision, None), or
+    which the reading cannot replace; an automatic route is read and re-planned (reread). Returns (decision, None), or
     (None, refusal) when a fact refuses a route the user named (RouteFactRefused)."""
     if explicit_id:
         # The caller named the worker: its route is the worker's own bundle, not what an automatic plan of this
         # task would choose. Model flags that name that same route (named_route_conflict refused any other), with
         # the user's words in --basis, are the user's naming: resume_out_of_routing needs them for a worker whose
         # route is out of automatic routing.
-        bundle = _resolve_worker_bundle(matched_worker)
-        source = reads.due((bundle or {}).get('account'), args)
-        if source:
-            reads.read(source)
+        bundle = _resolve_worker_bundle(matched_worker)      # read before the worker's gate (_run), not again here
         classified = judge.classify_pinned(task, args)
         return (classified['result'] if 'result' in classified else
                 judge.record_resume(args, task, classified, bundle, explicit_id)), None
@@ -2253,7 +2278,7 @@ def _decide(args, judge, task, explicit_id, matched_worker, reads):
             return None, refused
     args.stage = 'roll'
     decision, _ = judge.plan_stage({'task': task}, args)
-    return _reread(decision, args, judge, reads), None
+    return reread(decision, args, judge, reads), None
 
 
 def _run(args, judge):
@@ -2305,6 +2330,7 @@ def _run(args, judge):
     if host_session:
         task['host_session_id'] = host_session
     matched_worker = None
+    reads = DecisionReads(getattr(args, 'usage_cache', None))
     if parent and not args.dry_run:
         now = registry.utcnow()
         same_task = not getattr(args, 'new_worker', False)
@@ -2390,6 +2416,11 @@ def _run(args, judge):
                 )
             if fast_refused := fast_session_refusal(explicit_worker):
                 return _resume_refusal(base_out, explicit_id, 'resume_worker_fast_mode', fast_refused)
+            # The worker's quota gate reads the same fresh observation as the decision: its route is read before it.
+            if source := reads.due((_resolve_worker_bundle(explicit_worker) or {}).get('account'), args):
+                reads.read(source)
+            if reads.warnings:
+                base_out = dict(base_out, warnings=list(reads.warnings))
             if gate_reason := _worker_gate_refusal(explicit_worker, usage_cache_path=usage_cache_path):
                 return _resume_refusal(base_out, explicit_id, 'resume_worker_gated',
                                        gate_refusal_text(explicit_id, gate_reason))
@@ -2426,7 +2457,6 @@ def _run(args, judge):
                     **matched_worker['session_state'],
                 },
             }
-    reads = DecisionReads()
     with provider_inventory.snapshot():
         decision, refused = _decide(args, judge, task, explicit_id, matched_worker, reads)
     if decision is None:
@@ -2531,7 +2561,7 @@ def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_
     )
     access = task_access(args, decision_profile if isinstance(decision_profile, dict) else None)
     if use_paseo:
-        return paseo(args, out, decision, task, text, parent, usage_reading.usage_snapshot(args.usage_cache), judge=judge)
+        return paseo(args, out, decision, task, text, parent, decision_usage(decision, args), judge=judge)
     surface = 'herdr' if effective_host == 'herdr' else effective_host if effective_host in NATIVE_HOSTS else 'cli'
     placed = host_placement.place(surface, canonical_ws, default_cwd=host_placement.parent_cwd(),
                                   bundle=bundle, address=parent_address, native_spec=native_spec)
@@ -2540,7 +2570,7 @@ def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_
     landing = placed['cwd']
     if not canonical_ws and landing and access == 'write':
         out = same_cwd_warning(out, landing, parent)
-    usage = usage_reading.usage_snapshot(getattr(args, 'usage_cache', None))
+    usage = decision_usage(decision, args)
     new_worker_flag = bool(getattr(args, 'new_worker', False))
     is_handover = surface in NATIVE_HOSTS
     try:

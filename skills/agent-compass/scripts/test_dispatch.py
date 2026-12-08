@@ -5782,6 +5782,27 @@ class ContinuationRollTests(unittest.TestCase):
         b2.write_text('# Gate check, refusing window\n', encoding='utf-8')
         res, code = resume(b2, gate=(roll, '_worker_gate_refusal', {'return_value': 'quota window five_hour is unavailable'}))
         self.assertEqual((code, res['status'], res['cause']), (2, 'blocked', 'resume_worker_gated'), res)
+        # The worker's quota gate reads the quota the turn is decided on: a fresh reading of its route comes first, so a
+        # window the provider already reset is not refused on the cache's old meter (roll's explicit preflight).
+        b2b = self.root / 'g2b.md'
+        b2b.write_text('# Gate check, the reading comes before the gate\n', encoding='utf-8')
+        order = []
+
+        def gate(worker, usage_cache_path=None, accounts=None):
+            order.append('gate')
+            return None
+
+        def reading(source, timeout=None):
+            order.append(f'read:{source}')
+            return {'source': source, 'read_at': 'now', 'seconds': 0.0, 'ok': True, 'reason': None}
+        # The harness names its usage file (ROUTER_USAGE_CACHE), which no collection refreshes: this block stands for the
+        # collector's own file, the one a fresh reading writes.
+        with patch.object(decision_reading, 'refreshable', return_value=True), \
+                patch.object(decision_reading, 'held_is_recent', return_value=False), \
+                patch.object(decision_reading, 'read', side_effect=reading):
+            resume(b2b, gate=(roll, '_worker_gate_refusal', {'side_effect': gate}))
+        self.assertIn('gate', order, order)
+        self.assertTrue(order[0].startswith('read:') and order.index(order[0]) < order.index('gate'), order)
         b3 = self.root / 'g3.md'
         b3.write_text('# Gate check, model the account no longer offers\n', encoding='utf-8')
         import live_models
