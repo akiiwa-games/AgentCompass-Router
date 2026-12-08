@@ -37,6 +37,7 @@ NOTICE_INLINE = 8000        # an answer up to this long is in the notice whole, 
 NOTICE_SUMMARY = 1500
 NOTICE_PREFIX = 'agentcompass-second-opinion:'
 NOTICE_RETRY_SECONDS = (60, 300)    # waits before the retries of a notice the host did not take
+CLIENT_POLL_SECONDS = 10           # how often a run finishing a stopped one looks whether the client has ended
 NOT_SENT = ('prepared', 'ui_preflight_failed', 'ui_surface_busy', 'not_sent')   # dispatch_registry.CONSULT_NOT_SENT
 DECLINED = 'No second opinion: declined for this roll (--no-second-opinion).'
 ADVICE = ('It is advice from a reader that ran nothing: no test or command was run and nothing was verified on any '
@@ -196,31 +197,47 @@ def run(job_path, send=None):
     job_path = Path(job_path)
     job = json.loads(job_path.read_text(encoding='utf-8'))
     marker = job_path.with_suffix('.started')
+    me = {'pid': os.getpid(), 'started': _started(os.getpid()), 'at': datetime.now(timezone.utc).isoformat()}
     try:
         with open(marker, 'x', encoding='utf-8') as handle:
-            handle.write(json.dumps({'pid': os.getpid(), 'at': datetime.now(timezone.utc).isoformat()}))
+            handle.write(json.dumps(me))
     except FileExistsError:
-        return redeliver(job, job_path.with_suffix('.result.json'), send), 0
-    log = job_path.with_suffix('.log')
-    started = time.monotonic()
-    with open(log, 'wb') as handle:
+        return resume(job, job_path, send)
+    began = time.monotonic()
+    with open(job_path.with_suffix('.log'), 'wb') as handle:
         try:
-            code = subprocess.run(job['command'], stdin=subprocess.DEVNULL, stdout=handle, stderr=handle,
-                                  timeout=RUN_SECONDS,
-                                  creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0).returncode
-        except subprocess.TimeoutExpired:
-            code = None
+            client = subprocess.Popen(job['command'], stdin=subprocess.DEVNULL, stdout=handle, stderr=handle,
+                                      creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         except OSError as exc:
             handle.write(f'{exc}\n'.encode())
             code = None
-    result = dict(outcome(job['out'], code, log.read_text(encoding='utf-8', errors='replace')),
-                  out=job['out'], seconds=round(time.monotonic() - started))
+        else:
+            # The client's process goes into the marker: a later run of a job whose runner died tells from it whether
+            # the client still runs (resume).
+            marker.write_text(json.dumps(dict(me, client={'pid': client.pid, 'started': _started(client.pid)})),
+                              encoding='utf-8', newline='\n')
+            try:
+                code = client.wait(timeout=RUN_SECONDS)
+            except subprocess.TimeoutExpired:
+                client.kill()
+                client.wait()
+                code = None
+    return finish(job, job_path, code, round(time.monotonic() - began), send)
+
+
+def finish(job, job_path, code, seconds, send, retry=False):
+    """What became of the consultation, from its output folder, told to the parent and saved as the job's result."""
+    try:
+        log_text = job_path.with_suffix('.log').read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        log_text = ''
+    result = dict(outcome(job['out'], code, log_text), out=job['out'], seconds=seconds)
     if result['status'] == 'not_sent' and (held := release_seat(job.get('dispatch_id'), job.get('parent_id'),
                                                                 f"nothing was sent: {result['reason']}")):
         result['seat'] = held
     result['notice_text'] = notice(job, result)
     if job.get('notify') and job.get('parent_id'):
-        result['notice'] = deliver(job, result['notice_text'], send or _host_call())
+        result['notice'] = deliver(job, result['notice_text'], send or _host_call(), retry=retry)
         for wait in NOTICE_RETRY_SECONDS:
             if result['notice']['sent'] or result['notice'].get('error') == 'parent_unavailable':
                 break
@@ -230,21 +247,51 @@ def run(job_path, send=None):
     return result, {'completed': 0, 'not_sent': 1, 'incomplete': 3}.get(result['status'], 3)
 
 
-def redeliver(job, result_path, send=None):
-    """A second run of a started job: nothing is sent to the advisor again; a notice its first run could not deliver is
-    delivered now (as a retry), else what the first run left is said."""
+def resume(job, job_path, send=None):
+    """A run of a job already started. The prompt is never sent again. A notice the first run could not deliver is
+    delivered now; a first run whose process is gone without a result (stopped half-way) is finished here from the
+    client's output folder, once the client has ended, its notice under the same id (as a retry). While the first run
+    still runs, or cannot be told, it tells the parent itself."""
+    result_path = job_path.with_suffix('.result.json')
+    said = {'status': 'already_started', 'out': job['out'],
+            'next': f"This second opinion was already started; nothing was sent again. Its answer arrives in {job['out']}."}
+    if result_path.exists():
+        return redeliver(job, result_path, send, said), 0
+    try:
+        first = json.loads(job_path.with_suffix('.started').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        first = {}
+    if _runs(first) is not False:
+        return said, 0
+    deadline = (_parse(first.get('at')) or datetime.now(timezone.utc)) + timedelta(seconds=RUN_SECONDS)
+    while isinstance(first.get('client'), dict) and _runs(first['client']) and datetime.now(timezone.utc) < deadline:
+        time.sleep(CLIENT_POLL_SECONDS)
+    return finish(job, job_path, None, None, send, retry=True)
+
+
+def redeliver(job, result_path, send, said):
+    """A notice the first run saved but could not deliver, delivered now (as a retry); else what the first run left."""
     try:
         done = json.loads(result_path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         done = None
-    said = {'status': 'already_started', 'out': job['out'],
-            'next': f"This second opinion was already started; nothing was sent again. Its answer arrives in {job['out']}."}
     if not (done and job.get('notify') and job.get('parent_id') and done.get('notice_text')
             and not (done.get('notice') or {}).get('sent')):
         return said
     done['notice'] = deliver(job, done['notice_text'], send or _host_call(), retry=True)
     _save(result_path, done)
     return dict(said, notice=done['notice'])
+
+
+def _started(pid):
+    import dispatch_registry
+    return dispatch_registry.process_started(pid)
+
+
+def _runs(process):
+    """Whether the process a marker names still runs: True, False (certainly not), or None (cannot be told)."""
+    import dispatch_registry
+    return dispatch_registry.process_runs(process.get('pid'), process.get('started'))
 
 
 def _host_call():
