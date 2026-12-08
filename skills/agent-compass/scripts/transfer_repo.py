@@ -21,8 +21,8 @@ here runs. With it, a commit that no stranger can fetch reaches a runner whose d
   (it checks the tree id to show it holds exactly those files). It records the push before it is made (one file per push in `transfer-pushes/`); `remove` deletes such a branch, and only one this module
   recorded. The push and the deletion use the user's own `gh` login on this machine; no credential goes to a runner.
 - `collected` removes the branch a transfer manifest names (the result was collected, or the task was seen failed);
-  `sweep` removes every recorded branch older than KEEP_SECONDS, at each push and each collection, so a branch whose
-  task nobody collects ends by its age.
+  `sweep` removes every recorded branch older than KEEP_SECONDS, at each push, each collection and each tray collector
+  tick (tray/usage_collect.py), so a branch whose task nobody collects ends by its age without another transfer.
 """
 import base64
 import gzip
@@ -54,7 +54,10 @@ PUSH_SECONDS = 600
 # What the runner's git is told so that `git add` stores each file byte for byte (no line-ending or filter conversion
 # from the repository's own .gitattributes): $GIT_DIR/info/attributes outranks every other attributes file.
 VERBATIM = '* -text -eol -crlf -filter -ident'
-COMMITTER = ('-c', 'user.name=AgentCompass transfer', '-c', 'user.email=transfer@agentcompass.invalid')
+# The one identity a transfer commit carries. author.* and committer.* outrank user.* in git's configuration, and a
+# value given with -c outranks every configuration file (system, global, the repository's own): all four are given.
+IDENTITY = tuple(arg for key in ('user', 'author', 'committer') for arg in (
+    '-c', f'{key}.name=AgentCompass transfer', '-c', f'{key}.email=transfer@agentcompass.invalid'))
 
 
 def state_dir():
@@ -117,9 +120,17 @@ def gh(*args, timeout=GH_SECONDS):
         return 127, '', 'gh is not installed'
     try:
         proc = subprocess.run([executable, *args], capture_output=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        return 1, '', f'gh did not answer within {timeout:g} s'
+    except OSError as exc:
         return 1, '', str(exc)
     return proc.returncode, proc.stdout.decode('utf-8', 'replace'), proc.stderr.decode('utf-8', 'replace')
+
+
+def gh_routing(*args):
+    """gh as routing asks it (reach): bounded like routing's one other network request (workspace_transfer
+    PROBE_SECONDS), so a gh that hangs costs a routing decision seconds, not a minute; no answer excludes the runner."""
+    return gh(*args, timeout=workspace_transfer.PROBE_SECONDS)
 
 
 def visibility(repo, run=gh):
@@ -152,16 +163,20 @@ def remote_url(repo):
 
 
 def own_remote(workspace, repo):
-    """Whether `repo` is one of the workspace's own remotes (any URL form of github.com/<repo>)."""
+    """Whether `repo` is one of the workspace's own remotes, or None when the remotes cannot be read. A remote counts
+    when its URL ends in <owner>/<name> (`.git` optional) whatever the host and form (https, scp-like, ssh:// on any
+    port, a host alias of the user's ssh configuration), since which host an alias names cannot be known here."""
     try:
         proc = subprocess.run(['git', '-C', workspace, 'remote', '-v'], capture_output=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    wanted = repo.lower()
+        return None
+    if proc.returncode != 0:
+        return None
+    wanted = repo.lower().split('/')
     for line in proc.stdout.decode('utf-8', 'replace').splitlines():
-        url = (line.split() + ['', ''])[1].lower()
-        found = re.search(r'github\.com[:/]+([^/]+/[^/]+?)(?:\.git)?/?$', url)
-        if found and found.group(1) == wanted:
+        url = (line.split() + ['', ''])[1].lower().rstrip('/')
+        url = url[:-len('.git')] if url.endswith('.git') else url
+        if re.split(r'[:/\\]+', url)[-2:] == wanted:
             return True
     return False
 
@@ -169,7 +184,11 @@ def own_remote(workspace, repo):
 def permit(workspace, repo, run=gh):
     """Why `repo` may not take a push from `workspace`, or None: only a repository GitHub calls private (not public, not
     internal, not unreadable) that is not one of the workspace's own remotes. Asked at routing and again at the push."""
-    if own_remote(workspace, repo):
+    own = own_remote(workspace, repo)
+    if own is None:
+        return (f"this workspace's git remotes could not be read, so it is not known that the configured transfer "
+                f'repository {repo} is not one of them; work is pushed only to a separate private transfer repository')
+    if own:
         return (f'the configured transfer repository {repo} is a remote of this workspace itself; work is pushed only to '
                 'a separate private transfer repository')
     seen = visibility(repo, run)
@@ -310,7 +329,7 @@ def blob_id(data):
     return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
 
 
-def reach(workspace, commit, held_back, run=gh):
+def reach(workspace, commit, held_back, run=gh_routing):
     """For routing: whether the configured transfer repository can carry `commit` of `workspace`. None when none is
     configured, {'why': ...} when it cannot, else {'repo', 'files', 'bytes', 'left_out', 'workflows'}: the files that
     may leave by name and mode and their sizes (an upper bound: a file found not to be text at the launch stays out too,
@@ -405,7 +424,7 @@ def _git_push(repo, branch, message, rows, blobs, objects):
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
 
         def git(*args, data=None):
-            proc = subprocess.run(['git', '--git-dir', scratch, *COMMITTER, *args], input=data, capture_output=True,
+            proc = subprocess.run(['git', '--git-dir', scratch, *IDENTITY, *args], input=data, capture_output=True,
                                   timeout=PUSH_SECONDS, env={**env, 'GIT_INDEX_FILE': index})
             if proc.returncode != 0:
                 raise OSError(f'git {args[0]} failed: ' + proc.stderr.decode('utf-8', 'replace').strip()[:300])

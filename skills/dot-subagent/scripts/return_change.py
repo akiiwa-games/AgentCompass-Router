@@ -159,7 +159,9 @@ def changes(root, transfer, patch, tree):
 def collect(message, manifest, saved_dir, get=github_return.gh_get):
     """Collect the change a runner returned through the return branch into the workspace of `manifest`. Returns
     [(path, status)] (unpack_files.APPLY_SAYS keys: 'ok' written, 'removed', 'same', or why not written). Raises
-    Refused when the return does not check out (nothing is written), NotFetched when it cannot be read now."""
+    Refused when the return does not check out (nothing is written), NotFetched when it cannot be read now. A collection
+    after the first works from the change the first saved beside the manifest (what the runner wrote may be gone by
+    then): a file already written says 'same', one the first could not write is written now."""
     transfer = manifest['transfer']
     returns, given = transfer['returns'], transfer['tree']
     tree, line = reported(message)
@@ -171,15 +173,25 @@ def collect(message, manifest, saved_dir, get=github_return.gh_get):
                           f'`FILE {PATCH} ...` line naming the returned change')
         _mark(saved_dir)
         return []
-    try:
-        patch = fetch(transfer['repo'], returns, line, get)
-    except NotFetched:
-        raise
-    except Refused:
-        _mark(saved_dir)        # read, and refused for good: what the runner wrote may go
-        raise
-    _mark(saved_dir)
-    (Path(saved_dir) / PATCH).write_bytes(patch)
+    saved = Path(saved_dir) / PATCH
+    if (Path(saved_dir) / READ_MARK).exists():
+        if not saved.is_file():
+            raise Refused('the returned change was read at an earlier collection and refused there, so it is not read '
+                          'again')
+        patch = saved.read_bytes()
+        if len(patch) != int(line[1]) or hashlib.sha256(patch).hexdigest() != line[2].lower():
+            raise Refused(f'the returned change saved at {saved} is not the {line[1]} bytes with sha256 '
+                          f'{line[2].lower()} the reply reports')
+    else:
+        try:
+            patch = fetch(transfer['repo'], returns, line, get)
+        except NotFetched:
+            raise
+        except Refused:
+            _mark(saved_dir)        # read, and refused for good: what the runner wrote may go
+            raise
+        saved.write_bytes(patch)
+        _mark(saved_dir)            # saved here first: from now on a collection reads it from here
     root = Path(manifest['root']).resolve()
     shown = manifest.get('files') or {}
     planned, seen = [], set()

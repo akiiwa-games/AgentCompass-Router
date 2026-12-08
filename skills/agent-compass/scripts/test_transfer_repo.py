@@ -76,11 +76,42 @@ class OnlyAPrivateSeparateRepositoryCarriesWork(Configured):
         git(ws, 'remote', 'add', 'origin', 'git@github.com:owner/dot-transfer.git')
         self.assertIn('remote of this workspace', tr.reach(ws, commit, {}, run=private)['why'])
 
+    def test_the_own_remote_guard_holds_for_any_url_form_and_refuses_when_the_remotes_cannot_be_read(self):
+        # Rule (transfer_repo.own_remote, permit): a remote of the same <owner>/<name> in any form (an ssh host alias,
+        # ssh on port 443) is the project's own; remotes that cannot be read refuse the push.
+        for url in ('git@github-work:Owner/Dot-Transfer.git', 'ssh://git@ssh.github.com:443/owner/dot-transfer.git/'):
+            ws = repository(self.root / str(abs(hash(url))), {'a.py': 'x = 1\n'})
+            git(ws, 'remote', 'add', 'origin', url)
+            with self.subTest(url=url):
+                self.assertIn('remote of this workspace', tr.permit(ws, 'owner/dot-transfer', run=private))
+        plain = self.root / 'not-a-repository'
+        plain.mkdir()
+        self.assertIn('could not be read', tr.permit(str(plain), 'owner/dot-transfer', run=private))
+
+    def test_routing_waits_for_the_visibility_read_only_as_long_as_its_probe_and_no_answer_excludes(self):
+        # Rule (transfer_repo.reach, gh_routing): routing's gh call is bounded by workspace_transfer.PROBE_SECONDS, and
+        # a gh that does not answer within it leaves the transfer out with that reason.
+        ws = repository(self.root / 'ws', {'a.py': 'x = 1\n'})
+        commit = subprocess.run(['git', '-C', ws, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        self.configure()
+        waited, real = [], subprocess.run
+
+        def hanging(command, **kw):
+            if command[0] != 'gh':
+                return real(command, **kw)
+            waited.append(kw['timeout'])
+            raise subprocess.TimeoutExpired(command, kw['timeout'])
+        with patch.object(tr.shutil, 'which', return_value='gh'), patch.object(tr.subprocess, 'run', hanging):
+            why = tr.reach(ws, commit, {})['why']
+        self.assertEqual(waited, [wt.PROBE_SECONDS])
+        self.assertIn(f'did not answer within {wt.PROBE_SECONDS} s', why)
+
 
     def test_the_push_asks_again_and_carries_the_transfer_identity_whatever_the_environment_says(self):
         # Rule (transfer_repo.push, _git_push): the permission is asked again at the push, and nothing is built or
         # pushed when it no longer holds; the pushed commit has no parent, the files' tree and the transfer identity, also
-        # with GIT_AUTHOR_* / GIT_COMMITTER_* set (a local bare repository stands for GitHub).
+        # with GIT_AUTHOR_* / GIT_COMMITTER_* set and a git configuration that names an author and a committer (a local
+        # bare repository stands for GitHub).
         ws = repository(self.root / 'ws', {'a.txt': 'a\n'})
         commit = subprocess.run(['git', '-C', ws, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
         reads = {'form': 'branch', 'reads_by': 'its connector'}
@@ -90,6 +121,12 @@ class OnlyAPrivateSeparateRepositoryCarriesWork(Configured):
         subprocess.run(['git', 'init', '-q', '--bare', str(bare)], check=True)
         stranger = {'GIT_AUTHOR_NAME': 'Someone', 'GIT_AUTHOR_EMAIL': 'someone@example.invalid',
                     'GIT_COMMITTER_NAME': 'Someone', 'GIT_COMMITTER_EMAIL': 'someone@example.invalid'}
+        home = self.root / 'home'
+        home.mkdir()
+        (home / '.gitconfig').write_text('[user]\n\tname = Real Person\n\temail = real.person@example.invalid\n'
+                                         '[author]\n\tname = Real Person\n\temail = real.person@example.invalid\n'
+                                         '[committer]\n\temail = real.committer@example.invalid\n', encoding='utf-8')
+        stranger.update(HOME=str(home), USERPROFILE=str(home))
         with patch.object(tr, 'remote_url', return_value=str(bare)), patch.dict(os.environ, stranger):
             pushed = tr.push(ws, commit, {}, 'owner/dot-transfer', reads, 'j1', run=private)
         shown = subprocess.run(['git', '--git-dir', str(bare), 'log', '-1', '--format=%an <%ae>|%cn <%ce>|%T|%P',
