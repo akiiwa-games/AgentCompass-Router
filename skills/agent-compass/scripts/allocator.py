@@ -331,6 +331,8 @@ def plan(raw_task, usage, now=None, unavailable=(), records=None, accounts=None,
                   and account_fleet.row_key(c['bundle']['model'], accounts) != account_fleet.row_key(top['bundle']['model'], accounts)), None)
     margin = round(top['score'] - rival['score'], 4) if rival is not None and not forced else None
     decision['margin'] = margin
+    if top.get('unreadable_warning') and top['unreadable_warning'] not in decision.get('warnings', ()):
+        decision.setdefault('warnings', []).append(top['unreadable_warning'])
     if top.get('data_errors'):
         for note in top.get('notes') or ():
             if str(note).startswith('data error:'):

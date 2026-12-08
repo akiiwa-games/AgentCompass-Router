@@ -171,6 +171,30 @@ def local_estimate_warning(account, model, wid, remaining, need_pct, margin_pct)
             "vendor's reading), so it may stop at the vendor's limit; launched because the user named it")
 
 
+def transfer_unreadable_note(account, model, seen):
+    return (f"{account}/{model}: this account was seen unable to read the private transfer repository the work "
+            f"reaches it through ({seen['why']}); launched because the user named it, and the run finds out")
+
+
+def named_unreadable_warning(bundle, accounts, workspace=None, profile=None, *, without_workspace=False):
+    """The warning `evaluate_bundle` writes when a named account passes an unreadable transfer-repository record:
+    evaluated on `workspace` when one was read, or for standalone `record` (which reads no `--workspace`) when the
+    model declares `transfer_repository` and the account is marked unreadable on the configured repository."""
+    model = account_fleet.canonical(bundle.get('model'), accounts)
+    info = account_fleet.model_spec(accounts, model)
+    if info.get('excluded_when') != 'local_only':
+        return None
+    if isinstance(workspace, dict):
+        chosen = workspace_transfer.transfer(info.get('workspace_access'), workspace,
+                                             workspace_transfer.writes(workspace, profile))
+        if chosen.get('mode') != 'transfer':
+            return None
+    elif not without_workspace or not (info.get('workspace_access') or {}).get('transfer_repository'):
+        return None
+    seen = transfer_repo.unreadable(bundle['account'], transfer_repo.configured())
+    return transfer_unreadable_note(bundle['account'], model, seen) if seen else None
+
+
 def pin_matched_ids(task, ctx):
     """Bundle ids in `ctx['bundles']` named by `task`'s model/bundle constraint over `account_fleet.pin_pool` (every bundle
     existing on the addressed accounts, before any filter of preference, availability, discovery state, modality or effort,
@@ -404,12 +428,14 @@ def evaluate_bundle(bundle, task, ctx):
                                                                                      transfer_repo.configured())):
             # A local observation of this account and the configured repository, found by trying
             # (transfer_repo.mark_unreadable): it ends by its time, or when a run of the account is seen reading that
-            # repository after it. Aged, not a fact of now: a route the user names passes it and its run finds out.
+            # repository after it. Aged, not a fact of now: an account the user names passes it and its run finds out.
             until = datetime.fromtimestamp(seen['until']).astimezone().isoformat(timespec='minutes')
             said = (f"this account was seen unable to read the private transfer repository the work reaches it through "
                     f"({seen['why']})")
-            if user_named or pin_hit or task.get('pinned_bundle') == bundle['id']:
-                result['notes'].append(f'{said}; launched because the user named it, and the run finds out')
+            if user_named or bundle['id'] in (task.get('pinned_bundle'), task.get('constraint_bundle')):
+                note = transfer_unreadable_note(bundle['account'], model, seen)
+                result['unreadable_warning'] = note
+                result['notes'].append(note)
             else:
                 task_exclude(f"the work reaches this worker through the private transfer repository, and {said}; "
                              f"it is tried for such work again after {until}")

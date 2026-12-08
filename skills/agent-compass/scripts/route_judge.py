@@ -333,13 +333,14 @@ def record_constraint(args, task=None, classified=None):
         c_model, account_fleet.row_spec(accounts, c_model)) if getattr(args, 'fast', False) else None
     fast_requested = bool(getattr(args, 'fast', False)) and not fast_not_applied
     fact = _check_record_launch(args, pin, quota_bundle, overlaid_accounts, usage, now, timed_by_plan=planned)
+    plan_row = None
     if planned:
         plan_accounts, plan_bundle = overlaid_accounts, quota_bundle
         if resolved_plan_bundle and not chosen:
             plan_accounts = copy.deepcopy(overlaid_accounts)
             plan_accounts['accounts'][args.account]['bundles'][resolved_plan_bundle['id']] = resolved_plan_bundle
             plan_bundle = {**quota_bundle, 'id': resolved_plan_bundle['id'], 'bundle_id': resolved_plan_bundle['id']}
-        _check_named_plan_row(task, classified, plan_bundle, plan_accounts, usage, now, fast_requested, fact=fact)
+        plan_row = _check_named_plan_row(task, classified, plan_bundle, plan_accounts, usage, now, fast_requested, fact=fact)
     unobserved = quota_unobserved(overlaid_accounts, usage, quota_bundle)
     # A model the user names on a held account or model is the probe that can lift the hold: it goes, with a warning.
     retrying = provider_retry.reason(quota_bundle, provider_retry.active(now=now))
@@ -392,8 +393,21 @@ def record_constraint(args, task=None, classified=None):
     # policy. The ledger marks the row (decision_ledger.automatic_routing_marker).
     policy = host_policy.load_policy()
     if args.constraint == 'user_override':
-        warnings = [*(f'{text}; launched because the user named it in this request'
-                      for text in automatic_routing_texts(bundle, accounts, cadence)), *warnings]
+        import candidate_eval
+        ws_fact = ((reviewed_task or {}).get('needs') or {}).get('workspace')
+        unreadable_warn = (
+            plan_row.get('unreadable_warning') if plan_row is not None
+            else candidate_eval.named_unreadable_warning(
+                bundle, overlaid_accounts, ws_fact, (reviewed_task or {}).get('profile'),
+                without_workspace=not getattr(args, '_from_roll', False),
+            )
+        )
+        warnings = [
+            *([unreadable_warn] if unreadable_warn else []),
+            *(f'{text}; launched because the user named it in this request'
+              for text in automatic_routing_texts(bundle, accounts, cadence)),
+            *warnings,
+        ]
     elif not host_policy.account_allowed(policy, args.account):
         outside = host_policy.outside_routing(args.account)
         result['host_policy_violation'] = {
@@ -634,12 +648,13 @@ def _check_named_plan_row(task, classified, quota_bundle, accounts, usage, now, 
     if fact:
         raise fact.timed_by(row, accounts, now)     # a launch fact, timed by the row (`prepare` does the same)
     if row is None:
-        return      # nothing of it ranked: the re-check before launch answers it (no longer matches)
+        return None     # nothing of it ranked: the re-check before launch answers it (no longer matches)
     exclusions, waits = dispatch_registry.plan_row_holds(row, True)
     if exclusions or waits:
         # The same holds `prepare` refuses on (a stale reading holds no named route: candidate_eval), so the record
         # lets through exactly what the re-check before launch lets through.
         raise dispatch_registry.named_route_refusal(row, exclusions, waits, accounts, now, user_named=True)
+    return row
 
 
 def _compare_with_router(result, task, usage, now, chosen, fast_requested, classified):

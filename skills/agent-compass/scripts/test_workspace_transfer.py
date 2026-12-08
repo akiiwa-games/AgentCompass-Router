@@ -600,11 +600,88 @@ class AnAccountThatCouldNotReadTheTransferRepositoryIsOutOfThatWorkForAWhile(Bas
         transfer_repo.readable(account, 'owner/transfer', marked_at + 60)
         self.assertIsNone(transfer_repo.unreadable(account, 'owner/transfer'))
 
-    def test_a_route_the_user_names_is_not_refused_by_it(self):
-        # Rule (candidate_eval): the mark is an aged observation, not a fact of now, so it holds like a preference: a
-        # route the user names is not excluded by it, and the run finds out.
+    def test_a_bare_model_name_does_not_pass_it_and_refuses_with_the_end_time_when_every_account_is_marked(self):
+        # Rule (candidate_eval, allocator.named_pin_block): a bare model pin does not pass an account's unreadable
+        # record; another account of that model takes the work, and when every account of that model is marked the
+        # refusal names the unreadable exclusion with the time it ends.
+        from datetime import datetime
+        accounts = copy.deepcopy(self.accounts)
+        for m in self.remote_rows(accounts):
+            accounts['models'][m]['workspace_access'] = dict(self.imports)
+        probe_task = dict(tra.with_profile({'work_kind': 'code_implementation', 'difficulty': 'hard', 'expected_hours': 0.5}),
+                          needs={'workspace': self.through})
+        first_cand = next(
+            c for c in allocator.plan(probe_task, self.usage, self.now, accounts=accounts)['ranking']
+            if c['bundle']['model'] in self.remote_rows(accounts)
+            and not accounts['models'][c['bundle']['model']].get('advisor_only')
+        )
+        model = first_cand['bundle']['model']
+        acct_a = first_cand['bundle']['account']
+        acct_b = f'{acct_a}-second'
+        second_spec = copy.deepcopy(accounts['accounts'][acct_a])
+        second_spec['bundles'] = {
+            f'{bid}-second': dict(b, id=f'{bid}-second', bundle_id=f'{bid}-second', account=acct_b)
+            for bid, b in second_spec['bundles'].items() if b.get('model') == model
+        }
+        accounts['accounts'][acct_b] = second_spec
+        usage = copy.deepcopy(self.usage)
+        if acct_a in usage.get('accounts', {}):
+            usage['accounts'][acct_b] = copy.deepcopy(usage['accounts'][acct_a])
+        allowed = {'allowed_accounts': [*accounts['accounts']]}
+
+        transfer_repo.mark_unreadable(acct_a, 'owner/transfer', 'the import call answered 13')
+        task = dict(probe_task, constraints={'model': model})
+        one_marked = allocator.plan(copy.deepcopy(task), usage, self.now, accounts=accounts, host_policy_config=allowed)
+        row_a = next(c for c in one_marked['ranking'] if c['bundle']['account'] == acct_a and c['bundle']['model'] == model)
+        self.assertTrue([r for r in row_a['excluded'] if 'seen unable to read' in r], row_a['excluded'])
+        self.assertEqual(one_marked['selected_bundle']['account'], acct_b)
+
+        for c in one_marked['ranking']:
+            if c['bundle']['model'] == model:
+                transfer_repo.mark_unreadable(c['bundle']['account'], 'owner/transfer', 'the import call answered 13')
+        until = datetime.fromtimestamp(
+            transfer_repo.unreadable(acct_a, 'owner/transfer')['until']
+        ).astimezone().isoformat(timespec='minutes')
+        all_marked = allocator.plan(copy.deepcopy(task), usage, self.now, accounts=accounts, host_policy_config=allowed)
+        self.assertEqual((all_marked['choice'], all_marked['decision'].get('blocked')), ('none', 'named_model_unavailable'))
+        self.assertIn('seen unable to read', all_marked['decision']['reason'])
+        self.assertIn(f'after {until}', all_marked['decision']['reason'])
+        self.assertIn(f'after {until}', all_marked['next'])
+
+    def test_a_route_the_user_names_is_not_refused_by_it_and_roll_and_record_say_the_warning(self):
+        # Rule (candidate_eval, route_judge.record_constraint, roll): an account the user names itself passes the
+        # unreadable record, and the note `candidate_eval` writes reaches the caller in `warnings` of both `record` and
+        # `roll`.
+        import route_judge
         accounts, remote = self.marked()
-        named = remote[0]['id']
+        chosen = next(c for c in remote if not accounts['models'][c['bundle']['model']].get('advisor_only'))
+        named = chosen['id']
         _, pinned = self.marked(route={'pinned_bundle': named})
         row = next(c for c in pinned if c['id'] == named)
         self.assertFalse([r for r in row['excluded'] if 'seen unable to read' in r], row['excluded'])
+
+        bundle = chosen['bundle']
+        ws = repository(self.root / 'unreadable-ws', {'big.txt': 'x' * 2000})
+        profile = dict(tra.with_profile({'work_kind': 'code_implementation', 'difficulty': 'hard',
+                                         'expected_hours': 0.5})['profile'])
+        rec_args = route_judge.build_parser().parse_args([
+            'record', '--provider', bundle['provider'], '--account', bundle['account'], '--model', bundle['model'],
+            '--constraint', 'user_override', '--basis', f"user said run on {bundle['account']}",
+        ])
+        roll_args = route_judge.build_parser().parse_args([
+            'roll', '--brief', str(self.brief_file()), '--workspace', str(ws),
+            '--provider', bundle['provider'], '--account', bundle['account'], '--model', bundle['model'],
+            '--basis', f"user said run on {bundle['account']}", '--dry-run', '--score',
+        ])
+        roll_args.brief = roll_args.brief[0]
+        with patch.object(transfer_repo, 'visibility', return_value='private'), \
+                patch.object(account_fleet, 'load_accounts', return_value=copy.deepcopy(accounts)), \
+                patch.object(route_judge.usage_reading, 'usage_snapshot', return_value=copy.deepcopy(self.usage)), \
+                patch.object(route_judge.provider_inventory, 'merge_usage', side_effect=lambda u, *a, **k: u), \
+                patch.object(route_judge.provider_inventory, 'unavailable_reason', return_value=None), \
+                patch.object(scorer_client, 'score_task', return_value=(profile, {'source': 'system_one', 'model': 'm'})):
+            recorded = route_judge.record_constraint(rec_args)
+            rolled, code = roll.run(roll_args, route_judge)
+        self.assertEqual(code, 0)
+        self.assertTrue([w for w in recorded.get('warnings') or () if 'seen unable to read' in w], recorded.get('warnings'))
+        self.assertTrue([w for w in rolled.get('warnings') or () if 'seen unable to read' in w], rolled.get('warnings'))
