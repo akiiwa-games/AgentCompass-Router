@@ -4336,7 +4336,10 @@ def test_followup_start_never_waits_for_the_detached_connection():
     worker = mock.Mock()
     # A connect that would be slow if the hook waited on the observer.
     worker.wait.side_effect = lambda *_: time.sleep(0.3)
-    with mock.patch.object(flow.registry, 'followup_watch_row', return_value={'state': 'completed'}), \
+    # The observer is armed only with provider retry on and the shipped bridge: pin both, whatever the run's env holds.
+    env = {k: v for k, v in os.environ.items() if k not in ('ROUTER_PROVIDER_RETRY', 'ROUTER_PASEO_BRIDGE')}
+    with mock.patch.dict(os.environ, env, clear=True), \
+            mock.patch.object(flow.registry, 'followup_watch_row', return_value={'state': 'completed'}), \
             mock.patch.object(flow.subprocess, 'Popen', return_value=worker) as spawn:
         started = time.monotonic()
         assert flow.start_followup_watch('d1', 'worker', 'parent', '2026-12-08T14:00:00Z')
