@@ -15,3 +15,4 @@
 - **2026-12-07 · remote-routes-still-not-first · 远端路线用不上的真因：未推送的工作送不出去**：推到私有中转仓库，远端按提交取用 <!-- kd:d-77b59bec9b -->
 - **2026-12-08 · gemini-github-link · Gemini 读私有中转仓库要先关联 GitHub：是否关联**：在一个 Gemini 账号上关联 GitHub，随后实测 <!-- kd:d-c0c9db83a9 -->
 - **2026-12-08 · release-clean-machine-check-remote · 沙箱验证移到远端：Dot 跑不了 Windows，改用哪里**：把安装包的安装、使用、卸载检查移到 GitHub Windows 运行机，本机不再开沙箱 <!-- kd:d-cba6d05dc0 -->
+- **2026-12-08 · gemini-app-routable · Gemini app 浏览器没开时，过了重置的窗口怎么读**：过了重置的窗口按重置后已清零读，下次重置往后推一个窗口长度；被选中时由任务运行自己启动 Chrome（最小化，跑完关掉）｜备注：主会话依惯例确认：依既有决议代答：方案 B 违反用户 2026-11-05 定的「检查不在桌面弹窗」规则，也违反产品现有设计（gemini_task.py 文档：从不为读额度启动已停止的浏览器）。方案 A 沿用路由器已有的整窗重置假设（quota_pools.after_reset），真撞到额度用完会锁到页面给的重置时间并自行解除，符合「不留只能靠人解开的状态」（2026-11-24）。 <!-- kd:d-c88a880dea -->
