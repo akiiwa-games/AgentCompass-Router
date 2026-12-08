@@ -151,7 +151,7 @@ class StageTableTests(RecordCli):
                        '--parent-host', 'paseo'], None),
                      (['roll', '--task', 'x', '--dry-run', '--no-score', '--workspace', w, '--apply-to', w], None),
                      (['roll', '--task', 'x', '--resume', 'agent-1', '--new-worker'], None),
-                     (['roll', '--brief', T, '--dry-run'] + named + ['--trigger', 'workflow', '--specialty', 's',
+                     (['roll', '--brief', T, '--dry-run', '--no-second-opinion'] + named + ['--trigger', 'workflow', '--specialty', 's',
                                                                        '--reason-category', 'other', '--accounts', 'codex'],
                       None),
                      (['roll', '--task', 'one thing', '--score', '--local-only', 'secrets', '--access', 'read-only',

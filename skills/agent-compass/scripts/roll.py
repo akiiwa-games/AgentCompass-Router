@@ -734,6 +734,7 @@ def dry_run_answer(out, args, decision, workspace):
     if bundle.get('provider') in host_placement.REMOTE_SURFACES and (
             remote := remote_workspace(args, decision, bundle, workspace)):
         out = dict(out, remote_workspace=workspace_transfer.preview(remote['state'], remote['chosen']))
+    declined = getattr(args, 'no_second_opinion', False)
     try:
         found = second_opinion.route(decision)
     except Exception as exc:    # noqa: BLE001 - as at a launch (with_second_opinion): the dry run's answer stands
@@ -742,7 +743,7 @@ def dry_run_answer(out, args, decision, workspace):
                                                                f'({type(exc).__name__}: {str(exc)[:200]}).'})
     if found is not None:
         out = dict(out, second_opinion={'sent': False, 'said': (
-            second_opinion.DECLINED if getattr(args, 'no_second_opinion', False) else
+            second_opinion.DECLINED if declined else
             second_opinion.held_line(found) if found['why'] else
             f"A launch would also send this brief to {found['label']} as a second opinion beside the worker.")})
     return dict(out, launched=False, dispatch_mode='dry_run', caller_action='none',

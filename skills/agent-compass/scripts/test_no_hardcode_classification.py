@@ -220,6 +220,26 @@ REASON_EXEMPT_CONTAINERS = frozenset({
 # `test_allowlist_entries_all_match_live_ast_statements`.
 ALLOWED_TAINT_SINK_STATEMENTS = {
     (
+        'skills/agent-compass/scripts/dispatch_registry.py',
+        '_consult_state',
+        "names = [p for p in brief.parent.iterdir() if p.is_dir() and p.name.startswith(f'{brief.stem}-consult-')]",
+    ): "finds a consultation's output folders by the brief file's own name (a path, not the task's text)",
+    (
+        'skills/agent-compass/scripts/dispatch_registry.py',
+        '_consult_state',
+        "named = datetime.strptime(folder.name[len(brief.stem) + len('-consult-'):], CONSULT_STAMP).astimezone()",
+    ): "reads the time stamp after the brief file's name in a consultation folder name",
+    (
+        'skills/agent-compass/scripts/roll.py',
+        'prepare_consult_prompt',
+        "prompt = strip_injected_contract(text).rstrip() + '\\n'",
+    ): 'ends the consultation prompt with one line end',
+    (
+        'skills/agent-compass/scripts/roll.py',
+        'gemini_task_launch',
+        "text = text.rstrip() + '\\n\\n' + workspace_transfer.section(state, *plan)",
+    ): 'ends the brief before the workspace section is appended',
+    (
         'skills/agent-compass/scripts/task_intake.py',
         'validate_profile',
         'if isinstance(reason, str) and reason.strip():',
