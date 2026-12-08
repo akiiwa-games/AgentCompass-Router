@@ -28,7 +28,7 @@ def test_local_figures_win_after_retake_and_never_write_to_the_reference_set(tmp
             source = account_fleet.REFERENCES / name
             (folder / name).write_bytes(source.read_bytes())
         scores = folder / 'five-axis-scores.json'
-        data = json.loads(scores.read_text())
+        data = json.loads(scores.read_text(encoding='utf-8'))
         data['models']['gemini-4-carbon']['usd_per_hour']['value'] = revision
         scores.write_text(json.dumps(data))
         with public_data.candidate(folder):
