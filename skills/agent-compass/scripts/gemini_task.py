@@ -21,7 +21,9 @@ command (`agentcompass gemini-task run --run <dir>`), which sends the prompt onc
 it returns against the workspace manifest and says what became of everything (`run`). A sent prompt is never sent again:
 an attempt whose `state.json` says `submitted` is only ever collected (the tool's `collect`, by the conversation's
 address), never re-run; nor is any attempt whose runner did not end by itself before sending (the tool writes
-`send_started` before it clicks Send and `final` when it ends). Statuses that need the owner (OWNER_ACTIONS) reach
+`send_started` before it clicks Send and `final` when it ends). One start of a run at a time (its lock); a start that
+began to send writes STARTING first, so a runner that left no readable state, or a command stopped after a push, is an
+unknown outcome: never sent again and nothing settled early (the job branch ends by the sweep's age). Statuses that need the owner (OWNER_ACTIONS) reach
 the parent as that, and take the account out of routing until a fact clears them (`owner_hold`).
 
 Work on a workspace whose commit no stranger can fetch reaches the task through the user's private transfer repository
@@ -140,13 +142,22 @@ def is_account(account):
     return str(account or '').startswith(ACCOUNT_PREFIX)
 
 
+class ToolNotStarted(OSError):
+    """The tool's process never started (no tool, no interpreter, or the interpreter could not be run): nothing it would
+    do happened. Any other OSError of `_tool` comes after it started, when what it did is unknown until its state says."""
+
+
 def _tool(args, timeout, environ=None, home=None):
-    """Run the tool's gemini_app.py with `args`; its JSON answer and exit code. Raises OSError when it cannot run."""
+    """Run the tool's gemini_app.py with `args`; its JSON answer and exit code. Raises ToolNotStarted when it did not
+    start, and OSError when it ran and gave no JSON answer."""
     tool, python = tool_dir(home, environ), python_for_tool(environ)
     if tool is None or python is None:
-        raise OSError(missing(home, environ))
-    proc = subprocess.run([python, '-X', 'utf8', str(tool / 'gemini_app.py'), *args], cwd=str(tool),
-                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
+        raise ToolNotStarted(missing(home, environ))
+    try:
+        proc = subprocess.run([python, '-X', 'utf8', str(tool / 'gemini_app.py'), *args], cwd=str(tool),
+                              capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
+    except OSError as exc:
+        raise ToolNotStarted(f'gemini_app.py could not be started ({exc})') from None
     try:
         return json.loads(proc.stdout), proc.returncode
     except ValueError:
@@ -422,12 +433,46 @@ def _settle_transfer(facts):
         pass        # the sweep removes it by its age
 
 
+# A start of a send writes this before anything is pushed or sent, naming the attempt it starts; while that attempt has
+# no readable state, whether the prompt was sent is unknown, and no later start sends or removes anything.
+STARTING = 'starting.json'
+
+
+def _unknown(run_dir, why):
+    return ({'status': 'outcome_unknown', 'run': str(run_dir), 'do_not_resend': True,
+             'next': f'A start of this run began to send ({why}) and left no word of whether the prompt was sent. It is '
+                     'never sent again from here: the owner finds it among the Gemini app\'s recent tasks. A job branch '
+                     'it pushed stays until the transfer repository\'s sweep removes it by its age.'}, EXIT_FAILED)
+
+
 def run(run_dir, wait=WAIT_SECONDS, environ=None):
-    """Send the run's prompt once, wait for the task and settle it. Returns (answer, exit code)."""
+    """Send the run's prompt once, wait for the task and settle it. Returns (answer, exit code). One start of a run at a
+    time: another start while it runs touches nothing (the run's lock beside its run.json)."""
+    import override_store
     run_dir = Path(run_dir)
+    hold = override_store.locked(run_dir / 'run.json', timeout=0)
+    try:
+        hold.__enter__()
+    except TimeoutError:
+        return ({'status': 'run_in_progress', 'run': str(run_dir), 'do_not_resend': True,
+                 'next': 'Another start of this run is running now; nothing was pushed, removed or sent. Wait for it.'},
+                EXIT_PENDING)
+    try:
+        return _run(run_dir, wait, environ)
+    finally:
+        hold.__exit__(None, None, None)
+
+
+def _run(run_dir, wait, environ):
     facts = json.loads((run_dir / 'run.json').read_text(encoding='utf-8'))
     account, run_id = facts['account'], facts['run_id']
     tool = tool_dir(environ=environ)
+    try:
+        intent = json.loads((run_dir / STARTING).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        intent = None
+    if intent is not None and _state(run_dir / str(intent.get('attempt'))) is None:
+        return _unknown(run_dir, 'its runner gave no readable state, or the command was stopped')
     attempts = _attempts(run_dir)
     last = attempts[-1] if attempts else None
     state = _state(last) if last else None
@@ -452,15 +497,20 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None):
             blocked = _take_workspace(facts, run_id)
             if blocked:
                 return dict(blocked, run=str(run_dir)), EXIT_FAILED
+            absent = missing(environ=environ)
+            if absent:
+                return {'status': 'tool_unavailable', 'run': str(run_dir), 'do_not_resend': False, 'next': absent}, EXIT_FAILED
+            last = run_dir / f'attempt-{len(attempts) + 1}'
+            (run_dir / STARTING).write_text(json.dumps({'attempt': last.name}) + '\n', encoding='utf-8', newline='\n')
             importing = []
             if facts.get('transfer_plan'):
                 importing, refused = _push(facts)
                 if refused:
+                    (run_dir / STARTING).unlink()
                     _registry_note('not_sent', run_id)
                     return ({'status': 'transfer_push_failed', 'run': str(run_dir), 'do_not_resend': False,
                              'next': 'Nothing was sent: ' + refused + ' Then run this command again.'}, EXIT_FAILED)
             sending = True
-            last = run_dir / f'attempt-{len(attempts) + 1}'
             _tool(['run', '--task', '--account', account_name(account), '--prompt-file', str(run_dir / 'prompt.md'),
                    *importing, '--out', str(last), '--wait', str(wait), '--stop-started'], wait + RUN_GRACE_SECONDS,
                   environ)
@@ -477,10 +527,14 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None):
                 EXIT_PENDING)
     except OSError as exc:
         if _state(last) is None:
-            if sending:
-                _registry_note('not_sent', run_id)
-                _settle_transfer(facts)
-            return {'status': 'tool_unavailable', 'run': str(run_dir), 'next': str(exc)}, EXIT_FAILED
+            if not sending:
+                return {'status': 'tool_unavailable', 'run': str(run_dir), 'do_not_resend': True, 'next': str(exc)}, EXIT_FAILED
+            if not isinstance(exc, ToolNotStarted):
+                return _unknown(run_dir, str(exc))      # it ran: what it did is unknown, so nothing is settled
+            (run_dir / STARTING).unlink()
+            _registry_note('not_sent', run_id)
+            _settle_transfer(facts)
+            return {'status': 'tool_unavailable', 'run': str(run_dir), 'do_not_resend': False, 'next': str(exc)}, EXIT_FAILED
     state = _state(last) or {}
     status = state.get('status') or 'runner_error'
     sent = not not_sent(state)

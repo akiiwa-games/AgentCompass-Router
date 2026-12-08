@@ -268,3 +268,46 @@ class TheJobBranchIsImported(Base):
                 self.assertEqual((answer['status'], answer['do_not_resend'], code), ('import_failed', False, 1))
                 self.assertEqual(mark.called, marked)
                 self.assertIn(('o/t', 'agentcompass/j1'), [c.args[:2] for c in removed.call_args_list[1:]])
+
+
+class OneRunHasOneSender(Base):
+    """Two starts of the same run: one sends, the other touches nothing (gemini_task.run holds the run's lock)."""
+    planned = TheJobBranchIsImported.planned
+
+    def test_a_second_start_of_a_run_that_is_running_pushes_removes_and_sends_nothing(self):
+        # Rule (gemini_task.run): while one start of a run holds it, another start pushes nothing, removes nothing and
+        # sends nothing, and says not to send again.
+        import override_store
+        run_dir, calls = self.planned(), []
+        with override_store.locked(run_dir / 'run.json'), \
+                patch.object(gemini_task, '_tool', self.fake_tool({'status': 'timeout_or_pending'}, calls)), \
+                patch('transfer_repo.push_planned') as push, patch('transfer_repo.remove') as removed:
+            answer, code = gemini_task.run(run_dir, environ=self.env)
+        self.assertEqual((calls, push.called, removed.called), ([], False, False))
+        self.assertEqual((answer['status'], answer['do_not_resend'], code), ('run_in_progress', True, gemini_task.EXIT_PENDING))
+
+
+class AnUnknownOutcomeIsNeverSettledEarly(Base):
+    planned = TheJobBranchIsImported.planned
+
+    def test_a_runner_that_started_and_left_no_word_keeps_the_branch_and_is_never_sent_again(self):
+        # Rule (gemini_task.run, _tool): a runner that did not start is certainly not sent (the branch goes, the run may
+        # send later); a runner that started and left no readable answer or state is unknown: the branch stays for the
+        # sweep, nothing is noted as not sent, and no later start of the run pushes or sends.
+        pushed = {'repo': 'o/t', 'branch': 'agentcompass/j1', 'tree': 'f' * 40, 'left_out': {}}
+        for started, unknown in ((subprocess.CompletedProcess([], 1, stdout='Traceback', stderr=''), True),
+                                 (FileNotFoundError('python'), False)):
+            with self.subTest(unknown=unknown):
+                run_dir = self.planned()
+                with patch('gemini_task.subprocess.run', side_effect=[started]), \
+                        patch('transfer_repo.push_planned', return_value=pushed) as push, \
+                        patch('workspace_transfer.record_push'), \
+                        patch('transfer_repo.remove', return_value=True) as removed, \
+                        patch.object(gemini_task, '_registry_note') as noted:
+                    answer, _ = gemini_task.run(run_dir, environ=self.env)
+                    again, _ = gemini_task.run(run_dir, environ=self.env) if unknown else (None, None)
+                self.assertEqual(removed.call_count, 1 if unknown else 2)     # the leftover check before the push
+                self.assertEqual(any(c.args[0] == 'not_sent' for c in noted.call_args_list), not unknown)
+                self.assertEqual(answer['do_not_resend'], unknown)
+                if unknown:
+                    self.assertEqual((push.call_count, again['do_not_resend']), (1, True))
