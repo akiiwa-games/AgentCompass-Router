@@ -16,6 +16,7 @@ import time
 import uuid
 
 import account_fleet
+import decision_reading
 import dispatch_fallback
 import dispatch_flow
 import entry
@@ -2051,6 +2052,8 @@ def compact(result, status, detail_path):
         out['assumptions'] = result['assumptions']
     if result.get('warnings'):
         out['warnings'] = [*out.get('warnings', []), *result['warnings']]
+    if result.get('decision_readings'):
+        out['readings'] = result['decision_readings']     # what the route was decided on, and the route a reading passed over
     if result.get('continuation'):
         out['continuation'] = result['continuation']
     if (opinion := result.get('second_opinion')):
@@ -2153,6 +2156,106 @@ def run(args, judge):
     return compact(result, status, str(path)), code
 
 
+class DecisionReads:
+    """The quota readings one roll takes to decide its route (decision_reading), the warnings a failed one leaves, and the
+    first route a fresh reading passed over. One per roll: the decision and its reread share it."""
+
+    def __init__(self):
+        self.readings, self.warnings, self.attempted, self.first_route = [], [], set(), None
+
+    def due(self, account, args):
+        """The quota source to read for `account` now, or None: no dry run, no account, an unmetered account, a source
+        already read in this roll, or a reading held that is recent enough to decide on."""
+        if getattr(args, 'dry_run', False) or not account:
+            return None
+        if not decision_reading.reads_quota(account, account_fleet.load_accounts(read_only=True)):
+            return None
+        source = decision_reading.quota_source(account)
+        return None if source in self.attempted or decision_reading.held_is_recent(source) else source
+
+    def read(self, source):
+        """One forced reading of `source`; True when it was taken. A failed one leaves its warning and nothing else."""
+        self.attempted.add(source)
+        record = decision_reading.read(source)
+        self.readings.append(record)
+        if not record['ok']:
+            self.warnings.append(decision_reading.warning(record))
+        return record['ok']
+
+    def public(self, bundle_id):
+        passed = self.first_route if self.first_route not in (None, bundle_id) else None
+        return {'readings': [{k: r[k] for k in ('source', 'read_at', 'seconds', 'ok', 'reason')} for r in self.readings],
+                **({'passed_over': passed} if passed else {})}
+
+
+def _launchable(decision):
+    """A decision that would launch a recorded route: a route is chosen, it is not deferred, and it has an id."""
+    return (bool(decision.get('selected_bundle')) and decision.get('choice') not in (None, 'none', 'split')
+            and (decision.get('decision') or {}).get('action') != 'defer' and bool(decision.get('decision_id'))
+            and not decision.get('error'))
+
+
+def _replan_args(args):
+    """The arguments of a re-plan of a stored task: nothing is classified again (no_score), the rest is as the roll gave."""
+    return argparse.Namespace(stage='plan', dry_run=False, no_score=True, score=False, demo=False, fast=False,
+                              score_timeout=getattr(args, 'score_timeout', None),
+                              usage_cache=getattr(args, 'usage_cache', None), hours=None,
+                              keep_whole=getattr(args, 'keep_whole', None))
+
+
+def _reread(decision, args, judge, reads):
+    """The automatic route, read where the plan chose it. A reading taken now is decided on by the same plan, run again
+    over the allocation task the decision stored (never a new classification); this repeats for each source the new
+    route reaches that this roll has not read. A failed reading keeps the decision it was made on."""
+    while _launchable(decision):
+        bundle = decision['selected_bundle']
+        source = reads.due(bundle.get('account'), args)
+        if source is None or not reads.read(source):
+            return decision
+        if reads.first_route is None:
+            reads.first_route = bundle.get('bundle_id') or bundle.get('id')
+        stored = registry.decision_record(decision['decision_id'])['allocation_task']
+        decision, _ = judge.plan_task(stored, _replan_args(args), [])
+    return decision
+
+
+def _decide(args, judge, task, explicit_id, matched_worker, reads):
+    """This roll's route decision. A route the caller names, or a worker it resumes, is read before its one decision,
+    which the reading cannot replace; an automatic route is read and re-planned (_reread). Returns (decision, None), or
+    (None, refusal) when a fact refuses a route the user named (RouteFactRefused)."""
+    if explicit_id:
+        # The caller named the worker: its route is the worker's own bundle, not what an automatic plan of this
+        # task would choose. Model flags that name that same route (named_route_conflict refused any other), with
+        # the user's words in --basis, are the user's naming: resume_out_of_routing needs them for a worker whose
+        # route is out of automatic routing.
+        bundle = _resolve_worker_bundle(matched_worker)
+        source = reads.due((bundle or {}).get('account'), args)
+        if source:
+            reads.read(source)
+        classified = judge.classify_pinned(task, args)
+        return (classified['result'] if 'result' in classified else
+                judge.record_resume(args, task, classified, bundle, explicit_id)), None
+    if named_route_given(args):
+        if refusal := named_route_refusal(args):
+            raise ValueError(refusal)
+        args.constraint = 'user_override'
+        args._from_roll = True
+        source = reads.due(getattr(args, 'account', None), args)
+        if source:
+            reads.read(source)
+        # Only the model is pinned: the task is classified exactly as an automatic roll's, and the pinned bundle
+        # is priced and reserved from that profile.
+        classified = judge.classify_pinned(task, args)
+        try:
+            return (classified['result'] if 'result' in classified else
+                    judge.record_constraint(args, task, classified)), None
+        except registry.RouteFactRefused as refused:
+            return None, refused
+    args.stage = 'roll'
+    decision, _ = judge.plan_stage({'task': task}, args)
+    return _reread(decision, args, judge, reads), None
+
+
 def _run(args, judge):
     """judge is the route_judge module (classify_pinned, record_constraint, record_resume, plan_stage,
     scorer_unavailable_result)."""
@@ -2201,6 +2304,7 @@ def _run(args, judge):
     host_session = harness_session(parent) if parent else ''
     if host_session:
         task['host_session_id'] = host_session
+    matched_worker = None
     if parent and not args.dry_run:
         now = registry.utcnow()
         same_task = not getattr(args, 'new_worker', False)
@@ -2322,39 +2426,25 @@ def _run(args, judge):
                     **matched_worker['session_state'],
                 },
             }
+    reads = DecisionReads()
     with provider_inventory.snapshot():
-        if explicit_id:
-            # The caller named the worker: its route is the worker's own bundle, not what an automatic plan of this
-            # task would choose. Model flags that name that same route (named_route_conflict refused any other), with
-            # the user's words in --basis, are the user's naming: resume_out_of_routing needs them for a worker whose
-            # route is out of automatic routing.
-            classified = judge.classify_pinned(task, args)
-            decision = (classified['result'] if 'result' in classified else
-                        judge.record_resume(args, task, classified, _resolve_worker_bundle(matched_worker), explicit_id))
-        elif named_route_given(args):
-            if refusal := named_route_refusal(args):
-                raise ValueError(refusal)
-            args.constraint = 'user_override'
-            args._from_roll = True
-            # Only the model is pinned: the task is classified exactly as an automatic roll's, and the pinned bundle
-            # is priced and reserved from that profile.
-            classified = judge.classify_pinned(task, args)
-            try:
-                decision = classified['result'] if 'result' in classified else judge.record_constraint(args, task, classified)
-            except registry.RouteFactRefused as refused:
-                base = {'stage': 'roll', 'parent_id': parent, 'parent_host': parent_host,
-                        'parent_address': parent_address, **({'workspace': canonical_ws} if canonical_ws else {})}
-                if (notes := ignored_flag_notes(args, {}, explicit_id)):
-                    base['warnings'] = notes
-                return refused.answer(base, for_roll=True), 2
-        else:
-            args.stage = 'roll'
-            decision, _ = judge.plan_stage({'task': task}, args)
+        decision, refused = _decide(args, judge, task, explicit_id, matched_worker, reads)
+    if decision is None:
+        base = {'stage': 'roll', 'parent_id': parent, 'parent_host': parent_host,
+                'parent_address': parent_address, **({'workspace': canonical_ws} if canonical_ws else {})}
+        if (notes := ignored_flag_notes(args, {}, explicit_id)):
+            base['warnings'] = notes
+        if reads.warnings:
+            base['warnings'] = [*base.get('warnings', []), *reads.warnings]
+        return refused.answer(base, for_roll=True), 2
     out = {'stage': 'roll', 'route': summary(decision), 'parent_id': parent,
            'parent_host': parent_host, 'parent_address': parent_address,
            **({'workspace': canonical_ws} if canonical_ws else {})}
     if (notes := ignored_flag_notes(args, decision, explicit_id)):
         out['warnings'] = notes
+    if reads.readings:
+        out['decision_readings'] = reads.public((decision.get('selected_bundle') or {}).get('bundle_id'))
+        out['warnings'] = [*out.get('warnings', []), *reads.warnings]
     if decision.get('choice') == 'split':
         out['route']['reason'] = decision.get('reason')
         return dict(out, launched=False, dispatch_mode='split', caller_action='roll_each_line',

@@ -21,6 +21,7 @@ import pytest
 import allocator
 import account_fleet
 import axis_scores
+import decision_reading
 import provider_inventory
 import quota_economy
 import quota_pools
@@ -36,9 +37,11 @@ from router_test_support import isolated_router_state, profile, profile_for, tem
 
 def fake_owners(test):
     """The usage reading and subscription CLI a fake-judge roll runs with: the test's usage, this environment, and the
-    CLI name itself as its command."""
+    CLI name itself as its command. The test's usage is the reading held, so a roll decides on it without a live read
+    (the reread of a decision is covered by test_decision_reading.py)."""
     stack = ExitStack()
     stack.enter_context(patch.object(usage_reading, 'usage_snapshot', side_effect=lambda *_, **__: test.usage))
+    stack.enter_context(patch.object(decision_reading, 'held_is_recent', return_value=True))
     stack.enter_context(patch.object(subscription_cli, 'subscription_env', side_effect=lambda account=None: dict(os.environ)))
     stack.enter_context(patch.object(subscription_cli, 'cli_prefix', side_effect=lambda name: [name]))
     return stack
