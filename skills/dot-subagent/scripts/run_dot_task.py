@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -252,6 +253,10 @@ def handle_completed_reply(
     return EXIT_OK
 
 
+# The line an import runner reports the tree it computed on (agent-compass workspace_transfer.import_lines).
+TRANSFER_TREE = re.compile(r"TRANSFER TREE ([0-9a-f]{40})")
+
+
 def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None = None,
                           dispatch_mode: str = "dot") -> int:
     """The return of work on a copy of a workspace (roll --workspace on a remote route): keep the reply beside the
@@ -273,7 +278,22 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
               + ("; nothing was written" if manifest.get("apply") else "") + f". The reply is kept at {saved}",
               file=sys.stderr)
         return EXIT_FAILED
-    if tree and tree not in message:
+    if tree and (manifest.get("transfer") or {}).get("form") == "import":
+        # The import runner is never told the tree: it computes it from the files it received and reports it on one
+        # line. Exactly one such line, equal to the pushed tree, is a hash it computed of the files it held, equal to
+        # what left this machine (not a proof of what it ran); none, several, or the id elsewhere in the text is not
+        # taken.
+        said = [m.group(1) for m in (TRANSFER_TREE.fullmatch(line.strip().strip("`").strip())
+                                     for line in message.splitlines()) if m]
+        if said != [tree]:
+            print(f"ERROR: the reply reports {len(said)} `TRANSFER TREE` line(s)"
+                  + (f" ({', '.join(s[:12] for s in said)})" if said else "")
+                  + f" where exactly one equal to the pushed tree {tree} is taken, so it is not shown to be work on "
+                  f"the files of commit {manifest.get('commit')} that left this machine and it is not taken"
+                  + ("; nothing was written" if manifest.get("apply") else "") + f". The reply is kept at {saved}",
+                  file=sys.stderr)
+            return EXIT_FAILED
+    elif tree and tree not in message:
         # The runner was told to unpack the transfer and report its git tree: a reply without it is not shown to be
         # work on the files that left this machine (a part fetched wrong, or another commit).
         print(f"ERROR: the reply does not report git tree {tree}, so it is not shown to be work on the files of commit "

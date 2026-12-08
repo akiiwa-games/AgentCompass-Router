@@ -416,8 +416,9 @@ def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=N
     parts = parts_of(built['archive'], reads['part_bytes']) if form == 'archive' else []
     listed = [{'name': f'part_{n:03d}.b64.txt', 'bytes': len(p), 'sha256': hashlib.sha256(p).hexdigest(),
                'blob': blob_id(p)} for n, p in enumerate(parts, 1)]
-    message = (f'AgentCompass transfer {job}: the files of commit {commit} that may leave the machine it was made on '
-               f'(git tree {built["tree"]})'
+    # The import runner computes the tree from the files it received and reports it: nothing it is given holds it.
+    message = (f'AgentCompass transfer {job}: the files of commit {commit} that may leave the machine it was made on'
+               + (f' (git tree {built["tree"]})' if form != 'import' else '')
                + (f', as a gzip tar archive in {len(parts)} base64 part(s)' if form == 'archive' else '')
                + f'. Removed when the work is collected, or after {KEEP_SECONDS // 3600} h.')
     rows = ([f'100644 blob {p["blob"]}\t{p["name"]}' for p in listed] if form == 'archive'

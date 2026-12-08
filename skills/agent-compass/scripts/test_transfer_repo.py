@@ -620,5 +620,36 @@ class TheFormDecidesWhatLeavesOnce(Configured):
         self.assertFalse((Path(ws) / 'notes.txt').exists())
 
 
+class TheImportTreeIsComputedAndReportedOnce(Configured):
+    def test_nothing_given_holds_the_tree_and_a_reply_is_taken_only_with_one_matching_tree_line(self):
+        # Rule (transfer_repo.push, workspace_transfer.import_lines, run_dot_task.apply_workspace_reply): for the import
+        # form nothing the runner is given holds the tree (the pushed commit's message neither), the executable paths
+        # reach its shell as one word each, and a reply is taken only with exactly one `TRANSFER TREE <tree>` line equal
+        # to the pushed tree, not for the tree appearing elsewhere.
+        built = {'archive': None, 'tree': 'e' * 40, 'entries': [], 'objects': '.', 'files': 1, 'bytes': 1, 'left_out': {}}
+        messages = []
+        with patch.object(tr, 'snapshot', return_value=built), patch.object(tr, 'permit', return_value=None):
+            tr.push('.', 'c' * 40, {}, 'owner/dot-transfer', IMPORT, 'j1', run=lambda *a: (0, '', ''),
+                    git=lambda repo, branch, message, *rest: messages.append(message) or 'f' * 40)
+        self.assertNotIn('e' * 40, messages[0])
+        planned = {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j1', 'executable': ['bin/run me.sh']}
+        told = ' '.join(wt.import_lines({'commit': 'c' * 40}, planned, IMPORT))
+        self.assertIn("--chmod=+x -- 'bin/run me.sh'", told)
+        sys.path.insert(0, str(DOT_SCRIPTS))
+        import run_dot_task
+        manifest = self.root / 'manifest.json'
+        tree = 'e' * 40
+        manifest.write_text(json.dumps({'root': str(self.root), 'apply': False, 'files': {}, 'commit': 'c' * 40,
+                                        'transfer': {'repo': 'o/t', 'branch': 'b', 'tree': tree, 'form': 'import'}}),
+                            encoding='utf-8')
+        for reply, taken in ((f'TRANSFER TREE {tree}\nVerified on: Linux\n', True),
+                             (f'`TRANSFER TREE {tree}`\n', True),
+                             (f'The tree should be {tree}, I could not run git.\n', False),
+                             (f'TRANSFER TREE {tree}\nTRANSFER TREE {"d" * 40}\n', False),
+                             (f'TRANSFER TREE {"d" * 40}\n', False)):
+            with self.subTest(reply=reply):
+                self.assertEqual(run_dot_task.apply_workspace_reply(reply, manifest) == run_dot_task.EXIT_OK, taken)
+
+
 if __name__ == '__main__':
     unittest.main()

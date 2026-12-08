@@ -524,13 +524,17 @@ def section(state, chosen, abilities, writing):
 
 
 def import_lines(state, planned, reads):
-    """How a runner whose app imports the branch (the `import` form) gets its copy and shows it holds exactly the files
-    that left this machine: it unpacks the archive the import put on its computer and reports the git tree those files
-    make. The tree itself is not told to it (the push happens right before the send, and a tree it was told could be
-    repeated without reading a file): the return is taken only from a reply whose tree matches the push's
-    (dot-subagent run_dot_task.apply_workspace_reply)."""
+    """How a runner whose app imports the branch (the `import` form) gets its copy, and the check its reply passes: it
+    unpacks the archive the import put on its computer and reports, on one `TRANSFER TREE` line, the git tree id those
+    files make. Nothing it is given holds that id (not this text, not the pushed commit's message), so a reported id
+    equal to the pushed tree is a hash the runner computed of the files it held, equal to what left this machine; it is
+    not a proof of what the runner then ran or changed. The return is taken only from a reply with exactly one such line
+    equal to the pushed tree (dot-subagent run_dot_task.apply_workspace_reply). The executable paths reach the runner's
+    POSIX shell quoted one word each (shlex.quote: launch_values.shell_word also serves PowerShell and refuses a path
+    holding a quote or starting with a dash, which a POSIX command after `--` carries as it is)."""
+    import shlex
     run_x = planned.get('executable') or []
-    chmod = f" && git update-index --chmod=+x -- {' '.join(run_x)}" if run_x else ''
+    chmod = f" && git update-index --chmod=+x -- {' '.join(shlex.quote(p) for p in run_x)}" if run_x else ''
     return [f"- The user's private GitHub repository `{planned['repo']}`, branch `{planned['branch']}`, which the user "
             f"connected to you on purpose, is attached to this task through {reads['reads_by']}: an archive of that "
             'branch is on your computer among the files uploaded to you (one top-level folder inside). It holds the '
@@ -539,8 +543,8 @@ def import_lines(state, planned, reads):
             '- Unpack it with your own code into a new empty directory and work in its top-level folder (`work` below). '
             f"Before you change anything, in `work`: `git init -q && printf '%s\\n' '{transfer_repo.VERBATIM}' > "
             f".git/info/attributes && git add -A -f{chmod} && git write-tree`, and report what it prints as one line "
-            '`TRANSFER TREE <tree>`. It shows you hold exactly the files that left the user\'s machine; nothing you '
-            'return is taken without it. If you cannot run it, say so and why.']
+            '`TRANSFER TREE <tree>`, once in your reply. It is the hash of the files you received; nothing you return '
+            'is taken unless it equals the tree of what was sent. If you cannot run it, say so and why.']
 
 
 def return_lines(pushed):
