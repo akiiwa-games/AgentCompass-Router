@@ -11,7 +11,7 @@ Upgrade notes: a caller-supplied `task.profile` must now carry `needs_repo_files
 
 The full list is in the [changelog](https://github.com/akiiwa-games/AgentCompass-Router/blob/v0.7.14/CHANGELOG.md).
 
-VERIFICATION PENDING
+Verified on the released tree: full regression (`pytest -n 4`: 3249 passed, 5 skipped; two failures were fixed, one in `roll --dry-run` and one in a scanner's list, and their files re-run, 114 passed); able-to-fail recorded per rule in the version's commits; routing contract and doc checks (`check_router_contract.py`, `agentcompass/test_docs.py`); `packaging/verify_release.py --with-windows-sandbox` (privacy check, foreign-machine check F01 to F13, zero-dispatch check, gateway coverage, the published reference set and its released readers, and the `setup/`, `skills/agent-compass/scripts/`, `tray/` and usage-float suites: 10/10 PASS; the Windows Sandbox installer check W01 did not start in that run because the Inno Setup installer was missing from the machine's temporary tools folder, and passed when run again on its own with the installer in place, 0 failed assertions).
 
 The Windows tray installer is unsigned; Windows SmartScreen may warn on first launch. See [packaging/SIGNING.md](https://github.com/akiiwa-games/AgentCompass-Router/blob/v0.7.14/packaging/SIGNING.md).
 
