@@ -282,8 +282,13 @@ def facts(state, access=None):
     sent_changes = [n for n in state['changed'] if n in state['files']]
     carried = state.get('transfer')
     if carried:     # what the rule reads of the transfer repository: never its archive, never its name
+        forms = {}
+        for form, sizes in (carried.get('forms') or {}).items():
+            out_of = form_set(state, form)
+            own = [n for n in sent_changes if n not in out_of]
+            forms[form] = dict(sizes, changed=len(own), changed_bytes=_packed(state, own))
         out = dict(out, **({'no_transfer': carried['why']} if carried.get('why') else
-                           {'transfer': {'files': carried['files'], 'bytes': carried['bytes']}}))
+                           {'transfer': {'files': carried['files'], 'bytes': carried['bytes'], 'forms': forms}}))
     return dict(out, commit=state['commit'], fetch=state['fetch'], no_fetch=state['no_fetch'],
                 files=len(state['files']), bytes=_packed(state, state['files']),
                 changed=len(sent_changes), changed_bytes=_packed(state, sent_changes),
@@ -342,19 +347,23 @@ def transfer(abilities, found, writing):
             why.append('this worker declares no way to read the transfer repository (transfer_repository)')
         elif not carried:
             why.append(found['no_transfer'])
-        elif reads.get('files_bytes') and carried['bytes'] > reads['files_bytes']:
-            why.append(f"the commit's {carried['files']} file(s) that may leave hold {carried['bytes']} bytes, more than "
-                       f"this worker is declared to read through the transfer repository (at most {reads['files_bytes']}: "
-                       f"{reads['files_bytes_reason']})")
-        elif reads.get('files_count') and carried['files'] > reads['files_count']:
-            why.append(f"the commit has {carried['files']} file(s) that may leave, more than this worker is declared to "
-                       f"read through the transfer repository (at most {reads['files_count']}: "
-                       f"{reads['files_count_reason']})")
-        elif found['changed'] and not fits(found['changed_bytes']):
-            why.append(f"the commit can go through the transfer repository, but the {found['changed']} locally changed "
-                       f"file(s) ({found['changed_bytes']} bytes as a packet) do not fit beside it")
         else:
-            return {'mode': 'transfer', 'overlay': bool(found['changed']), 'form': reads['form']}
+            # What this form carries (form_set): the files it pushes and the local changes that ride beside them.
+            own = {'files': carried['files'], 'bytes': carried['bytes'], 'changed': found['changed'],
+                   'changed_bytes': found['changed_bytes'], **(carried.get('forms') or {}).get(reads.get('form'), {})}
+            if reads.get('files_bytes') and own['bytes'] > reads['files_bytes']:
+                why.append(f"the commit's {own['files']} file(s) that may leave hold {own['bytes']} bytes, more than "
+                           f"this worker is declared to read through the transfer repository (at most "
+                           f"{reads['files_bytes']}: {reads['files_bytes_reason']})")
+            elif reads.get('files_count') and own['files'] > reads['files_count']:
+                why.append(f"the commit has {own['files']} file(s) that may leave, more than this worker is declared to "
+                           f"read through the transfer repository (at most {reads['files_count']}: "
+                           f"{reads['files_count_reason']})")
+            elif own['changed'] and not fits(own['changed_bytes']):
+                why.append(f"the commit can go through the transfer repository, but the {own['changed']} locally "
+                           f"changed file(s) ({own['changed_bytes']} bytes as a packet) do not fit beside it")
+            else:
+                return {'mode': 'transfer', 'overlay': bool(own['changed']), 'form': reads['form']}
     return {'refused': f"the work is on {found['dir']}, which cannot reach this worker's own computer: " + '; '.join(why)}
 
 
@@ -363,7 +372,19 @@ def packet(state, chosen):
     fetched commit."""
     if chosen['mode'] == 'packet':
         return list(state['files'])
-    return [n for n in state['changed'] if n in state['files']] if chosen.get('overlay') else []
+    out_of = form_set(state, chosen.get('form')) if chosen['mode'] == 'transfer' else {}
+    return ([n for n in state['changed'] if n in state['files'] and n not in out_of] if chosen.get('overlay') else [])
+
+
+def form_set(state, form):
+    """{path: why} of the workspace's tracked paths a transfer `form` leaves out by where they are
+    (transfer_repo.form_left_out): decided once here, and read by the bound (transfer_repo.reach's 'forms'), the packet
+    of local changes, what the runner is told (not_seen), the manifest and its `left_out`, and so by what a reply may
+    write (none of them)."""
+    carried = state.get('transfer') or {}
+    names = [*state.get('files', {}), *state.get('held_back', {}), *state.get('deleted', []),
+             *carried.get('workflows', {}), *carried.get('left_out', {})]
+    return transfer_repo.form_left_out(form, list(dict.fromkeys(names)))
 
 
 def preview(state, chosen):
@@ -374,8 +395,9 @@ def preview(state, chosen):
     out = {'mode': chosen['mode'], 'packet_files': len(packet(state, chosen))}
     if chosen['mode'] == 'transfer':
         carried = state['transfer']
-        out.update(repo=carried['repo'], form=chosen['form'], commit=state['commit'], files=carried['files'],
-                   bytes=carried['bytes'], left_out=carried['left_out'],
+        own = (carried.get('forms') or {}).get(chosen['form'], carried)
+        out.update(repo=carried['repo'], form=chosen['form'], commit=state['commit'], files=own['files'],
+                   bytes=own['bytes'], left_out={**carried['left_out'], **form_set(state, chosen['form'])},
                    branch=f'{transfer_repo.BRANCH_PREFIX}<job>, ' + (
                        "named by the launch and pushed by its next_argv right before it sends" if chosen['form'] == 'import'
                        else 'named and pushed only by the launch'))
@@ -394,8 +416,12 @@ def manifest(state, chosen, abilities, writing):
         differs = set(state['changed']) | set(state['deleted'])
         pool = state['files'] if chosen['mode'] == 'transfer' else (*state['files'], *state['held_back'])
         if chosen['mode'] == 'transfer':
-            differs |= set(transfer_repo.form_left_out(chosen.get('form'), list(pool)))
+            differs |= set(form_set(state, chosen.get('form')))
         seen |= {n for n in pool if n not in differs and (root / n).is_file() and not (root / n).is_symlink()}
+    # A transfer names what it left out of what the runner is given, and what rode the packet (record_push reads it):
+    # a reply writes no left-out path (dot-subagent unpack_files.apply).
+    left_out = (sorted((set((state.get('transfer') or {}).get('left_out') or {}) | set(form_set(state, chosen.get('form'))))
+                       - set(packet(state, chosen))) if chosen['mode'] == 'transfer' else None)
     # The import form pushes in the launch's own command, right before it sends (record_push adds the tree then).
     pushed = chosen.get('pushed') or ({**chosen['planned'], 'tree': None} if chosen.get('planned') else {})
     return {'schema': 'agent-compass.workspace-transfer/1', 'root': state['dir'], 'apply': bool(writing),
@@ -408,6 +434,7 @@ def manifest(state, chosen, abilities, writing):
                                 if writing and pushed.get('returns') else {})}}
                if pushed else {}),
             'runs_on': abilities.get('runs_on'),
+            **({'left_out': left_out, 'sent': sorted(packet(state, chosen))} if left_out is not None else {}),
             'files': {n: digest((root / n).read_bytes()) for n in sorted(seen)}}
 
 
@@ -420,9 +447,10 @@ def not_seen(state, chosen):
     """What the runner does not see of the workspace, in sentences: the difference the answer names."""
     out = ['files git ignores (never sent)']
     held = state['held_back']
-    if chosen['mode'] == 'transfer':     # and what the commit itself holds that never leaves
-        held = {**held, **(chosen.get('pushed') or state['transfer'])['left_out'],
-                **transfer_repo.form_left_out(chosen['form'], [*state['transfer'].get('workflows', {}), *state['files']])}
+    if chosen['mode'] == 'transfer':     # and what the commit itself holds that never leaves, unless it rode the packet
+        sent = set(packet(state, chosen))
+        held = {n: why for n, why in {**held, **(chosen.get('pushed') or state['transfer'])['left_out'],
+                                      **form_set(state, chosen['form'])}.items() if n not in sent}
     if chosen['mode'] == 'fetch':
         # The others are in the public commit; a submodule's files are not, and the fetch does not bring them.
         held = {n: why for n, why in held.items() if n in state['changed'] or why == SUBMODULE}
@@ -799,11 +827,16 @@ def review_section(change, chosen):
 
 def record_push(manifest_path, pushed):
     """The push of a launch that pushes right before it sends (the `import` form) into its manifest: the repository,
-    branch and tree the reply must report, and no file the push left out (one found not to be text) counts as seen."""
+    branch and tree the reply must report, and a file the push left out (one found not to be text) counts as seen only
+    when it rode the packet (`sent`); otherwise it joins `left_out`, which no reply writes."""
     path = Path(manifest_path)
     doc = json.loads(path.read_text(encoding='utf-8'))
-    doc['transfer'] = {'repo': pushed['repo'], 'branch': pushed['branch'], 'tree': pushed['tree']}
-    doc['files'] = {n: d for n, d in doc['files'].items() if n not in pushed.get('left_out', {})}
+    doc['transfer'] = {'repo': pushed['repo'], 'branch': pushed['branch'], 'tree': pushed['tree'],
+                       **({'form': pushed['form']} if pushed.get('form') else {})}
+    sent = set(doc.get('sent') or ())
+    gone = [n for n in pushed.get('left_out', {}) if n not in sent]
+    doc['files'] = {n: d for n, d in doc['files'].items() if n not in gone}
+    doc['left_out'] = sorted(set(doc.get('left_out') or ()) | set(gone))
     path.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
     return doc
 

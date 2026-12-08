@@ -948,7 +948,7 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
             transfer_plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
                                                      state['dir'], state['commit'], state['held_back'],
                                                      state['transfer']['repo'], reads, job)
-            skipped = transfer_repo.form_left_out(reads['form'], list(state['files']))
+            skipped = {**state['transfer']['left_out'], **workspace_transfer.form_set(state, reads['form'])}
             executable = sorted(path for path, mode, *_ in transfer_repo.listing(state['dir'], state['commit'])
                                 if mode == '100755' and path in state['files'] and path not in skipped)
             remote['chosen'] = dict(remote['chosen'], planned={'repo': state['transfer']['repo'],

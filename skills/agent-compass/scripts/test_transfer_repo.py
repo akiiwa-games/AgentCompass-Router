@@ -576,5 +576,49 @@ class AReturnIsTakenOnlyAgainstTheTreeOfWhatWasPushed(Configured):
         self.assertEqual(run_dot_task.apply_workspace_reply('no tree here\n', manifest), run_dot_task.EXIT_FAILED)
 
 
+DOT_SCRIPTS = Path(__file__).resolve().parents[2] / 'dot-subagent' / 'scripts'
+
+
+class TheFormDecidesWhatLeavesOnce(Configured):
+    def test_the_count_the_overlay_what_the_runner_is_told_the_manifest_and_the_push_record_read_one_set(self):
+        # Rule (workspace_transfer.form_set): the paths a form leaves out are decided once, and the declared count, the
+        # packet of local changes, what the runner is told, the manifest and the recorded push all read that set; a file
+        # that rode the packet stays one the runner saw.
+        ws = repository(self.root / 'w', {'a.py': 'x = 1\n', '.gitattributes': '* text\n', 'b.txt': 'b\n'})
+        root = Path(ws)
+        (root / '.gitattributes').write_text('* -text\n', encoding='utf-8')
+        (root / 'b.txt').write_text('bb\n', encoding='utf-8')
+        self.configure()
+        state = wt.read(ws, probe=lambda address: False, reach=lambda w, c, h: tr.reach(w, c, h, run=private))
+        abilities = dict(ABLE, packet_bytes=150, transfer_repository=dict(IMPORT, files_count=3))
+        chosen = wt.transfer(abilities, wt.facts(state), True)
+        self.assertEqual(chosen, {'mode': 'transfer', 'overlay': True, 'form': 'import'})
+        self.assertEqual(wt.packet(state, chosen), ['b.txt'])
+        told = ' '.join(wt.not_seen(state, chosen))
+        self.assertIn('.gitattributes', told)
+        self.assertNotIn('b.txt', told)
+        chosen['planned'] = {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j1', 'executable': []}
+        _, manifest = wt.write_plan(self.root / 'plan', state, chosen, abilities, True)
+        doc = json.loads(manifest.read_text(encoding='utf-8'))
+        self.assertNotIn('.gitattributes', doc['files'])
+        self.assertIn('.gitattributes', doc['left_out'])
+        recorded = wt.record_push(manifest, {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j1', 'tree': 'f' * 40,
+                                             'left_out': {'b.txt': 'not text', 'a.py': 'not text'}})
+        self.assertEqual(('b.txt' in recorded['files'], 'a.py' in recorded['files']), (True, False))
+        self.assertIn('a.py', recorded['left_out'])
+
+    def test_a_reply_writes_no_path_that_was_left_out(self):
+        # Rule (unpack_files.apply): a path the manifest says was left out of what the runner was given is not written
+        # from its reply, also where no file of that name exists here.
+        import hashlib
+        sys.path.insert(0, str(DOT_SCRIPTS))
+        import unpack_files
+        ws = repository(self.root / 'w', {'a.py': 'x = 1\n'})
+        reply = f"=== FILE: notes.txt sha256={hashlib.sha256(b'n' + bytes([10])).hexdigest()} ===\nn\n=== END FILE ===\n"
+        manifest = {'root': str(ws), 'apply': True, 'files': {}, 'left_out': ['notes.txt']}
+        self.assertEqual(unpack_files.apply(reply, manifest), [('notes.txt', 'left_out')])
+        self.assertFalse((Path(ws) / 'notes.txt').exists())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -120,6 +120,8 @@ APPLY_SAYS = {
                 'from a reply: such files configure tools, git and CI; its returned text is in the saved reply',
     'ignored': 'NOT written: it is a new file on a path git ignores here (or git could not say), where a review of the '
                'workspace would not show it; its returned text is in the saved reply',
+    'left_out': 'NOT written: it was left out of what the runner was given (the manifest\'s left_out), so no return '
+                'writes it; its returned text is in the saved reply',
     'changed_locally': 'NOT written: the file here is not what the runner was shown (changed, created or deleted here '
                        'since the work was sent, or never sent); its returned text is in the saved reply',
     'duplicate': 'NOT written: this return already holds a file of this name as this file system compares names '
@@ -201,14 +203,19 @@ def apply(reply, manifest):
     [(name, status)], a key of APPLY_SAYS. A file is written only when its sha256 matches its content, its name is a
     plain relative path that stays inside `root` (links followed) with no part that starts with a dot, and the file here
     is still what the runner was shown: listed in the manifest with the same digest, or absent from both and on a path
-    git does not ignore (so `git status` shows it). Nothing else is touched and nothing is committed. Whether the task
+    git does not ignore (so `git status` shows it), and never a path the manifest names as left out of what the runner
+    was given (`left_out`). Nothing else is touched and nothing is committed. Whether the task
     still holds the workspace is the caller's question (run_dot_task.apply_workspace_reply)."""
     root = Path(manifest['root']).resolve()
     shown = manifest.get('files') or {}
+    withheld = set(manifest.get('left_out') or ())
     results, done = [], set()
     for name, claimed, candidates, marker in parse(reply, require_sha=False):
         if not manifest.get('apply'):
             results.append((name, 'not_applied'))
+            continue
+        if name in withheld:
+            results.append((name, 'left_out'))
             continue
         content = next((c for c in candidates if claimed and hashlib.sha256(c.encode('utf-8')).hexdigest() == claimed), None)
         if content is None:

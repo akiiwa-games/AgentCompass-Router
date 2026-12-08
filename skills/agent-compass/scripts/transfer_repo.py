@@ -360,9 +360,10 @@ def blob_id(data):
 
 def reach(workspace, commit, held_back, run=gh_routing):
     """For routing: whether the configured transfer repository can carry `commit` of `workspace`. None when none is
-    configured, {'why': ...} when it cannot, else {'repo', 'files', 'bytes', 'left_out', 'workflows'}: the files that
-    may leave by name and mode and their sizes (an upper bound: a file found not to be text at the launch stays out too,
-    and a tree form leaves out more by path, form_left_out), and the others with why. No file is read."""
+    configured, {'why': ...} when it cannot, else {'repo', 'files', 'bytes', 'left_out', 'workflows', 'forms'}: the
+    files that may leave by name and mode and their sizes (an upper bound: a file found not to be text at the launch
+    stays out too), and the others with why; 'forms' {form: {'files', 'bytes'}} the same after what each form leaves out
+    by path (form_left_out), which is what a bound declared for that form is checked against. No file is read."""
     repo = configured()
     if not repo:
         return None
@@ -370,11 +371,16 @@ def reach(workspace, commit, held_back, run=gh_routing):
     if refused:
         return {'why': refused}
     try:
-        kept, left = _candidates(listing(workspace, commit), held_back)
+        entries = listing(workspace, commit)
+        kept, left = _candidates(entries, held_back)
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         return {'why': f'the files of commit {commit[:10]} could not be listed for the transfer repository ({exc})'}
+    forms = {}
+    for form in ('archive', *TREE_FORMS):       # what each form would push, by the same set the push leaves out
+        own, _ = _candidates(entries, held_back, form)
+        forms[form] = {'files': len(own), 'bytes': sum(size or 0 for _, _, _, size in own)}
     return {'repo': repo, 'files': len(kept), 'bytes': sum(size or 0 for _, _, _, size in kept), 'left_out': left,
-            'workflows': workflows(kept)}
+            'workflows': workflows(kept), 'forms': forms}
 
 
 def returns_place(reads, job):
