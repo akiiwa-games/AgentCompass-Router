@@ -917,7 +917,7 @@ def classify_pinned(task, args):
     needs = dict(task.get('needs')) if isinstance(task.get('needs'), dict) else {}
     profile, classified, _, scorer, estimate, alerts = classify_task(
         task, needs, capabilities, policy, getattr(args, 'score_timeout', scorer_client.SCORER_TIMEOUT_SECONDS),
-        use_model=not getattr(args, 'dry_run', False))
+        use_model=True)     # a dry run without --score returned above: here the classifier is wanted
     if profile is None:
         return _unclassified(task, scorer, hours, started)
     checked = task_intake.validate_caller_profile(classified['profile'])

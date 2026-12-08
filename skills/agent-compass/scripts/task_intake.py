@@ -106,10 +106,11 @@ LOCAL_ONLY_QUESTION = (
     'True ONLY when the task needs this machine itself, which a copy of the repository on another computer cannot give: its running '
     'processes, daemons, or local services (localhost ports), its desktop, GUI, or installed applications, its hardware, its '
     'credentials, signed-in accounts, or live sessions, other hosts or servers reached with the access this machine holds (ssh to a '
-    'host, a VPS, a Perforce or deployment server), behaviour specific to its operating system (e.g. Windows-only), or files outside '
+    'host, a VPS, a Perforce or deployment server), behaviour specific to the operating system it runs (e.g. Windows-only on a Windows machine), or files outside '
     'the one project repository or ignored by git (logs, caches, databases, state directories, captures, another repository or '
     'directory of this machine). False when a fresh checkout on another computer could do the work (edit code, run the '
-    'repository\'s own tests, review a diff), or when all inputs are inlined or on the public web.'
+    'repository\'s own tests, review a diff), when all inputs are inlined or on the public web, or when the work needs an '
+    'operating system this machine does not run (a Linux run on a Windows machine): this machine cannot do it.'
 )
 NEEDS_VISUAL_QUESTION = (
     'True when the worker must inspect images, photos, screenshots, mockups, or operate a GUI (always true for visual_analysis and gui_control); '

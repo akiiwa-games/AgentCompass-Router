@@ -749,6 +749,19 @@ class SystemOneScorerTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_local_only_is_asked_against_the_system_this_machine_runs(self):
+        # Rule: local_only is about this machine, so the classifier is told which operating system it runs (read at run
+        # time, never a public default) and that work needing another one is not local-only; the answer stays its own.
+        task = {'objective': 'Run the test suite once on Linux'}
+        prompts = {}
+        for system in ('Windows', 'Linux'):
+            with patch.object(scorer_client.platform, 'system', return_value=system):
+                prompts[system] = scorer_client.scorer_prompt(task)
+            self.assertIn(f'This machine runs: {system}.\n', prompts[system])
+        self.assertNotEqual(prompts['Windows'], prompts['Linux'])      # so a cached answer is never reused across systems
+        for text in (scorer_client.SCORER_PROMPT, task_intake.LOCAL_ONLY_QUESTION, scorer_client.PROFILE_NOUL_QUESTIONS['local_only']):
+            self.assertIn('does not run', text)
+
     def envelope(self, structured=None, response='', status='SUCCESS'):
         return json.dumps({'conversation_id': 'c', 'status': status, 'response': response,
                            **({'structured_output': structured} if structured is not None else {})})
