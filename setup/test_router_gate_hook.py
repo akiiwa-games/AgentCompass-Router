@@ -2342,6 +2342,27 @@ process.stdout.write(JSON.stringify(out));
                          host_policy_violation={"reason": "account claude is out of automatic routing on this host"})
         self.assertIsNotNone(gate.check_route_authority(synthetic, "tool:Agent"))
 
+    def test_only_an_admitted_owned_idle_send_arms_the_followup_observer(self):
+        wid = self.existing_agent()
+        file = self.state / 'agents' / 'project' / (wid + '.json')
+        arg = {'tool_name': 'send_agent_prompt', 'tool_input': {'agentId': wid, 'prompt': 'continue'}}
+        doc = json.loads(file.read_text(encoding='utf-8'))
+        doc.update(status='idle', lastUserMessageAt='2026-12-08T14:00:00Z')
+        doc.setdefault('labels', {}).update({'router.dispatch_id': 'first-dispatch', 'router.parent_id': 'parent'})
+        file.write_text(json.dumps(doc), encoding='utf-8')
+        flow = gate.router_module('dispatch_flow')
+        with mock.patch.dict(os.environ, {'PASEO_AGENT_ID': 'parent'}), \
+                mock.patch.object(flow, 'start_followup_watch') as observe, \
+                mock.patch.object(gate, 'check_worker_compaction_limit', return_value='denied'):
+            self.assertIn('reason', gate.evaluate_payload(arg, now=T0))
+            observe.assert_not_called()
+        with mock.patch.dict(os.environ, {'PASEO_AGENT_ID': 'parent'}), \
+                mock.patch.object(flow, 'start_followup_watch', side_effect=OSError('unavailable')) as observe, \
+                mock.patch.object(gate, 'check_worker_compaction_limit', return_value=None):
+            self.assertNotIn('reason', gate.evaluate_payload(arg, now=T0))
+            observe.assert_called_once_with('first-dispatch', wid, 'parent', doc['lastUserMessageAt'])
+
+
     def test_running_owner_control_exempts_disabled_and_context_rotation_gates(self):
         wid = self.existing_agent()
         agent_file = self.state / 'agents' / 'project' / (wid + '.json')

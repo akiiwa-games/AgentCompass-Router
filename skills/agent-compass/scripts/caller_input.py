@@ -30,7 +30,8 @@ def capture(args, stdin=None):
         except OSError as exc:
             files[str(path)] = exc
     data = None
-    if args.stage == 'roll' and getattr(args, 'task', None) == '-':
+    if (args.stage == 'roll' and getattr(args, 'task', None) == '-') or (
+            args.stage == 'dispatch' and getattr(args, 'dispatch_action', None) == 'followup-failure'):
         data = stdin.buffer.read()
     elif args.stage == 'scorer' and getattr(args, 'action', None) == 'set' and getattr(args, 'api_key', None) == '-':
         data = stdin.readline()

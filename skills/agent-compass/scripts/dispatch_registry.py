@@ -2806,6 +2806,66 @@ def provider_replied(terminal, launched_at):
 
 
 
+def followup_watch_row(dispatch_id, agent_id, parent_id, path=None):
+    """The gate may observe only a settled Paseo launch that is still this worker's current binding."""
+    if not all(_safe_dispatch_id(value) for value in (dispatch_id, agent_id, parent_id)):
+        return None
+    try:
+        row = inspect(dispatch_id, path)
+    except Refused:
+        return None
+    return row if (row.get('dispatch_mode', 'paseo') == 'paseo' and row.get('agent_id') == agent_id
+                   and row.get('parent_id') == parent_id and not row.get('not_sent') and row.get('launched_at')
+                   and row.get('released_at') and row['state'] in ('completed', 'failed')) else None
+
+
+def record_followup_failure(dispatch_id, receipt, path=None):
+    """A later turn adds a failure observation to the dispatch, not a reservation, state change, or fallback.
+    The host's actual prompt timestamp deduplicates that turn in both the registry and the ordinary hold store."""
+    import override_store
+    import provider_retry
+
+    if not _safe_dispatch_id(dispatch_id) or not isinstance(receipt, dict):
+        return False
+    agent_id, terminal = receipt.get('agent_id'), receipt.get('terminal')
+    if not _safe_dispatch_id(agent_id) or not isinstance(terminal, dict):
+        return False
+    if terminal.get('failure_code') not in provider_retry.FAILURE_CODES or not provider_retry.enabled():
+        return False
+    try:
+        turn_at = parse(receipt['turn_at'])
+        terminal_at = parse(terminal['at'])
+        if turn_at.tzinfo is None or terminal_at.tzinfo is None or terminal_at < turn_at:
+            return False
+        row = inspect(dispatch_id, path)
+        if not followup_watch_row(dispatch_id, agent_id, row.get('parent_id'), path):
+            return False
+        if turn_at <= parse(row['released_at']):
+            return False  # Includes the first dispatch's own prompt and stale sides of a failed send.
+    except (KeyError, TypeError, ValueError):
+        return False
+    turn = stamp(turn_at)
+    identity = 'followup-' + digest([dispatch_id, agent_id, turn])
+    target = Path(path or db_path())
+    # Keep the exact identity on the dispatch across notifier retries and serialize only this failure's readers,
+    # never the SQLite writer while the classifier runs. Hash stripes bound the number of lock files.
+    with override_store.locked(f'{target}.followup-{identity[9:11]}', timeout=120):
+        current = inspect(dispatch_id, path)
+        if any(item.get('turn_at') == turn for item in current.get('followup_failures') or ()):
+            return False
+        provider_retry.record(current['bundle'], terminal, dispatch_id=identity)
+        scope = provider_retry.dispatch_scope(identity)
+        if scope is None:
+            return False
+        with transaction(path, upkeep=True) as db:
+            current = get(db, 'dispatches', dispatch_id)
+            current.setdefault('followup_failures', []).append({
+                'turn_at': turn, 'at': stamp(terminal_at), 'scope': scope,
+                'failure_code': provider_retry.outcome_code(terminal['failure_code'], scope)})
+            save(db, current)
+    return True
+
+
 def classify_provider_failure(dispatch_id, terminal, path=None):
     """Record a provider failure the notifier saw (provider_retry asks the classifier, so outside the registry's
     transaction) and return the scope it was recorded with, or None."""

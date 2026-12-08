@@ -53,11 +53,11 @@ def _time(value):
 
 
 # The reset a limit error states, in the forms the vendor's own sentences use (anomalyco/opencode#59387 and the issues
-# it collects, read 2026-11-24): a wall-clock time ("They reset at 21:00", "They reset at 11:59 PM"), a date and time
+# it collects, read 2026-11-24): a wall-clock time ("They reset at 21:00", "They reset at 11:59 PM", "resets 4:50pm (UTC)"), a date and time
 # ("They reset at Oct 28, 2026, 12:59AM"), both shown in the user's local time, and a countdown in seconds
 # ("reintentando en 74000s", the client's "retrying in" line).
 _RESET_DATE = re.compile(r'resets? at\s+([A-Za-z]{3,9}\.? \d{1,2},? \d{4},? \d{1,2}:\d{2}\s?[AaPp][Mm])')
-_RESET_CLOCK = re.compile(r'resets? at\s+(\d{1,2}):(\d{2})(?:\s?([AaPp][Mm]))?(?![\d:])')
+_RESET_CLOCK = re.compile(r'\bresets?(?: at)?\s+(\d{1,2}):(\d{2})(?:\s?([AaPp][Mm]))?(?![\d:])')
 _RESET_COUNTDOWN = re.compile(r'(?:retrying in|reintentando en)\s+(\d+)\s*s\b', re.I)
 # A zone token written right after the time: an IANA name ("(America/New_York)"), UTC/GMT with an optional offset,
 # `Z`, a bare numeric offset ("+05:00", "-0800"), or an abbreviation ("PST", "JST"), which names no single offset.

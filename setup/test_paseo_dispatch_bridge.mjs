@@ -10,7 +10,7 @@ import {randomUUID, createHash} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
 import {execute, project, normalizeProviderModels, notificationStep, notificationEvents, ensureNotification, notificationReceipt,
   creationFailureClass, creationFailureCode, parentRefusal, creationRecord, creationFailureText, cutText, resolvePaseoPlacement, providerRetry, retryStreak, retryIsStuck,
-  workedBeforeRetrying, endedOnReply, turnFailure, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
+  workedBeforeRetrying, endedOnReply, turnFailure, followupEnding, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
   attemptsNote, notificationFile, agentResumed, settleArgv, settleBeforeExit, enterRecovery, leaveRecovery, reviveRetryWatch,
   finalReplyText, reportSection, composeNotice, notifyEnd, hostFailure, hostFailureClass, CONDITIONS, RECORDED_ENDS,
   BridgeError, createClient, continuationVerdict, REPORT_INLINE_LIMIT, REPORT_SUMMARY_LIMIT, sendNotice} from './paseo_dispatch_bridge.mjs';
@@ -3345,4 +3345,21 @@ test('a retried second-opinion notice whose id is already in the parent timeline
   assert.equal(sent.length, 0);
   assert.equal((await sendNotice(client, notice)).sent, true);
   assert.equal(sent.length, 1);
+});
+
+
+test('a follow-up failure must belong to the bound worker and a newer, ended prompt', () => {
+  const watched = {dispatchId: 'd1', agentId: 'worker', parentId: 'parent', baseline: '2026-12-08T14:00:00Z'};
+  const agent = {id: 'worker', labels: {'router.dispatch_id': 'd1', 'router.parent_id': 'parent'},
+    lastUserMessageAt: '2026-12-08T14:01:00Z', attentionTimestamp: '2026-12-08T14:02:00Z',
+    status: 'idle', attentionReason: 'error', lastError: 'opaque refusal'};
+  const now = Date.parse('2026-12-08T14:03:00Z');
+  assert.deepEqual(followupEnding({...agent, lastUserMessageAt: watched.baseline}, watched, now), {done: false});
+  assert.deepEqual(followupEnding({...agent, attentionTimestamp: '2026-12-08T14:00:59Z'}, watched, now), {done: false});
+  assert.deepEqual(followupEnding({...agent, status: 'running'}, watched, now), {done: false});
+  assert.deepEqual(followupEnding({...agent, attentionReason: 'finished'}, watched, now), {done: true});
+  assert.deepEqual(followupEnding({...agent, labels: {'router.dispatch_id': 'later'}}, watched, now), {done: true});
+  assert.deepEqual(followupEnding(agent, watched, now), {done: true, receipt: {agent_id: 'worker',
+    turn_at: '2026-12-08T14:01:00.000Z', terminal: {reason: 'error', at: '2026-12-08T14:02:00.000Z',
+      failure_code: TURN_FAILED_CODE, provider_message: 'opaque refusal'}}});
 });

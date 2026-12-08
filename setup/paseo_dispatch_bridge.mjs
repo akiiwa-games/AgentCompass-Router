@@ -1198,6 +1198,105 @@ export function leaveRecovery(recovery, claim = '') {
   }
 }
 
+// A follow-up already has a host completion notice; observe the turn, not its parent's mailbox. The persisted gate
+// baseline is from before send_agent_prompt, and the daemon must report a newer prompt under the very same binding.
+export function followupEnding(agent, watched, now = Date.now()) {
+  if (!agent || agent.id !== watched.agentId || agent.archivedAt
+      || agent.labels?.['router.dispatch_id'] !== watched.dispatchId
+      || agent.labels?.['router.parent_id'] !== watched.parentId) return {done: true};
+  const prompt = Date.parse(agent.lastUserMessageAt ?? '');
+  if (!(prompt > Date.parse(watched.baseline))) return {done: false};
+  if (agent.activeTurn || agent.status === 'running' || agent.status === 'initializing' || agent.attentionReason === 'permission'
+      || agent.pendingPermissions?.length) return {done: false};
+  const at = Date.parse(agent.attentionTimestamp ?? agent.updatedAt ?? '');
+  if (!(at >= prompt && at <= now)) return {done: false};
+  if (agent.status === 'error' || agent.attentionReason === 'error') {
+    const failure = turnFailure(agent);
+    if (failure.failure_code) return {done: true, receipt: {
+      agent_id: watched.agentId, turn_at: new Date(prompt).toISOString(),
+      terminal: {reason: 'error', at: new Date(at).toISOString(), ...failure},
+    }};
+    return {done: true};
+  }
+  return {done: agent.status === 'closed' || (agent.status === 'idle' && agent.attentionReason === 'finished')};
+}
+
+async function reportFollowup(receipt) {
+  const argv = JSON.parse(process.env.AGENTCOMPASS_FOLLOWUP_FAILURE_ARGV ?? 'null');
+  if (!Array.isArray(argv) || !argv.length || !argv.every(a => typeof a === 'string' && a)) return false;
+  return new Promise(resolve => {
+    let child;
+    try {
+      child = spawn(argv[0], argv.slice(1), {windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], env: process.env});
+    } catch { resolve(false); return; }
+    child.stdin.on('error', () => {}); // Child exit code owns the outcome, including failure before reading stdin.
+    child.once('error', () => resolve(false));
+    child.once('close', code => resolve(code === 0));
+    child.stdin.end(JSON.stringify(receipt));
+  });
+}
+
+async function watchFollowup(dispatchId, agentId, parentId, baseline) {
+  let client, unsubscribe;
+  const watched = {dispatchId, agentId, parentId, baseline};
+  try {
+    client = await createClient();
+    let ending, started = false;
+    const observe = agent => {
+      if (!ending && agent?.id === agentId) {
+        started ||= Date.parse(agent.lastUserMessageAt ?? '') > Date.parse(baseline);
+        const event = followupEnding(agent, watched);
+        if (event.done) ending = event;
+      }
+    };
+    unsubscribe = client.on('agent_update', event => {
+      if (event.payload.kind === 'upsert') observe(event.payload.agent);
+    });
+    // Establish the subscription before the gate lets the send through. Polling fills gaps after a reconnect.
+    await client.connect();
+    process.send?.({ready: true});
+    if (process.connected) process.disconnect();
+    const startBy = Date.now() + CREATE_LIMIT_MS;
+    const finishBy = Date.now() + WATCH_LIMIT_MS;
+    while (!ending && Date.now() < (started ? finishBy : startBy)) {
+      try {
+        if (!client.isConnected) await client.connect();
+        const found = await client.fetchAgent({agentId, timeout: POLL_MS});
+        if (!found?.agent) break;
+        observe(found.agent);
+      } catch { /* A transport outage is not a provider failure. Retry until the applicable deadline. */ }
+      if (!ending) await pause(POLL_MS);
+    }
+    if (ending?.receipt && !await reportFollowup(ending.receipt)) {
+      await pause(POLL_MS);
+      await reportFollowup(ending.receipt);
+    }
+  } finally {
+    unsubscribe?.();
+    if (client) await client.close().catch(() => {});
+  }
+}
+
+async function ensureFollowupWatch(dispatchId, agentId, parentId, baseline) {
+  if (!dispatchId || !agentId || !parentId || !Number.isFinite(Date.parse(baseline))) return false;
+  return new Promise(resolve => {
+    let child;
+    try {
+      child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--watch-followup', dispatchId, agentId, parentId, baseline],
+        {detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: process.env});
+    } catch { resolve(false); return; }
+    const timer = setTimeout(() => { child.kill(); resolve(false); }, 7000);
+    const settle = ok => { clearTimeout(timer); resolve(ok); };
+    child.once('error', () => settle(false));
+    child.once('exit', () => settle(false));
+    child.once('message', result => {
+      if (child.connected) child.disconnect();
+      child.unref();
+      settle(result?.ready === true);
+    });
+  });
+}
+
 async function watch(dispatchId, parentId, agentId, createDeadline) {
   const file = notificationFile(dispatchId), lock = `${file}.lock`;
   fs.mkdirSync(path.dirname(file), {recursive: true});
@@ -1981,6 +2080,11 @@ export function hostFailure(error, connected, input, credential = {}) {
 }
 
 async function main() {
+  if (process.argv[2] === '--watch-followup') return watchFollowup(...process.argv.slice(3, 7));
+  if (process.argv[2] === '--ensure-followup-watch') {
+    console.log(JSON.stringify({watching: await ensureFollowupWatch(...process.argv.slice(3, 7))}));
+    return;
+  }
   if (process.argv[2] === '--watch') return watch(process.argv[3], process.argv[4], process.argv[5], process.argv[6]);
   if (process.argv[2] === '--ensure-watch') {
     const [, , , dispatchId, parentId, agentId, createDeadline, mode, retryAt] = process.argv;
