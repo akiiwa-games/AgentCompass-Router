@@ -11,6 +11,9 @@ import decision_reading
 import roll
 
 
+TASK = {'task_id': 't'}
+
+
 def _judge(plan_task=None, plan_stage=None, classify=None):
     def unused(*_, **__):
         raise AssertionError('not expected in this test')
@@ -52,11 +55,11 @@ def test_chosen_route_is_read_and_decided_again_on_the_reading(monkeypatch):
     calls, plans = [], []
     _fake_reading(monkeypatch, calls)
 
-    def plan_task(task, args, unavailable):
+    def plan_task(task, args, unavailable, bound_task=None):
         plans.append(task)
         return _decision('d2', 'claude', 'claude-route'), 0
 
-    decision = roll.reread(_decision('d1', 'claude', 'claude-route'), _args(), _judge(plan_task=plan_task), roll.DecisionReads())
+    decision = roll.reread(_decision('d1', 'claude', 'claude-route'), _args(), _judge(plan_task=plan_task), roll.DecisionReads(), TASK)
     assert calls == ['claude']
     assert plans == [{'task_id': 't1', 'decision': 'd1'}]
     assert decision['decision_id'] == 'd2'
@@ -70,7 +73,7 @@ def test_refusing_reading_gives_another_decision_in_the_same_command(monkeypatch
     _fake_reading(monkeypatch, calls)
     reads = roll.DecisionReads()
     decision = roll.reread(_decision('d1', 'claude', 'claude-route'), _args(),
-                            _judge(plan_task=lambda *_: (_decision('d2', 'codex', 'codex-route'), 0)), reads)
+                            _judge(plan_task=lambda *_, **__: (_decision('d2', 'codex', 'codex-route'), 0)), reads, TASK)
     assert decision['selected_bundle']['bundle_id'] == 'codex-route'
     assert reads.public('codex-route')['passed_over'] == 'claude-route'
 
@@ -87,7 +90,7 @@ def test_failed_reading_launches_on_the_held_decision_with_one_warning(monkeypat
         raise AssertionError('a failed reading must not re-plan')
 
     held = _decision('d1', 'claude', 'claude-route')
-    assert roll.reread(held, _args(), _judge(plan_task=plan_task), reads) is held
+    assert roll.reread(held, _args(), _judge(plan_task=plan_task), reads, TASK) is held
     assert len(reads.warnings) == 1 and 'failed' in reads.warnings[0]
 
 
@@ -98,7 +101,7 @@ def test_a_source_is_read_at_most_once_per_roll(monkeypatch):
     calls = []
     _fake_reading(monkeypatch, calls)
     decision = roll.reread(_decision('d1', 'claude', 'claude-route'), _args(),
-                            _judge(plan_task=lambda *_: (_decision('d2', 'claude', 'claude-route'), 0)), roll.DecisionReads())
+                            _judge(plan_task=lambda *_, **__: (_decision('d2', 'claude', 'claude-route'), 0)), roll.DecisionReads(), TASK)
     assert calls == ['claude'] and decision['decision_id'] == 'd2'
 
 
@@ -110,7 +113,7 @@ def test_a_recent_held_reading_is_decided_on_without_a_read(monkeypatch):
     calls = []
     _fake_reading(monkeypatch, calls)
     held = _decision('d1', 'claude', 'claude-route')
-    assert roll.reread(held, _args(), _judge(), roll.DecisionReads()) is held
+    assert roll.reread(held, _args(), _judge(), roll.DecisionReads(), TASK) is held
     assert calls == []
 
 
@@ -217,13 +220,14 @@ def test_a_relaunch_is_decided_on_a_reading_taken_for_it(monkeypatch):
     import dispatch_fallback
     chain = dispatch_fallback.Chain.__new__(dispatch_fallback.Chain)
     chain.task, chain.attempts, chain.root, chain.reads = {'task_id': 't'}, [], {'dispatch_id': 'root'}, None
-    chain.judge = types.SimpleNamespace(plan_task=lambda task, args, unavailable=None: (
+    chain.judge = types.SimpleNamespace(plan_task=lambda task, args, unavailable=None, bound_task=None: (
         {'decision_id': 'd1', 'choice': 'claude-route', 'selected_bundle': {'account': 'claude', 'bundle_id': 'claude-route'}}, 0))
     seen = []
 
-    def fake_reread(decision, args, judge, reads):
+    def fake_reread(decision, args, judge, reads, bound_task):
         seen.append(decision['decision_id'])
         assert reads is chain.reads and reads is not None
+        assert bound_task is chain.task       # the task the relaunch prepares, not the classified one
         return dict(decision, decision_id='d2')
     monkeypatch.setattr(roll, 'reread', fake_reread)
     monkeypatch.setattr(roll, 'can_launch_via_paseo', lambda provider: True)

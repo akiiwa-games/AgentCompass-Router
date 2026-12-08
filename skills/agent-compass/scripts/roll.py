@@ -2231,10 +2231,11 @@ def _replan_args(args):
                               keep_whole=getattr(args, 'keep_whole', None))
 
 
-def reread(decision, args, judge, reads):
+def reread(decision, args, judge, reads, bound_task):
     """The automatic route, read where the plan chose it. A reading taken now is decided on by the same plan, run again
-    over the allocation task the decision stored (never a new classification); this repeats for each source the new
-    route reaches that this roll has not read. A failed reading keeps the decision it was made on."""
+    over the allocation task the decision stored (never a new classification), bound to `bound_task`: the task the
+    caller will prepare (dispatch_registry.prepare checks its digest). This repeats for each source the new route reaches
+    that this roll has not read. A failed reading keeps the decision it was made on."""
     while _launchable(decision):
         bundle = decision['selected_bundle']
         source = reads.due(bundle.get('account'), args)
@@ -2243,7 +2244,7 @@ def reread(decision, args, judge, reads):
         if reads.first_route is None:
             reads.first_route = bundle.get('bundle_id') or bundle.get('id')
         stored = registry.decision_record(decision['decision_id'])['allocation_task']
-        decision, _ = judge.plan_task(stored, _replan_args(args), [])
+        decision, _ = judge.plan_task(stored, _replan_args(args), [], bound_task=bound_task)
     return decision
 
 
@@ -2278,7 +2279,7 @@ def _decide(args, judge, task, explicit_id, matched_worker, reads):
             return None, refused
     args.stage = 'roll'
     decision, _ = judge.plan_stage({'task': task}, args)
-    return reread(decision, args, judge, reads), None
+    return reread(decision, args, judge, reads, task), None
 
 
 def _run(args, judge):
