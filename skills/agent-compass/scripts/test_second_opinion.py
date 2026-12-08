@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -136,6 +137,9 @@ class RollSendsItBesideTheWorker(Base):
             broken, _ = self.send()
         self.assertFalse(broken['sent'])
         self.assertIn('disk full', broken['said'])
+        with patch.object(roll, 'send_second_opinion', side_effect=KeyboardInterrupt):
+            interrupted, _ = self.send()        # send() asserts the worker's answer and exit code stand
+        self.assertIn('KeyboardInterrupt', interrupted['said'])
 
     def test_two_second_opinions_of_one_brief_in_the_same_second_have_their_own_folders(self):
         # Rule (roll.send_second_opinion): each second opinion writes to a folder of its own, which its seat row and its
@@ -207,6 +211,36 @@ class TheRunnerSendsOnceAndTellsTheParent(Base):
         self.assertEqual((again['status'], again['notice']['sent'], calls[-1]['check_first']),
                          ('already_started', True, True))
         self.assertIn('divides by zero', calls[-1]['text'])
+
+
+    def test_a_run_whose_first_run_was_stopped_half_way_tells_the_parent_from_the_folder_and_sends_nothing(self):
+        # Rule (second_opinion.resume): a job whose start marker names a runner that is gone and that left no result is
+        # finished by the next run from the client's output folder once the client has ended: one notice under the
+        # job's id, as a retry; the client is never run again. A first run that still runs is left to tell it itself.
+        ended = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(0.5)'])
+        gone = {'pid': ended.pid, 'started': registry.process_started(ended.pid)}
+        ended.wait()
+        out, again = self.root / 'j6-out', self.root / 'client-ran-again'
+        job = second_opinion.write_job('j6', [sys.executable, '-c', f'open({str(again)!r}, "w")'], out,
+                                       parent_id='parent-a', notify=True, label='chatgpt-web/advisor', title='Review')
+        out.mkdir()
+        (out / 'response.md').write_text('Defect: calc.py line 3 divides by zero.', encoding='utf-8')
+        (out / 'state.json').write_text(json.dumps({'status': 'completed'}), encoding='utf-8')
+        marker = job.with_suffix('.started')
+        sent = []
+        send = lambda payload: sent.append(payload) or {'ok': True, 'sent': True}     # noqa: E731
+        marker.write_text(json.dumps({'pid': os.getpid(), 'started': registry.process_started(os.getpid())}),
+                          encoding='utf-8')
+        self.assertEqual((second_opinion.run(job, send=send)[0]['status'], sent), ('already_started', []))
+        marker.write_text(json.dumps(dict(gone, client=gone)), encoding='utf-8')
+        result, code = second_opinion.run(job, send=send)
+        self.assertEqual((result['status'], code, result['notice']['sent']), ('completed', 0, True))
+        [payload] = sent
+        self.assertEqual((payload['message_id'], payload['check_first']),
+                         (hashlib.sha256(b'agentcompass-second-opinion:j6').hexdigest(), True))
+        self.assertIn('divides by zero', payload['text'])
+        self.assertTrue(job.with_suffix('.result.json').is_file())
+        self.assertFalse(again.exists())
 
 
 class ASecondOpinionThatSendsNothingHoldsNoSeat(Base):

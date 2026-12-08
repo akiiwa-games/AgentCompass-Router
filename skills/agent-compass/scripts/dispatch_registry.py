@@ -825,6 +825,10 @@ CONSULT_STAMP = '%Y%m%d-%H%M%S'
 # (`submission_attempted`, `completed`, `unresolved`) is a prompt that was submitted.
 CONSULT_NOT_SENT = ('prepared', 'ui_preflight_failed', 'ui_surface_busy', 'not_sent')
 CONSULT_FOLDER_SECONDS = 120    # how long before a row's launch roll named the folder, for a row that stored no folder
+# How long a consultation's row holds its seat while its client has written no record: the client's longest time before
+# it sends (up to 90 s starting the bridge and 600 s waiting for a busy surface, consult_bridge START_WAIT_SECONDS and
+# BUSY_WAIT_SECONDS) with a margin. A prompt the client then submits holds its seat by its submission line.
+CONSULT_SEND_SECONDS = 15 * 60
 
 
 def consult_folder(brief, when=None):
@@ -865,13 +869,18 @@ def _consult_state(row):
     return state if isinstance(state, dict) else None
 
 
-def consult_not_sent(row):
-    """True when the bridge's own record says this consultation's prompt was never submitted. A consultation whose record
-    cannot be read counts as sent: its seat is held rather than guessed free."""
+def consult_not_sent(row, now):
+    """True when this consultation's row holds no seat: the bridge's own record says its prompt was never submitted, or
+    there is still no record to read CONSULT_SEND_SECONDS after its launch (a command handed over and never run, or a
+    client that ended before it wrote one). Until then a row with no record holds its seat; a prompt the client did
+    submit holds one by its submission line, from that time (launch_records)."""
     if row.get('dispatch_mode') != 'chatgpt-web':
         return False
     state = _consult_state(row)
-    return bool(state) and state.get('status') in CONSULT_NOT_SENT
+    if state is None:
+        launched = _stored_time(row, 'launched_at')
+        return launched is not None and (now - launched).total_seconds() > CONSULT_SEND_SECONDS
+    return state.get('status') in CONSULT_NOT_SENT
 
 
 def launch_record(row, now, since=None):
@@ -892,7 +901,7 @@ def launch_record(row, now, since=None):
     lease = _stored_time(row, 'lease_until')
     if not row.get('dispatch_id') or bundle is None or (row.get('launched_at') and launched is None):
         at = None
-    elif launched and row.get('state') != 'create_failed' and not row.get('not_sent') and not consult_not_sent(row):
+    elif launched and row.get('state') != 'create_failed' and not row.get('not_sent') and not consult_not_sent(row, now):
         at = row['launched_at']
     elif row.get('state') in ACTIVE and not row.get('native_handover') and created and lease is not None and lease > now:
         at = row['created_at']

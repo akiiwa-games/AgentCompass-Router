@@ -1070,7 +1070,8 @@ def with_second_opinion(args, res, code, decision, task, text, parent, parent_ho
         if found['why']:
             return dict(res, second_opinion={'sent': False, 'said': second_opinion.held_line(found)}), code
         sent = send_second_opinion(args, found, decision, task, text, parent, parent_host, workspace)
-    except Exception as exc:    # noqa: BLE001 - the worker is launched; a second opinion that fails is only said
+    except BaseException as exc:    # noqa: BLE001 - the worker is launched: whatever stops its second opinion, even an
+        # interrupt while it is prepared, is only said, and the worker's answer still reaches the caller
         sent = {'sent': False, 'said': f'No second opinion: it could not be prepared ({type(exc).__name__}: '
                                        f'{str(exc)[:200]}); the worker is not affected.'}
     return dict(res, second_opinion=sent), code
@@ -1099,9 +1100,10 @@ def send_second_opinion(args, found, decision, task, text, parent, parent_host, 
         given += ['--answer-note', workspace_transfer.RAN_NOTHING]
         chosen = None
     public_data.effect('chatgpt-web second opinion')    # its seat is recorded and its command started: never repeated
-    # The seat is held from now; the client's own submission line later sets its time, and a prompt the client records
-    # as not sent frees it (dispatch_registry.launch_records, consult_not_sent); a runner that never starts, or that ends
-    # with nothing sent, releases it (second_opinion.release_seat).
+    # The seat is held from now while the client could still send; its own submission line later sets its time, and a
+    # prompt the client records as not sent, or no record past its time to send, frees it (dispatch_registry.launch_records,
+    # consult_not_sent); a runner that never starts, or that ends with nothing sent, releases it at once
+    # (second_opinion.release_seat).
     seat = registry.record_external_launch(
         'chatgpt-web', job_id, f"{decision['decision_id']}/second-opinion", bundle, parent_id=parent,
         task_id=f"{task.get('task_id')}/second-opinion", profile=decision.get('task_profile'),
@@ -1115,8 +1117,9 @@ def send_second_opinion(args, found, decision, task, text, parent, parent_host, 
                                        dispatch_id=(seat or {}).get('dispatch_id'))
         argv = entry.argv('second-opinion', '--job', str(job))
         pid = second_opinion.start(argv) if background else None
-    except Exception as exc:
-        second_opinion.release_seat((seat or {}).get('dispatch_id'), parent, f'the runner did not start: {exc}')
+    except BaseException as exc:
+        second_opinion.release_seat((seat or {}).get('dispatch_id'), parent,
+                                    f'the runner did not start: {type(exc).__name__}: {exc}')
         raise
     reads = (f" and commit {remote['state']['commit'][:10]}" + (
         f" through branch {chosen['planned']['branch']} of the private transfer repository {chosen['planned']['repo']} "
