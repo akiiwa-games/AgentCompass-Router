@@ -20,7 +20,7 @@ Verify **AgentCompass** (router + tray) from its packaged artifacts in a clean, 
 ## Environment & Prerequisites
 
 - **OS:** Windows 10/11 with Python 3.11+ (`python -X utf8`) and Node.js (`node`) on `PATH`.
-- **Optional for full installer / GUI check:** Windows Sandbox (`wsb.exe`) enabled and Inno Setup installer staged under `%TEMP%\agentcompass-tools\innosetup-*.exe`.
+- **Installer check:** runs on a GitHub Windows runner (`installer-check` job of `release.yml`), nothing to enable here. Optional by hand: Windows Sandbox (`wsb.exe`) enabled and the Inno Setup installer staged under `%TEMP%\agentcompass-tools\innosetup-*.exe`.
 - **No live credentials or network required:** provider HTTP (`chatgpt.com`, `api.anthropic.com`, `raw.githubusercontent.com`, `cloudcode-pa.googleapis.com`, Magpie gateway) and CLIs (`claude`, `codex`, `agy`) are served by local fixtures inside each harness.
 
 ## How to Run
@@ -36,7 +36,17 @@ This runs:
 - `packaging/zero_dispatch_check.py`: verifies every dispatch surface (`D01`–`D13`) from the installed wheel.
 - Pytest behavior & regression suites across `agentcompass/`, `setup/`, `skills/agent-compass/`, `tray/`, and `audit/`.
 
-### 2. Full Release Verification (including Windows Sandbox Installer & GUI)
+### 2. Installer check before a tag (GitHub Windows runner)
+
+Push the release commit, then:
+
+```powershell
+gh workflow run release.yml --ref main
+```
+
+It builds the wheel and the installer and runs the sandbox, zero-dispatch and `installer-check` jobs without publishing (the `release` job runs only for a tag). `installer-check` installs the built `AgentCompass-tray-setup.exe` on a fresh runner, uses it and uninstalls it; read the job summary or the `installer-check-report` artifact.
+
+### 2b. By hand: Windows Sandbox Installer & GUI
 
 ```powershell
 python -X utf8 packaging/verify_release.py --with-windows-sandbox

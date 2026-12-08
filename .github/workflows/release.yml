@@ -148,6 +148,7 @@ jobs:
           [Environment]::GetEnvironmentVariable("Path","Machine") -split ";" | Where-Object { Test-Path (Join-Path $_ "python.exe") }
           "AppX/WindowsApps python alias:"; Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\python.exe"
           [Environment]::GetEnvironmentVariable("Path","User")
+          exit 0
       - name: Install, use and uninstall the built installer
         shell: bash
         run: |

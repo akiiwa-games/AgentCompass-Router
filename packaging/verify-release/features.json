@@ -5,7 +5,8 @@
     "python -X utf8 packaging/verify_release.py",
     "python -X utf8 packaging/foreign_machine_check.py",
     "python -X utf8 packaging/zero_dispatch_check.py",
-    "python -X utf8 packaging/windows_sandbox_check.py --connect"
+    "python -X utf8 packaging/windows_sandbox_check.py --connect",
+    "python -X utf8 packaging/guest_check.py --runner --installer <setup.exe> --version <v> --out <dir>"
   ],
   "features": [
     {

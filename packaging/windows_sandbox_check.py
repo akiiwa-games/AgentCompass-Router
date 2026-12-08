@@ -1,5 +1,7 @@
 """Run guest_check.py inside a real Windows Sandbox: a clean, offline Windows with its own user, registry and PATH.
 
+A tool to run by hand: the release gate runs the installer check (guest_check.py --runner) on a GitHub Windows runner, see release.yml.
+
 Host side only orchestrates. The guest gets exactly two mapped folders and no network, clipboard, audio, video, printer or GPU:
 
     C:\\in   (read-only)   staged portable Python, the wheel built from this working tree, fixture provider CLIs, node, hc, guest_check.py
