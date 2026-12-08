@@ -977,6 +977,7 @@ def plan_task(task, args, unavailable=None, bound_task=None):
         try:
             # A worker the bridge stopped for a stuck provider retry is held before this plan, not after the next reconcile.
             provider_retry.ingest()
+            dispatch_registry.ingest_followup_failures()
         except Exception:  # noqa: BLE001 - a hold that cannot be recorded now is recorded by the next observation
             pass
         import usage_collector

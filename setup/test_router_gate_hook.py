@@ -2342,6 +2342,27 @@ process.stdout.write(JSON.stringify(out));
                          host_policy_violation={"reason": "account claude is out of automatic routing on this host"})
         self.assertIsNotNone(gate.check_route_authority(synthetic, "tool:Agent"))
 
+    def test_only_an_admitted_owned_idle_send_arms_the_followup_observer(self):
+        wid = self.existing_agent()
+        file = self.state / 'agents' / 'project' / (wid + '.json')
+        arg = {'tool_name': 'send_agent_prompt', 'tool_input': {'agentId': wid, 'prompt': 'continue'}}
+        doc = json.loads(file.read_text(encoding='utf-8'))
+        doc.update(status='idle', lastUserMessageAt='2026-12-08T14:00:00Z')
+        doc.setdefault('labels', {}).update({'router.dispatch_id': 'first-dispatch', 'router.parent_id': 'parent'})
+        file.write_text(json.dumps(doc), encoding='utf-8')
+        flow = gate.router_module('dispatch_flow')
+        with mock.patch.dict(os.environ, {'PASEO_AGENT_ID': 'parent'}), \
+                mock.patch.object(flow, 'start_followup_watch') as observe, \
+                mock.patch.object(gate, 'check_worker_compaction_limit', return_value='denied'):
+            self.assertIn('reason', gate.evaluate_payload(arg, now=T0))
+            observe.assert_not_called()
+        with mock.patch.dict(os.environ, {'PASEO_AGENT_ID': 'parent'}), \
+                mock.patch.object(flow, 'start_followup_watch', side_effect=OSError('unavailable')) as observe, \
+                mock.patch.object(gate, 'check_worker_compaction_limit', return_value=None):
+            self.assertNotIn('reason', gate.evaluate_payload(arg, now=T0))
+            observe.assert_called_once_with('first-dispatch', wid, 'parent', doc['lastUserMessageAt'])
+
+
     def test_running_owner_control_exempts_disabled_and_context_rotation_gates(self):
         wid = self.existing_agent()
         agent_file = self.state / 'agents' / 'project' / (wid + '.json')
@@ -4307,3 +4328,18 @@ def test_gate_matches_bundle_wire_launch_model_without_crossing_provider_identit
         ):
             verdict = gate.evaluate_payload({"tool_name": tname, "tool_input": tinput}, ledger_path=ledger_path, now=T0)
             assert verdict == {} or (verdict.get("decision") == "block" and bool(verdict.get("reason"))), (tname, odd_str, verdict)
+
+
+def test_followup_start_never_waits_for_the_detached_connection():
+    import time
+    flow = gate.router_module('dispatch_flow')
+    worker = mock.Mock()
+    # A connect that would be slow if the hook waited on the observer.
+    worker.wait.side_effect = lambda *_: time.sleep(0.3)
+    with mock.patch.object(flow.registry, 'followup_watch_row', return_value={'state': 'completed'}), \
+            mock.patch.object(flow.subprocess, 'Popen', return_value=worker) as spawn:
+        started = time.monotonic()
+        assert flow.start_followup_watch('d1', 'worker', 'parent', '2026-12-08T14:00:00Z')
+        assert time.monotonic() - started < 0.25
+    worker.wait.assert_not_called()
+    assert '--watch-followup' in spawn.call_args.args[0]

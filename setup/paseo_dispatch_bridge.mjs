@@ -1199,6 +1199,124 @@ export function leaveRecovery(recovery, claim = '') {
   }
 }
 
+// A follow-up already has a host completion notice; observe the turn, not its parent's mailbox. The persisted gate
+// baseline is from before send_agent_prompt, and the daemon must report a newer prompt under the very same binding.
+export function followupEnding(agent, watched, now = Date.now()) {
+  if (!agent || agent.id !== watched.agentId || agent.archivedAt
+      || agent.labels?.['router.dispatch_id'] !== watched.dispatchId
+      || agent.labels?.['router.parent_id'] !== watched.parentId) return {done: true};
+  const prompt = Date.parse(agent.lastUserMessageAt ?? '');
+  if (!(prompt > Date.parse(watched.baseline))) return {done: false};
+  if (agent.activeTurn || agent.status === 'running' || agent.status === 'initializing' || agent.attentionReason === 'permission'
+      || agent.pendingPermissions?.length) return {done: false};
+  const at = Date.parse(agent.attentionTimestamp ?? '');
+  if (!(at >= prompt && at <= now)) return {done: false};
+  if (agent.status === 'error' || agent.attentionReason === 'error') {
+    const failure = turnFailure(agent);
+    if (failure.failure_code) return {done: true, receipt: {
+      agent_id: watched.agentId, turn_at: new Date(prompt).toISOString(),
+      terminal: {reason: 'error', at: new Date(at).toISOString(), ...failure},
+    }};
+    return {done: true};
+  }
+  return {done: agent.status === 'closed' || (agent.status === 'idle' && agent.attentionReason === 'finished')};
+}
+
+// Stream completions can still identify a successful turn after attention has been cleared. Only a
+// terminal carrying the same ID as a post-baseline start is authoritative on this path.
+export function followupStreamEnding(message, watched, state) {
+  const m = message?.payload;
+  const event = m?.event;
+  if (message?.type !== 'agent_stream' || m.agentId !== watched.agentId || !event?.turnId) return null;
+  const at = Date.parse(m.timestamp);
+  if (!(at > Date.parse(watched.baseline))) return null;
+  if (!state.turnId && event.type === 'turn_started') {
+    state.turnId = event.turnId;
+    state.startedAt = at;
+  }
+  if (event.turnId !== state.turnId || at < state.startedAt) return null;
+  if (event.type === 'turn_completed' || event.type === 'turn_canceled') return {done: true};
+  if (event.type !== 'turn_failed') return null;
+  const failure = turnFailure({lastError: event.error});
+  return {done: true, ...(failure.failure_code ? {receipt: {
+    agent_id: watched.agentId, turn_at: new Date(state.startedAt).toISOString(),
+    terminal: {reason: 'error', at: new Date(at).toISOString(), ...failure},
+  }} : {})};
+}
+
+// Claim one detached observer per worker. A stale PID can be reclaimed under the same recovery
+// protocol as the dispatch watcher. This lock is in the observer, not the pre-turn gate.
+export function claimFollowupWatch(file, pid = process.pid) {
+  const claim = enterRecovery(file + '.recovery');
+  if (claim === null) return false;
+  try {
+    const owner = fs.existsSync(file) ? Number(retryBusySync(() => fs.readFileSync(file, 'utf8'))) : 0;
+    if (alive(owner)) return false;
+    retryBusySync(() => fs.writeFileSync(file, String(pid)));
+    return true;
+  } finally { leaveRecovery(file + '.recovery', claim); }
+}
+
+// The bridge has no classifier subprocess. A normal router/usage pass owns the durable handoff instead.
+export function saveFollowupFailure(watched, receipt, root = process.env.ROUTER_STATE_DIR ?? path.join(os.homedir(), '.agent-compass')) {
+  const folder = path.join(root, 'paseo-followup-failures');
+  fs.mkdirSync(folder, {recursive: true});
+  const id = createHash('sha256').update(JSON.stringify([watched.dispatchId, watched.agentId, receipt.turn_at])).digest('hex');
+  saveRecord(path.join(folder, id + '.json'), {...receipt, dispatch_id: watched.dispatchId});
+}
+
+async function watchFollowup(dispatchId, agentId, parentId, baseline) {
+  if (!dispatchId || !agentId || !parentId || !Number.isFinite(Date.parse(baseline))) return;
+  const folder = path.dirname(notificationFile(dispatchId));
+  fs.mkdirSync(folder, {recursive: true});
+  const lock = path.join(folder, createHash('sha256').update(agentId).digest('hex') + '.followup.lock');
+  if (!claimFollowupWatch(lock)) return;
+  let client, subscription;
+  const watched = {dispatchId, agentId, parentId, baseline};
+  try {
+    client = await createClient();
+    const stream = {};
+    let candidate, ending, started = false, firstPrompt;
+    subscription = client.subscribeAgentTimeline(agentId, message => {
+      if (!candidate && !ending) candidate = followupStreamEnding(message, watched, stream) ?? undefined;
+    });
+    const startBy = Date.now() + CREATE_LIMIT_MS;
+    // A later turn is observed for at most the existing lease, not a week after missed terminal evidence.
+    const finishBy = Date.now() + RUN_LEASE_MS;
+    while (!ending && Date.now() < (started ? finishBy : startBy)) {
+      try {
+        if (!client.isConnected) await client.connect();
+        const agent = (await client.fetchAgent({agentId, timeout: POLL_MS}))?.agent;
+        if (!agent || agent.archivedAt || agent.labels?.['router.dispatch_id'] !== dispatchId
+            || agent.labels?.['router.parent_id'] !== parentId) break;
+        const prompt = Date.parse(agent.lastUserMessageAt ?? '');
+        if (prompt > Date.parse(baseline)) {
+          started = true;
+          if (firstPrompt === undefined) firstPrompt = prompt;
+          if (firstPrompt !== prompt) break; // This observer never consumes the next prompt's outcome.
+          if (!stream.turnId && agent.activeTurn?.turnId) {
+            stream.turnId = agent.activeTurn.turnId;
+            stream.startedAt = prompt;
+          }
+        }
+        if (candidate && started && (!stream.startedAt || prompt <= stream.startedAt)) {
+          // Deduplicate both observation paths on the same host prompt timestamp.
+          if (candidate.receipt) candidate.receipt.turn_at = new Date(prompt).toISOString();
+          ending = candidate;
+        } else {
+          const snapshot = followupEnding(agent, watched);
+          if (snapshot.done) ending = snapshot;
+        }
+      } catch { /* A transport outage is not a provider failure. Retry inside the observer's deadline. */ }
+      if (!ending) await pause(POLL_MS);
+    }
+    if (ending?.receipt) saveFollowupFailure(watched, ending.receipt);
+  } finally {
+    try { subscription?.(); await client?.close(); }
+    finally { try { fs.unlinkSync(lock); } catch { /* the next owner can reclaim a stale PID */ } }
+  }
+}
+
 async function watch(dispatchId, parentId, agentId, createDeadline) {
   const file = notificationFile(dispatchId), lock = `${file}.lock`;
   fs.mkdirSync(path.dirname(file), {recursive: true});
@@ -1982,6 +2100,7 @@ export function hostFailure(error, connected, input, credential = {}) {
 }
 
 async function main() {
+  if (process.argv[2] === '--watch-followup') return watchFollowup(...process.argv.slice(3, 7));
   if (process.argv[2] === '--watch') return watch(process.argv[3], process.argv[4], process.argv[5], process.argv[6]);
   if (process.argv[2] === '--ensure-watch') {
     const [, , , dispatchId, parentId, agentId, createDeadline, mode, retryAt] = process.argv;

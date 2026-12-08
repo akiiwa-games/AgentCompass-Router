@@ -2208,6 +2208,20 @@ def _expand_subagent_calls(calls: list[tuple[str, dict]]) -> list[tuple[str, dic
     return expanded
 
 
+def observe_admitted_paseo_turn(agent_id, doc):
+    """The gate already established an owned idle worker; only a router-bound worker can be observed.
+    A failed observation setup never changes the host's admission decision."""
+    labels = agent_labels(doc)
+    dispatch_id, parent_id = labels.get('router.dispatch_id'), labels.get('router.parent_id')
+    baseline = doc.get('lastUserMessageAt')
+    if not all(isinstance(value, str) and value for value in (dispatch_id, parent_id, baseline)):
+        return
+    try:
+        router_module('dispatch_flow').start_followup_watch(dispatch_id, agent_id, parent_id, baseline)
+    except Exception:
+        pass
+
+
 def _decide_checked(
     payload: dict, tool_name: str, tool_input: dict, harness_kind: str, ledger_path: Path | None,
     now: dt.datetime | None, window_seconds: int | None, usage_cache_path: Path | None, paseo_agents_dir: Path | None,
@@ -2271,6 +2285,7 @@ def _decide_checked(
     )
     native_launch_index = 0
     pending_native_claims: list[tuple[list[str], str | None, str]] = []
+    admitted_paseo_turns: dict[str, dict] = {}
     reserved_handover_ids: set[str] = set()
     claim_native_handovers_fn = None
 
@@ -2344,6 +2359,8 @@ def _decide_checked(
             for agent_id in agent_ids:
                 if compaction_reason := check_worker_compaction_limit(agent_id, paseo_agents_dir=paseo_agents_dir, identities=identities):
                     return format_response(False, harness_kind, compaction_reason)
+            if name == 'send_agent_prompt':
+                admitted_paseo_turns.update((agent_id, docs[agent_id]) for agent_id in agent_ids)
             continue
         labels = args.get('labels')
         if isinstance(labels, dict) and any(k.startswith('router.') for k in labels):
@@ -2463,6 +2480,8 @@ def _decide_checked(
             return format_response(False, harness_kind, registry_unreadable_deny_reason(first_trigger, exc))
         if claimed is None:
             return format_response(False, harness_kind, build_deny_reason(first_trigger, win))
+    for agent_id, doc in admitted_paseo_turns.items():
+        observe_admitted_paseo_turn(agent_id, doc)
     return format_response(True, harness_kind)
 
 

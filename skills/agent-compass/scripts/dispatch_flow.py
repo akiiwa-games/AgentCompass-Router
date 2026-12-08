@@ -440,6 +440,23 @@ def ensure_watcher(row, *, host=None, retry_at=None):
         return None
 
 
+def start_followup_watch(dispatch_id, agent_id, parent_id, baseline):
+    """Arm the terminal-only observer before a gated Paseo continuation; never send or change a turn."""
+    import provider_retry
+    if not provider_retry.enabled() or not registry.followup_watch_row(dispatch_id, agent_id, parent_id):
+        return False
+    bridge = Path(os.environ.get('ROUTER_PASEO_BRIDGE') or _DEFAULT_BRIDGE)
+    if bridge.resolve() != _DEFAULT_BRIDGE.resolve():
+        return False
+    # Spawn only; the detached observer owns connection, subscription and its deadline. The gate never waits.
+    subprocess.Popen(['node', str(bridge), '--watch-followup', dispatch_id, agent_id, parent_id, baseline],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=os.name != 'nt',
+                     creationflags=(subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                                    if os.name == 'nt' else 0))
+    return True
+
+
 def watcher_confirmed(receipt, dispatch_id=None):
     """True when `receipt` (as returned by `ensure_watcher`) names a running `--watch` process of this user
     (`registry.process_started`) for an active watch."""
@@ -536,7 +553,7 @@ def unwatched_pending_next(pub, *, row=None, fallback=None):
 
 def public(row, now=None):
     keys = ('dispatch_id', 'decision_id', 'task_id', 'parent_id', 'agent_id', 'state', 'expected_usd',
-            'created_at', 'launched_at', 'started_at', 'observed_at', 'lease_until', 'hard_until', 'released_at', 'access')
+            'created_at', 'launched_at', 'started_at', 'observed_at', 'lease_until', 'hard_until', 'released_at', 'access', 'followup_failures')
     out = {k: row[k] for k in keys if k in row}
     auto = dispatch_fallback.enabled()
     if row.get('operation') == 'resume' and (row.get('observed_at') or row['state'] not in registry.TERMINAL):
