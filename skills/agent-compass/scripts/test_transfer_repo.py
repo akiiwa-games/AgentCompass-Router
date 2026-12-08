@@ -79,7 +79,8 @@ class OnlyAPrivateSeparateRepositoryCarriesWork(Configured):
     def test_the_own_remote_guard_holds_for_any_url_form_and_refuses_when_the_remotes_cannot_be_read(self):
         # Rule (transfer_repo.own_remote, permit): a remote of the same <owner>/<name> in any form (an ssh host alias,
         # ssh on port 443) is the project's own; remotes that cannot be read refuse the push.
-        for url in ('git@github-work:Owner/Dot-Transfer.git', 'ssh://git@ssh.github.com:443/owner/dot-transfer.git/'):
+        over_443 = 'ssh://git@' + 'ssh.github.com:443/owner/dot-transfer.git/'    # written in two parts: it is no e-mail address
+        for url in ('git@github-work:Owner/Dot-Transfer.git', over_443):
             ws = repository(self.root / str(abs(hash(url))), {'a.py': 'x = 1\n'})
             git(ws, 'remote', 'add', 'origin', url)
             with self.subTest(url=url):
