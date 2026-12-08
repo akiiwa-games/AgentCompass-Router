@@ -137,7 +137,9 @@ export function continuationVerdict(agentId, env = process.env, dispatchId = nul
     const args = [...argv.slice(1), agentId ?? '', ...(dispatchId ? [dispatchId] : [])];
     try { child = spawn(argv[0], args, {windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env}); }
     catch { resolve(unknown); return; }
-    const timer = setTimeout(() => child.kill(), 10000);
+    // For a saved turn failure the child may need the configured classifier cascade; its backends own their
+    // timeouts. Do not cut off this child (or leave a scorer subprocess behind) at the telemetry-only deadline.
+    const timer = dispatchId ? null : setTimeout(() => child.kill(), 10000);
     child.stdout.on('data', chunk => { if (output.length < 4096) output += chunk; });
     child.once('error', () => {clearTimeout(timer); resolve(unknown);});
     child.once('close', code => {clearTimeout(timer); resolve(code === 0 && output.startsWith('Continuation: ') ? output.trim() : unknown);});

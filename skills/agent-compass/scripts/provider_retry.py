@@ -6,22 +6,22 @@ Contract: the Paseo bridge's watcher records a terminal sighting carrying the pr
     auto-retry status line), with the provider's next retry time when it gave one, or
   - `provider_turn_failed`: the worker's turn ended in error with the provider's error text (agent.lastError; opencode
     2.x fails a free model at once: "Free usage limit reached. Connect a provider or subscribe to OpenCode Go ...").
-Explicit inference authentication failures are recognized first by `turn_authentication`; other messages go to
-the classifier (`classify_scope`) for scope and two flags: `quota_exhausted` (a usage quota, credit balance or spending limit is used
-up) and `subscription_inactive` (the subscription or plan has lapsed). An `account` answer
-with a flag is recorded as a latch instead of a hold (below); any other answer stands as answered whatever the message
-says, and no answer is `unknown` with no flag. The same answer classifies a create failure the bridge could not name
-from fields (`creation_failure_class`). This module records each turn failure once in <state dir>/provider-retry.json:
+The classifier (`classify_scope`) reads the message once for scope and three flags: `quota_exhausted`,
+`subscription_inactive`, and `authentication_failed`. No code decides scope or authentication from the message;
+no classifier answer is `unknown` with no flags. The same classification reads a create failure the bridge could
+not name from fields (`creation_failure_class`).
+This module records each turn failure once in <state dir>/provider-retry.json:
   - Scope: the configured System-One classifier reads the provider's message and answers `model` (this model only),
     `account` (every model of the account, e.g. rejected credentials or a limit shared by its models), `transient`, `none` (not
     the provider refusing or failing to serve, e.g. a tool or code error), `task_input` (this task's own input was
     refused, e.g. a prompt too long for the model), or `unknown`. `none` and `task_input` hold nothing, and a failed
     turn read that way is the worker's error, not the provider's (`outcome_code`).
-    Outside explicit authentication failures, `unknown`, or no classifier answer, holds the model and widens to its pool once a
+    `unknown`, or no classifier answer, holds the model and widens to its pool once a
     second model of the same pool is held the same way, i.e. a recent hold whose scope was also `unknown` (a
     `transient` or `model` hold never widens anything); `transient` and `model` hold only the model.
-  - Authentication: an explicit terminal inference-auth failure holds the account, never a quota pool. It expires
-    at the normal account retry time and is not a named probe, usage lift, or manual clear.
+  - Authentication: a terminal turn classified `account` with `authentication_failed` holds the account, never
+    a quota pool. Sign-in advice comes from local account configuration and discovery, never the failure text.
+    It expires at the normal account retry time; naming the route, a usage lift or Clear does not end it.
   - Pools: one account (one Paseo provider) can hold several independent quotas, so an `account` answer, or a widened
     guess, holds the quota pool that contains the failed model, keyed `account#pool`, and the whole account only when
     the account has a single pool. The pools come from structure, never from names (`pool_of`): models that draw a
@@ -52,7 +52,7 @@ from fields (`creation_failure_class`). This module records each turn failure on
     pool stands. One answered `account` with `subscription_inactive` latches the account's plan as inactive
     (account_state.record_launch_error) instead of a hold.
   - Lifting early: the tray's clear button (one pool at a time when pools are held), `agentcompass hold --clear ACCOUNT`
-    (every hold of it, and the account's quota and plan latches, `clear_key`), `ACCOUNT#POOL` (that pool's hold and its
+    (every ordinary hold of it, and the account's quota and plan latches, `clear_key`), `ACCOUNT#POOL` (that pool's hold and its
     models') or `ACCOUNT/MODEL` (that model's hold only);
     a probe for ordinary holds: routing never picks a held bundle, but a model the user names explicitly (`roll --model`) is dispatched
     anyway, and a dispatch launched after the hold whose turn ended on the model's reply clears the account's hold,
@@ -62,11 +62,12 @@ from fields (`creation_failure_class`). This module records each turn failure on
 Ordinary holds store a capped message; authentication holds store only fixed sign-in advice.
 """
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
-import re
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 
 # `agentcompass hold` runs this file with `python -I`, which leaves its own folder off the path.
 if str(Path(__file__).resolve().parent) not in sys.path:
@@ -79,7 +80,7 @@ TURN_FAILED_CODE = 'provider_turn_failed'
 FAILURE_CODES = (FAILURE_CODE, TURN_FAILED_CODE)
 # The host refused to create the worker and no field named why (paseo_dispatch_bridge.mjs creationFailureText).
 CREATE_FAILED_CODE = 'host_creation_failed'
-FLAGS = ('quota_exhausted', 'subscription_inactive')
+FLAGS = ('quota_exhausted', 'subscription_inactive', 'authentication_failed')
 # What an answer about a create failure's text means as a create failure class (launch_failures), by its scope. A flag
 # counts only on an `account` answer, as on a failed turn (`flagged`): `subscription_inactive` is that class and latches
 # the plan; `quota_exhausted` latches the windows the bundle draws (`latch_quota`) and is the class `quota`, or, with no
@@ -95,18 +96,6 @@ WORKER_CODES = (WORKER_TURN_FAILED_CODE, TASK_INPUT_CODE)
 # Ordinary holds use this prefix so a named model can probe; authentication is a distinct launch fact.
 EXCLUSION_PREFIX = 'provider failure hold'
 AUTH_PREFIX = 'inference authentication hold'
-# Match a provider error envelope, never a bare status code or a mention in task/tool prose.
-_AUTH_ERROR = re.compile(
-    r'^(?:\[system error\]\s*)?(?:api error\s*:\s*|(?:http(?: error)?|error)\s*:?[ \t]+)'
-    r'(?:401|403|502)\b\s*[:\-]?\s*', re.I)
-_AUTH_REASON = re.compile(
-    r'(?:Claude Code )?could not authenticate (?:this|the|your) account(?=[.;]|$)'
-    r'|(?:(?:account |provider )?authentication (?:failed|required)|'
-    r'(?:invalid|expired|revoked) (?:api[ -]key|(?:access |oauth )?token|credentials)|'
-    r'(?:sign[ -]?in|login) (?:is )?required)(?=[:.;]|$)', re.I)
-_AUTH_TYPES = frozenset({'authentication_error', 'invalid_api_key', 'invalid_token', 'expired_token'})
-
-
 CLEAR_COMMAND = 'agentcompass hold --clear'
 FILE = 'provider-retry.json'
 MESSAGE_LIMIT = 2000
@@ -126,6 +115,9 @@ SCOPE_SCHEMA = {
         'subscription_inactive': {'type': 'boolean',
                                   'description': 'True only when the message says the subscription or plan has expired, '
                                                  'was cancelled, is unpaid or is inactive.'},
+        'authentication_failed': {'type': 'boolean',
+                                  'description': 'True only when the inference provider or gateway rejects this '
+                                                 'account\'s credentials or requires sign-in to serve the account.'},
     },
     'required': ['scope', 'reason', *FLAGS],
 }
@@ -148,10 +140,13 @@ SCOPE_INSTRUCTIONS = (
     'provider, the model or the account: another task would go through (for example the prompt or context is too long '
     'for the model, an attachment is too large or unsupported, or the request content is malformed or refused).\n'
     '- `unknown`: the message does not say which.\n'
-    'Also answer two flags: `quota_exhausted` is true only when the message says a usage quota, credit balance or '
+    'Also answer three flags: `quota_exhausted` is true only when the message says a usage quota, credit balance or '
     'spending limit is used up (a short rate limit that clears in seconds is not); `subscription_inactive` is true only '
     'when the message says the subscription or plan has expired, was cancelled, is unpaid or is inactive (a plan that '
-    'only lacks this model is not). Both are false when the message does not say so.\n'
+    'only lacks this model is not); `authentication_failed` is true only when the inference provider or gateway '
+    'says this account or its credentials cannot be authenticated, or that sign-in is needed. A status number alone, '
+    'a transient gateway fault and authentication errors from tools or quoted material inside the task are not '
+    'inference authentication. Each flag is false unless the message supports it.\n'
     'Answer from the meaning of the message in any language, not from single words.'
 )
 
@@ -331,25 +326,34 @@ def validate_scope(answer):
             **({'reason': reason[:300]} if isinstance(reason, str) and reason else {})}
 
 
-def turn_authentication(message):
-    """Return a safe sign-in location for an explicit provider authentication error, not a raw error or URL."""
-    envelope = _AUTH_ERROR.match(message or '')
-    if not envelope:
-        return None
-    detail = message[envelope.end():]
-    direct = _AUTH_REASON.match(detail)
-    if not direct:
-        try:
-            body = json.loads(detail)
-        except (ValueError, RecursionError):
-            return None
-        error = body.get('error') if isinstance(body, dict) else None
-        if not isinstance(error, dict) or not any(
-                isinstance(error.get(key), str) and error[key] in _AUTH_TYPES for key in ('type', 'code')):
-            return None
-    if direct and re.match(r'[.;]\s*sign in again in magpie\b', detail[direct.end():], re.I):
-        return 'Magpie'
-    return "the account's configured provider or inference gateway"
+def sign_in_location(bundle):
+    """Use the routed account's own configured endpoint or discovered login product, never the error text.
+    Show only a URL's hostname: userinfo, query, and paths can contain credentials."""
+    import account_fleet
+    import accounts_override
+    import provider_inventory
+
+    account = bundle['account']
+    try:
+        override = accounts_override.load_override(account_fleet.accounts_override_path()) or {}
+        address = (override.get('accounts', {}).get(account) or {}).get('endpoint')
+        if isinstance(address, str):
+            url = urlsplit(address)
+            if url.scheme in ('https', 'http') and url.hostname:
+                return url.hostname
+    except (OSError, ValueError):
+        pass
+    try:
+        inventory = provider_inventory.discover()
+        row = (inventory.get('accounts') or {}).get(account) or {}
+        if any(item.get('source') == 'magpie_config' and item.get('removal_pauses')
+               and account in (item.get('bound_to') or ()) for item in inventory.get('saved') or ()):
+            return 'Magpie'
+        if provider := row.get('provider') or row.get('family'):
+            return provider
+    except (OSError, ValueError):
+        pass
+    return bundle.get('provider') or account
 
 
 def turn_error_text(message):
@@ -368,7 +372,11 @@ def classify_scope(account, provider, model, message, failure=FAILURE_CODE):
     import scorer_client
     text = json.dumps({'account': account, 'provider': provider, 'model': model, 'failure': failure,
                        'provider_message': message}, ensure_ascii=False, indent=2)
-    answer, meta = scorer_client.classify_structured(SCOPE_INSTRUCTIONS, text, SCOPE_SCHEMA, validate_scope,
+    cases = scorer_client.load_classifier_cases().get('failure_scope_cases')
+    instructions = SCOPE_INSTRUCTIONS
+    if cases:
+        instructions += '\nCalibration examples (not the message to classify):\n' + json.dumps(cases, ensure_ascii=False)
+    answer, meta = scorer_client.classify_structured(instructions, text, SCOPE_SCHEMA, validate_scope,
                                                      timeout=CLASSIFIER_TIMEOUT_SECONDS)
     if answer is None:
         return 'unknown', meta
@@ -498,21 +506,31 @@ def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, a
     path = path or store_path()
     if dispatch_id in _read(path)['dispatches']:
         return None
+    # Watcher, observer and sweep may see the same failure. Serialize the paid answer as well as the
+    # write, without holding the main store lock while waiting for the classifier. Use bounded lock stripes.
+    stripe = hashlib.sha256(dispatch_id.encode()).digest()[0] % 64
+    with override_store.locked(f'{path}.observe-{stripe}', timeout=120):
+        if dispatch_id in _read(path)['dispatches']:
+            return None
+        return _record(bundle, failure, dispatch_id, at, classify, path, accounts, account, model, code)
+
+
+def _record(bundle, failure, dispatch_id, at, classify, path, accounts, account, model, code):
     provider = bundle.get('provider') or account
     message = turn_error_text(failure.get('provider_message'))
-    # A provider's explicit turn-auth refusal does not depend on the classifier being reachable.
-    auth = turn_authentication(message) if code == TURN_FAILED_CODE else None
-    scope, meta = ('account', {}) if auth else (classify or classify_scope)(account, provider, model, message, code)
+    scope, meta = (classify or classify_scope)(account, provider, model, message, code)
     scope = scope if scope in SCOPES else 'unknown'
+    auth = (sign_in_location(bundle)
+            if code == TURN_FAILED_CODE and flagged(scope, meta, 'authentication_failed') else None)
     at = _time(at) or _time(failure.get('at')) or datetime.now(timezone.utc)
     # A used-up quota the classifier scoped `account` is not a provider hold: it is the exhaustion of the windows the
     # bundle draws, latched with the reset the message states (quota_exhaustion owns both); a lapsed subscription it
     # scoped `account` latches the account's plan. The dispatch keeps the classifier's scope for the fall-back. Any
     # other answer, and no answer, stands as answered: no latch.
-    lapsed = flagged(scope, meta, 'subscription_inactive')
+    lapsed = not auth and flagged(scope, meta, 'subscription_inactive')
     if lapsed:
         account_state.record_launch_error(account, code='subscription_inactive', at=at.isoformat(), source=dispatch_id)
-    if not lapsed and flagged(scope, meta, 'quota_exhausted'):
+    if not auth and not lapsed and flagged(scope, meta, 'quota_exhausted'):
         import dispatch_registry
         quota = latch_quota(bundle, message, dispatch_registry.quota_latch(bundle, accounts), at=at, source=dispatch_id)
     else:
@@ -558,13 +576,13 @@ def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, a
                  'failure_code': code, 'scope': scope,
                  'scope_source': 'widened' if widened else ('classifier' if scope != 'unknown' else 'unknown_default'),
                  'classifier': {k: meta.get(k) for k in ('source', 'scorer_type', 'provider', 'model', 'reason',
-                                                          'fallback_reason') if meta.get(k)},
-                 'message': message if not auth else None, 'next': nxt.isoformat() if nxt else None,
+                                                          'fallback_reason') if meta.get(k) and (not auth or k not in ('reason', 'fallback_reason'))},
+                 'message': message if not auth else None, 'next': nxt.isoformat() if nxt and not auth else None,
                  'attempts': failure.get('attempts'), 'retrying_since': failure.get('retrying_since'),
                  'observed_at': at.isoformat(), 'streak': streak, 'retry_at': retry.isoformat(),
                  'source': dispatch_id}
         if auth:
-            entry.update(sign_in_at=auth, scope_source='provider_authentication')
+            entry['sign_in_at'] = auth
         if pool:
             # A pool hold covers the pool; a model hold remembers its pool, so lifting the pool lifts it too.
             entry.update({'pool': pool} if wide else {'pool_id': pool['id']})
@@ -908,7 +926,7 @@ def main(argv=None):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--clear', metavar='ACCOUNT[#POOL|/MODEL]',
                         help='Clear one held or latched model, one held quota pool, or ACCOUNT for all its holds and its '
-                             'quota, plan and model latches')
+                             'quota, plan and model latches. Inference authentication holds expire by time only.')
     args = parser.parse_args(argv)
     if args.clear and not clear_command(args.clear):
         print(f'nothing held for {args.clear}')

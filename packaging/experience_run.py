@@ -293,7 +293,8 @@ class ReplayScorer:
                     outer.scopes_answered[scope] = outer.scopes_answered.get(scope, 0) + 1
                     return self._send(200, {"choices": [{"message": {"content": json.dumps(
                         {"scope": scope, "reason": "experience-run fixture: the scope declared for this error text",
-                         **{flag: entry.get(flag) is True for flag in ("quota_exhausted", "subscription_inactive")}})}}]})
+                         **{flag: entry.get(flag) is True for flag in ("quota_exhausted", "subscription_inactive",
+                                                                   "authentication_failed")}})}}]})
                 profile = outer.replay.get(key) or (outer.corpus.get(key) or {}).get("profile")
                 if profile is None:
                     outer.unknown.append((user or "")[:200])

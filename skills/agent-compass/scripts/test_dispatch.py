@@ -5113,6 +5113,7 @@ class ProviderRetryTests(unittest.TestCase):
         self.assertEqual(registry.inspect(row['dispatch_id'])['state'], 'launching')   # the registry decides its state
 
     def test_the_scope_comes_from_the_configured_classifier_and_a_silent_one_reads_as_unknown(self):
+        import provider_retry
         import scorer_client
         import usage_reading
         asked = []   # the real classify_scope, with the classifier backend faked
@@ -5120,7 +5121,7 @@ class ProviderRetryTests(unittest.TestCase):
         def run(scorer_type, instructions, text, schema, timeout, config, account=None):
             asked.append(text)
             return {'scope': 'account', 'reason': 'a free-usage quota shared by the free models',
-                    'quota_exhausted': True, 'subscription_inactive': False}, 'claude', 'haiku'
+                    'quota_exhausted': True, 'subscription_inactive': False, 'authentication_failed': False}, 'claude', 'haiku'
         with patch.object(scorer_client, 'scorer_accounts', return_value=['claude']), \
                 patch.object(scorer_client, 'load_scorer_config', return_value={'scorer_type': 'claude_haiku_low'}), \
                 patch.object(scorer_client, 'run_structured', side_effect=run):
@@ -5138,7 +5139,7 @@ class ProviderRetryTests(unittest.TestCase):
         with patch.object(scorer_client, 'scorer_accounts', return_value=['claude']),                 patch.object(scorer_client, 'load_scorer_config', return_value={'scorer_type': 'claude_haiku_low'}),                 patch.object(scorer_client, 'run_structured', return_value=({'scope': 'account', 'reason': 'r'}, 'claude', 'haiku')):
             scope, meta = self.real_classify('opencode', 'opencode', 'm', self.MESSAGE)
         self.assertEqual(scope, 'unknown')
-        self.assertFalse(any(meta.get(flag) for flag in ('quota_exhausted', 'subscription_inactive')))
+        self.assertFalse(any(meta.get(flag) for flag in provider_retry.FLAGS))
         self.assertEqual(self.real_classify('opencode', 'opencode', 'm', None)[0], 'unknown')
 
 
