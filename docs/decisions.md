@@ -14,3 +14,4 @@
 - **2026-12-07 · gemini-app-capacity-value · Gemini 应用额度大小没有公开数据：用什么值**：先按 Antigravity Gemini 档的 5 倍声明估计值（每 5 小时 100 美元、每周 645 美元），标注为维护者估计 <!-- kd:d-76fb7e7607 -->
 - **2026-12-07 · remote-routes-still-not-first · 远端路线用不上的真因：未推送的工作送不出去**：推到私有中转仓库，远端按提交取用 <!-- kd:d-77b59bec9b -->
 - **2026-12-08 · gemini-github-link · Gemini 读私有中转仓库要先关联 GitHub：是否关联**：在一个 Gemini 账号上关联 GitHub，随后实测 <!-- kd:d-c0c9db83a9 -->
+- **2026-12-08 · release-clean-machine-check-remote · 沙箱验证移到远端：Dot 跑不了 Windows，改用哪里**：把安装包的安装、使用、卸载检查移到 GitHub Windows 运行机，本机不再开沙箱 <!-- kd:d-cba6d05dc0 -->
