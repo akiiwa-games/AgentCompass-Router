@@ -55,7 +55,7 @@ def _snapshot_row(candidate, detail):
         shares = tuple(f'share_{a}' for a in axis_scores.FIVE_AXES)
         keep = ('fit', 'opportunity_cost', *axis_scores.FIVE_AXES, *shares, 'continuity',
                 'boost',
-                'five_axis_level', 'quota_price', 'need_probability', 'need_probability_end', 'substitute_slack',
+                'five_axis_level', 'quota_price', 'need_probability', 'need_probability_end',
                 'decided_by', 'earliest_reset_hours', 'reading_at', 'duration_multiplier', 'duration_source')
         # a category score or share of 0 is a real value (the anchor's score, the panel's weakest share), kept
         row['components'] = {k: _round(comps[k]) for k in keep

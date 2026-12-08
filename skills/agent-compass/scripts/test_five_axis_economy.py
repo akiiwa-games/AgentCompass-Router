@@ -309,8 +309,7 @@ class FleetEconomyTests(unittest.TestCase):
         """Raising `account`'s used share never lowers any current-period candidate's C, and an over-line candidate on that pool
         (need probability at the end of its run above one half: past the line) climbs past a candidate on another pool
         only when that candidate's C rose by more than its own: N = F + continuity + boost - C with F, continuity and
-        boost unchanged, and another pool's quota price may rise with this pool's scarcity (its outside alternative got
-        dearer). Candidates that no longer fit the current period wait for the next period's reset and are priced on that
+        boost unchanged. Candidates that no longer fit the current period wait for the next period's reset and are priced on that
         renewal (`available_in_hours > 0`), so current-period monotonicity compares start-now rows (`not available_in_hours`)."""
         prev = None
         for used in levels:
@@ -331,17 +330,13 @@ class FleetEconomyTests(unittest.TestCase):
             prev = (cost, pos, mine, over)
         self.assertTrue(prev[3], 'the fixture must put at least one candidate over the line')
 
-    def test_a_substitute_only_helps_as_much_as_it_is_likely_to_have_room(self):
-        """Advisor test 2: Codex fixed at 90%, Claude swept; Codex's price never falls as Claude fills and at 100% equals
-        the price with no substitute at all."""
-        prices = [price_of(self.fleet.plan(u, 0.9), 'codex') for u in (0.1, 0.3, 0.5, 0.6, 0.9)]
-        self.assertEqual(prices, sorted(prices))
-        self.assertLess(prices[0], 0.5 * prices[-1])
+    def test_a_windows_price_reads_its_own_accounts_quota_only(self):
+        """Owner, 2026-12-08 (d-4941bdb69b): a window is priced on its own account's quota. Codex fixed at 90%, Claude
+        swept from nearly empty to full: Codex's price is the same at every point, and the one it has with no Claude."""
         alone = price_of(self.fleet.plan(0.5, 0.9, allowed=('codex',)), 'codex')
-        full = self.fleet.plan(1.0, 0.9)         # Claude is out of room now: defers to reset, so it cannot be anyone's outside point
-        self.assertTrue(all(c.get('available_in_hours') for c in eligible(full) if c['bundle']['account'] == 'claude'))
-        self.assertAlmostEqual(price_of(full, 'codex'), alone, places=9)
-        self.assertGreater(price_of(self.fleet.plan(0.99, 0.9), 'codex'), prices[-1] * 0.98)
+        self.assertGreater(alone, 0.0)
+        for used in (0.1, 0.5, 0.9, 1.0):
+            self.assertEqual(price_of(self.fleet.plan(used, 0.9), 'codex'), alone, used)
 
     def test_identical_windows_get_the_same_positive_price(self):
         """Advisor test 3 (symmetry): claude and claude-2 on the same plan, same use, same clock."""
@@ -438,8 +433,8 @@ class FleetEconomyTests(unittest.TestCase):
         self.assertLess(ids.index('opus55_high'), ids.index('fable51_high'))
 
     def test_a_pool_whose_reading_is_missing_is_no_substitute_and_is_named(self):
-        """Advisor test 9: Codex's reading is gone. Its candidates leave automatic routing with a surfaced data error, it is
-        nobody's outside point, and Claude's price is the one it has with no Codex at all."""
+        """Advisor test 9: Codex's reading is gone. Its candidates leave automatic routing with a surfaced data error, and
+        Claude's price is the one it has with no Codex at all."""
         d = self.fleet.plan(0.6, 0.9, codex_reading=False)
         gone = [c for c in d['ranking'] if c['bundle']['account'] == 'codex']
         self.assertTrue(gone)
@@ -509,7 +504,7 @@ class FleetEconomyTests(unittest.TestCase):
         blocks = snap['decision']['system']['quota_windows']
         self.assertEqual({b['window'] for b in blocks}, {'seven_day', 'weekly_fable', 'usage'})
         for key in ('label', 'capacity_usd', 'used_usd', 'elapsed_hours', 'reset_in_hours', 'need_probability',
-                    'quota_price', 'substitute_slack', 'outside_fit'):
+                    'quota_price'):
             self.assertIn(key, blocks[0], key)
         # the block carries the window's capacity as the plan's accounts declare it (community data by plan), not a copied number
         declared = axis_scores.five_axis_overlay(self.fleet.accounts, read_local_state=False)['accounts']['codex']['capacity_usd']['usage']
@@ -519,9 +514,8 @@ class FleetEconomyTests(unittest.TestCase):
 
 
 class PriceIndependenceTests(unittest.TestCase):
-    """Owner decisions of round 14: a window's price depends on the account's own windows and on the metered substitutes' long
-    windows, and on nothing else: not on a purpose-limited channel (Dot, ChatGPT Web), not on the current task's flags, and
-    not on any 5-hour clock."""
+    """Owner decisions of round 14 and of 2026-12-08: a window's price depends on the account's own long windows and on
+    nothing else: not on another account, not on the current task's flags, and not on any 5-hour clock."""
 
     def setUp(self):
         self.fleet = Fleet()
@@ -531,12 +525,12 @@ class PriceIndependenceTests(unittest.TestCase):
         rows = {(c['id'], bool(c['bundle'].get('fast')), c['bundle']['account']): (c['components']['opportunity_cost'], c['score'])
                 for c in d['ranking'] if not c.get('excluded') and c.get('score') is not None
                 and c['bundle']['account'] in ('claude', 'codex')}
-        windows = {w['label']: (w['quota_price'], w['substitute_slack'], w['outside_fit']) for w in d['decision']['system']['quota_windows']}
+        windows = {w['label']: w['quota_price'] for w in d['decision']['system']['quota_windows']}
         return rows, windows
 
     def test_toggling_local_only_leaves_every_metered_price_bit_identical_and_dot_wins_when_its_fit_ties(self):
         """Dot is eligible only when the work may leave the machine, which says nothing about how scarce Claude's or Codex's
-        weeks are. It is no outside point of any window, so every metered window's price and every metered candidate's cost
+        weeks are. Every metered window's price and every metered candidate's cost
         is the same whether Dot is in the plan or not; and where its capped fit ties the best, its cost of about 0 wins."""
         kw = dict(allowed=('claude', 'codex', 'dot'), axes=(1, 1, 0, 0), hours=0.3)
         shut = self.fleet.plan(0.6, 0.9, local_only=True, **kw)
@@ -556,7 +550,7 @@ class PriceIndependenceTests(unittest.TestCase):
         self.assertEqual(self.metered(hard_shut), self.metered(hard_open))
 
     def test_varying_only_a_substitutes_5h_usage_leaves_every_other_windows_price_identical(self):
-        """Claude's week is 90% free while Codex's is on its line. Claude is Codex's substitute, and whether Claude's 5-hour
+        """Claude's week is 90% free while Codex's is on its line. Whether Claude's 5-hour
         window is empty, nearly full (the work would wait for it) or even closes Claude out for the task never changes what
         a dollar of Codex's week costs, nor Claude's own prices."""
         runs = [self.fleet.plan(0.1, 0.5, five_hour_used=u, axes=FRONTIER, hours=2.0) for u in (0.0, 0.5, 0.9, 0.95, 0.995)]
@@ -570,7 +564,7 @@ class PriceIndependenceTests(unittest.TestCase):
     def metered_prices(d):
         out = {}
         for w in d['decision']['system']['quota_windows']:
-            out[w['label']] = (w['quota_price'], w['need_probability'], w['substitute_slack'], w['outside_fit'])
+            out[w['label']] = (w['quota_price'], w['need_probability'])
         codex = {c['id']: c['components']['opportunity_cost'] for c in eligible(d)
                  if c['bundle']['account'] == 'codex' and not c['bundle'].get('fast')}
         return out, codex
@@ -1064,8 +1058,8 @@ class BurstSizeTests(unittest.TestCase):
 
 
 class PoolIndependenceTests(unittest.TestCase):
-    """Round 16 (owner policy, review R2): a window price does not depend on the current task flags. Each account ladder, outside
-    point and lump come from the account own candidates (the economy pool, evaluated with the task flags neutralised) and
+    """Round 16 (owner policy, review R2): a window price does not depend on the current task flags. Each account ladder
+    and lump come from the account own candidates (the economy pool, evaluated with the task flags neutralised) and
     not from the ones this task may pick or from whether they fit the remaining capacity; the remaining capacity enters only
     through the window own state (room, used, reset clock)."""
 
@@ -1077,7 +1071,7 @@ class PoolIndependenceTests(unittest.TestCase):
         return self.fleet.plan(*args, hours=hours, expected_hours=hours, **kwargs)
 
     def economies(self, *args, **kwargs):
-        """(decision, the FiveAxisEconomy objects the plan built), so the unrounded ladder, lump and outside values compare."""
+        """(decision, the FiveAxisEconomy objects the plan built), so the unrounded ladder and lump compare."""
         built = []
         real = quota_economy.FiveAxisEconomy.report
 
@@ -1092,9 +1086,7 @@ class PoolIndependenceTests(unittest.TestCase):
         out = {}
         for wkey in sorted(econ.points):
             ladder = econ.ladder(wkey)
-            out[wkey] = (repr(ladder['steps']), econ.lump(wkey), econ.spend_max.get(wkey),
-                         repr(econ.outside_at_task(wkey)), len(econ.points[wkey]))
-        out['units'] = sorted(map(repr, econ.units))
+            out[wkey] = (repr(ladder['steps']), econ.lump(wkey), econ.spend_max.get(wkey), len(econ.points[wkey]))
         return out
 
     FLAGS = {
@@ -1113,15 +1105,14 @@ class PoolIndependenceTests(unittest.TestCase):
     def test_toggling_each_task_flag_leaves_every_windows_price_inputs_bit_identical(self):
         d0, base = self.economies(0.5, 0.5)
         reference = self.fingerprint(base)
-        self.assertGreaterEqual(len([k for k in reference if k != 'units']), 3)       # claude x2 and codex weekly windows
+        self.assertGreaterEqual(len(reference), 3)       # claude x2 and codex weekly windows
         reports = {w['label']: w for w in d0['decision']['system']['quota_windows']}
         sets = {}
         for name, flag in self.FLAGS.items():
             d, econ = self.economies(0.5, 0.5, **flag)
             self.assertEqual(self.fingerprint(econ), reference, name)
             for w in d['decision']['system']['quota_windows']:
-                for key in ('quota_price', 'need_probability', 'lump_usd', 'substitute_slack', 'outside_fit', 'best_fit',
-                            'ladder_steps', 'candidates'):
+                for key in ('quota_price', 'need_probability', 'lump_usd', 'best_fit', 'ladder_steps', 'candidates'):
                     self.assertEqual(w[key], reports[w['label']][key], (name, w['label'], key))
             sets[name] = {c['id'] for c in eligible(d)}
         # the flags do change who may run (otherwise the check would be vacuous), they just do not change a price
@@ -1140,19 +1131,17 @@ class PoolIndependenceTests(unittest.TestCase):
             self.assertEqual(c['components']['quota_price'], both[c['id']]['components']['quota_price'], c['id'])
             self.assertEqual(c['components']['need_probability'], both[c['id']]['components']['need_probability'], c['id'])
 
-    def test_real_data_economy_ladders_and_outside_alternatives_are_non_empty(self):
+    def test_real_data_economy_ladders_are_non_empty(self):
         """Q7 (2026-11-11): with fit zeroed at each category's panel weakest (t1), real public data produces non-empty
-        value ladders and positive outside alternatives across priced windows."""
+        value ladders across priced windows."""
         d, econ = self.economies(0.5, 0.5)
         windows = d['decision']['system']['quota_windows']
         self.assertGreaterEqual(len(windows), 3)
         for w in windows:
             self.assertGreater(w['ladder_steps'], 0, w['label'])
-            self.assertGreater(w['outside_fit'], 0.0, w['label'])
             self.assertGreater(w['best_fit'], 0.0, w['label'])
         for wkey in econ.points:
             self.assertTrue(econ.ladder(wkey)['steps'], wkey)
-            self.assertTrue(econ._outside(wkey, 0), wkey)
 
     def test_the_usage_sweep_through_the_old_safety_margin_boundary_moves_the_lump_and_cost_smoothly(self):
         """Review R2(b): Claude at 93 % -> 94 % used changed the lump 21.87 -> 0.59 and Haiku cost 43 times, because the
@@ -1176,8 +1165,7 @@ class PoolIndependenceTests(unittest.TestCase):
 
     def test_a_candidate_that_no_longer_fits_the_remaining_capacity_still_stands_in_its_accounts_ladder(self):
         """At 96 % used no Claude candidate fits a 2 h task, yet the Claude window still has its pool: ladder steps and lump
-        of the Codex window do not change with it (Codex outside option moves only through the slack that Claude window
-        state gives, which is the remaining capacity entering as room)."""
+        of the Codex window do not change with it."""
         d_low, econ_low = self.economies(0.5, 0.5)
         d_high, econ_high = self.economies(0.96, 0.5)
         self.assertFalse([c for c in eligible(d_high) if c['bundle']['account'] == 'claude' and not c.get('available_in_hours')])
@@ -1192,8 +1180,7 @@ class PoolIndependenceTests(unittest.TestCase):
 
 class WeeklyWindowTests(unittest.TestCase):
     """Round 15 (owner: "every account should have a weekly quota"): a quota account whose weekly (long reset-period) window
-    is missing or unread is a surfaced mode-B data error. It is not routable on the five-axis path and it is never a free
-    outside point (slack 1) for another account's window. Round 16 (review R1): the error does not depend on the account's
+    is missing or unread is a surfaced mode-B data error. It is not routable on the five-axis path. Round 16 (review R1): the error does not depend on the account's
     other exclusions, so a candidate held back only by its 5-hour window gets it too and never enters the economy."""
 
     @classmethod
@@ -1308,8 +1295,7 @@ class WeeklyWindowTests(unittest.TestCase):
         self.assertFalse(any('claude' in w for w in d['decision'].get('warnings', [])))
 
     def test_the_economy_never_builds_an_entry_for_a_candidate_with_no_long_window_state(self):
-        """Defence in depth: even if some path lets a stateless candidate through, the economy skips it, so it cannot become an
-        outside point whatever the data error says."""
+        """Defence in depth: even if some path lets a stateless candidate through, the economy skips it."""
         overlaid = axis_scores.five_axis_overlay(copy.deepcopy(self.fleet.accounts))
         stateless = {'bundle': {'account': 'claude', 'id': 'x'}, 'components': {'fit': 0.9}, 'expected_usd': 5.0,
                      '_five_window_states': {},
@@ -1318,7 +1304,6 @@ class WeeklyWindowTests(unittest.TestCase):
                                       'tool_operation': {'responsiveness': 0.0, 'image_recognition': 0.0}}}
         econ = quota_economy.FiveAxisEconomy([stateless], overlaid, {}, {'hours': 2.0})
         self.assertEqual(econ.entries, [])
-        self.assertEqual(econ.units, {})
 
     def test_a_weekly_window_that_is_read_keeps_the_account_in_routing(self):
         d = self.plan(0.5, 0.5, allowed=('claude', 'codex'))

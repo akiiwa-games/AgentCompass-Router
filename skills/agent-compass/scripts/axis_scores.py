@@ -37,7 +37,7 @@ import account_fleet
 #   ceiling at level 3. It is in panel standard deviations: 0 is the panel's weakest model on every demanded category,
 #   routine levels give no credit above their target, and the hardest level keeps rewarding ability up to the best
 #   measured model. A candidate below the panel's weakest scores below 0. The economy reads the same fit, and 0 is
-#   its total loss (a candidate at or below it is never an outside alternative).
+#   its total loss.
 # - Continuity: continuing a related worker (coupling high, the same bundle) is worth one demand level, the largest
 #   positive t3 - t2 among the task's highest-demand categories (else 0); the context rotation cap (worker_worn) stands.
 # - Missing data (rule B): a demanded category with no data at all, or no cited usd on a billed account, leaves

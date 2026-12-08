@@ -358,11 +358,11 @@ class FiveAxisEconomy:
     a window's price does not move with local_only, vision, a named model or whether a candidate fits the
     remaining capacity now. The remaining capacity enters only through the window's own state (room, used, reset clock).
 
-    Every long reset-period window w = (quota source, window id) is priced on its own state and clock: its value ladder
-    comes from the candidates that draw it and, as the ladder's outside point only, from the startable candidates that do
-    not (each with its own `five_axis_substitute_slack`, which reads that candidate's windows and no price). The price graph
-    is therefore acyclic and one pass gives the unique answer. 5-hour windows (`short`) keep their feasibility role in
-    `evaluate_bundle` and never enter a price, a tail or a ladder here."""
+    Every long reset-period window w = (quota source, window id) is priced on its own account's quota alone (owner,
+    2026-12-08, d-4941bdb69b): its own state and clock, and a value ladder from the candidates that draw it. No other
+    account's candidates, room or price enter it: an account with room is cheaper by its own price, which is how work
+    moves to it. Only the other members of the window's own pool stand in for a member's dollars (`substitutes`). 5-hour
+    windows (`short`) keep their feasibility role in `evaluate_bundle` and never enter a price, a tail or a ladder here."""
 
     def __init__(self, pool, accounts, policy, task, extra=()):
         self.grid = FIVE_AXIS_DEMAND_GRID
@@ -371,16 +371,14 @@ class FiveAxisEconomy:
         fit_cache = {}
         self.entries = []
         self.spend_max = {}
-        self.units = {}
-        self.unit_wkeys = {}
         self.points = {}
-        self._tables, self._ladders, self._alts, self._recs, self._lumps = {}, {}, {}, {}, {}
+        self._tables, self._ladders, self._recs, self._lumps = {}, {}, {}, {}
         for c in [*pool, *extra]:
             qsrc = provider_inventory.quota_source(c['bundle']['account'], accounts)
             states = {wid: (st, cap) for wid, (_, st, cap, _) in (c.get('_five_window_states') or {}).items()
                       if not st.get('short')}
             if not states:
-                continue        # no long-window state: nothing to ladder and never an outside point (a data error upstream)
+                continue        # no long-window state: nothing to ladder (a data error upstream)
             values = c.get('_five_values') or {}
             key = json.dumps(values, sort_keys=True)
             if key not in fit_cache:
@@ -392,19 +390,13 @@ class FiveAxisEconomy:
             spend = float(w_spend) if w_spend is not None else float(c.get('expected_usd') or 0.0)
             hours = 0.0 if c.get('_five_cadence_instant') else float(c.get('_five_econ_hours') or c.get('expected_hours') or 0.0)
             entry = {'cand': c, 'qsrc': qsrc, 'startable': not c.get('_five_long_wait'),
-                     'unmetered': bool(c.get('unmetered')), 'metered': bool(c.get('_five_metered')),
                      'spend': spend, 'states': states, 'hours': hours,
-                     'fits': fit_cache[key] + (float(c['components'].get('fit') or 0.0),),
-                     'unit': (qsrc, frozenset(states))}
+                     'fits': fit_cache[key] + (float(c['components'].get('fit') or 0.0),)}
             self.entries.append(entry)
             fast = c.get('_five_fast_candidate')
             peak = max(entry['spend'], float(fast['step_usd']) if fast else 0.0)
             for wid in states:
                 self.spend_max[(qsrc, wid)] = max(self.spend_max.get((qsrc, wid), 0.0), peak)
-        for e in self.entries:
-            if e['startable'] and not e['unmetered'] and not e['metered']:
-                self.units.setdefault(e['unit'], []).append(e)
-                self.unit_wkeys[e['unit']] = frozenset((e['qsrc'], wid) for wid in e['states'])
         drawn = {}
         for e in self.entries:
             for wid in e['states']:
@@ -471,28 +463,10 @@ class FiveAxisEconomy:
             got = self._lumps[key] = min(cap, total / len(self.grid)) if own else 0.0
         return got
 
-    def _alt(self, unit, gi):
-        """(fit, slack) of the best candidate of an outside unit at demand point gi (ties: cheapest)."""
-        got = self._alts.get((unit, gi))
-        if got is None:
-            rows = self.units[unit]
-            best = max(rows, key=lambda e: (round(e['fits'][gi], 9), -e['spend']))
-            slack = 1.0
-            for wid in best['states']:
-                recs = self.rec(best, wid)
-                if recs:        # a pool: its members' slack at their shares of the spend, weighted by the shares
-                    slack = min(slack, sum(share * five_axis_substitute_slack(rec, best['spend'] * share)
-                                           for _, rec, share in recs))
-            got = self._alts[(unit, gi)] = (best['fits'][gi], slack)
-        return got
-
-    def _outside(self, wkey, gi):
-        return [self._alt(u, gi) for u in self.units if wkey not in self.unit_wkeys[u]]
-
     def ladder(self, wkey, substitutes=()):
         """The account's value ladder for window `wkey`, averaged over the demand grid (owner D1). `substitutes`: the slack
         of each other member of the window's pool (`substitutes`), each an outside alternative at the account's own best
-        fit, tried with the other units' best candidates by `five_axis_outside_value`."""
+        fit (`five_axis_outside_value`); a window alone has none and its ladder starts at 0."""
         subs = tuple(sorted(substitutes))
         got = self._ladders.get((wkey, subs))
         if got is None:
@@ -502,20 +476,9 @@ class FiveAxisEconomy:
                 pts = [(e['spend'], e['fits'][gi]) for e in own if e['spend'] > 0]
                 if pts:
                     best = max(f for _, f in pts)
-                    alts = [(f, a) for f, a in self._outside(wkey, gi) if f > 0] + [(best, a) for a in subs if best > 0]
-                    hulls.append(five_axis_upper_hull(pts, five_axis_outside_value(alts, best)))
+                    hulls.append(five_axis_upper_hull(pts, five_axis_outside_value([(best, a) for a in subs], best)))
             got = self._ladders[(wkey, subs)] = five_axis_value_ladder(hulls)
         return got
-
-    def outside_at_task(self, wkey):
-        """(V, own best fit, P(some outside candidate has room)) at the task's own demand, for the report."""
-        own = [e for e in (self.points.get(wkey) or []) if e['spend'] > 0]
-        alts = [(f, a) for f, a in self._outside(wkey, self.task_gi) if f > 0]
-        best = max((e['fits'][self.task_gi] for e in own), default=0.0)
-        none_open = 1.0
-        for _, a in alts:
-            none_open *= (1.0 - a)
-        return five_axis_outside_value(alts, best), best, 1.0 - none_open
 
     def window_cost(self, wkey, rec, spend, econ_hours, start_offset_hours=0.0, share=1.0, substitutes=()):
         """The cost of `spend` on window record `rec`; a pool member (`share` < 1) prices its share of the work on its
@@ -539,7 +502,7 @@ class FiveAxisEconomy:
             if not recs:
                 continue
             ladder = self.ladder(wkey)
-            outside, best, slack = self.outside_at_task(wkey)
+            best = max((p['fits'][self.task_gi] for p in self.points[wkey] if p['spend'] > 0), default=0.0)
             ladders = [self.ladder(wkey, subs) for subs in self.substitutes(recs, e['spend'])]
             terms = [{'need_probability': five_axis_need_probability(rec, rec['used_usd']),
                       'quota_price': five_axis_quota_price(rec, lad, rec['used_usd']) if lad['steps'] else 0.0}
@@ -556,8 +519,7 @@ class FiveAxisEconomy:
                 'need_probability': round(sum(t['need_probability'] * r[2] for t, r in zip(terms, recs)), 4),
                 'lump_usd': round(sum(rec['lump_usd'] for _, rec, _ in recs), 2),
                 'quota_price': round(sum(t['quota_price'] * r[2] for t, r in zip(terms, recs)), 6),
-                'ladder_steps': len(ladder['steps']), 'outside_fit': round(outside, 4), 'best_fit': round(best, 4),
-                'substitute_slack': round(slack, 4), 'candidates': len(self.points[wkey]),
+                'ladder_steps': len(ladder['steps']), 'best_fit': round(best, 4), 'candidates': len(self.points[wkey]),
                 **({'members': [member_view(m, rec, t) for (m, rec, _), t in zip(recs, terms)]}
                    if st.get('members') else {}),
             })
@@ -617,7 +579,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
     5-hour windows keep their feasibility role. A multi-window candidate pays its most expensive window (never both).
     Fast-mode variants are separate candidates appended to `candidates` and `eligible` at their real spend (a forced fast
     replaces the base). Returns the per-window report for the plan's `system.quota_windows`."""
-    # The ladders, outside points and lumps come from the account's own pool (`rank` evaluates it with the task's flags
+    # The ladders and lumps come from the account's own pool (`rank` evaluates it with the task's flags
     # neutralised, owner round 16): neither a task flag nor whether a candidate fits the remaining capacity reaches a price.
     econ = FiveAxisEconomy(eligible if pool is None else pool, accounts, policy, task)
     base_hours = max(1e-6, float(task['hours'] or 0.0))
@@ -707,9 +669,6 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
         c['components']['need_probability_end'] = summary['need_end_max']
         resets = [w['reset_in_hours'] for w in summary['windows'] if w['reset_in_hours'] is not None]
         c['components']['earliest_reset_hours'] = min(resets) if resets else None
-        if binding is not None and binding['priced']:
-            _, _, slack = econ.outside_at_task((own_qsrc, binding['window']))
-            c['components']['substitute_slack'] = round(slack, 4)
         if isinstance(c.get('five_axis_price'), dict):
             c['five_axis_price'].update(cost=cost, quota_price=c['components']['quota_price'],
                                         need_probability=c['components']['need_probability'],
@@ -761,7 +720,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
     for c in candidates:
         for priv in ('_five_axis_windows', '_five_window_states', '_five_econ_hours', '_five_chain_hours',
                      '_five_context_burn', '_five_fast_candidate', '_five_values', '_five_short_reasons',
-                     '_five_long_wait', '_five_metered',
+                     '_five_long_wait',
                      '_five_window_spend', '_five_cadence_instant', '_five_blind_msg'):
             c.pop(priv, None)
     return report

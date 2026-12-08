@@ -30,8 +30,8 @@ NEEDS_REPO_FILES_UNSENT = ("the classifier judged this work needs the repository
                            "--workspace: this worker runs remotely and would get the brief without the files")
 METERED_LAST_RESORT = 'metered access is a last resort'
 QUOTA_READING_UNAVAILABLE = 'quota reading unavailable (no current observation of any window of this account, so its spend cannot be priced)'
-# Round 15 (owner): every quota account has a weekly (long reset-period) window; one without is a surfaced data error, never a
-# 5-hour-only account that stands in for other accounts' work as a free outside point.
+# Round 15 (owner): every quota account has a weekly (long reset-period) window; one without is a surfaced data error, never
+# a 5-hour-only account whose spend goes unpriced.
 QUOTA_LONG_UNREAD = ('weekly quota reading unavailable (the account has a long reset-period window but no current or last-good '
                      'observation of it, only its 5-hour window is read, so its spend cannot be priced)')
 QUOTA_NO_LONG_WINDOW = ('no weekly quota window (neither the account configuration nor the public capacity data gives this '
@@ -598,11 +598,9 @@ def evaluate_bundle(bundle, task, ctx):
     if boost:
         result['components']['boost'] = round(boost, 3)
         result['notes'].append(f'temporary boost {boost:+.2f} from a user override')
-    # An account declared `unmetered` or `unlimited` (Dot, ChatGPT Web) has no subscription quota window to relieve: never
-    # another window's substitute, and first among equal net scores and waits (`candidate_ranking.five_axis_order`).
+    # An account declared `unmetered` or `unlimited` (Dot, ChatGPT Web) has no subscription quota window to relieve: it
+    # is first among equal net scores and waits (`candidate_ranking.five_axis_order`).
     result['unmetered'] = bool(spec.get('unmetered') or spec.get('unlimited'))
-    # A metered (API) account is a last resort: it has a ladder of its own but is never another window's substitute.
-    result['_five_metered'] = billing == 'metered'
     # The full-capacity rule does not refuse a route the user named in this request (`user_override`: prepare sets
     # `pinned_bundle` for it only; a project rule and an explicit resume do not): it launches with one warning in the
     # rule's numbers. Facts (a window at 0 or latched, below its launch floor) still hold it as they hold any route.
