@@ -494,12 +494,12 @@ def _run(run_dir, wait, environ):
                                  'it among the Gemini app\'s recent tasks.'}, EXIT_FAILED)
             _tool(['collect', '--out', str(last), '--wait', str(wait), '--stop-started'], wait + RUN_GRACE_SECONDS, environ)
         else:
+            absent = missing(environ=environ)       # found before anything is held, pushed or sent
+            if absent:
+                return {'status': 'tool_unavailable', 'run': str(run_dir), 'do_not_resend': False, 'next': absent}, EXIT_FAILED
             blocked = _take_workspace(facts, run_id)
             if blocked:
                 return dict(blocked, run=str(run_dir)), EXIT_FAILED
-            absent = missing(environ=environ)
-            if absent:
-                return {'status': 'tool_unavailable', 'run': str(run_dir), 'do_not_resend': False, 'next': absent}, EXIT_FAILED
             last = run_dir / f'attempt-{len(attempts) + 1}'
             (run_dir / STARTING).write_text(json.dumps({'attempt': last.name}) + '\n', encoding='utf-8', newline='\n')
             importing = []

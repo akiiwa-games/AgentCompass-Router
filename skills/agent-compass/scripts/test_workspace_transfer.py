@@ -336,7 +336,7 @@ class TheRemoteWriterHoldsTheWorkspace(Base):
             out.mkdir(parents=True, exist_ok=True)
             (out / 'state.json').write_text('{"status": "account_busy", "submitted": false, "final": true}', encoding='utf-8')
             return {}, 0
-        with patch.object(gemini_task, '_tool', unsent):
+        with patch.object(gemini_task, '_tool', unsent), patch.object(gemini_task, 'missing', return_value=None):
             gemini_task.run(writer['worker']['run'], wait=1, environ={'PATH': ''})
         self.assertEqual(registry.writers_at(ws), [])
         self.assertIsNone(gemini_task._take_workspace({'writes': True}, Path(writer['worker']['run']).name))
