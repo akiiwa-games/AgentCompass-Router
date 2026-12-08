@@ -293,7 +293,9 @@ def usage_refused_plan(row):
 
 
 def usage_refused_credentials(row, collector_words=()):
-    """A 401/403 on the usage API. `collector_words` read a cached row written before the status was recorded."""
+    """A 401/403 on the usage API, or `login_required` on a web bridge. `collector_words` read a cached row written before the status was recorded."""
+    if row.get('error_code') == 'login_required':
+        return True
     status = row.get('error_status')
     return status in (401, 403) if status else row.get('error') in collector_words
 

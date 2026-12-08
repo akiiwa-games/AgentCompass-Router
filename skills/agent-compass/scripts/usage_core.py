@@ -2594,10 +2594,18 @@ def fetch_gemini_app_usage(provider_id: str) -> ProviderUsage:
     task.observe_reading(provider_id, answer)
     status = answer.get("status")
     if status == "bridge_stopped":
+        reason = _tr("用量页面的浏览器没在运行", "The browser its usage page needs is not running")
         kept = cache_get_provider(provider_id)
         if kept is not None:
             mark_surface_down(provider_id)
+            kept.error = reason
+            kept.error_code = "bridge_stopped"
+            kept.waiting = True
             return kept
+        return ProviderUsage(
+            provider_id=provider_id, display_name=f"Gemini app {task.account_name(provider_id)}",
+            available=False, stale=True, error=reason, error_code="bridge_stopped", waiting=True,
+        )
     if status != "ok":
         code = status if isinstance(status, str) and re.fullmatch(r"[a-z_]{1,40}", status) else "read_failed"
         return stale_provider_usage(provider_id, _tr("更新失败", "Update failed"), code=code)
@@ -3550,6 +3558,10 @@ def collect_local_usage(providers: list[str], *, force: bool = False) -> list[Pr
                 if key != provider_credential_key(pid):
                     item = stale_provider_usage(pid, _tr('登录凭据已变化，等待下次更新', 'Login credentials changed; waiting for the next update'),
                                                 waiting=True)
+                elif item.waiting and item.error_code == 'bridge_stopped':
+                    # The surface is not running and is never started for a reading: keep the cached row and
+                    # `surface_down_at` untouched (never mark_provider_stale).
+                    record_usage_attempt(pid, key, failures=0, retry_seconds=poll)
                 elif item.available and not item.error:
                     # May still be stale (gateway readAt older than the
                     # freshness bound); that is a real reading, not a failure.

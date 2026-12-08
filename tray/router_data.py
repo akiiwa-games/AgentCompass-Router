@@ -40,12 +40,12 @@ def strategy_preset_key(name: str) -> str:
 
 
 # Cards are ordered and named by product family; account names come only from config and discovery.
-FAMILY_ORDER = ("claude", "codex", "antigravity", "opencode", "dot", "chatgpt-web", "pi", "grok", "grok-bot", "omp", "dsh")
-FAMILY_LABELS = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity", "opencode": "OpenCode",
+FAMILY_ORDER = ("claude", "codex", "antigravity", "gemini-app", "opencode", "dot", "chatgpt-web", "pi", "grok", "grok-bot", "omp", "dsh")
+FAMILY_LABELS = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity", "gemini-app": "Gemini App", "opencode": "OpenCode",
                  "dot": "Dot", "chatgpt-web": "ChatGPT Web", "pi": "Pi", "grok": "Grok", "grok-bot": "Grok Bot",
                  "llmproxy": "LLM Proxy", "omp": "Oh My Pi", "dsh": "DeepSeek Harness"}
 # Families whose quota the usage collector reads.
-USAGE_FAMILIES = ("claude", "codex", "pi", "antigravity", "grok")
+USAGE_FAMILIES = ("claude", "codex", "pi", "antigravity", "grok", "gemini-app")
 
 
 def account_family(name: str, row: dict | None = None) -> str:
@@ -891,19 +891,23 @@ def account_cards() -> list[dict]:
         for window in usage_row.get("windows") or []:
             wid = window.get("id")
             c_wid = quota_pools.canonical_window_id(spec, wid)
-            hours = ((spec.get("windows") or {}).get(c_wid) or {}).get("hours")
+            wspec = (spec.get("windows") or {}).get(c_wid) or {}
+            hours = wspec.get("hours")
             reset_passed = window.get("reset_time_passed") is True
+            is_latched = status == 'quota_exhausted' or wid in latched or c_wid in latched
+            cap = quota_economy.capacity_usd(spec, c_wid) if spec else None
             remaining = window.get("remaining_pct_before_reset")
             if reset_passed:
                 # The reading predates the reset: the window refilled, pending a new reading.
                 remaining = None  # A passed reset is not a fresh quota observation.
-                if usage_row.get("surface_down_at"):
-                    assumed.append(wid)
             elif remaining is None:
                 remaining = window.get("observed_remaining_pct")
-            if status == 'quota_exhausted' or wid in latched or c_wid in latched:
+            if is_latched:
                 remaining = 0.0  # Explicit upstream exhaustion outranks an older positive cache.
-            cap = quota_economy.capacity_usd(spec, c_wid) if spec else None
+            elif cap is not None and (
+                quota_pools.cycle_observation(wspec, window, usage_row, now, read_failed_ok=True) or {}
+            ).get("assumed_renewal") is True:
+                assumed.append(wid)
             acct_obs = observed.get(name) or {}
             rates = acct_obs.get(wid) or acct_obs.get(c_wid) or {}
             res = reservations.get((name, wid)) or reservations.get((name, c_wid)) or {}
@@ -1199,7 +1203,8 @@ def refresh_usage_result(accounts: list[str] | None = None) -> tuple[str, dict[s
                 continue
             # A rejection describes this read, not the launch credential's identity. Discovery owns auth_failed.
             rejected = (not account_state.error_means_inactive(item.error_code, item.error_status)
-                        and account_state.usage_refused_credentials({"error_status": item.error_status}))
+                        and account_state.usage_refused_credentials(
+                            {"error_status": item.error_status, "error_code": item.error_code}))
             left[item.provider_id] = failed(usage_core.stated_reason(item), login_recovery() if rejected else read_failure)
     unread = [name for name, mark in left.items() if mark["failed"]]
     if unread:

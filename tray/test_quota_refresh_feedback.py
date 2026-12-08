@@ -14,6 +14,7 @@ from usage_core import ProviderUsage, UsageWindow
 
 LOGIN = '请在提供方自己的 CLI 或应用中重新登录，再刷新额度'
 UNREAD = '无法读取额度，请检查提供方状态'
+REAL_USAGE_PROVIDERS = router_data.usage_providers
 
 
 @pytest.fixture(autouse=True)
@@ -137,6 +138,43 @@ def test_the_visible_next_step_of_an_exclusion_stays_short_and_the_longer_one_is
         visible, hover = (f({'status': status}) for f in (router_data.account_exclusion_recovery,
                                                           router_data.account_exclusion_hover))
         assert len(visible) < len(hover) and '提供方自己的 CLI 或应用' in hover and '自己的' not in visible
+
+
+def test_a_gemini_app_card_is_refreshable_and_a_stopped_bridge_answers_waiting(monkeypatch):
+    # Rule (router_data.USAGE_FAMILIES, usage_core.fetch_gemini_app_usage): a Gemini app card is refreshable from the
+    # tray; its read stays `usage --if-running` (no browser started), so a stopped bridge answers `waiting` with why
+    # (never "refreshed" and never "refresh failed") while keeping the cached reading and `surface_down_at` routable.
+    import account_state
+    import gemini_task
+    import usage_core
+
+    monkeypatch.setattr(router_data, 'usage_providers', REAL_USAGE_PROVIDERS)
+    monkeypatch.setattr(router_data, 'refresh_plan_tiers', Mock())
+    accounts = {
+        'accounts': {'gemini-app-a': {'provider': 'gemini-app', 'windows': {'current': {'hours': 5}}, 'bundles': {}}},
+        '_discovery': {'accounts': {'gemini-app-a': {'family': 'gemini-app', 'status': 'ready'}}},
+    }
+    monkeypatch.setattr(router_data, '_cached_accounts', lambda: accounts)
+    assert router_data.usage_providers(['gemini-app-a'], accounts) == ['gemini-app-a']
+
+    read_at = (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat()
+    usage_core.put_gemini_app_reading('gemini-app-a', {
+        'status': 'ok', 'plan': 'ULTRA', 'read_at': read_at,
+        'windows': {'current-usage': {'percent_used': 15, 'resets_at': None}},
+    })
+    monkeypatch.setattr(gemini_task, 'missing', lambda *a, **k: None)
+    read_calls = []
+    monkeypatch.setattr(gemini_task, 'read_usage', lambda acct, *a, **k: read_calls.append(acct) or {'status': 'bridge_stopped'})
+
+    summary, left = router_data.refresh_usage_result(['gemini-app-a'])
+    assert read_calls == ['gemini-app-a']
+    assert 'gemini-app-a' in left
+    assert left['gemini-app-a']['failed'] is False
+    assert '浏览器' in left['gemini-app-a']['state']
+    assert '已刷新' not in summary and '失败' not in summary
+    cached_row = usage_core.load_usage_cache()['providers']['gemini-app-a']
+    assert account_state.SURFACE_DOWN in cached_row
+    assert account_state.reading(cached_row, datetime.now(timezone.utc))[0] is None
 
 
 class RefreshKeepsCardHeights(unittest.TestCase):
