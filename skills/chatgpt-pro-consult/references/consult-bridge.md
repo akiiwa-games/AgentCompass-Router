@@ -110,7 +110,12 @@ instruction that allows them for reading and computing only and asks the model t
 it used and what each attempt returned; it is off by default and recorded in `state.json`. `--read-repository` is the narrower grant a `roll` of a
 read-only review of a workspace passes: ChatGPT may read the repository the prompt names, at the commit it names, through its own
 connector, runs no code, and marks what it could not read; it cannot be combined with `--native-capabilities`. `--answer-note <text>`
-ends `response.md` with the text (roll passes that the answer is advice from a reader that ran nothing). It records `request.json`,
+ends `response.md` with the text (roll passes that the answer is advice from a reader that ran nothing).
+`--transfer-plan <file>` (written by `roll` for a review of a workspace whose commit no stranger can fetch) makes the
+client push the workspace's files that may leave this machine to the user's private transfer repository right before
+it sends, with the user's `gh` login; when that push does not happen nothing is sent (`not_sent` in `state.json`). The
+client removes the branch it pushed when the answer is complete or nothing was sent; a branch it could not remove then
+ends by its age (24 hours) at the next push, collection or tray collector tick. It records `request.json`,
 the prompt digest and the submission attempt in `state.json` before sending once, and keeps
 `events.sse`, `response.json` and `response.md`. Only a completed response with answer text counts.
 There is no automatic retry or answer-now action. Keep polling and update the user while Pro works.
