@@ -633,6 +633,12 @@ def evaluate_bundle(bundle, task, ctx):
                 result['notes'].append(
                     f"{wid}: pool member {', '.join(map(str, left_out['positions']))} of {left_out['of']} is left out "
                     'until it is read again (its reset has passed since the reading); the pool is priced on the others')
+            if observed and observed.get('renewed_members'):
+                renewed = observed['renewed_members']
+                result['notes'].append(
+                    f"{wid}: pool member {', '.join(map(str, renewed['positions']))} of {renewed['of']} is counted as "
+                    'renewed, an assumption (its reset has passed since the reading and its surface is not running), not '
+                    'a reading')
             if wid in latched and latched_reset is not None and latched_reset > now:
                 # 0 left until the latch ends by itself (the reset the provider's error stated, else its re-probe
                 # time): a quota wait like any window used up with a known reset (the merged quota-wait rule).

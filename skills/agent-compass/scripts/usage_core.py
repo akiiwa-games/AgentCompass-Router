@@ -902,6 +902,7 @@ def mark_provider_stale(provider_id: str, error: str, status: int | None = None,
             row['error_at'] = now_iso
         row['stale'] = True
         row['error'] = error
+        row.pop('surface_down_at', None)    # account_state.SURFACE_DOWN: a failed read is not a stopped surface
         # What the provider itself said, for provider_inventory; a good reading replaces the whole row.
         row['error_status'], row['error_code'] = (status if status and status != 200 else None), code
         if plan:

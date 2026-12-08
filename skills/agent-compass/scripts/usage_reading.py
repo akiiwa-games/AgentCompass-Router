@@ -343,8 +343,7 @@ def usage_snapshot(path=None, accounts=None, now=None, max_age_seconds=MAX_AGE_S
             'windows': windows,
             # The surface the reading needs was found not running after it (account_state.surface_down): a reading
             # that failed for any other reason never carries this (its row has an error or is unavailable).
-            **({'surface_down_at': down} if not row.get('error') and row.get('available') is not False
-               and (down := account_state.surface_down(row, now)) else {}),
+            **({'surface_down_at': down} if (down := account_state.surface_down(row, now)) else {}),
             'subscription_expires_at': None,
             **({'rate_limited_until': rate_limited_until} if rate_limited_until else {}),
             **({'billing': row['billing']} if isinstance(row.get('billing'), str) else {}),

@@ -298,6 +298,22 @@ class StateTests(Machine):
         self.cache(age_hours=20, codex={account_state.SURFACE_DOWN: down(3)})
         self.assertEqual((self.row()['status'], self.row()['reason']), (account_state.USAGE_FAILING, 'reading_too_old'))
 
+    def test_only_the_chosen_readings_own_surface_record_counts(self):
+        # Rule (provider_inventory._usage_reading): of a subscription's readings, the record of the reading chosen counts,
+        # never a sibling's; a sibling with an older reading and a stopped surface gives the account no assumed renewal.
+        self.codex_login('plus', 'codex', 'acct-shared')
+        self.codex_login('plus', 'codex-2', 'acct-shared')
+        self.write('.paseo/config.json', {'agents': {'providers': {
+            'codex': {'type': 'codex', 'enabled': True},
+            'codex-2': {'type': 'codex', 'enabled': True, 'env': {'CODEX_HOME': str(self.home / '.codex-2')}}}}})
+        old = (self.now - timedelta(hours=20)).isoformat()
+        self.cache(codex={}, **{'codex-2': {'fetched_at': old, account_state.SURFACE_DOWN: (self.now - timedelta(minutes=5)).isoformat()}})
+        rows = inventory.discover(now=self.now)['accounts']
+        self.assertEqual(rows['codex-2'].get('quota_account'), 'codex')
+        for slot in ('codex', 'codex-2'):
+            self.assertNotIn(account_state.SURFACE_DOWN, rows[slot])
+            self.assertTrue(account_state.dispatchable(rows[slot]))
+
     def test_a_window_past_its_reset_reads_renewed_only_while_its_surface_is_recorded_down(self):
         # Rule (quota_pools.renewed_after_reset): with its surface recorded down, a window past its reset is renewed, 0%
         # used, its next reset whole window lengths later; a reading that failed otherwise (an error) keeps no cycle.

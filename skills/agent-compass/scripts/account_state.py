@@ -119,8 +119,11 @@ def reading(row, now):
 
 def surface_down(row, now):
     """The time the collector last found this reading's surface not running, when that was after the reading and
-    recent enough that something is still reading the account (READING_TOO_OLD_SECONDS); else None."""
+    recent enough that something is still reading the account (READING_TOO_OLD_SECONDS); else None, and always None
+    for a row whose read failed (an error, or unavailable)."""
     row = row if isinstance(row, dict) else {}
+    if row.get('error') or row.get('available') is False:
+        return None
     down, fetched = _time(row.get(SURFACE_DOWN)), _time(row.get('fetched_at'))
     if down is None or fetched is None or down <= fetched or not 0 <= (now - down).total_seconds() <= READING_TOO_OLD_SECONDS:
         return None
@@ -196,7 +199,7 @@ def warning(name, row):
                      f"stays signed in. Fix: {AGY_FLAPPING_FIX}")
     elif status == READY and row.get(SURFACE_DOWN):
         lines.append(f"{name}: routed on an assumed renewal since the reading of {row.get('last_success_at')} (a window "
-                     f"past its reset reads as renewed, the next reset one window length later); its usage surface was "
+                     f"past its reset reads as renewed, its reset advanced by whole window lengths to the first ahead); its usage surface was "
                      f"not running at {row[SURFACE_DOWN]}")
     if row.get('data_error'):
         lines.append(f"{name}: data error: {row['data_error']}")

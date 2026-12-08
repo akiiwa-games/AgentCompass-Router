@@ -442,6 +442,16 @@ class OutOfStepTests(unittest.TestCase):
 
 
 class PassedMemberTests(unittest.TestCase):
+    def test_a_member_renewed_on_an_assumption_is_said_apart_and_not_left_out(self):
+        # Rule (quota_pools.cycle_observation with renewed_after_reset): while the surface is recorded down, a member past
+        # its reset is counted as renewed and named as an assumption, never also listed as left out.
+        raw = raw_pool([(0.0, 146.0), (31.0, -1.0)])
+        row = {'status': 'stale', 'fetched_at': NOW.isoformat(), 'surface_down_at': NOW.isoformat()}
+        observed = quota_pools.cycle_observation(SPEC, usage_reading.window_state(raw, NOW), row, NOW)
+        self.assertEqual(observed['renewed_members'], {'positions': [2], 'of': 2})
+        self.assertNotIn('passed_members', observed)
+        self.assertTrue(observed['assumed_renewal'])
+
     def test_a_member_whose_reset_passed_since_the_reading_is_left_out_and_said(self):
         # R5 and review N2: a member whose reset has passed since its reading is not read until it is read again (as
         # one account's such window); the pool is the others, and the candidate's notes say which member waits.
