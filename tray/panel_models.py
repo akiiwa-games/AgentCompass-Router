@@ -106,6 +106,7 @@ class ModelsTab:
             widgets["on"].set(bool(row["enabled"]))
             theme.set_pill(widgets["pill"], short_badge(row["badge"]), row["kind"])
             widgets["reason"].configure(text=row["badge"] if row["kind"] == "warn" else "")
+            widgets["reason"]._tooltip_text = row.get("badge_hover") or ""
             widgets["row"] = row
             pattern = row.get("cwd_pattern") or row.get("cwd_regex") or ""
             widgets["cwd"].configure(text="⌁•" if pattern else "⌁")
@@ -149,6 +150,7 @@ class ModelsTab:
             ttk.Button(status, text="↗", width=2, style="Tiny.TButton", command=lambda: self.show("plugins")).pack(side="left", padx=3)
         reason = ttk.Label(account, style="CardTiny.TLabel", wraplength=280)
         reason.pack(anchor="w")
+        self.attach_tooltip(reason)   # where the fix is made, when the visible next step does not say
         selection = ttk.Frame(box, style="Card.TFrame")
         selection.grid(row=grid, column=2, sticky="new", pady=7)
         dropdown = ttk.Button(selection, text="✎ ▾", style="Tiny.TButton")

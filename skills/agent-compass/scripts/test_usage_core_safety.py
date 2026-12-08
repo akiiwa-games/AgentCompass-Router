@@ -336,6 +336,22 @@ class UsageSafetyTests(unittest.TestCase):
             self.assertFalse(usage.collect_local_usage(['claude'])[0].available)
             direct.assert_not_called()
 
+    def test_a_read_that_was_not_made_answers_waiting_and_a_failed_read_does_not(self):
+        usage.cache_put_provider(self.good())
+        with file_lock(usage.CACHE_PATH.with_name('cache.json.claude.fetch.lock')):
+            held = usage.collect_local_usage(['claude'], force=True)[0]
+        usage.set_claude_backoff()
+        cooling = usage.collect_local_usage(['claude'], force=True)[0]   # through the collector's own re-wrap
+        usage.clear_claude_backoff()
+        with patch.object(usage, 'claude_authorized_json', return_value=(500, None)):
+            failed = usage.collect_local_usage(['claude'], force=True)[0]
+        self.assertEqual([held.waiting, cooling.waiting, failed.waiting], [True, True, False])
+        # A wait says which wait it is; a failure with nothing more to say states no reason.
+        self.assertEqual(usage.stated_reason(cooling), cooling.error)
+        self.assertTrue(failed.error)
+        self.assertIsNone(usage.stated_reason(failed))
+        self.assertNotIn('waiting', usage.load_usage_cache()['providers']['claude'])
+
     def test_failed_attempts_use_exponential_retry_backoff_and_preserve_claude_429_backoff(self):
         self.activity({})
         failure = usage.ProviderUsage(provider_id='claude', display_name='claude', available=False, error='更新失败')

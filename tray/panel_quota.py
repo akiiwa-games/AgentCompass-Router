@@ -6,10 +6,12 @@ from __future__ import annotations
 
 from i18n import translate as _tr, tr
 
+from itertools import chain
 import time
 
 import ui_theme as theme
 import i18n
+import panel_widgets
 from panel_widgets import TRACK, clip, freeze_redraw, short_badge
 
 
@@ -203,11 +205,11 @@ def quota_tooltip_text(card: dict, window: dict | None = None, refreshable: bool
 
 
 def _with_usage_hover(text: str, card: dict) -> str:
-    """Append a metered miss reason when the badge does not already carry it."""
-    hover = str(card.get("usage_hover") or "").strip()
-    if not hover or hover in text:
-        return text
-    return f"{text}\n{hover}" if text else hover
+    """Append quota details and recovery instructions not already in the hover."""
+    for detail in (str(card.get("usage_hover") or "").strip(), card.get("login_recovery")):
+        if detail and detail not in text:
+            text = f"{text}\n{detail}" if text else detail
+    return text
 
 
 def ago_text(seconds) -> str:
@@ -374,6 +376,9 @@ class QuotaPage:
         self._configured_quota_cols = 0
         self._quota_last_w = self._quota_last_h = self._quota_last_bbox = None
         self._quota_tip = None
+        self._rendered_quota_cards = []
+        self._quota_refresh_pending = set()
+        self._quota_refresh_left = {}   # account -> (when the refresh was asked, what it left: refresh_usage_result)
 
         # Window-level tiles (usage-float style) + compact 1-line unmetered strip at the bottom.
         self.quota_holder = ttk.Frame(page)
@@ -546,10 +551,67 @@ class QuotaPage:
         )
 
     def refresh_usage(self, accounts=None):
-        def done(_msg):
+        if self.closing:
+            return
+        cards = self._rendered_quota_cards
+        requested = set(accounts) if accounts is not None else None
+        targets = [
+            card["account"] for card in cards
+            if card.get("refreshable") and card["account"] not in self._quota_refresh_pending
+            and (requested is None or card["account"] in requested)
+        ]
+        if cards and not targets:
+            return
+        # Before the first cards load there is no card to mark: the accounts asked are read as router_data resolves them.
+        asked = targets if cards else accounts
+        data = self.data_module()
+        started_at = time.time()
+        self._quota_refresh_pending.update(targets)
+        self.hide_quota_tip()
+        self.fill_quota_cards(cards)
+
+        def work():
+            try:
+                return data.refresh_usage_result(asked)[1]
+            except Exception as exc:
+                # Not a provider's answer. It is logged and shown as any failed operation is (Panel.run); it comes back
+                # as a value only so the cards leave "refreshing".
+                panel_widgets.log_error(exc)
+                return exc
+
+        def done(left):
+            self._quota_refresh_pending.difference_update(targets)
+            if isinstance(left, Exception):
+                self.fill_quota_cards(self._rendered_quota_cards)
+                self.status.set(_tr('操作失败：{0}').format(f'{left}'))
+                return
+            for account in targets:
+                self._quota_refresh_left.pop(account, None)
+            self._quota_refresh_left.update({account: (started_at, mark) for account, mark in left.items()})
+            self.hide_quota_tip()
+            self.fill_quota_cards(self._rendered_quota_cards)
             self._cards_cache = None
             self.load_quota(True)
-        self.run(lambda: self.data_module().refresh_usage(accounts), self.say(lambda: done(None)), _tr("正在请求刷新额度…"))
+
+        self.run(work, done, _tr("正在请求刷新额度…"))
+
+    def fill_quota_cards(self, cards):
+        import router_data
+
+        if not cards:
+            return
+        metered = (c for c in cards if c["windows"])
+        unmetered = (c for c in cards if not c["windows"])
+        for widgets, card in chain(zip(self.quota_cards, metered), zip(self.quota_unmetered_cards, unmetered)):
+            account = card["account"]
+            asked_at, left = self._quota_refresh_left.get(account) or (0.0, None)
+            read = router_data._iso_datetime(card.get("read_ok_at")) if left else None
+            if read is not None and read.timestamp() > asked_at:
+                # A good reading taken after the refresh was asked ends what it left, on any card.
+                del self._quota_refresh_left[account]
+                left = None
+            refreshing = {"state": _tr("刷新中…")} if account in self._quota_refresh_pending else None
+            self.fill_quota_card(widgets, card, refreshing or left)
 
     def quota_cards_loaded(self, cards):
         self._quota_refreshed = time.monotonic()
@@ -576,10 +638,7 @@ class QuotaPage:
                 self.quota_shape = shape
                 self.quota_cols = None
                 self.layout_quota_cards()
-        for widgets, card in zip(self.quota_cards, metered_cards):
-            self.fill_quota_card(widgets, card)
-        for widgets, card in zip(getattr(self, "quota_unmetered_cards", ()), unmetered_cards):
-            self.fill_quota_card(widgets, card)
+        self.fill_quota_cards(cards)
         if hasattr(self, "quota_updated"):
             read_stamp = quota_reading_stamp(cards)
             if read_stamp:
@@ -663,7 +722,37 @@ class QuotaPage:
                 beside.append(read_at)
             taken = dot.winfo_reqwidth() + 4 + sum(w.winfo_reqwidth() + 4 for w in beside)
             name.configure(wraplength=max(theme.px(48), top.winfo_width() - taken))
-        top.bind("<Configure>", fit_title)
+
+        state = tk.Label(top, text="", bg=theme.CARD, font=(self.mono, 8), padx=2, pady=0)
+        shown = ["", theme.MUTED]
+
+        def refresh_state(text=None, fg=None):
+            """A refresh state ("refreshing", "refresh failed", the collector's word for a wait) is drawn over the
+            reading stamp's place and takes no part in the header's layout: the row stays laid out for the title and
+            the reading stamp, so a refresh changes no card's height. It shows where it fits without touching the
+            title; the hover text carries it either way. Called with no argument, it places the last state again."""
+            if text is not None:
+                shown[:] = [text, fg]
+            state.place_forget()
+            if not shown[0] or again is None or top.winfo_width() <= 1:
+                return
+            state.configure(text=shown[0], fg=shown[1])
+            left = dot.winfo_reqwidth() + 4
+            stamped = bool(read_at.winfo_manager())
+            width = max(state.winfo_reqwidth(), read_at.winfo_reqwidth() + 2 if stamped else 0)
+            if stamped and int(read_at.grid_info()["row"]) == 1:
+                room, side, over = top.winfo_width() - left, "w", read_at
+            else:
+                right = sum(w.winfo_reqwidth() for w in (again, clear) if w.winfo_manager())
+                room, side, over = top.winfo_width() - left - name.winfo_reqwidth() - right - 4, "e", again
+            if width <= room:
+                state.configure(anchor=side)
+                state.place(in_=over, relx=0, rely=0.5, anchor=side, width=width)
+
+        def lay_header(_event=None):
+            fit_title()
+            refresh_state()
+        top.bind("<Configure>", lay_header)
 
         win_widgets = []
         for _ in card["windows"]:
@@ -692,7 +781,7 @@ class QuotaPage:
             "clear": clear, "clear_layout": "grid",
             "read_at": read_at,
             "dot": dot,
-            "name": name, "fit_title": fit_title,
+            "name": name, "fit_title": fit_title, "refresh_state": refresh_state,
             "windows": win_widgets,
             "tooltip_text": "",
         }
@@ -751,7 +840,9 @@ class QuotaPage:
         self.run(clear, self.say(lambda: done(None)), _tr("正在清除提供方失败标记…"))
 
     @staticmethod
-    def fill_quota_card(widgets, card):
+    def fill_quota_card(widgets, card, refresh=None):
+        """`refresh` is what a refresh the user asked for left on this card (router_data.refresh_usage_result), or
+        {"state": "refreshing"} while it runs."""
         refreshable = bool(widgets.get("refreshable"))
         clear = widgets.get("clear")
         if clear is not None:
@@ -764,9 +855,14 @@ class QuotaPage:
                 clear.pack(side="left")
             else:
                 clear.pack_forget()
+        refresh = refresh or {}
+        refresh_state, refresh_failed = refresh.get("state") or "", bool(refresh.get("failed"))
         widgets["tooltip_text"] = quota_tooltip_text(card, None, refreshable)
+        for line in str(refresh.get("hover") or "").splitlines():
+            if line not in widgets["tooltip_text"]:
+                widgets["tooltip_text"] += f"\n{line}"
         is_failing = card.get("status") in ("usage_failing", "plan_inactive", "auth_failed")
-        dot_fg = (theme.AMBER if is_failing or card.get("kind") == "warn"
+        dot_fg = (theme.AMBER if refresh_failed or is_failing or card.get("kind") == "warn"
                   else theme.GREEN if card.get("kind") == "ok"
                   else theme.RED if card.get("kind") == "bad"
                   else theme.FAINT)
@@ -784,7 +880,7 @@ class QuotaPage:
             stamp = card_read_stamp(card)
             widgets["read_at"].configure(
                 text=stamp,
-                fg=theme.AMBER if is_failing else theme.MUTED,
+                fg=theme.AMBER if refresh_failed or is_failing else theme.MUTED,
                 anchor="w" if stamp_below else "e",
             )
             if widgets["read_at"].winfo_manager() in ("grid", ""):
@@ -796,16 +892,20 @@ class QuotaPage:
                     widgets["read_at"].grid(row=0, column=2, columnspan=1, sticky="e", padx=2, pady=0)
         if "fit_title" in widgets:
             widgets["fit_title"]()
+        if "refresh_state" in widgets:
+            widgets["refresh_state"](refresh_state, theme.AMBER if refresh_failed or is_failing else theme.MUTED)
         if not card.get("windows"):
+            # A small card keeps its note (a balance, or why the balance could not be read) beside the refresh state.
             plan = card.get('usage_note') or clip(card.get("plan"), 14)
-            badge = short_badge(card.get("badge"))
+            badge = refresh_state or short_badge(card.get("badge"))
             if "detail" in widgets:
-                widgets["detail"].configure(text=f"{badge} · {plan}" if plan and plan != "—" else badge)
+                widgets["detail"].configure(text=f"{badge} · {plan}" if plan and plan != "—" else badge,
+                                            fg=theme.AMBER if refresh_failed else theme.MUTED)
             return
         for (w_name, w_share, bar, w_detail), window in zip(widgets["windows"], card["windows"]):
             remaining = window.get("remaining_pct")
             reserved = float(window.get("reserved_pct") or 0.0)
-            is_stale = bool(window.get("stale") or card.get("usage_status") != "fresh" or is_failing)
+            is_stale = bool(window.get("stale") or card.get("usage_status") != "fresh" or is_failing or refresh_failed)
             if window.get("metered_usd"):
                 used = window.get("used_pct")
                 share = None if used is None else max(0.0, min(100.0, float(used)))

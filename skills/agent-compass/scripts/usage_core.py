@@ -591,6 +591,18 @@ class ProviderUsage:
     usage_details: dict[str, Any] | None = None
     error_status: int | None = None
     error_code: str | None = None
+    # No reading was taken now and none failed: another collector holds this read, a rate-limit back-off is running,
+    # or the login changed under the read. `error` then says which. Of this answer only, never cached.
+    waiting: bool = False
+
+
+# The collector's word for a read that failed with nothing more to say; any other `error` is its stated reason.
+UNEXPLAINED_FAILURE = ("更新失败", "Update failed")
+
+
+def stated_reason(usage: ProviderUsage) -> str | None:
+    """The collector's own reason for a reading it did not take, when it has one."""
+    return usage.error if usage.error and usage.error not in UNEXPLAINED_FAILURE else None
 
 
 def claude_magpie_source(provider_id: str):
@@ -1143,11 +1155,12 @@ def display_fallback(
 
 def stale_provider_usage(
     provider_id: str, error: str, previous: Iterable[ProviderUsage] = (),
-    status: int | None = None, code: str | None = None, plan: str | None = None,
+    status: int | None = None, code: str | None = None, plan: str | None = None, waiting: bool = False,
 ) -> ProviderUsage:
     cached = display_fallback(provider_id, error, previous)
     cached.error_status = status or None
     cached.error_code = code
+    cached.waiting = waiting
     if plan:
         cached.plan_label = plan
     try:
@@ -1158,7 +1171,7 @@ def stale_provider_usage(
 
 
 def _claude_rate_limited_usage(provider_id: str = "claude") -> ProviderUsage:
-    return stale_provider_usage(provider_id, _tr("限流退避中", 'Rate limit cooldown'))
+    return stale_provider_usage(provider_id, _tr("限流退避中", 'Rate limit cooldown'), waiting=True)
 
 
 def fetch_magpie_claude_usage(source, provider_id: str, *, probe_only: bool = False,
@@ -1182,7 +1195,8 @@ def fetch_magpie_claude_usage(source, provider_id: str, *, probe_only: bool = Fa
             return None
         return stale_provider_usage(provider_id, _tr(f"VPS 用量读取失败（HTTP {status}）", f'VPS usage request failed (HTTP {status})'))
     if source.credential_key != provider_credential_key(provider_id):
-        return stale_provider_usage(provider_id, _tr("用量来源已变化，等待下次更新", 'Usage source changed; waiting for the next update'))
+        return stale_provider_usage(provider_id, _tr("用量来源已变化，等待下次更新", 'Usage source changed; waiting for the next update'),
+                                    waiting=True)
     try:
         quota, windows = magpie_usage.parse_quota(payload, source)
     except ValueError as error:
@@ -1251,7 +1265,8 @@ def fetch_claude_usage(*, force: bool = False, provider_id: str = "claude") -> P
                        if home is not None else claude_authorized_json(CLAUDE_USAGE_RESET_URL))
 
     if source_key != provider_credential_key(provider_id):
-        return stale_provider_usage(provider_id, _tr('登录凭据已变化，等待下次更新', 'Login credentials changed; waiting for the next update'))
+        return stale_provider_usage(provider_id, _tr('登录凭据已变化，等待下次更新', 'Login credentials changed; waiting for the next update'),
+                                    waiting=True)
     if status == 429:
         set_claude_backoff(provider_id=provider_id)
         return _claude_rate_limited_usage(provider_id)
@@ -1684,7 +1699,8 @@ def fetch_codex_usage(account: CodexAccount) -> ProviderUsage:
     source_key = provider_credential_key(account.provider_id)
     status, payload = codex_authorized_json(CODEX_USAGE_URL, home=account.home)
     if source_key != provider_credential_key(account.provider_id):
-        return stale_provider_usage(account.provider_id, _tr('登录凭据已变化，等待下次更新', 'Login credentials changed; waiting for the next update'))
+        return stale_provider_usage(account.provider_id, _tr('登录凭据已变化，等待下次更新', 'Login credentials changed; waiting for the next update'),
+                                    waiting=True)
     if status != 200 or not isinstance(payload, dict):
         error = _tr("登录凭据需由 Codex 更新", 'Login credentials must be updated by Codex') if status in (401, 403) else "更新失败"
         return stale_provider_usage(account.provider_id, error, status=status, code=provider_error_code(payload))
@@ -3532,7 +3548,8 @@ def collect_local_usage(providers: list[str], *, force: bool = False) -> list[Pr
                     out.append(item)
                     continue
                 if key != provider_credential_key(pid):
-                    item = stale_provider_usage(pid, _tr('登录凭据已变化，等待下次更新', 'Login credentials changed; waiting for the next update'))
+                    item = stale_provider_usage(pid, _tr('登录凭据已变化，等待下次更新', 'Login credentials changed; waiting for the next update'),
+                                                waiting=True)
                 elif item.available and not item.error:
                     # May still be stale (gateway readAt older than the
                     # freshness bound); that is a real reading, not a failure.
@@ -3547,13 +3564,14 @@ def collect_local_usage(providers: list[str], *, force: bool = False) -> list[Pr
                         previous = [item]
                     item = stale_provider_usage(
                         pid, item.error or '更新失败', previous,
-                        status=item.error_status, code=item.error_code, plan=item.plan_label,
+                        status=item.error_status, code=item.error_code, plan=item.plan_label, waiting=item.waiting,
                     )
                 out.append(item)
         except TimeoutError:
             # The other process owns this fetch; don't overwrite its result.
-            out.append(display_fallback(pid, _tr('正在由其他采集器更新', 'Another collector is updating usage'),
-                                        [item, cached]))
+            held = display_fallback(pid, _tr('正在由其他采集器更新', 'Another collector is updating usage'), [item, cached])
+            held.waiting = True
+            out.append(held)
         except Exception:
             out.append(stale_provider_usage(pid, '更新失败', [item, cached]))
     if polled:
