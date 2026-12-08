@@ -23,6 +23,7 @@ import site
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import psutil
@@ -231,6 +232,9 @@ _PATH_INDICES = {
 }
 
 
+_process_probe = threading.local()
+
+
 def _audit(event, args):
     if event == 'open':
         path, mode, flags = (tuple(args) + (None, None, None))[:3]
@@ -247,8 +251,15 @@ def _audit(event, args):
         for idx in _PATH_INDICES[event]:
             if idx < len(args) and _protected(args[idx]):
                 _refuse(f'{event} {os.fsdecode(args[idx])}')
-    elif event == 'os.kill' and not _ours(args[0]):
-        _refuse(f'os.kill of pid {args[0]}')
+    elif event == 'os.kill':
+        # psutil's POSIX existence probe uses kill(pid, 0). Only the guard's own thread may
+        # make that probe here. Signal 0 is not a harmless probe on Windows.
+        if getattr(_process_probe, 'active', False):
+            if os.name == 'posix' and args[1] == 0:
+                return
+            _refuse(f'os.kill of pid {args[0]} during a process ownership probe')
+        if not _ours(args[0]):
+            _refuse(f'os.kill of pid {args[0]}')
     elif event == 'subprocess.Popen':
         _check_taskkill(args[1])
 
@@ -284,12 +295,16 @@ def _ours(pid):
     """A process this run started (or a descendant of it), or one that is gone (nothing to harm)."""
     if pid in _started or pid == os.getpid():
         return True
+    was_probing = getattr(_process_probe, 'active', False)
+    _process_probe.active = True
     try:
         if not psutil.pid_exists(pid):
             return True
         return pid in {c.pid for c in psutil.Process(os.getpid()).children(recursive=True)}
     except psutil.Error:
         return True
+    finally:
+        _process_probe.active = was_probing
 
 
 def _guard(name, real):
