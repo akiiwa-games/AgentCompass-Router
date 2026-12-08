@@ -132,6 +132,9 @@ def failure_of(row):
         scope = provider_retry.dispatch_scope(row['dispatch_id']) or 'unknown'
         if scope in NOT_COVERED_SCOPES:
             return {'covered': False, 'kind': None, 'scope': scope, 'label': f'{code} (classifier scope {scope})'}
+        if sign_in := provider_retry.auth_receipt(row['dispatch_id']):
+            return {'covered': True, 'kind': 'switch', 'scope': 'account',
+                    'label': 'inference authentication failed', 'detail': sign_in}
         return {'covered': True, 'kind': TRANSIENT if scope == TRANSIENT else 'switch', 'scope': scope,
                 'label': f'{code} (classifier scope {scope})'}
     if code == 'task_input_rejected':

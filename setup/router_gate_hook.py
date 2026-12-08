@@ -1595,6 +1595,10 @@ def check_account_quota_exhausted(
     if not account:
         return None
     now = now or dt.datetime.now(dt.timezone.utc)
+    auth = attempt("inference authentication hold",
+                   lambda: router_owner("provider_retry", "auth_reason")(account, now), None)
+    if auth:
+        return f"[Router Gate] {auth}. Roll the brief on another account."
     latched_windows, without_own, window_refusal = router_owner(
         "turn_refusal", "latched_windows", "without_own", "window_refusal")
     # Confirmed upstream exhaustion is durable even with no/stale usage cache.

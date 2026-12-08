@@ -3,7 +3,7 @@
 Two readers, two contracts:
 
 - The spawn gate (`setup/router_gate_hook.py`) enforces on a parent's new turn to its own worker, and only there:
-  the confirmed-exhaustion latch (`latched`) and a quota window the bundle draws that refuses a launch
+  the inference authentication hold, the confirmed-exhaustion latch (`latched`) and a quota window the bundle draws that refuses a launch
   (`window_refusal`), with the worker's own reservation left out (`without_own`). A message to an agent the caller does
   not own is communication, not dispatch, and is not checked.
 - The continuation verdict (`worker_sessions.continuation_verdict`, via `worker_refusal`) says `roll` for those same
@@ -149,7 +149,7 @@ def _quota_gate_refusal(agent_id, account, bundle, dispatch_id, stored, accounts
 def gate_refusal(agent_id, now=None, home=None, usage_cache_path=None, *, bundle=None, dispatch_id=None, accounts=None):
     """Why the spawn gate refuses a new turn to this worker now, else None.
 
-    Checks the gate-enforced quota conditions: confirmed quota exhaustion latch, and refusing quota window
+    Checks inference authentication and the gate-enforced quota conditions: confirmed exhaustion and refusing windows
     (excluding the worker's own reservation).
     """
     now = now or datetime.now(timezone.utc)
@@ -164,6 +164,8 @@ def gate_refusal(agent_id, now=None, home=None, usage_cache_path=None, *, bundle
     if not isinstance(bundle, dict) or not bundle.get('account'):
         raise ValueError('worker_not_resolvable')
     account = bundle['account']
+    if auth := provider_retry.auth_reason(account, now):
+        return auth
     accounts = accounts if accounts is not None else account_fleet.load_accounts()
     return _quota_gate_refusal(agent_id, account, bundle, dispatch_id, stored, accounts, now, home, usage_cache_path)
 
@@ -183,6 +185,8 @@ def worker_refusal(agent_id, now=None, home=None):
     if not isinstance(bundle, dict) or not bundle.get('account'):
         raise ValueError('worker_not_resolvable')
     account, dispatch_id = bundle['account'], row['dispatch_id']
+    if auth := provider_retry.auth_reason(account, now):
+        return auth
     failure = own_failure(row)
     if failure:
         return ('its last turn ended in a provider failure' + (f' ({failure})' if failure is not True else '')

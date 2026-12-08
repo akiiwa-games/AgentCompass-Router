@@ -6,9 +6,9 @@ Contract: the Paseo bridge's watcher records a terminal sighting carrying the pr
     auto-retry status line), with the provider's next retry time when it gave one, or
   - `provider_turn_failed`: the worker's turn ended in error with the provider's error text (agent.lastError; opencode
     2.x fails a free model at once: "Free usage limit reached. Connect a provider or subscribe to OpenCode Go ...").
-None is special-cased here. Who decides what, once: the classifier reads the message and answers its scope and two
-flags in the same call (`classify_scope`): `quota_exhausted` (a usage quota, credit balance or spending limit is used
-up) and `subscription_inactive` (the subscription or plan has lapsed). No code reads the message: an `account` answer
+Explicit inference authentication failures are recognized first by `turn_authentication`; other messages go to
+the classifier (`classify_scope`) for scope and two flags: `quota_exhausted` (a usage quota, credit balance or spending limit is used
+up) and `subscription_inactive` (the subscription or plan has lapsed). An `account` answer
 with a flag is recorded as a latch instead of a hold (below); any other answer stands as answered whatever the message
 says, and no answer is `unknown` with no flag. The same answer classifies a create failure the bridge could not name
 from fields (`creation_failure_class`). This module records each turn failure once in <state dir>/provider-retry.json:
@@ -17,9 +17,11 @@ from fields (`creation_failure_class`). This module records each turn failure on
     the provider refusing or failing to serve, e.g. a tool or code error), `task_input` (this task's own input was
     refused, e.g. a prompt too long for the model), or `unknown`. `none` and `task_input` hold nothing, and a failed
     turn read that way is the worker's error, not the provider's (`outcome_code`).
-    No code here reads the message for the scope. `unknown`, or no classifier answer, holds the model and widens to its pool once a
+    Outside explicit authentication failures, `unknown`, or no classifier answer, holds the model and widens to its pool once a
     second model of the same pool is held the same way, i.e. a recent hold whose scope was also `unknown` (a
     `transient` or `model` hold never widens anything); `transient` and `model` hold only the model.
+  - Authentication: an explicit terminal inference-auth failure holds the account, never a quota pool. It expires
+    at the normal account retry time and is not a named probe, usage lift, or manual clear.
   - Pools: one account (one Paseo provider) can hold several independent quotas, so an `account` answer, or a widened
     guess, holds the quota pool that contains the failed model, keyed `account#pool`, and the whole account only when
     the account has a single pool. The pools come from structure, never from names (`pool_of`): models that draw a
@@ -52,16 +54,17 @@ from fields (`creation_failure_class`). This module records each turn failure on
   - Lifting early: the tray's clear button (one pool at a time when pools are held), `agentcompass hold --clear ACCOUNT`
     (every hold of it, and the account's quota and plan latches, `clear_key`), `ACCOUNT#POOL` (that pool's hold and its
     models') or `ACCOUNT/MODEL` (that model's hold only);
-    a probe: routing never picks a held bundle, but a model the user names explicitly (`roll --model`) is dispatched
+    a probe for ordinary holds: routing never picks a held bundle, but a model the user names explicitly (`roll --model`) is dispatched
     anyway, and a dispatch launched after the hold whose turn ended on the model's reply clears the account's hold,
     its pool's and that model's (dispatch_registry.observe; a start, a stop or a cancel does not); or, on an account
     with a usage reader, a good usage reading newer than a hold, or a different credential (re-login), which lifts that
     account or pool hold and its model holds (`lift_after_reading`, from provider_inventory.discover).
-The message is stored, capped, because the account list must show it; nothing here decides from it.
+Ordinary holds store a capped message; authentication holds store only fixed sign-in advice.
 """
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -89,8 +92,20 @@ WORKER_TURN_FAILED_CODE = 'worker_turn_failed'
 TASK_INPUT_CODE = 'task_input_rejected'
 # No other model is tried after these (dispatch_fallback.failure_of): the work, not the provider, failed.
 WORKER_CODES = (WORKER_TURN_FAILED_CODE, TASK_INPUT_CODE)
-# Every exclusion `reason` returns starts with this, so prepare can let an explicitly named model through as a probe.
+# Ordinary holds use this prefix so a named model can probe; authentication is a distinct launch fact.
 EXCLUSION_PREFIX = 'provider failure hold'
+AUTH_PREFIX = 'inference authentication hold'
+# Match a provider error envelope, never a bare status code or a mention in task/tool prose.
+_AUTH_ERROR = re.compile(
+    r'^(?:\[system error\]\s*)?(?:api error\s*:\s*|(?:http(?: error)?|error)\s*:?[ \t]+)'
+    r'(?:401|403|502)\b\s*[:\-]?\s*', re.I)
+_AUTH_REASON = re.compile(
+    r'\b(?:could not authenticate (?:this|the|your) account|'
+    r'(?:account |provider )?authentication (?:failed|required)|'
+    r'(?:invalid|expired|revoked) (?:api[ -]key|(?:access |oauth )?token|credentials)|'
+    r'(?:sign[ -]?in|login) (?:is )?required)\b', re.I)
+
+
 CLEAR_COMMAND = 'agentcompass hold --clear'
 FILE = 'provider-retry.json'
 MESSAGE_LIMIT = 2000
@@ -315,6 +330,16 @@ def validate_scope(answer):
             **({'reason': reason[:300]} if isinstance(reason, str) and reason else {})}
 
 
+def turn_authentication(message):
+    """Return a safe sign-in location for an explicit provider authentication error, not a raw error or URL."""
+    envelope = _AUTH_ERROR.match(message or '')
+    if not envelope or not _AUTH_REASON.search(message, envelope.end()):
+        return None
+    if re.search(r'\bsign in again in magpie\b', message, re.I):
+        return 'Magpie'
+    return "the account's configured provider or inference gateway"
+
+
 def turn_error_text(message):
     """A worker turn's own error text as AgentCompass keeps and forwards it (the classifier's scope question, the
     registry's failure_detail, the parent's answer): the watcher's rule (paseo_dispatch_bridge.mjs turnFailure), stripped
@@ -463,8 +488,9 @@ def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, a
         return None
     provider = bundle.get('provider') or account
     message = turn_error_text(failure.get('provider_message'))
-    # The classifier can take seconds: ask it before taking the lock.
-    scope, meta = (classify or classify_scope)(account, provider, model, message, code)
+    # A provider's explicit turn-auth refusal does not depend on the classifier being reachable.
+    auth = turn_authentication(message) if code == TURN_FAILED_CODE else None
+    scope, meta = ('account', {}) if auth else (classify or classify_scope)(account, provider, model, message, code)
     scope = scope if scope in SCOPES else 'unknown'
     at = _time(at) or _time(failure.get('at')) or datetime.now(timezone.utc)
     # A used-up quota the classifier scoped `account` is not a provider hold: it is the exhaustion of the windows the
@@ -480,13 +506,14 @@ def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, a
     else:
         quota = False
     # Reading the accounts can take a moment too, and a scope that holds nothing needs no pool.
-    pool = resolve_pool(bundle, accounts) if scope not in NO_HOLD and not (quota or lapsed) else None
+    pool = resolve_pool(bundle, accounts) if not auth and scope not in NO_HOLD and not (quota or lapsed) else None
     nxt = _time(failure.get('next'))
     with override_store.locked(path):
         doc = _read(path)
         if dispatch_id in doc['dispatches']:
             return None
         doc['dispatches'][dispatch_id] = {'at': at.isoformat(), 'scope': scope,
+                                          **({'sign_in_at': auth} if auth else {}),
                                           **({'quota_exhausted': True} if quota else {}),
                                           **({'subscription_inactive': True} if lapsed else {})}
         if scope in NO_HOLD or quota or lapsed:
@@ -504,27 +531,35 @@ def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, a
         wide = scope == 'account' or widened
         held = (pool_key(account, pool['id']) if pool else key(account)) if wide else key(account, model)
         previous = entries.get(held) if isinstance(entries.get(held), dict) else {}
+        # A weaker failure or a late receipt cannot overwrite a newer authentication fact.
+        observed = _time(previous.get('observed_at'))
+        if previous.get('sign_in_at') and observed and (
+                observed > at or (not auth and (due_at(previous) or at) > at)):
+            override_store.write(path, doc)
+            return None
         streak = int(previous.get('streak') or 0) + 1 if _recent(previous, at) else 1
         # Every hold has a retry time; the classifier's own `account` answer lasts the latches' re-probe period.
         retry = at + timedelta(seconds=retry_seconds(streak, wide and scope == 'account'))
-        if nxt and nxt > retry:
+        if nxt and nxt > retry and not auth:
             retry = nxt
         entry = {'account': account, 'provider': provider, 'model': None if wide else model,
                  'failure_code': code, 'scope': scope,
                  'scope_source': 'widened' if widened else ('classifier' if scope != 'unknown' else 'unknown_default'),
                  'classifier': {k: meta.get(k) for k in ('source', 'scorer_type', 'provider', 'model', 'reason',
                                                           'fallback_reason') if meta.get(k)},
-                 'message': message, 'next': nxt.isoformat() if nxt else None,
+                 'message': message if not auth else None, 'next': nxt.isoformat() if nxt else None,
                  'attempts': failure.get('attempts'), 'retrying_since': failure.get('retrying_since'),
                  'observed_at': at.isoformat(), 'streak': streak, 'retry_at': retry.isoformat(),
                  'source': dispatch_id}
+        if auth:
+            entry.update(sign_in_at=auth, scope_source='provider_authentication')
         if pool:
             # A pool hold covers the pool; a model hold remembers its pool, so lifting the pool lifts it too.
             entry.update({'pool': pool} if wide else {'pool_id': pool['id']})
         if wide:
             entry['models'] = sorted({*(previous.get('models') or ()), *others, model})
             # The login the hold was taken under: a re-login with another credential lifts it (lift_after_reading).
-            credential = account_state._latch_context(account)[0]
+            credential = None if auth else account_state._latch_context(account)[0]
             if credential:
                 entry['credential_key'] = credential
         entries[held] = entry
@@ -566,7 +601,7 @@ def scope_account_holds(accounts, *, path=None):
     except PermissionError:
         return []
     plans = {k: _account_hold_pools(v, accounts) for k, v in entries.items()
-             if _account_hold(v) and not hold_pool(v) and k == key(v.get('account'))}
+             if _account_hold(v) and not v.get('sign_in_at') and not hold_pool(v) and k == key(v.get('account'))}
     plans = {k: pools for k, pools in plans.items() if pools}
     if not plans:
         return []
@@ -577,7 +612,7 @@ def scope_account_holds(accounts, *, path=None):
         for k, pools in plans.items():
             entry = doc['entries'].get(k)
             # Compare-and-swap: a hold rewritten or recorded again since the read is left for the next pass.
-            if not (isinstance(entry, dict) and not hold_pool(entry)
+            if not (isinstance(entry, dict) and not entry.get('sign_in_at') and not hold_pool(entry)
                     and entry.get('observed_at') == entries[k].get('observed_at')):
                 continue
             doc['entries'].pop(k)
@@ -655,6 +690,9 @@ def retry_text(entry):
 
 
 def describe(entry):
+    if entry.get('sign_in_at'):
+        return (f"{AUTH_PREFIX} on account {entry['account']}: sign in again in {entry['sign_in_at']}; "
+                f"{retry_text(entry)}")
     pool = hold_pool(entry)
     scope = f"quota pool {pool['id']} of the account" if pool else 'account' if _account_hold(entry) else 'model'
     what = 'turn failed' if entry.get('failure_code') == TURN_FAILED_CODE else 'kept retrying without progress'
@@ -668,6 +706,25 @@ def reason(bundle, entries):
     if not entry:
         return None
     return describe(entry)
+
+
+def auth_reason(account, now=None):
+    """The account's inference-auth fact; unlike an ordinary hold it cannot be bypassed by naming a route."""
+    entry = active(now=now).get(key(account))
+    return describe(entry) if entry and entry.get('sign_in_at') else None
+
+
+def auth_receipt(dispatch_id, path=None):
+    """Safe sign-in advice for an observed failed turn, even if fallback later switches accounts."""
+    if not enabled():
+        return None
+    try:
+        entry = _read(path or store_path())['dispatches'].get(dispatch_id)
+    except OSError:
+        return None
+    if isinstance(entry, dict) and entry.get('sign_in_at'):
+        return f"sign in again in {entry['sign_in_at']} for this account"
+    return None
 
 
 def warnings(entries, allowed=None):
@@ -687,7 +744,7 @@ def clear(account, model=None, *, include_account=False, launched_at=None, path=
     """Drop every hold of the account when neither `model` nor `pool` is given; with `pool` (an id), that pool's hold
     and its models' holds; else `model`'s hold only, and with `include_account` (a completed probe) also the account's
     own and the pool hold that covers the model (placed by `bundle` when given). With `launched_at`, only holds
-    observed before that launch: a dispatch that began before the hold says nothing about it."""
+    observed before that launch: a dispatch that began before the hold says nothing about it. Inference-auth holds expire by time only."""
     path = path or store_path()
     if not enabled() or not isinstance(account, str) or not path.exists():
         return False
@@ -703,6 +760,7 @@ def clear(account, model=None, *, include_account=False, launched_at=None, path=
         doc = _read(path)
         members = set(_pool_members(doc['entries'], account, pool)) if pool is not None else None
         keys = [k for k, v in doc['entries'].items() if isinstance(v, dict) and v.get('account') == account
+                and not v.get('sign_in_at')
                 and (k in members if members is not None else wanted(v))
                 and (launched_at is None or (launched and (_time(v.get('observed_at')) or launched) < launched))]
         if not keys:
@@ -714,7 +772,7 @@ def clear(account, model=None, *, include_account=False, launched_at=None, path=
 
 
 def _lifts(entry, last_good, credential_key):
-    if not _account_hold(entry):
+    if not _account_hold(entry) or entry.get('sign_in_at'):
         return False
     held_key = entry.get('credential_key')
     if held_key and credential_key and held_key != credential_key:
@@ -781,6 +839,8 @@ def ingest(*, classify=None, registry_path=None, notifications=None, path=None, 
         try:
             row = dispatch_registry.inspect(dispatch_id, registry_path)
         except (ValueError, OSError):
+            continue
+        if not isinstance(row.get('launched_at'), str) or not dispatch_registry.provider_failed(terminal, row['launched_at']):
             continue
         if accounts is None:
             try:   # read once for every sighting, to place each failed model in its pool

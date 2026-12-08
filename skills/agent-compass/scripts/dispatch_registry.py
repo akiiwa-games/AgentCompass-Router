@@ -592,6 +592,9 @@ def check_launch_quota(bundle, accounts, usage, now):
     import account_fleet
     import fast_modes
     import quota_pools
+    import provider_retry
+    if auth := provider_retry.auth_reason(bundle['account'], now):
+        raise Refused(auth)
     reason = provider_inventory.unavailable_reason(accounts.get('_discovery') or {}, bundle['account'], bundle['provider'])
     if reason:
         raise Refused(reason)
