@@ -54,7 +54,10 @@ PUSH_SECONDS = 600
 # What the runner's git is told so that `git add` stores each file byte for byte (no line-ending or filter conversion
 # from the repository's own .gitattributes): $GIT_DIR/info/attributes outranks every other attributes file.
 VERBATIM = '* -text -eol -crlf -filter -ident'
-COMMITTER = ('-c', 'user.name=AgentCompass transfer', '-c', 'user.email=transfer@agentcompass.invalid')
+# The one identity a transfer commit carries. author.* and committer.* outrank user.* in git's configuration, and a
+# value given with -c outranks every configuration file (system, global, the repository's own): all four are given.
+IDENTITY = tuple(arg for key in ('user', 'author', 'committer') for arg in (
+    '-c', f'{key}.name=AgentCompass transfer', '-c', f'{key}.email=transfer@agentcompass.invalid'))
 
 
 def state_dir():
@@ -405,7 +408,7 @@ def _git_push(repo, branch, message, rows, blobs, objects):
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
 
         def git(*args, data=None):
-            proc = subprocess.run(['git', '--git-dir', scratch, *COMMITTER, *args], input=data, capture_output=True,
+            proc = subprocess.run(['git', '--git-dir', scratch, *IDENTITY, *args], input=data, capture_output=True,
                                   timeout=PUSH_SECONDS, env={**env, 'GIT_INDEX_FILE': index})
             if proc.returncode != 0:
                 raise OSError(f'git {args[0]} failed: ' + proc.stderr.decode('utf-8', 'replace').strip()[:300])

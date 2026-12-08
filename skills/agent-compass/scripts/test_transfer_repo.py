@@ -80,7 +80,8 @@ class OnlyAPrivateSeparateRepositoryCarriesWork(Configured):
     def test_the_push_asks_again_and_carries_the_transfer_identity_whatever_the_environment_says(self):
         # Rule (transfer_repo.push, _git_push): the permission is asked again at the push, and nothing is built or
         # pushed when it no longer holds; the pushed commit has no parent, the files' tree and the transfer identity, also
-        # with GIT_AUTHOR_* / GIT_COMMITTER_* set (a local bare repository stands for GitHub).
+        # with GIT_AUTHOR_* / GIT_COMMITTER_* set and a git configuration that names an author and a committer (a local
+        # bare repository stands for GitHub).
         ws = repository(self.root / 'ws', {'a.txt': 'a\n'})
         commit = subprocess.run(['git', '-C', ws, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
         reads = {'form': 'branch', 'reads_by': 'its connector'}
@@ -90,6 +91,12 @@ class OnlyAPrivateSeparateRepositoryCarriesWork(Configured):
         subprocess.run(['git', 'init', '-q', '--bare', str(bare)], check=True)
         stranger = {'GIT_AUTHOR_NAME': 'Someone', 'GIT_AUTHOR_EMAIL': 'someone@example.invalid',
                     'GIT_COMMITTER_NAME': 'Someone', 'GIT_COMMITTER_EMAIL': 'someone@example.invalid'}
+        home = self.root / 'home'
+        home.mkdir()
+        (home / '.gitconfig').write_text('[user]\n\tname = Real Person\n\temail = real.person@example.invalid\n'
+                                         '[author]\n\tname = Real Person\n\temail = real.person@example.invalid\n'
+                                         '[committer]\n\temail = real.committer@example.invalid\n', encoding='utf-8')
+        stranger.update(HOME=str(home), USERPROFILE=str(home))
         with patch.object(tr, 'remote_url', return_value=str(bare)), patch.dict(os.environ, stranger):
             pushed = tr.push(ws, commit, {}, 'owner/dot-transfer', reads, 'j1', run=private)
         shown = subprocess.run(['git', '--git-dir', str(bare), 'log', '-1', '--format=%an <%ae>|%cn <%ce>|%T|%P',
