@@ -1072,6 +1072,30 @@ export async function notifyEnd(client, input, now = Date.now()) {
   return {ok: true, sent: true, ...id, ...(result.outcome === 'resent' ? {outcome: 'resent'} : {})};
 }
 
+// One message to a parent that is not about a dispatch of its own (a read-only review's second opinion,
+// second_opinion.py): sent once under the caller's id, which Paseo records it by. When Paseo answers that the outcome of
+// that id is unknown, the parent's timeline says whether it arrived; it is never sent under another id.
+export async function sendNotice(client, input, now = Date.now()) {
+  if (typeof input.parent_id !== 'string' || !input.parent_id.trim() || input.parent_id === 'top-level'
+      || typeof input.text !== 'string' || !input.text || typeof input.message_id !== 'string'
+      || !/^[0-9a-f]{64}$/.test(input.message_id)) throw new BridgeError('invalid_notice');
+  const parent = (await client.fetchAgent(input.parent_id))?.agent;
+  if (!parent || parent.archivedAt || parent.status === 'closed') return {ok: true, sent: false, error: 'parent_unavailable'};
+  // A retry (check_first) first looks for its id: an earlier attempt whose outcome the caller never learned may have landed.
+  const prior = input.check_first
+    ? await noticeInTimeline(client, input.parent_id, [input.message_id], now - RESEND_AFTER_MS[1]) : null;
+  if (prior) return {ok: true, sent: false, already: true, message_id: prior};
+  try {
+    await client.sendMessage(input.parent_id, input.text, {messageId: input.message_id, activeTurnBehavior: 'steer'});
+    return {ok: true, sent: true, message_id: input.message_id};
+  } catch (error) {
+    if (!outcomeUnknown(error)) throw error;
+  }
+  const found = await noticeInTimeline(client, input.parent_id, [input.message_id], now - RESEND_AFTER_MS[1]);
+  return found ? {ok: true, sent: false, already: true, message_id: found}
+    : {ok: false, sent: false, error: OUTCOME_UNKNOWN, message_id: input.message_id};
+}
+
 // The reason a catch-up states for a receipt that holds no terminal. A worker Paseo answers it no longer has is
 // `worker unavailable`, as a watcher would have said; a read that fails, or a worker still listed, leaves the
 // registry's recorded ending (recordedEnd).
@@ -1794,6 +1818,7 @@ export async function execute(client, input, notify = ensureNotification) {
     return {ok: true, fetched_at: new Date().toISOString(), providers: Object.fromEntries(entries)};
   }
   if (input.operation === 'notify_end') return notifyEnd(client, input);
+  if (input.operation === 'send_notice') return sendNotice(client, input);
   if (input.operation !== 'observe') throw new BridgeError('unsupported_operation');
   let agent = input.agent_id ? (await client.fetchAgent(input.agent_id))?.agent : null;
   if (!agent) {

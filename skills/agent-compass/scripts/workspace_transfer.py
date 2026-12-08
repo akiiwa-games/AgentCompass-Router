@@ -641,6 +641,111 @@ def consult_said(state, chosen, abilities, label):
             f'Its answer: {RAN_NOTHING} It writes nothing into the workspace.']
 
 
+REVIEW_COMMITS = 60     # commits between the base and the reviewed commit a prompt names, newest first
+REVIEW_FILES = 150      # files that differ between them a prompt names with their counts
+
+
+def _public_ancestor(workspace, commit, probe):
+    """({'url', 'commit'}, None): the newest commit of `commit`'s history that a remote answering a stranger holds (the
+    nearest merge base with its remote-tracking branches), else (None, why not)."""
+    remotes = sorted((r for r in _git(workspace, 'remote').split('\n') if r), key=lambda name: name != 'origin')
+    why = 'no remote of this workspace holds a commit of its history'
+    for remote in remotes:
+        address = public_address(_git(workspace, 'remote', 'get-url', remote).strip())
+        refs = [r for r in _git(workspace, 'for-each-ref', '--format=%(objectname)', f'refs/remotes/{remote}/').split() if r]
+        bases = set()
+        for ref in refs:
+            try:
+                bases.add(_git(workspace, 'merge-base', commit, ref).strip())
+            except OSError:
+                continue        # no common history with that branch
+        if address is None or not bases:
+            continue
+        nearest = min(sorted(bases), key=lambda b: int(_git(workspace, 'rev-list', '--count', f'{b}..{commit}')))
+        if probe(address):
+            return {'url': address, 'commit': nearest}, None
+        why = f'{address} does not answer a request without credentials, so the base is not readable there'
+    return None, why
+
+
+def review_change(state, probe=answers_a_stranger):
+    """What a second reader of a review is told of the change, read from git: the base it compares the workspace's commit
+    with (for a public commit its first parent there; else the newest commit of its history a public remote holds), the
+    commits between them (their messages only when the commit is public: an unpushed commit's history stays on this
+    machine, transfer_repo) and the sendable files that differ, and those it deletes, with their line counts. None
+    without a commit."""
+    workspace, commit = state['dir'], state.get('commit')
+    if not commit:
+        return None
+    try:
+        if state.get('fetch'):
+            parents = _git(workspace, 'rev-list', '--parents', '-n', '1', commit).split()[1:]
+            base, no_base = ({'url': state['fetch']['url'], 'commit': parents[0]}, None) if parents else (
+                None, 'the commit has no parent')
+        else:
+            base, no_base = _public_ancestor(workspace, commit, probe)
+        if base is None:
+            return {'commit': commit, 'base': None, 'no_base': no_base}
+        commits = [line.split(' ', 1) for line in _git(workspace, 'log', '--format=%H %s', f'{base["commit"]}..{commit}')
+                   .splitlines() if line]
+        # A path the commit deletes is named at the base, which a public remote holds.
+        deleted = set(_git(workspace, 'diff', '--name-only', '--no-renames', '--diff-filter=D', base['commit'], commit)
+                      .splitlines())
+        files = []
+        for line in _git(workspace, 'diff', '--numstat', '--no-renames', base['commit'], commit).splitlines():
+            added, removed, name = line.split('\t', 2)
+            if name in state['files'] or name in deleted:
+                files.append((name, added, removed))
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        return {'commit': commit, 'base': None, 'no_base': f'git could not compare it with a base ({exc})'}
+    return {'commit': commit, 'base': base, 'commits': commits if state.get('fetch') else None, 'count': len(commits),
+            'files': files, 'deleted': sorted(deleted)}
+
+
+def review_section(change, chosen):
+    """What a second reader is told of the change it reviews (`review_change`), with what its connector does well as it
+    was measured: it reads a file and a line range at a full sha or a branch, and a comparison of two commits returns
+    counts per file and no patch text."""
+    lines = ['## The change under review (added by AgentCompass)', '']
+    where = ('at the branch named under Workspace below' if chosen.get('mode') == 'transfer'
+             else 'in the repository named under Workspace below' if chosen.get('mode') == 'fetch'
+             else 'as the files under Files below hold it')
+    lines.append(f"- Commit under review: {change['commit']}, {where}.")
+    base = change.get('base')
+    if not base:
+        lines.append(f"- No base you can read: {change['no_base']}. Review the files as the commit holds them, and say "
+                     'which findings would need the earlier version to confirm.')
+        return '\n'.join(lines) + '\n'
+    reads = chosen.get('mode') in ('fetch', 'transfer')     # the consultation's connector is granted (consult_reading)
+    lines.append(f"- Base: {base['commit']} of {base['url']}, " + (
+        'read through your connector at that full sha.' if reads else
+        'which you cannot read in this conversation: review the files as the commit holds them, and say which findings '
+        'would need the earlier version to confirm.'))
+    commits = change['commits']
+    if commits is None:
+        lines.append(f"- Commits between them: {change['count']}, on this machine only; their messages are not sent.")
+    else:
+        lines.append(f'- Commits between them, newest first ({len(commits)}):')
+        lines += [f'  {sha[:12]} {subject}' for sha, subject in commits[:REVIEW_COMMITS]]
+        if len(commits) > REVIEW_COMMITS:
+            lines.append(f'  and {len(commits) - REVIEW_COMMITS} older ones')
+    files = change['files']
+    lines.append(f'- Files that differ between them, lines added and removed ({len(files)}):')
+    lines += [f'  {name} +{added} -{removed}' + (' (deleted)' if name in change['deleted'] else '')
+              for name, added, removed in files[:REVIEW_FILES]]
+    if len(files) > REVIEW_FILES:
+        lines.append(f'  and {len(files) - REVIEW_FILES} more')
+    if not reads:
+        return '\n'.join(lines) + '\n'
+    lines.append('- Comparing two commits through your connector returns counts per file and no patch text'
+                 + (', and the base and the commit are in two different repositories here' if chosen.get('mode') != 'fetch'
+                    else '') + ': to see a change, read the file at the base and at the commit by line ranges, a few '
+                 'hundred lines at a time, and compare them yourself'
+                 + (", or page through a single commit's own patch" if chosen.get('mode') == 'fetch' else '') + '. Read '
+                 'what the brief asks about first; you need not read every file.')
+    return '\n'.join(lines) + '\n'
+
+
 def write_plan(directory, state, chosen, abilities, writing):
     """Write the transfer's two files under `directory`: the names to send and the manifest of what the runner saw.
     Returns (names file or None, manifest file)."""
