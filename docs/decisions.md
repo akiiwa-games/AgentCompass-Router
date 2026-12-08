@@ -7,3 +7,10 @@
 - **2026-12-04 · dispatch-health-schedule-permission · 每日巡检定时任务怎么免确认：需要你本人点一下**：放行今天这条命令，定时任务设为 bypassPermissions，告警改发本会话 <!-- kd:d-c66f4af9a1 -->
 - **2026-12-04 · AgentCompass · 取消勾选后的续用 · 取消勾选后，已有 worker 还能不能续用**：取消勾选后续用也拦截：父会话给已有 worker 发新一轮、roll --resume、LiWork 续派都拒绝，只有你点名的路线放行 <!-- kd:d-a433cc43a2 -->
 - **2026-12-04 · release-0713-and-usage-float · 两处修复已合入本地 main：发哪些版本**：发 AgentCompass v0.7.13 和 Usage Float v1.3.8 <!-- kd:d-bdc6b53a8f -->
+- **2026-12-07 · gemini-desktop-antigravity-where · Gemini 桌面版内置 Antigravity：在哪台机器上接入**：在本机安装 Gemini 桌面版并实测内置 Antigravity <!-- kd:d-f91a75210e -->
+- **2026-12-07 · gemini-task-mode-consent · Gemini Task 模式首次使用同意：要不要启用**：我来点 Continue 并打开远程电脑网络访问，worker 继续实测跑仓库测试 <!-- kd:d-1fa36a1e46 -->
+- **2026-12-07 · workspace-local-only-for-github-repos · 仓库工作能否自动路由到 Dot 等远端**：自定义做法（改代码的应该也能路由到远端吧？我印象里是有这个能力的。此外还有私有仓库应该也能路由到远端？） <!-- kd:d-79b313ec9c -->
+- **2026-12-07 · remote-surfaces-auto-selection · 远端仍不会被自动选中：按哪种范围解决**：同分时优先不占有限额度的路线，并把 Gemini Task 和 ChatGPT Web 只读评审接入自动路由 <!-- kd:d-e990011be6 -->
+- **2026-12-07 · gemini-app-capacity-value · Gemini 应用额度大小没有公开数据：用什么值**：先按 Antigravity Gemini 档的 5 倍声明估计值（每 5 小时 100 美元、每周 645 美元），标注为维护者估计 <!-- kd:d-76fb7e7607 -->
+- **2026-12-07 · remote-routes-still-not-first · 远端路线用不上的真因：未推送的工作送不出去**：推到私有中转仓库，远端按提交取用 <!-- kd:d-77b59bec9b -->
+- **2026-12-08 · gemini-github-link · Gemini 读私有中转仓库要先关联 GitHub：是否关联**：在一个 Gemini 账号上关联 GitHub，随后实测 <!-- kd:d-c0c9db83a9 -->
