@@ -76,12 +76,26 @@ def test_a_write_to_the_real_state_is_refused_and_fails_the_test():
 
 def test_terminating_a_process_the_run_did_not_start_is_refused():
     before = len(hermetic.VIOLATIONS)
-    # The System process (pid 4 on Windows; init elsewhere): never ours, and not stoppable even if the guard were gone.
-    foreign = psutil.Process(4 if os.name == 'nt' else 1)
+    # Use a real foreign PID for the existence/ancestry check, but never send it a real signal.
+    pid = 4 if os.name == 'nt' else 1
+    assert not hermetic._ours(pid)
+    # Exercise the direct os.kill audit check without invoking the underlying syscall.
+    for signal in (0, 15):
+        with pytest.raises(hermetic.HermeticViolation, match='os.kill of pid'):
+            hermetic._audit('os.kill', (pid, signal))
+
+    # Exercise the same psutil wrapper used by terminate/kill/send_signal/suspend.
+    def must_not_run(self):
+        pytest.fail('foreign process reached the signal operation')
+    foreign = psutil.Process(pid)
+    for action in ('terminate', 'kill', 'send_signal', 'suspend'):
+        with pytest.raises(hermetic.HermeticViolation, match=f'psutil {action} of pid'):
+            hermetic._guard(action, must_not_run)(foreign)
+    # The wrappers are the ones installed on psutil.Process: a real call is refused before any signal is sent.
     for action in (foreign.terminate, foreign.kill):
         with pytest.raises(hermetic.HermeticViolation):
             action()
-    assert len(hermetic.VIOLATIONS) == before + 2
+    assert len(hermetic.VIOLATIONS) == before + 8
     del hermetic.VIOLATIONS[before:]
 
 
