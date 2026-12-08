@@ -21,8 +21,8 @@ here runs. With it, a commit that no stranger can fetch reaches a runner whose d
   (it checks the tree id to show it holds exactly those files). It records the push before it is made (one file per push in `transfer-pushes/`); `remove` deletes such a branch, and only one this module
   recorded. The push and the deletion use the user's own `gh` login on this machine; no credential goes to a runner.
 - `collected` removes the branch a transfer manifest names (the result was collected, or the task was seen failed);
-  `sweep` removes every recorded branch older than KEEP_SECONDS, at each push and each collection, so a branch whose
-  task nobody collects ends by its age.
+  `sweep` removes every recorded branch older than KEEP_SECONDS, at each push, each collection and each tray collector
+  tick (tray/usage_collect.py), so a branch whose task nobody collects ends by its age without another transfer.
 """
 import base64
 import gzip
