@@ -511,7 +511,9 @@ class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
         # name counted as often as it is written (two lines name a file), so a long name cannot slip a packet past it.
         import tempfile
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='ws-size-')))
-        names = {'d' * 200 + '.py': 'x = 1\n', 'sub/' + 'e' * 190 + '.md': 'no final newline', 'f' * 200 + '.py': 'y = 2\n'}
+        # 120 characters: long against the content, and short enough that the path stays under the 260 characters a
+        # Windows git without core.longpaths accepts, whatever the temporary directory is.
+        names = {'d' * 120 + '.py': 'x = 1\n', 'sub/' + 'e' * 110 + '.md': 'no final newline', 'f' * 120 + '.py': 'y = 2\n'}
         ws = repository(root / 'r', names)
         state = wt.read(ws, probe=lambda address: False)
         written = wt.packet_text(state, {'mode': 'packet'}).encode('utf-8')
