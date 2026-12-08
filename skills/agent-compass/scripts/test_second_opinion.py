@@ -137,6 +137,9 @@ class RollSendsItBesideTheWorker(Base):
             broken, _ = self.send()
         self.assertFalse(broken['sent'])
         self.assertIn('disk full', broken['said'])
+        with patch.object(roll, 'send_second_opinion', side_effect=KeyboardInterrupt):
+            interrupted, _ = self.send()        # send() asserts the worker's answer and exit code stand
+        self.assertIn('KeyboardInterrupt', interrupted['said'])
 
     def test_two_second_opinions_of_one_brief_in_the_same_second_have_their_own_folders(self):
         # Rule (roll.send_second_opinion): each second opinion writes to a folder of its own, which its seat row and its

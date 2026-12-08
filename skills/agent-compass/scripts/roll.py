@@ -1070,7 +1070,8 @@ def with_second_opinion(args, res, code, decision, task, text, parent, parent_ho
         if found['why']:
             return dict(res, second_opinion={'sent': False, 'said': second_opinion.held_line(found)}), code
         sent = send_second_opinion(args, found, decision, task, text, parent, parent_host, workspace)
-    except Exception as exc:    # noqa: BLE001 - the worker is launched; a second opinion that fails is only said
+    except BaseException as exc:    # noqa: BLE001 - the worker is launched: whatever stops its second opinion, even an
+        # interrupt while it is prepared, is only said, and the worker's answer still reaches the caller
         sent = {'sent': False, 'said': f'No second opinion: it could not be prepared ({type(exc).__name__}: '
                                        f'{str(exc)[:200]}); the worker is not affected.'}
     return dict(res, second_opinion=sent), code
@@ -1116,8 +1117,9 @@ def send_second_opinion(args, found, decision, task, text, parent, parent_host, 
                                        dispatch_id=(seat or {}).get('dispatch_id'))
         argv = entry.argv('second-opinion', '--job', str(job))
         pid = second_opinion.start(argv) if background else None
-    except Exception as exc:
-        second_opinion.release_seat((seat or {}).get('dispatch_id'), parent, f'the runner did not start: {exc}')
+    except BaseException as exc:
+        second_opinion.release_seat((seat or {}).get('dispatch_id'), parent,
+                                    f'the runner did not start: {type(exc).__name__}: {exc}')
         raise
     reads = (f" and commit {remote['state']['commit'][:10]}" + (
         f" through branch {chosen['planned']['branch']} of the private transfer repository {chosen['planned']['repo']} "
