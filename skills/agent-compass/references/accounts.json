@@ -2202,9 +2202,9 @@
      "form": "import",
      "reads_by": "the Gemini app's Import code (the branch's address imported into the task by the account's linked GitHub; the task's computer receives GitHub's zip of the branch)",
      "files_bytes": 100000000,
-     "files_bytes_reason": "the app refuses a larger import: \"Could not import repository. Total size greater than 100 MB.\" (measured 2026-12-08 on a 1.12 GB branch; a 28.1 MB branch imported, the bound counting the branch, not the repository)",
+     "files_bytes_reason": "the app's stated limit, not a measured edge: Google's Gemini Help page on importing code (support.google.com/gemini/answer/16176929, read 2026-12-08) says 100 MB, and the app refused a 1.12 GB branch with \"Could not import repository. Total size greater than 100 MB.\" while a 28.1 MB branch imported (both measured 2026-12-08; the size counted is the branch's, not the repository's)",
      "files_count": 5000,
-     "files_count_reason": "Google's Gemini Help page on importing code (support.google.com/gemini/answer/16176929, read 2026-12-08): at most 5,000 files; not measured"
+     "files_count_reason": "the vendor's page, not measured: Google's Gemini Help page on importing code (support.google.com/gemini/answer/16176929, read 2026-12-08) says at most 5,000 files"
     },
     "source": {
      "kind": "maintainer",
