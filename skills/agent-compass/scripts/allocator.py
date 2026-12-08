@@ -215,7 +215,7 @@ def plan(raw_task, usage, now=None, unavailable=(), records=None, accounts=None,
     aged = {}
     for c in candidates:
         at = c['components'].get('reading_at')
-        if at and not c['excluded']:
+        if at and not c['excluded'] and not c['components'].get('surface_down_at'):     # said by account_state.warning
             aged.setdefault(c['bundle']['account'], at)
     for name, at in sorted(aged.items()):
         decision.setdefault('warnings', []).append(

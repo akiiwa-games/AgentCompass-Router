@@ -1891,10 +1891,15 @@ def _usage_reading(name, row, rows, group, cache_rows, now, override_doc):
         return False, None, None
     found = [('credential_changed', None) if rows[other].get('usage_binding') == 'changed'
              else account_state.reading(cache_rows.get(other), now) for other in group]
-    good = [last for issue, last in found if issue is None]
+    good = [(account_state._time(last), last, other) for other, (issue, last) in zip(group, found)
+            if issue is None and account_state._time(last)]
     times = sorted(last for _, last in found if last)
-    problem, last_good = (None, max(good)) if good else (found[0][0], times[-1] if times else None)
+    chosen = max(good)[2] if good else None
+    problem, last_good = (None, max(good)[1]) if good else (found[0][0], times[-1] if times else None)
     row['last_success_at'] = last_good
+    # Only the chosen reading's own record counts: a sibling's stopped surface says nothing about this reading.
+    if (down := account_state.surface_down(cache_rows.get(chosen), now) if chosen else None):
+        row[account_state.SURFACE_DOWN] = down
     return True, problem, last_good
 
 

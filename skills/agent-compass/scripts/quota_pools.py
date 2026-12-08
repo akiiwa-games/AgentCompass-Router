@@ -310,16 +310,20 @@ def cycle_observation(window, observed, usage_row, now, read_failed_ok=False):
         return observed
     if isinstance(observed.get('members'), list):
         # A pool: each member's reading is kept or dropped as one account's would be, and the pool is what is kept.
-        kept = [m for m in (cycle_observation(window, member, usage_row, now, read_failed_ok)
-                            for member in observed['members']) if m is not None]
+        read = [(member, cycle_observation(window, member, usage_row, now, read_failed_ok)) for member in observed['members']]
+        kept = [m for _, m in read if m is not None]
         pooled = usage_reading.pooled_reading(observed.get('id'), kept, observed.get('models'))
-        passed = [m.get('position') for m in observed['members'] if m.get('reset_time_passed') is True]
+        passed = [member.get('position') for member, m in read if m is None and member.get('reset_time_passed') is True]
+        renewed = [m.get('position') for m in kept if m.get('assumed_renewal')]
         if pooled is not None and passed:
             # Said where it is read (review N2): which members wait for a new reading, so the pool is the others.
             pooled['passed_members'] = {'positions': passed, 'of': len(observed['members'])}
+        if pooled is not None and renewed:
+            # Members counted on an assumed renewal (renewed_after_reset), not on a reading: said apart from the others.
+            pooled.update(assumed_renewal=True, renewed_members={'positions': renewed, 'of': len(observed['members'])})
         return pooled
     if observed.get('reset_time_passed') is True:
-        return None
+        return renewed_after_reset(window, observed, usage_row, now)
     if usage_row.get('status') in (None, 'fresh'):
         return observed     # current, or a caller that does not classify freshness (usage_reading.usage_snapshot does)
     fetched = parse_time(usage_row.get('fetched_at'))
@@ -330,6 +334,23 @@ def cycle_observation(window, observed, usage_row, now, read_failed_ok=False):
     if reset is not None and isinstance(hours, (int, float)) and fetched < reset - timedelta(hours=hours):
         return None
     return observed
+
+
+def renewed_after_reset(window, observed, usage_row, now):
+    """A window past its reset, read while the surface its reading needs is recorded not running
+    (usage_reading: `surface_down_at`): renewed, 0% used, its next reset whole window lengths after the one it passed,
+    the full renewal the router assumes for every wait (after_reset). Any other reading past its reset, and one without
+    a reset time or a window length, describes no cycle: None. A launch that finds the allowance gone latches the window
+    until the page's reset (gemini_task.latch_limit)."""
+    reset, hours = parse_time(observed.get('resets_at')), window.get('hours')
+    if (not usage_row.get('surface_down_at') or reset is None or isinstance(hours, bool)
+            or not isinstance(hours, (int, float)) or not 0 < hours < float('inf')):
+        return None
+    step = timedelta(hours=hours)
+    nxt = reset + step * (math.floor((now - reset) / step) + 1)
+    return {**observed, 'used_pct': 0.0, 'observed_remaining_pct': 100.0, 'remaining_pct_before_reset': None,
+            'resets_at': nxt.isoformat(), 'seconds_until_reset': (nxt - now).total_seconds(),
+            'reset_time_passed': False, 'assumed_renewal': True}
 
 
 def used_up_in_cycle(observed, now):

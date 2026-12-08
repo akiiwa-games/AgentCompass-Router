@@ -902,10 +902,23 @@ def mark_provider_stale(provider_id: str, error: str, status: int | None = None,
             row['error_at'] = now_iso
         row['stale'] = True
         row['error'] = error
+        row.pop('surface_down_at', None)    # account_state.SURFACE_DOWN: a failed read is not a stopped surface
         # What the provider itself said, for provider_inventory; a good reading replaces the whole row.
         row['error_status'], row['error_code'] = (status if status and status != 200 else None), code
         if plan:
             row['plan_label'] = plan
+    update_usage_cache(update)
+
+
+def mark_surface_down(provider_id: str) -> None:
+    """The collector found the surface this account's reading needs not running and kept the last reading: the time it
+    looked goes on the cached row (account_state.SURFACE_DOWN), which the next good reading replaces whole."""
+    import account_state
+    key = provider_credential_key(provider_id)
+    def update(cache):
+        row = (cache.get('providers') or {}).get(provider_id)
+        if isinstance(row, dict) and row.get('credential_key') == key and not row.get('error'):
+            row[account_state.SURFACE_DOWN] = datetime.now(timezone.utc).isoformat()
     update_usage_cache(update)
 
 
@@ -2567,6 +2580,7 @@ def fetch_gemini_app_usage(provider_id: str) -> ProviderUsage:
     if status == "bridge_stopped":
         kept = cache_get_provider(provider_id)
         if kept is not None:
+            mark_surface_down(provider_id)
             return kept
     if status != "ok":
         code = status if isinstance(status, str) and re.fullmatch(r"[a-z_]{1,40}", status) else "read_failed"

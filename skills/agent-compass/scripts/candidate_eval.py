@@ -633,6 +633,12 @@ def evaluate_bundle(bundle, task, ctx):
                 result['notes'].append(
                     f"{wid}: pool member {', '.join(map(str, left_out['positions']))} of {left_out['of']} is left out "
                     'until it is read again (its reset has passed since the reading); the pool is priced on the others')
+            if observed and observed.get('renewed_members'):
+                renewed = observed['renewed_members']
+                result['notes'].append(
+                    f"{wid}: pool member {', '.join(map(str, renewed['positions']))} of {renewed['of']} is counted as "
+                    'renewed, an assumption (its reset has passed since the reading and its surface is not running), not '
+                    'a reading')
             if wid in latched and latched_reset is not None and latched_reset > now:
                 # 0 left until the latch ends by itself (the reset the provider's error stated, else its re-probe
                 # time): a quota wait like any window used up with a known reset (the merged quota-wait rule).
@@ -823,8 +829,14 @@ def evaluate_bundle(bundle, task, ctx):
                 # Priced from the last successful reading of this reset period (owner decision of round 13b): labelled
                 # with its read time so plan, roll and the tray say how old the quota figure is.
                 result['components']['reading_at'] = acct_usage['fetched_at']
-                result['notes'].append(f"{wid}: priced from the reading taken at {acct_usage['fetched_at']} "
-                                       f"(the latest read did not succeed; it is the last good reading of this reset period)")
+                if acct_usage.get('surface_down_at'):
+                    result['components']['surface_down_at'] = acct_usage['surface_down_at']
+                    result['notes'].append(f"{wid}: priced from the reading taken at {acct_usage['fetched_at']}, a window "
+                                           f"past its reset assumed renewed (its surface was not running at "
+                                           f"{acct_usage['surface_down_at']})")
+                else:
+                    result['notes'].append(f"{wid}: priced from the reading taken at {acct_usage['fetched_at']} "
+                                           f"(the latest read did not succeed; it is the last good reading of this reset period)")
         if spec.get('capacity_unknown') and not result.get('_five_axis_windows'):
             err = 'capacity_unknown (quota unknown, spend unpriced)'
             plan_suffix = f"; plan unknown ({spec['plan_unknown_reason']})" if spec.get('plan_unknown_reason') else ''
