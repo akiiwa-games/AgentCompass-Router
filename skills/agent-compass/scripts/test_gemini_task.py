@@ -396,3 +396,19 @@ class AnUnknownOutcomeIsNeverSettledEarly(Base):
                 patch('transfer_repo.remove', return_value=True):
             retried, retry_code = gemini_task.run(run_dir, environ=self.env)
         self.assertEqual((calls, retried['status'], retry_code), (['run'], 'timeout_or_pending', gemini_task.EXIT_PENDING))
+
+
+class TheToolOpensNoWindow(Base):
+    def test_the_tool_is_started_without_a_console_window(self):
+        # Rule (gemini_task._tool, NO_WINDOW): the tray's collector has no console, so a tool process started without
+        # the flag opens a console window of its own and takes the focus every time usage is read.
+        seen = {}
+
+        def run(argv, **kw):
+            seen.update(kw)
+            return subprocess.CompletedProcess(argv, 0, '{"status": "ok"}', '')
+        with patch.object(gemini_task, 'tool_dir', return_value=self.tool), \
+                patch.object(gemini_task, 'python_for_tool', return_value='python'), \
+                patch.object(gemini_task.subprocess, 'run', run):
+            self.assertEqual(gemini_task._tool(['usage'], 5), ({'status': 'ok'}, 0))
+        self.assertEqual(seen.get('creationflags', 0), subprocess.CREATE_NO_WINDOW if gemini_task.os.name == 'nt' else 0)

@@ -143,6 +143,11 @@ def is_account(account):
     return str(account or '').startswith(ACCOUNT_PREFIX)
 
 
+# The tray's collector, a process with no console, runs the tool every few minutes: a child started without this
+# opens a console window of its own (Windows Terminal, where that is the default) and takes the focus.
+NO_WINDOW = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
+
+
 class ToolNotStarted(OSError):
     """The tool's process never started (no tool, no interpreter, or the interpreter could not be run): nothing it would
     do happened. Any other OSError of `_tool` comes after it started, when what it did is unknown until its state says."""
@@ -156,7 +161,8 @@ def _tool(args, timeout, environ=None, home=None):
         raise ToolNotStarted(missing(home, environ))
     try:
         proc = subprocess.run([python, '-X', 'utf8', str(tool / 'gemini_app.py'), *args], cwd=str(tool),
-                              capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
+                              capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
+                              **NO_WINDOW)
     except OSError as exc:
         raise ToolNotStarted(f'gemini_app.py could not be started ({exc})') from None
     try:

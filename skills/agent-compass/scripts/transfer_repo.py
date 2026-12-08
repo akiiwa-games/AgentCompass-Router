@@ -66,6 +66,11 @@ IDENTITY = tuple(arg for key in ('user', 'author', 'committer') for arg in (
     '-c', f'{key}.name=AgentCompass transfer', '-c', f'{key}.email=transfer@agentcompass.invalid'))
 
 
+# The tray's collector, a process with no console, runs the sweep: a child started without this opens a console
+# window of its own.
+NO_WINDOW = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
+
+
 def state_dir():
     return Path(os.environ.get('ROUTER_STATE_DIR') or Path.home() / '.agent-compass').expanduser()
 
@@ -125,7 +130,7 @@ def gh(*args, timeout=GH_SECONDS):
     if not executable:
         return 127, '', 'gh is not installed'
     try:
-        proc = subprocess.run([executable, *args], capture_output=True, timeout=timeout)
+        proc = subprocess.run([executable, *args], capture_output=True, timeout=timeout, **NO_WINDOW)
     except subprocess.TimeoutExpired:
         return 1, '', f'gh did not answer within {timeout:g} s'
     except OSError as exc:
@@ -173,7 +178,7 @@ def own_remote(workspace, repo):
     when its URL ends in <owner>/<name> (`.git` optional) whatever the host and form (https, scp-like, ssh:// on any
     port, a host alias of the user's ssh configuration), since which host an alias names cannot be known here."""
     try:
-        proc = subprocess.run(['git', '-C', workspace, 'remote', '-v'], capture_output=True, timeout=30)
+        proc = subprocess.run(['git', '-C', workspace, 'remote', '-v'], capture_output=True, timeout=30, **NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode != 0:
@@ -230,7 +235,7 @@ def tree_id(entries):
 def _blobs(workspace, ids):
     """{blob id: bytes} read from the workspace's object store."""
     proc = subprocess.run(['git', '-C', workspace, 'cat-file', '--batch'], input=''.join(f'{i}\n' for i in ids).encode(),
-                          capture_output=True, timeout=300)
+                          capture_output=True, timeout=300, **NO_WINDOW)
     if proc.returncode != 0:
         raise OSError(proc.stderr.decode('utf-8', 'replace').strip()[:200] or 'git cat-file failed')
     data, at, out = proc.stdout, 0, {}
@@ -246,7 +251,7 @@ def _blobs(workspace, ids):
 def listing(workspace, commit):
     """The commit's entries [(path, mode, blob id or gitlink, size or None)], read with `git ls-tree -r -l`: no file."""
     listed = subprocess.run(['git', '-C', workspace, '-c', 'core.quotepath=off', 'ls-tree', '-r', '-l', '-z', '--full-tree',
-                             commit], capture_output=True, timeout=60)
+                             commit], capture_output=True, timeout=60, **NO_WINDOW)
     if listed.returncode != 0:
         raise OSError(listed.stderr.decode('utf-8', 'replace').strip()[:200] or 'git ls-tree failed')
     out = []
@@ -342,7 +347,7 @@ def snapshot(workspace, commit, held_back, form, bound=None, count=None):
                     tar.addfile(info, io.BytesIO(contents[blob]))
         archive = buffer.getvalue()
     common = subprocess.run(['git', '-C', workspace, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-                            capture_output=True, timeout=30).stdout.decode('utf-8', 'replace').strip()
+                            capture_output=True, timeout=30, **NO_WINDOW).stdout.decode('utf-8', 'replace').strip()
     return {'entries': entries, 'tree': tree_id(entries), 'files': len(entries),
             'bytes': sum(len(contents[b]) for _, _, b in entries), 'archive': archive, 'left_out': left,
             'objects': str(Path(common) / 'objects')}
@@ -462,12 +467,12 @@ def _git_push(repo, branch, message, rows, blobs, objects):
 
         def git(*args, data=None):
             proc = subprocess.run(['git', '--git-dir', scratch, *IDENTITY, *args], input=data, capture_output=True,
-                                  timeout=PUSH_SECONDS, env={**env, 'GIT_INDEX_FILE': index})
+                                  timeout=PUSH_SECONDS, env={**env, 'GIT_INDEX_FILE': index}, **NO_WINDOW)
             if proc.returncode != 0:
                 raise OSError(f'git {args[0]} failed: ' + proc.stderr.decode('utf-8', 'replace').strip()[:300])
             return proc.stdout.decode('utf-8', 'replace').strip()
 
-        subprocess.run(['git', 'init', '-q', '--bare', scratch], check=True, capture_output=True, timeout=60, env=env)
+        subprocess.run(['git', 'init', '-q', '--bare', scratch], check=True, capture_output=True, timeout=60, env=env, **NO_WINDOW)
         (Path(scratch) / 'objects' / 'info' / 'alternates').write_text(objects + '\n', encoding='utf-8', newline='\n')
         for data in blobs.values():
             git('hash-object', '-w', '--no-filters', '--stdin', data=data)
