@@ -3,18 +3,18 @@ name: verify-release
 description: >
   Pre-release behavioral verification for AgentCompass (router + tray).
   Installs from the built release artifacts (wheel and Inno Setup installer) into clean,
-  foreign-looking machine profiles and Windows Sandbox, proving user-visible behaviors
-  before tagging or syncing to another computer.
+  foreign-looking machine profiles and, for the installer, a fresh GitHub Windows runner (Windows Sandbox
+  stays a tool to run by hand), proving user-visible behaviors before tagging or syncing to another computer.
 ---
 
 # Release Verification Skill (`verify-release`)
 
-Verify **AgentCompass** (router + tray) from its packaged artifacts in a clean, foreign-looking machine profile and Windows Sandbox before cutting a release or syncing to a second host (`LITTLESPRING` / `LS`).
+Verify **AgentCompass** (router + tray) from its packaged artifacts in a clean, foreign-looking machine profile, and the installer on a fresh GitHub Windows runner, before cutting a release or syncing to a second host (`LITTLESPRING` / `LS`).
 
 ## Principles (pstack)
 
 1. **Test behavior, not implementation** (`principle-test-behavior-not-implementation`): invoke the installed `agentcompass` console script, `router_gate_hook.py`, `router_data` / `router_window`, and `AgentCompass.exe` against local HTTP fixtures and fake provider CLIs.
-2. **Prove it works from packaged artifacts** (`principle-prove-it-works`): build the `.whl` and `AgentCompass-Setup-X.exe` from an isolated git copy, install into a fresh venv / Windows Sandbox guest, and verify that `site-packages` (never the repo checkout) is executing.
+2. **Prove it works from packaged artifacts** (`principle-prove-it-works`): build the `.whl` and `AgentCompass-Setup-X.exe` from an isolated git copy, install the wheel into a fresh venv (the installer on a fresh runner, see 2; by hand also a Windows Sandbox guest), and verify that `site-packages` (never the repo checkout) is executing.
 3. **Never touch the real user profile**: all non-guest harnesses run inside throwaway `HOME`/`USERPROFILE`/`ROUTER_STATE_DIR` directories with `sitecustomize.py` network interception (`sandbox_net.json`) and verify `real_state_snapshot()` is unpolluted afterwards.
 
 ## Environment & Prerequisites
@@ -44,7 +44,7 @@ Push the release commit, then:
 gh workflow run release.yml --ref main
 ```
 
-It builds the wheel and the installer and runs the sandbox, zero-dispatch and `installer-check` jobs without publishing (the `release` job runs only for a tag). `installer-check` installs the built `AgentCompass-tray-setup.exe` on a fresh runner, uses it and uninstalls it; read the job summary or the `installer-check-report` artifact.
+The job to read is `installer-check`: it installs the built `AgentCompass-tray-setup.exe` on a fresh runner, uses it and uninstalls it (job summary or the `installer-check-report` artifact; the report lists what a runner leaves uncovered). It needs only the `tray` job, so it runs whatever the others do. The other jobs run as for a tag, without publishing (`release` runs only for a tag): `wheel` first refuses a release subtitle that a published release already has, so write this release's `.github/RELEASE_SUBTITLE` before the dispatch; when `wheel` fails, `sandbox` (which needs it) is skipped and the run ends red although `installer-check` is green.
 
 ### 2b. By hand: Windows Sandbox Installer & GUI
 

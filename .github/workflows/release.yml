@@ -6,8 +6,9 @@ on:
     tags:
       - "v*"
 
+# Read-only for every job; only the job that publishes the release writes.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   wheel:
@@ -122,15 +123,19 @@ jobs:
   # Python, an in-place upgrade, an uninstall that leaves the PATH entry, the skill links or the hooks behind).
   # Decision: the `tray-installer` artifact of the job above, the file the release publishes, is installed silently on a fresh
   # runner and driven as a person would (packaging/guest_check.py --runner, the `product` step of the Windows Sandbox check);
-  # provider HTTP goes to a closed local port, no secret is read, nothing is uploaded but the run's own report. What the sandbox
+  # the installed programs and node are blocked from the network by firewall rules (the check says what that leaves uncovered), no secret is read and no write permission is held, nothing is uploaded but the run's own report. What the sandbox
   # check asserts beyond this step is in docs/technical-reference.md. Recovery: fix the cause named in installer-check-report
   # and tag again; before a tag, run this workflow by hand on the pushed commit (`gh workflow run release.yml --ref <branch>`).
   installer-check:
     needs: tray
     runs-on: windows-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13.7"
@@ -158,6 +163,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [wheel, tray, sandbox, installer-check]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

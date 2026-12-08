@@ -1,5 +1,7 @@
 import importlib.util
+import json
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -307,6 +309,23 @@ class PackagingTests(unittest.TestCase):
                 with self.subTest(repo=repo.parent.name):
                     self.assertEqual((repo / "tracked.txt").read_text(encoding="utf-8"), "edited")
                     self.assertFalse((repo / "stray.txt").exists())
+
+    def test_installer_check_reads_a_gate_hook_answer_only_by_its_contract(self):
+        """The installer check gates the release: a hook that crashes, answers nothing or answers half a refusal must not read as an allow."""
+        with mock.patch.object(sys, "path", [str(ROOT / "packaging"), *sys.path]):
+            guest = self._load_packaging_module("guest_check")
+        deny = {"decision": "block", "reason": "r", "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
+
+        def verdict(code, out):
+            return guest.hook_answer(subprocess.CompletedProcess([], code, out, ""))[0]
+
+        self.assertEqual(verdict(0, "{}"), "allow")
+        self.assertEqual(verdict(0, json.dumps({"systemMessage": "note"})), "allow")
+        self.assertEqual(verdict(0, json.dumps(deny)), "deny")
+        for code, out in ((0, ""), (0, "not json"), (0, "[]"), (1, "{}"), (1, json.dumps(deny)),
+                          (0, json.dumps({"decision": "block"})), (0, json.dumps({"hookSpecificOutput": deny["hookSpecificOutput"]}))):
+            with self.subTest(code=code, out=out):
+                self.assertEqual(verdict(code, out), "broken")
 
     @staticmethod
     def _load_packaging_module(name: str):
