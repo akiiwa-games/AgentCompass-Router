@@ -18,7 +18,7 @@ import provider_inventory as real_inventory
 
 
 class QuotaLatchCardTests(unittest.TestCase):
-    def card(self, row):
+    def card(self, row, usage=None):
         fake, router = Mock(), Mock()
         inventory = Mock(quota_sources=real_inventory.quota_sources)
         fake.load_accounts.return_value = {'accounts': {'antigravity': {
@@ -29,7 +29,7 @@ class QuotaLatchCardTests(unittest.TestCase):
         fake.canonical_window_id.side_effect = lambda spec, wid: wid
         fake.capacity_usd.return_value = None
         reset = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
-        router.usage_snapshot.return_value = {'accounts': {'antigravity': {'status': 'fresh', 'windows': [
+        router.usage_snapshot.return_value = {'accounts': {'antigravity': usage or {'status': 'fresh', 'windows': [
             {'id': 'gemini-5h', 'observed_remaining_pct': 99, 'resets_at': reset, 'seconds_until_reset': 10800},
             {'id': '3p-weekly', 'observed_remaining_pct': 0, 'resets_at': reset, 'seconds_until_reset': 10800}]}}}
         with patch.object(router_data, 'modules', return_value=(fake, router)), patch.object(usage_reading, 'usage_snapshot', router.usage_snapshot), \
@@ -56,6 +56,21 @@ class QuotaLatchCardTests(unittest.TestCase):
         card, remaining = self.card({'family': 'antigravity', 'status': 'quota_exhausted'})
         self.assertEqual(remaining, {'gemini-5h': 0.0, '3p-weekly': 0.0})
         self.assertEqual(card['usage_status'], 'quota_exhausted')
+
+    def test_an_assumed_renewal_is_said_on_hover_and_shows_no_number(self):
+        # Rule (account_cards): a window past its reset while the surface is recorded down is priced by routing as
+        # renewed; the card shows no number for it and the hover says it is an assumption. Without the record, no word.
+        past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        read = (datetime.now(timezone.utc) - timedelta(hours=8)).isoformat()
+        usage = lambda **extra: {'status': 'stale', 'fetched_at': read, **extra, 'windows': [
+            {'id': 'gemini-5h', 'observed_remaining_pct': 40, 'resets_at': past, 'reset_time_passed': True}]}
+        row = {'family': 'antigravity', 'status': 'ready'}
+        card, remaining = self.card(row, usage(surface_down_at=datetime.now(timezone.utc).isoformat()))
+        self.assertIsNone(remaining['gemini-5h'])
+        self.assertIn(router_data.read_time_text(read), card['usage_hover'])
+        self.assertTrue(card['usage_hover'].startswith('gemini-5h'))
+        card, _ = self.card(row, usage())
+        self.assertFalse(card['usage_hover'])
 
 
 if __name__ == '__main__':

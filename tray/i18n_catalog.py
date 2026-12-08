@@ -369,6 +369,9 @@ EN = {
     '{0}小时{1}分': '{0}h {1}m',
     '{0}分': '{0}m',
     '已重置': 'Reset',
+    '{0}：已过重置时间，用量页面的浏览器没在运行，路由按已重置估算（不是读数；最近一次读数 {1}）':
+        '{0}: past its reset while the browser its usage page needs is not running; routing assumes it renewed (an '
+        'assumption, not a reading; last reading {1})',
     '{0}后复查': 're-probed in {0}',
     '{0}前读': 'read {0} ago',
     '旧读数 {0}': 'Stale {0}',

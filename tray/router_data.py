@@ -887,6 +887,7 @@ def account_cards() -> list[dict]:
         member_rows = pool_member_rows(usage_row.get("pool_members"), now)
         spent_text = "" if no_permission else (metered_spent_text(usage_row) if metered_usd else "")
         usage_hover = metered_usage_hover(usage_row) if metered_usd else ""
+        assumed = []    # windows routing prices on an assumed renewal (quota_pools.renewed_after_reset)
         for window in usage_row.get("windows") or []:
             wid = window.get("id")
             c_wid = quota_pools.canonical_window_id(spec, wid)
@@ -896,6 +897,8 @@ def account_cards() -> list[dict]:
             if reset_passed:
                 # The reading predates the reset: the window refilled, pending a new reading.
                 remaining = None  # A passed reset is not a fresh quota observation.
+                if usage_row.get("surface_down_at"):
+                    assumed.append(wid)
             elif remaining is None:
                 remaining = window.get("observed_remaining_pct")
             if status == 'quota_exhausted' or wid in latched or c_wid in latched:
@@ -936,6 +939,11 @@ def account_cards() -> list[dict]:
                     # The latch's end is the reset the provider stated, else the time it is re-probed (never a reset).
                     "reset_stated": bool((row or {}).get("exhausted_reset_stated")),
                     "stale": False})
+        if assumed:
+            # The card shows no number for these windows; routing counts them as renewed. Said on hover only.
+            usage_hover = "\n".join(filter(None, [usage_hover, _tr(
+                "{0}：已过重置时间，用量页面的浏览器没在运行，路由按已重置估算（不是读数；最近一次读数 {1}）").format(
+                    "、".join(assumed), read_time_text(usage_row.get("fetched_at")))]))
         bundle_pills = []
         for bid, bspec in (spec.get("bundles") or {}).items():
             b_prov = bspec.get("provider")
