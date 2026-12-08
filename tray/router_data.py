@@ -662,17 +662,25 @@ def login_recovery() -> str:
 
 
 def account_exclusion_recovery(row: dict | None) -> str | None:
-    """Concrete next steps for account-level health exclusions."""
+    """The short next step of an account-level health exclusion, shown beside its badge."""
+    status = (row or {}).get('status')
+    if status == 'auth_failed':
+        return _tr('请重新登录 CLI 并刷新额度')
+    if status == 'plan_inactive':
+        return _tr('请检查订阅状态并刷新额度')
+    if status in ('usage_failing', 'quota_exhausted'):
+        return _tr('请刷新额度并检查提供方状态')
+    return None
+
+
+def account_exclusion_hover(row: dict | None) -> str:
+    """Where the fix of an account-level exclusion is made, when the short next step does not say: hover text."""
     status = (row or {}).get('status')
     if status == 'auth_failed':
         return login_recovery()
-    if status == 'plan_inactive':
-        return _tr('请检查订阅状态并刷新额度')
     if status == 'usage_failing':
         return _tr('请检查提供方状态；若登录已失效，请在提供方自己的 CLI 或应用中重新登录')
-    if status == 'quota_exhausted':
-        return _tr('请刷新额度并检查提供方状态')
-    return None
+    return ""
 
 def read_time_text(value) -> str:
     """A reading's time in local time; '从未' when there has been no good reading."""
@@ -980,6 +988,10 @@ def account_cards() -> list[dict]:
                       "retry_clear_pool": retry_clear_pool(retry_holds, name) if held else None,
                       "last_success_at": (row or {}).get("last_success_at"),
                       "fetched_at": fetched_at,
+                      # When the reading this card shows was taken, if it is a good one: the collector's, else the
+                      # Venice balance's. A refresh mark on the card ends at a later one (panel_quota).
+                      "read_ok_at": fetched_at if usage_status == "fresh" else
+                          api_usage.get("fetched_at") if name in ('omp', 'dsh') and api_usage.get("available") else None,
                       "plan": (row or {}).get("plan") or spec.get("plan"),
                       "usage_status": usage_status,
                       "usage_age_seconds": usage_row.get("observation_age_seconds"),
@@ -1144,44 +1156,52 @@ def refresh_usage(accounts: list[str] | None = None, timeout: float = 130) -> st
     return refresh_usage_result(accounts)[0]
 
 
-def refresh_usage_result(accounts: list[str] | None = None) -> tuple[str, dict[str, str]]:
-    """Re-read usage; return a summary and hover details keyed by failed quota source."""
+def refresh_usage_result(accounts: list[str] | None = None) -> tuple[str, dict[str, dict]]:
+    """Re-read usage; return a summary and, by quota source, what a read that gave no new reading leaves on its card:
+    `failed` (a read was tried and did not succeed; false when the collector is waiting), `state` (the card's short
+    state) and `hover` (the collector's reason when it states one, and the next step).
+
+    A settled answer is neither: a key without query permission is what its card already says. An error that is not
+    a provider's answer is raised, not turned into a failed read."""
     if accounts is None:
         accounts = [c["account"] for c in account_cards() if c.get("refreshable")]
     providers = usage_providers(accounts)
     api_accounts = [name for name in accounts if name in ('omp', 'dsh')]
-    failures = {}
+    if not providers and not api_accounts:
+        return _tr("该账号没有可刷新的额度来源"), {}
+    left = {}
     read_failure = _tr('无法读取额度，请检查提供方状态')
+
+    def failed(reason, step):
+        return {"failed": True, "state": _tr('刷新失败'), "hover": f"{reason}\n{step}" if reason else step}
     if api_accounts:
         import venice_usage
-        try:
-            api_result = venice_usage.refresh(STATE_DIR)
-        except Exception:
-            api_result = None
-        if not (api_result or {}).get('available'):
-            failures.update(dict.fromkeys(api_accounts, read_failure))
-    if not providers and not api_accounts:
-        return _tr("该账号没有可刷新的额度来源"), failures
+        api_result = venice_usage.refresh(STATE_DIR) or {}
+        if not api_result.get('available'):
+            left.update(dict.fromkeys(api_accounts, failed(venice_usage.note(api_result), read_failure)))
     if providers:
-        try:
-            refresh_plan_tiers({*accounts, *providers})
-            readings = {item.provider_id: item for item in collect_usage_now(providers)}
-        except Exception:
-            readings = {}
+        refresh_plan_tiers({*accounts, *providers})
         import account_state
-        for provider in providers:
-            item = readings.get(provider)
-            if item is None or item.error or not item.available:
-                # A rejection describes this read, not the launch credential's identity. Discovery owns auth_failed.
-                rejected = (item is not None and not account_state.error_means_inactive(item.error_code, item.error_status)
-                            and account_state.usage_refused_credentials({"error_status": item.error_status}))
-                failures[provider] = login_recovery() if rejected else read_failure
-    if failures:
-        labels = "、".join(account_label(name) for name in failures)
-        return _tr('刷新额度失败：{0}').format(labels), failures
-    if not providers:
-        return _tr('已刷新 Venice API 余额'), failures
-    return _tr('已刷新额度：{0}').format("、".join(account_label(name) for name in providers)), failures
+        import usage_core
+        for item in collect_usage_now(providers):
+            if item.provider_id not in providers or not item.error:
+                continue
+            if item.waiting:
+                left[item.provider_id] = {"failed": False, "state": item.error, "hover": item.error}
+                continue
+            # A rejection describes this read, not the launch credential's identity. Discovery owns auth_failed.
+            rejected = (not account_state.error_means_inactive(item.error_code, item.error_status)
+                        and account_state.usage_refused_credentials({"error_status": item.error_status}))
+            left[item.provider_id] = failed(usage_core.stated_reason(item), login_recovery() if rejected else read_failure)
+    unread = [name for name, mark in left.items() if mark["failed"]]
+    if unread:
+        return _tr('刷新额度失败：{0}').format("、".join(account_label(name) for name in unread)), left
+    read = [name for name in providers if name not in left]
+    if read:
+        return _tr('已刷新额度：{0}').format("、".join(account_label(name) for name in read)), left
+    if left:
+        return " · ".join(f"{account_label(name)} {mark['state']}" for name, mark in left.items()), left
+    return _tr('已刷新 Venice API 余额'), left
 
 
 LIVE_DISPATCH = ("prepared", "launching", "launched", "started")
@@ -1730,10 +1750,12 @@ def harness_model_rows() -> list[dict]:
         recovery = account_exclusion_recovery(inventory.get(account))
         if host_enabled and kind == "warn" and recovery:
             badge = f"{badge}；{recovery}"
+        badge_hover = account_exclusion_hover(inventory.get(account)) if host_enabled and kind == "warn" else ""
         row = {"account": account, "account_label": account_label(account), "harness": harness,
                "harness_label": HARNESS_LABELS.get(harness, harness), "plan": spec.get("plan"),
                "host_enabled": host_enabled, "enabled": host_enabled and not harness_disabled,
-               "verified": bool(spec.get("verified", False)), "badge": badge, "kind": kind, "models": []}
+               "verified": bool(spec.get("verified", False)), "badge": badge, "badge_hover": badge_hover, "kind": kind,
+               "models": []}
         account_preferences = (preferences.get("accounts") or {}).get(account) or {}
         row["cwd_regex"] = account_preferences.get("cwd_regex", spec.get("cwd_regex")) or ""
         row["cwd_pattern"] = row["cwd_regex"]
@@ -1791,10 +1813,12 @@ def harness_model_rows() -> list[dict]:
         recovery = account_exclusion_recovery(inv)
         if host_enabled and kind == 'warn' and recovery:
             badge = f'{badge}；{recovery}'
+        badge_hover = account_exclusion_hover(inv) if host_enabled and kind == 'warn' else ""
         rows.append({'account': account, 'account_label': account_label(account), 'harness': family,
             'harness_label': HARNESS_LABELS.get(family, family), 'plan': spec.get('plan'),
             'host_enabled': host_enabled, 'enabled': host_enabled, 'verified': bool(spec.get('verified', True)),
-            'badge': badge, 'kind': kind, 'models': [], 'providers': [account], 'cwd_regex': '', 'cwd_pattern': ''})
+            'badge': badge, 'badge_hover': badge_hover, 'kind': kind, 'models': [], 'providers': [account],
+            'cwd_regex': '', 'cwd_pattern': ''})
     order = {name: index for index, name in enumerate(HARNESS_ORDER)}
     rows = sorted(rows, key=lambda row: (order.get(row["harness"], len(order)), row["account"]))
     return decorate_model_rows(rows, accounts, model_catalog.read(STATE_DIR / "model-catalog.json"))
