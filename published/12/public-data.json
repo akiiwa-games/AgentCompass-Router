@@ -1,0 +1,27 @@
+{
+  "schema_version": 12,
+  "version": "d757f9ecabea",
+  "published_at": "2026-12-08T13:57:05Z",
+  "files": {
+    "accounts.json": {
+      "sha256": "3a4d76f4770aae9a4ebb29e188ee6c123968834de6de4f2f5d9ad9fdba447d6a",
+      "bytes": 172885
+    },
+    "plan-templates.json": {
+      "sha256": "f5766968e80a594f71af1e72d50b7ae8952fdd100b75e34f3dffcbb7a524d5f2",
+      "bytes": 18143
+    },
+    "classifier-cases.json": {
+      "sha256": "04b1201b77ef847f7f8dcffd3b850085d2784b648869a7ceb77fa6e454a9fcaf",
+      "bytes": 24644
+    },
+    "five-axis-scores.json": {
+      "sha256": "a6ab78a56cc84e26ff49adcd4dde7118ac325549d25be60ccb202762c6aba7aa",
+      "bytes": 5331129
+    },
+    "user-scores.json": {
+      "sha256": "85e8f32804ca196a09ee9fe1e63ea9bc40da6670aa36db6b9c3ea90c99bcf8c9",
+      "bytes": 6964
+    }
+  }
+}
