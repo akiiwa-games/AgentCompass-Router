@@ -936,10 +936,24 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
     decision = decision or {}
     bundle = decision.get('selected_bundle') or {}
     text = prompt_file.read_text(encoding='utf-8')
-    names = base_dir = manifest = claim = None
+    names = base_dir = manifest = claim = transfer_plan = None
     writing = False
     if remote:
         state, writing = remote['state'], remote['writing']
+        if remote['chosen'].get('mode') == 'transfer':
+            # The job branch is pushed by the run's own command right before it sends (gemini_task._push): a launch
+            # that is never run pushes nothing. What the runner is told names the branch and the files git must mark
+            # executable, never the tree (workspace_transfer.import_lines).
+            job, reads = uuid.uuid4().hex[:16], remote['abilities']['transfer_repository']
+            transfer_plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
+                                                     state['dir'], state['commit'], state['held_back'],
+                                                     state['transfer']['repo'], reads, job)
+            skipped = {**state['transfer']['left_out'], **workspace_transfer.form_set(state, reads['form'])}
+            executable = sorted(path for path, mode, *_ in transfer_repo.listing(state['dir'], state['commit'])
+                                if mode == '100755' and path in state['files'] and path not in skipped)
+            remote['chosen'] = dict(remote['chosen'], planned={'repo': state['transfer']['repo'],
+                                                               'branch': transfer_repo.BRANCH_PREFIX + job,
+                                                               'executable': executable})
         plan = (remote['chosen'], remote['abilities'], writing)
         _, manifest = workspace_transfer.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex, state, *plan)
         text = text.rstrip() + '\n\n' + workspace_transfer.section(state, *plan)
@@ -960,7 +974,8 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
         composed = gemini_task.compose(text, names, base_dir, expect_files=writing)
         run_id, run_dir = gemini_task.prepare(bundle.get('account'), composed, manifest=manifest,
                                               runs_on=(remote or {}).get('abilities', {}).get('runs_on'),
-                                              decision_id=decision.get('decision_id'), writes=writing)
+                                              decision_id=decision.get('decision_id'), writes=writing,
+                                              transfer_plan=transfer_plan)
     except BaseException:
         if claim:
             registry.release_external_claim(claim)      # nothing was prepared, so nothing can be sent

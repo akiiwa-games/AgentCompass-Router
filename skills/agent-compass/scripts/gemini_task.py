@@ -21,8 +21,18 @@ command (`agentcompass gemini-task run --run <dir>`), which sends the prompt onc
 it returns against the workspace manifest and says what became of everything (`run`). A sent prompt is never sent again:
 an attempt whose `state.json` says `submitted` is only ever collected (the tool's `collect`, by the conversation's
 address), never re-run; nor is any attempt whose runner did not end by itself before sending (the tool writes
-`send_started` before it clicks Send and `final` when it ends). Statuses that need the owner (OWNER_ACTIONS) reach
+`send_started` before it clicks Send and `final` when it ends). One start of a run at a time (its lock); a start that
+began to send writes STARTING first, so a runner that left no readable state, or a command stopped after a push, is an
+unknown outcome: never sent again and nothing settled early (the job branch ends by the sweep's age). Statuses that need the owner (OWNER_ACTIONS) reach
 the parent as that, and take the account out of routing until a fact clears them (`owner_hold`).
+
+Work on a workspace whose commit no stranger can fetch reaches the task through the user's private transfer repository
+in the `import` form (workspace_transfer, transfer_repo): `run` pushes the job branch right before the first send
+(`_push`), has the tool import it by its address (`--import-repo`) and records the push in the manifest (the tree the
+reply must report). The branch is removed when the task is collected, seen failed or nothing was sent. An import the
+account's app refuses with the answer measured to mean it cannot read the repository (UNREADABLE_CALL, no word of
+the app's) takes the account out of transfer work through that repository for a while (transfer_repo.mark_unreadable);
+nothing was sent, and the brief rolls on to another route.
 """
 import argparse
 import json
@@ -133,13 +143,22 @@ def is_account(account):
     return str(account or '').startswith(ACCOUNT_PREFIX)
 
 
+class ToolNotStarted(OSError):
+    """The tool's process never started (no tool, no interpreter, or the interpreter could not be run): nothing it would
+    do happened. Any other OSError of `_tool` comes after it started, when what it did is unknown until its state says."""
+
+
 def _tool(args, timeout, environ=None, home=None):
-    """Run the tool's gemini_app.py with `args`; its JSON answer and exit code. Raises OSError when it cannot run."""
+    """Run the tool's gemini_app.py with `args`; its JSON answer and exit code. Raises ToolNotStarted when it did not
+    start, and OSError when it ran and gave no JSON answer."""
     tool, python = tool_dir(home, environ), python_for_tool(environ)
     if tool is None or python is None:
-        raise OSError(missing(home, environ))
-    proc = subprocess.run([python, '-X', 'utf8', str(tool / 'gemini_app.py'), *args], cwd=str(tool),
-                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
+        raise ToolNotStarted(missing(home, environ))
+    try:
+        proc = subprocess.run([python, '-X', 'utf8', str(tool / 'gemini_app.py'), *args], cwd=str(tool),
+                              capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
+    except OSError as exc:
+        raise ToolNotStarted(f'gemini_app.py could not be started ({exc})') from None
     try:
         return json.loads(proc.stdout), proc.returncode
     except ValueError:
@@ -246,15 +265,17 @@ def compose(prompt_text, files=None, base_dir=None, expect_files=False):
     return text.rstrip() + '\n' + (CHANNEL_NOTE if expect_files else '')
 
 
-def prepare(account, text, *, manifest=None, runs_on=None, decision_id=None, writes=False, runs_dir=None):
-    """A new run directory holding the prompt and the run's facts; returns (run id, run directory)."""
+def prepare(account, text, *, manifest=None, runs_on=None, decision_id=None, writes=False, runs_dir=None,
+            transfer_plan=None):
+    """A new run directory holding the prompt and the run's facts; returns (run id, run directory). `transfer_plan`:
+    what `run` pushes to the transfer repository right before it sends (transfer_repo.write_plan)."""
     run_id = uuid.uuid4().hex
     run_dir = Path(runs_dir or state_dir() / 'gemini-task-runs') / run_id
     run_dir.mkdir(parents=True)
     (run_dir / 'prompt.md').write_bytes(text.encode('utf-8'))
     facts = {'schema': 'agent-compass.gemini-task-run.v1', 'run_id': run_id, 'account': account,
              'manifest': str(manifest) if manifest else None, 'runs_on': runs_on, 'decision_id': decision_id,
-             'writes': bool(writes)}
+             'writes': bool(writes), **({'transfer_plan': str(transfer_plan)} if transfer_plan else {})}
     (run_dir / 'run.json').write_text(json.dumps(facts, indent=1) + '\n', encoding='utf-8', newline='\n')
     return run_id, run_dir
 
@@ -380,14 +401,83 @@ def _apply(facts, response, run_id):
 
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_PENDING, EXIT_OWNER = 0, 1, 2, 3, 4
+# The import call's answer measured to mean the account cannot read the repository (2026-12-08: an account without
+# GitHub linked in its app, and one whose Google GitHub app was not installed on the repository, answered [13] with
+# nothing on the page). Any other failure of the call may be passing and takes no account out.
+UNREADABLE_CALL = 13
+
+
+def _push(facts):
+    """Right before a send: push the run's planned job branch (transfer_repo.push_planned) and record it in the
+    manifest (workspace_transfer.record_push). A leftover of an earlier unsent attempt is removed first. Returns
+    (the tool's import arguments, None) or (None, why nothing could be pushed)."""
+    import transfer_repo
+    import workspace_transfer
+    plan = json.loads(Path(facts['transfer_plan']).read_text(encoding='utf-8'))
+    transfer_repo.remove(plan['repo'], transfer_repo.BRANCH_PREFIX + plan['job'])
+    try:
+        pushed = transfer_repo.push_planned(facts['transfer_plan'])
+        workspace_transfer.record_push(facts['manifest'], pushed)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        transfer_repo.remove(plan['repo'], transfer_repo.BRANCH_PREFIX + plan['job'])
+        return None, (f"the work was to reach the task through the private transfer repository {plan['repo']}, and the "
+                      f"push did not happen ({exc}). Check `gh auth status` and that this login can push there.")
+    return ['--import-repo', f"https://github.com/{pushed['repo']}/tree/{pushed['branch']}"], None
+
+
+def _settle_transfer(facts):
+    """The task was collected, seen failed, or nothing was sent: remove the job branch the manifest or plan names."""
+    if not facts.get('transfer_plan'):
+        return
+    import transfer_repo
+    try:
+        plan = json.loads(Path(facts['transfer_plan']).read_text(encoding='utf-8'))
+        transfer_repo.remove(plan['repo'], transfer_repo.BRANCH_PREFIX + plan['job'])
+        transfer_repo.sweep()
+    except (OSError, ValueError, KeyError):
+        pass        # the sweep removes it by its age
+
+
+# A start of a send writes this before anything is pushed or sent, naming the attempt it starts; while that attempt has
+# no readable state, whether the prompt was sent is unknown, and no later start sends or removes anything.
+STARTING = 'starting.json'
+
+
+def _unknown(run_dir, why):
+    return ({'status': 'outcome_unknown', 'run': str(run_dir), 'do_not_resend': True,
+             'next': f'A start of this run began to send ({why}) and left no word of whether the prompt was sent. It is '
+                     'never sent again from here: the owner finds it among the Gemini app\'s recent tasks. A job branch '
+                     'it pushed stays until the transfer repository\'s sweep removes it by its age.'}, EXIT_FAILED)
 
 
 def run(run_dir, wait=WAIT_SECONDS, environ=None):
-    """Send the run's prompt once, wait for the task and settle it. Returns (answer, exit code)."""
+    """Send the run's prompt once, wait for the task and settle it. Returns (answer, exit code). One start of a run at a
+    time: another start while it runs touches nothing (the run's lock beside its run.json)."""
+    import override_store
     run_dir = Path(run_dir)
+    hold = override_store.locked(run_dir / 'run.json', timeout=0)
+    try:
+        hold.__enter__()
+    except TimeoutError:
+        return ({'status': 'run_in_progress', 'run': str(run_dir), 'do_not_resend': True,
+                 'next': 'Another start of this run is running now; nothing was pushed, removed or sent. Wait for it.'},
+                EXIT_PENDING)
+    try:
+        return _run(run_dir, wait, environ)
+    finally:
+        hold.__exit__(None, None, None)
+
+
+def _run(run_dir, wait, environ):
     facts = json.loads((run_dir / 'run.json').read_text(encoding='utf-8'))
     account, run_id = facts['account'], facts['run_id']
     tool = tool_dir(environ=environ)
+    try:
+        intent = json.loads((run_dir / STARTING).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        intent = None
+    if intent is not None and _state(run_dir / str(intent.get('attempt'))) is None:
+        return _unknown(run_dir, 'its runner gave no readable state, or the command was stopped')
     attempts = _attempts(run_dir)
     last = attempts[-1] if attempts else None
     state = _state(last) if last else None
@@ -409,13 +499,26 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None):
                                  'it among the Gemini app\'s recent tasks.'}, EXIT_FAILED)
             _tool(['collect', '--out', str(last), '--wait', str(wait), '--stop-started'], wait + RUN_GRACE_SECONDS, environ)
         else:
+            absent = missing(environ=environ)       # found before anything is held, pushed or sent
+            if absent:
+                return {'status': 'tool_unavailable', 'run': str(run_dir), 'do_not_resend': False, 'next': absent}, EXIT_FAILED
             blocked = _take_workspace(facts, run_id)
             if blocked:
                 return dict(blocked, run=str(run_dir)), EXIT_FAILED
-            sending = True
             last = run_dir / f'attempt-{len(attempts) + 1}'
+            (run_dir / STARTING).write_text(json.dumps({'attempt': last.name}) + '\n', encoding='utf-8', newline='\n')
+            importing = []
+            if facts.get('transfer_plan'):
+                importing, refused = _push(facts)
+                if refused:
+                    (run_dir / STARTING).unlink()
+                    _registry_note('not_sent', run_id)
+                    return ({'status': 'transfer_push_failed', 'run': str(run_dir), 'do_not_resend': False,
+                             'next': 'Nothing was sent: ' + refused + ' Then run this command again.'}, EXIT_FAILED)
+            sending = True
             _tool(['run', '--task', '--account', account_name(account), '--prompt-file', str(run_dir / 'prompt.md'),
-                   '--out', str(last), '--wait', str(wait), '--stop-started'], wait + RUN_GRACE_SECONDS, environ)
+                   *importing, '--out', str(last), '--wait', str(wait), '--stop-started'], wait + RUN_GRACE_SECONDS,
+                  environ)
     except subprocess.TimeoutExpired:
         # The runner was killed: the bridge it started is stopped (`release`), and the attempt, which did not end by
         # itself, is only ever collected from here on.
@@ -429,12 +532,28 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None):
                 EXIT_PENDING)
     except OSError as exc:
         if _state(last) is None:
-            if sending:
-                _registry_note('not_sent', run_id)
-            return {'status': 'tool_unavailable', 'run': str(run_dir), 'next': str(exc)}, EXIT_FAILED
+            if not sending:
+                return {'status': 'tool_unavailable', 'run': str(run_dir), 'do_not_resend': True, 'next': str(exc)}, EXIT_FAILED
+            if not isinstance(exc, ToolNotStarted):
+                return _unknown(run_dir, str(exc))      # it ran: what it did is unknown, so nothing is settled
+            (run_dir / STARTING).unlink()
+            _registry_note('not_sent', run_id)
+            _settle_transfer(facts)
+            return {'status': 'tool_unavailable', 'run': str(run_dir), 'do_not_resend': False, 'next': str(exc)}, EXIT_FAILED
     state = _state(last) or {}
     status = state.get('status') or 'runner_error'
     sent = not not_sent(state)
+    if (state.get('import') or {}).get('status') == 'imported' and facts.get('transfer_plan'):
+        import transfer_repo
+        started = _moment(state.get('started_at'))
+        if started is not None:                     # this account was seen reading the repository from then on
+            try:
+                plan = json.loads(Path(facts['transfer_plan']).read_text(encoding='utf-8'))
+                transfer_repo.readable(account, plan['repo'], started.timestamp())
+            except (OSError, ValueError, KeyError):
+                pass
+    if status == 'import_failed' and not sent and facts.get('transfer_plan'):
+        return _import_refused(facts, run_dir, last, account, run_id, state)
     if isinstance(state.get('usage'), dict):
         _keep_reading(account, state['usage'])
     answer = {'status': status, 'run': str(run_dir), 'attempt': last.name, 'account': account,
@@ -459,6 +578,7 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None):
                                        'computer (verified_on, as its reply says). Read the code and run its tests here '
                                        'before relying on it.')
         _registry_note('completed', run_id)
+        _settle_transfer(facts)
         return answer, code
     if status in OWNER_ACTIONS:
         answer['owner_action'] = OWNER_ACTIONS[status].format(tool=tool or '<gemini-web>', account=account_name(account),
@@ -468,12 +588,15 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None):
         if status in ('login_required', 'dialog_required'):
             hold_for_owner(account, status, state.get('dialog_at'))
         _registry_note('not_sent' if not sent else 'open', run_id)
+        if not sent:
+            _settle_transfer(facts)
         return answer, EXIT_OWNER
     if status == 'limit_reached':
         answer['latched'] = latched = latch_limit(account, environ, state.get('usage'))
         answer['next'] = (f"The account is at its Gemini app usage limit; {latched['windows'] if latched['windows'] == 'all' else ', '.join(latched['windows'])} "
                           f"latched, {latched['text'] or 'until the next roll'}. Roll the brief again: another route takes it.")
         _registry_note('not_sent' if not sent else 'failed', run_id, 'gemini_task_limit_reached')
+        _settle_transfer(facts)
         return answer, EXIT_FAILED
     if status == 'timeout_or_pending':
         _registry_note('open', run_id)
@@ -486,6 +609,34 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None):
     answer['next'] = ('Run this command again later: the prompt was not sent.' if not sent else
                       'The prompt was sent, or may have been, and the run failed; do not send it again (conversation_url).')
     _registry_note('failed' if sent else 'not_sent', run_id, f'gemini_task_{status}')
+    _settle_transfer(facts)
+    return answer, EXIT_FAILED
+
+
+def _import_refused(facts, run_dir, last, account, run_id, state):
+    """The task's app did not import the job branch, so nothing was sent and the branch goes. When its import call gave
+    the answer measured to mean the account cannot read the transfer repository (UNREADABLE_CALL with no word of the
+    app's: GitHub not linked in its app, or Google's GitHub app not installed on that repository), the account is out of
+    transfer work through that repository for a while (transfer_repo.mark_unreadable) and the brief rolls on to another
+    route; otherwise (a refusal in the app's words, another failure of the call, a page that did not open) this command
+    may run again."""
+    import transfer_repo
+    _settle_transfer(facts)
+    _registry_note('not_sent', run_id)
+    call, said = state.get('import_call') or {}, state.get('message') or 'the import did not complete'
+    answer = {'status': 'import_failed', 'run': str(run_dir), 'attempt': last.name, 'account': account,
+              'do_not_resend': False, 'message': said}
+    repo = (json.loads(Path(facts['transfer_plan']).read_text(encoding='utf-8')) or {}).get('repo')
+    if call.get('code') == UNREADABLE_CALL and not call.get('said') and repo:
+        transfer_repo.mark_unreadable(account, repo, said)
+        until = (transfer_repo.unreadable(account, repo) or {}).get('until')
+        answer['next'] = ('Nothing was sent: this account could not import the private transfer repository (' + said
+                          + '). It is out of work that goes through that repository'
+                          + (f' for {transfer_repo.UNREADABLE_SECONDS // 3600} h' if until else '')
+                          + ', so roll the brief again: another route takes it. To use this account for such work, link '
+                          'GitHub in its Gemini app and install Google\'s GitHub app on the transfer repository.')
+    else:
+        answer['next'] = f'Nothing was sent: {said}. Run this command again (it pushes and imports again), or roll again.'
     return answer, EXIT_FAILED
 
 

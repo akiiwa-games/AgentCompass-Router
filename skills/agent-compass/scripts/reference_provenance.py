@@ -384,7 +384,9 @@ def _validate_model_data(model, spec):
                              'statement, reads_repository_by (how it reads a public commit when not by git; only with '
                              'fetches_public_repository), with receives_files a positive packet_bytes and its packet_bytes_reason, '
                              'and transfer_repository (how it reads the private transfer repository: form branch with reads_by, for '
-                             'a runner that returns no files; or form archive with reads_by, a positive part_bytes and '
+                             'a runner that returns no files; form import with reads_by, a positive files_bytes and its '
+                             'files_bytes_reason and optionally a positive files_count with its files_count_reason, for a '
+                             'runner whose app imports the branch; or form archive with reads_by, a positive part_bytes and '
                              'files_bytes and files_bytes_reason, for one that returns files, and optionally '
                              'returns_branch (not main), a positive returns_part_lines and a boolean returns_binary '
                              'together)')
@@ -396,12 +398,19 @@ def _transfer_reading(reads, access):
     files on its own computer from whole text parts and returns files, with the part size and the archive text it is
     measured to read, and optionally the branch of that repository it writes a change back to (returns_branch, never
     `main`), the lines per part it writes (returns_part_lines) and whether it can return a file that is not text
-    (returns_binary), all three together."""
+    (returns_binary), all three together. `import`: a runner whose app imports the branch by its address onto the
+    runner's computer, with the most it is measured or documented to import (files_bytes, and optionally files_count,
+    each with its reason); it returns files, if at all, in its reply."""
     count = lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0      # noqa: E731
     if not isinstance(reads, dict) or not (isinstance(reads.get('reads_by'), str) and reads['reads_by'].strip()):
         return False
     if reads.get('form') == 'branch':
         return set(reads) == {'form', 'reads_by'} and not access['returns_files']
+    if reads.get('form') == 'import':
+        keys, counted = {'form', 'reads_by', 'files_bytes', 'files_bytes_reason'}, {'files_count', 'files_count_reason'}
+        reason = lambda k: isinstance(reads.get(k), str) and bool(reads[k].strip())      # noqa: E731
+        return (set(reads) in (keys, keys | counted) and count(reads['files_bytes']) and reason('files_bytes_reason')
+                and ('files_count' not in reads or (count(reads['files_count']) and reason('files_count_reason'))))
     back = {'returns_branch', 'returns_part_lines', 'returns_binary'}
     keys = {'form', 'reads_by', 'part_bytes', 'files_bytes', 'files_bytes_reason'}
     return (reads.get('form') == 'archive' and access['returns_files']

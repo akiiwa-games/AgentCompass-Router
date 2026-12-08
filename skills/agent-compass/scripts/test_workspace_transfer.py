@@ -25,6 +25,7 @@ import host_placement
 import roll
 import scorer_client
 import task_intake
+import transfer_repo
 import test_dispatch as td
 import test_roll_answers as tra
 import workspace_transfer as wt
@@ -335,7 +336,7 @@ class TheRemoteWriterHoldsTheWorkspace(Base):
             out.mkdir(parents=True, exist_ok=True)
             (out / 'state.json').write_text('{"status": "account_busy", "submitted": false, "final": true}', encoding='utf-8')
             return {}, 0
-        with patch.object(gemini_task, '_tool', unsent):
+        with patch.object(gemini_task, '_tool', unsent), patch.object(gemini_task, 'missing', return_value=None):
             gemini_task.run(writer['worker']['run'], wait=1, environ={'PATH': ''})
         self.assertEqual(registry.writers_at(ws), [])
         self.assertIsNone(gemini_task._take_workspace({'writes': True}, Path(writer['worker']['run']).name))
@@ -550,3 +551,60 @@ class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AnAccountThatCouldNotReadTheTransferRepositoryIsOutOfThatWorkForAWhile(Base):
+    def setUp(self):
+        super().setUp()
+        self.imports = dict(ABLE, transfer_repository={'form': 'import', 'reads_by': 'its app', 'files_bytes': 10 ** 8,
+                                                       'files_bytes_reason': 'measured'})
+        self.through = dict(SMALL, bytes=10 ** 7, transfer={'files': 3, 'bytes': 4000})
+        self.setting = patch.dict(os.environ, {'DOT_TRANSFER_REPO': 'owner/transfer'})
+        self.setting.start()
+        self.addCleanup(self.setting.stop)
+
+    def marked(self, route=None):
+        """The accounts with every remote row reading by import, each remote account marked unable to read the
+        configured repository now; and the remote candidates of a plan of transfer work (on `route`)."""
+        accounts = copy.deepcopy(self.accounts)
+        for model in self.remote_rows(accounts):
+            accounts['models'][model]['workspace_access'] = dict(self.imports)
+        task = dict(tra.with_profile({'work_kind': 'code_implementation', 'difficulty': 'hard', 'expected_hours': 0.5}),
+                    needs={'workspace': self.through})
+        remote = [c for c in allocator.plan(task, self.usage, self.now, accounts=accounts, route=route)['ranking']
+                  if c['bundle']['model'] in self.remote_rows(accounts)]
+        for candidate in remote:
+            transfer_repo.mark_unreadable(candidate['bundle']['account'], 'owner/transfer', 'the import call answered 13')
+        return accounts, remote
+
+    def test_it_is_out_only_of_work_through_that_repository_and_only_until_a_time_or_a_newer_reading(self):
+        # Rule (candidate_eval, transfer_repo.unreadable / readable): an account seen unable to read the configured
+        # transfer repository is out of work that reaches it through that repository, with the reason said; other work,
+        # and work through another repository, is not touched; it ends by its time, or by a run of that account seen
+        # reading that repository after it was marked (an older reading clears nothing), no person clearing it.
+        accounts, remote = self.marked()
+        out = lambda needs: {m: [r for r in rs if 'seen unable to read' in r]       # noqa: E731
+                             for m, rs in self.exclusions(needs, accounts).items()}
+        self.assertTrue(out({'workspace': self.through}))
+        self.assertTrue(all(out({'workspace': self.through}).values()), out({'workspace': self.through}))
+        self.assertFalse(any(out({'workspace': SMALL}).values()))
+        with patch.dict(os.environ, {'DOT_TRANSFER_REPO': 'owner/other'}):
+            self.assertFalse(any(out({'workspace': self.through}).values()))
+        later = transfer_repo.time.time() + transfer_repo.UNREADABLE_SECONDS
+        with patch.object(transfer_repo.time, 'time', return_value=later):
+            self.assertFalse(any(out({'workspace': self.through}).values()))
+        account = remote[0]['bundle']['account']
+        marked_at = transfer_repo.unreadable(account, 'owner/transfer')['at']
+        transfer_repo.readable(account, 'owner/transfer', marked_at - 60)
+        self.assertIsNotNone(transfer_repo.unreadable(account, 'owner/transfer'))
+        transfer_repo.readable(account, 'owner/transfer', marked_at + 60)
+        self.assertIsNone(transfer_repo.unreadable(account, 'owner/transfer'))
+
+    def test_a_route_the_user_names_is_not_refused_by_it(self):
+        # Rule (candidate_eval): the mark is an aged observation, not a fact of now, so it holds like a preference: a
+        # route the user names is not excluded by it, and the run finds out.
+        accounts, remote = self.marked()
+        named = remote[0]['id']
+        _, pinned = self.marked(route={'pinned_bundle': named})
+        row = next(c for c in pinned if c['id'] == named)
+        self.assertFalse([r for r in row['excluded'] if 'seen unable to read' in r], row['excluded'])

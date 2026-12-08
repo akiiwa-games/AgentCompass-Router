@@ -1,6 +1,8 @@
 """Candidate evaluation: one bundle against one task, its gates, exclusions (rule B) and breakdown."""
 
 
+from datetime import datetime
+
 import cwd_policy
 import fast_modes
 import host_herdr
@@ -18,6 +20,7 @@ import quota_economy
 import quota_overrides
 import quota_pools
 import task_intake
+import transfer_repo
 import worker_sessions
 import workspace_transfer
 from model_resolution import model_pin_problem, split_model_effort
@@ -397,6 +400,19 @@ def evaluate_bundle(bundle, task, ctx):
                                              workspace_transfer.writes(task['workspace'], task.get('profile')))
         if chosen.get('refused'):
             task_exclude(chosen['refused'])
+        elif chosen.get('mode') == 'transfer' and (seen := transfer_repo.unreadable(bundle['account'],
+                                                                                     transfer_repo.configured())):
+            # A local observation of this account and the configured repository, found by trying
+            # (transfer_repo.mark_unreadable): it ends by its time, or when a run of the account is seen reading that
+            # repository after it. Aged, not a fact of now: a route the user names passes it and its run finds out.
+            until = datetime.fromtimestamp(seen['until']).astimezone().isoformat(timespec='minutes')
+            said = (f"this account was seen unable to read the private transfer repository the work reaches it through "
+                    f"({seen['why']})")
+            if user_named or pin_hit or task.get('pinned_bundle') == bundle['id']:
+                result['notes'].append(f'{said}; launched because the user named it, and the run finds out')
+            else:
+                task_exclude(f"the work reaches this worker through the private transfer repository, and {said}; "
+                             f"it is tried for such work again after {until}")
     elif info.get('excluded_when') == 'local_only' and task.get('needs_repo_files') and not task.get('file_transfer'):
         # The classifier's other fact (task_intake.NEEDS_REPO_FILES_QUESTION): the repository's files reach a runner on
         # a computer of its own only with a named --workspace (above) or as files the parent sends (--file).
