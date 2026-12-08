@@ -30,8 +30,9 @@ Work on a workspace whose commit no stranger can fetch reaches the task through 
 in the `import` form (workspace_transfer, transfer_repo): `run` pushes the job branch right before the first send
 (`_push`), has the tool import it by its address (`--import-repo`) and records the push in the manifest (the tree the
 reply must report). The branch is removed when the task is collected, seen failed or nothing was sent. An import the
-account's app refuses with no word of its own (the account cannot read the repository) takes the account out of
-transfer work for a while (transfer_repo.mark_unreadable); nothing was sent, and the brief rolls on to another route.
+account's app refuses with the answer measured to mean it cannot read the repository (UNREADABLE_CALL, no word of
+the app's) takes the account out of transfer work through that repository for a while (transfer_repo.mark_unreadable);
+nothing was sent, and the brief rolls on to another route.
 """
 import argparse
 import json
@@ -400,6 +401,10 @@ def _apply(facts, response, run_id):
 
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_PENDING, EXIT_OWNER = 0, 1, 2, 3, 4
+# The import call's answer measured to mean the account cannot read the repository (2026-12-08: an account without
+# GitHub linked in its app, and one whose Google GitHub app was not installed on the repository, answered [13] with
+# nothing on the page). Any other failure of the call may be passing and takes no account out.
+UNREADABLE_CALL = 13
 
 
 def _push(facts):
@@ -538,9 +543,15 @@ def _run(run_dir, wait, environ):
     state = _state(last) or {}
     status = state.get('status') or 'runner_error'
     sent = not not_sent(state)
-    if (state.get('import') or {}).get('status') == 'imported':
+    if (state.get('import') or {}).get('status') == 'imported' and facts.get('transfer_plan'):
         import transfer_repo
-        transfer_repo.readable(account)             # this account was seen reading the transfer repository
+        started = _moment(state.get('started_at'))
+        if started is not None:                     # this account was seen reading the repository from then on
+            try:
+                plan = json.loads(Path(facts['transfer_plan']).read_text(encoding='utf-8'))
+                transfer_repo.readable(account, plan['repo'], started.timestamp())
+            except (OSError, ValueError, KeyError):
+                pass
     if status == 'import_failed' and not sent and facts.get('transfer_plan'):
         return _import_refused(facts, run_dir, last, account, run_id, state)
     if isinstance(state.get('usage'), dict):
@@ -603,20 +614,22 @@ def _run(run_dir, wait, environ):
 
 
 def _import_refused(facts, run_dir, last, account, run_id, state):
-    """The task's app did not import the job branch, so nothing was sent and the branch goes. When its import call
-    failed with no word of the app's (the account cannot read the transfer repository: GitHub not linked in its app, or
-    Google's GitHub app not installed on that repository), the account is out of transfer work for a while
-    (transfer_repo.mark_unreadable) and the brief rolls on to another route; otherwise (a refusal in the app's words, a
-    page that did not open) this command may run again."""
+    """The task's app did not import the job branch, so nothing was sent and the branch goes. When its import call gave
+    the answer measured to mean the account cannot read the transfer repository (UNREADABLE_CALL with no word of the
+    app's: GitHub not linked in its app, or Google's GitHub app not installed on that repository), the account is out of
+    transfer work through that repository for a while (transfer_repo.mark_unreadable) and the brief rolls on to another
+    route; otherwise (a refusal in the app's words, another failure of the call, a page that did not open) this command
+    may run again."""
     import transfer_repo
     _settle_transfer(facts)
     _registry_note('not_sent', run_id)
     call, said = state.get('import_call') or {}, state.get('message') or 'the import did not complete'
     answer = {'status': 'import_failed', 'run': str(run_dir), 'attempt': last.name, 'account': account,
               'do_not_resend': False, 'message': said}
-    if call and not call.get('said'):
-        transfer_repo.mark_unreadable(account, said)
-        until = (transfer_repo.unreadable(account) or {}).get('until')
+    repo = (json.loads(Path(facts['transfer_plan']).read_text(encoding='utf-8')) or {}).get('repo')
+    if call.get('code') == UNREADABLE_CALL and not call.get('said') and repo:
+        transfer_repo.mark_unreadable(account, repo, said)
+        until = (transfer_repo.unreadable(account, repo) or {}).get('until')
         answer['next'] = ('Nothing was sent: this account could not import the private transfer repository (' + said
                           + '). It is out of work that goes through that repository'
                           + (f' for {transfer_repo.UNREADABLE_SECONDS // 3600} h' if until else '')

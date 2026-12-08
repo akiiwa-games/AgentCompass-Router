@@ -255,7 +255,11 @@ class TheJobBranchIsImported(Base):
 
     def test_an_import_refused_without_a_word_takes_the_account_out_of_transfer_work_and_sends_nothing(self):
         pushed = {'repo': 'o/t', 'branch': 'agentcompass/j1', 'tree': 'f' * 40, 'left_out': {}}
-        for call, marked in (({'code': 13, 'said': None}, True), ({'code': 3, 'said': 'too large (1111)'}, False)):
+        # Rule (gemini_task._import_refused): only the answer measured to mean the account cannot read the repository
+        # (the import call's code 13 with nothing on the page) takes it out, for that repository; a worded refusal or
+        # another silent code (a transient failure) does not.
+        for call, marked in (({'code': 13, 'said': None}, True), ({'code': 3, 'said': 'too large (1111)'}, False),
+                             ({'code': 8, 'said': None}, False)):
             with self.subTest(call=call):
                 state = {'status': 'import_failed', 'final': True, 'submitted': False, 'import_call': call,
                          'message': 'the import call failed'}
@@ -267,6 +271,8 @@ class TheJobBranchIsImported(Base):
                     answer, code = gemini_task.run(self.planned(), environ=self.env)
                 self.assertEqual((answer['status'], answer['do_not_resend'], code), ('import_failed', False, 1))
                 self.assertEqual(mark.called, marked)
+                if marked:
+                    self.assertEqual(mark.call_args.args[:2], ('gemini-app-a', 'o/t'))
                 self.assertIn(('o/t', 'agentcompass/j1'), [c.args[:2] for c in removed.call_args_list[1:]])
 
 

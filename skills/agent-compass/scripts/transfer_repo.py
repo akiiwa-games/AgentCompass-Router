@@ -22,9 +22,10 @@ here runs. With it, a commit that no stranger can fetch reaches a runner whose d
   `archive`, the files as one gzip tar archive in base64 text parts, for a runner whose connector returns whole text
   blobs and that rebuilds the tree on its own computer (it checks the tree id to show it holds exactly those files). It records the push before it is made (one file per push in `transfer-pushes/`); `remove` deletes such a branch, and only one this module
   recorded. The push and the deletion use the user's own `gh` login on this machine; no credential goes to a runner.
-- `unreadable` says whether an account was seen unable to read the transfer repository (its import failed:
-  `mark_unreadable`): a local fact of that account, never a shipped default, that ends by itself after UNREADABLE_SECONDS
-  or when a run of that account is seen reading it (`readable`).
+- `unreadable` says whether an account was seen unable to read a transfer repository (its import gave the answer
+  measured to mean so: `mark_unreadable`): a local observation of that account and that repository, never a shipped
+  default, that ends by itself after UNREADABLE_SECONDS or when a run of that account that started after it is seen
+  reading that repository (`readable`).
 - `collected` removes the branch a transfer manifest names (the result was collected, or the task was seen failed);
   `sweep` removes every recorded branch older than KEEP_SECONDS, at each push, each collection and each tray collector
   tick (tray/usage_collect.py), so a branch whose task nobody collects ends by its age without another transfer.
@@ -576,8 +577,10 @@ def collected(manifest, run=gh, keep_returns=False):
 # ---- an account seen unable to read the transfer repository -------------------------------------------------------
 # A runner whose app reads the transfer repository through the user's own link to GitHub (the `import` form) reads it
 # only when that link exists on the account that runs it and reaches the repository; that is a local fact of the
-# account, found by trying. An account whose read failed is out of transfer work until UNREADABLE_SECONDS pass (a failed
-# import costs seconds and no task, so trying again after that is cheap) or a run of that account is seen reading it.
+# account and that repository, found by trying. An account seen unable to read a repository is out of transfer work
+# through that repository until UNREADABLE_SECONDS pass (a failed import costs seconds and no task, so trying again
+# after that is cheap) or a run of that account is seen reading it after the mark. It is an aged observation, not a
+# fact of now: a route the user names passes it (candidate_eval) and the run finds out.
 UNREADABLE_FILE = 'transfer-unreadable.json'
 UNREADABLE_SECONDS = 6 * 3600
 
@@ -594,10 +597,16 @@ def _unreadable_doc():
     return doc if isinstance(doc, dict) else {}
 
 
-def unreadable(account, now=None):
-    """Why `account` is out of transfer work ({'why', 'at', 'until'}), or None: seen unable to read the transfer
-    repository less than UNREADABLE_SECONDS ago and not seen reading it since."""
-    seen = _unreadable_doc().get(str(account))
+def _unreadable_key(account, repo):
+    return f'{repo} {account}'         # a space is in neither an owner/name nor an account id
+
+
+def unreadable(account, repo, now=None):
+    """Why `account` is out of work through the transfer repository `repo` ({'why', 'at', 'until'}), or None: seen
+    unable to read it less than UNREADABLE_SECONDS ago and not seen reading it since. No repository, no mark."""
+    if not repo:
+        return None
+    seen = _unreadable_doc().get(_unreadable_key(account, repo))
     stamp = time.time() if now is None else now
     if not isinstance(seen, dict) or not isinstance(seen.get('at'), (int, float)) or stamp - seen['at'] >= UNREADABLE_SECONDS:
         return None
@@ -614,13 +623,19 @@ def _change_unreadable(change):
         override_store.write(path, doc)
 
 
-def mark_unreadable(account, why, now=None):
-    """`account` was seen unable to read the transfer repository (`why`, in the words of what failed)."""
+def mark_unreadable(account, repo, why, now=None):
+    """`account` was seen unable to read the transfer repository `repo` (`why`, in the words of what failed)."""
     stamp = time.time() if now is None else now
-    _change_unreadable(lambda doc: doc.__setitem__(str(account), {'why': str(why)[:600], 'at': stamp}))
+    _change_unreadable(lambda doc: doc.__setitem__(_unreadable_key(account, repo), {'why': str(why)[:600], 'at': stamp}))
 
 
-def readable(account):
-    """A run of `account` was seen reading the transfer repository: whatever said it could not ends now."""
-    if str(account) in _unreadable_doc():
-        _change_unreadable(lambda doc: doc.pop(str(account), None))
+def readable(account, repo, seen_at):
+    """A run of `account` that started at `seen_at` (epoch seconds) was seen reading `repo`: a mark older than that
+    reading ends; a newer one stays (re-reading an old success clears no newer failure)."""
+    key = _unreadable_key(account, repo)
+
+    def clear(doc):
+        if isinstance(doc.get(key), dict) and isinstance(doc[key].get('at'), (int, float)) and doc[key]['at'] < seen_at:
+            doc.pop(key)
+    if key in _unreadable_doc():
+        _change_unreadable(clear)
