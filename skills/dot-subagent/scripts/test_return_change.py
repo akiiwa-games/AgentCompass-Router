@@ -125,6 +125,8 @@ class ACollectedChangeIsTheRunnersChangeToTheCommitItWasGiven(unittest.TestCase)
             with self.subTest(why=why), self.assertRaisesRegex(return_change.Refused, why):
                 self.collect(broken, served)
         # A patch that does not match the reply may be one the runner is still writing: read again, never ended.
+        self.saved = self.root / 'fresh'
+        self.saved.mkdir()
         with self.assertRaises(return_change.NotFetched):
             self.collect(message.replace(claimed, '1' * 64), served)
         after = {p: p.read_bytes() for p in self.ws.rglob('*') if p.is_file() and '.git' not in p.parts}
@@ -202,6 +204,20 @@ class ACollectedChangeIsTheRunnersChangeToTheCommitItWasGiven(unittest.TestCase)
         self.assertNotIsInstance(caught.exception, return_change.NotFetched)
         self.assertLessEqual(sum(map(len, produced)), 1001)
         self.assertTrue(return_change.read(self.saved / 'manifest.json'))
+
+    def test_a_later_collection_works_from_the_change_saved_here(self):
+        # Rule (return_change.collect): once a collection has read the change, a later one reads it from beside the
+        # manifest, not from GitHub (where it is removed): it writes what the first could not and says 'same' for the
+        # rest.
+        self.change()
+        message, served, _ = self.runner.reply()
+        os.chmod(self.ws / 'doc.md', 0o444)
+        self.addCleanup(os.chmod, self.ws / 'doc.md', 0o644)
+        self.assertEqual(dict(self.collect(message, served))['doc.md'], 'blocked')
+        os.chmod(self.ws / 'doc.md', 0o644)
+        said = dict(self.collect(message, {}))
+        self.assertEqual(set(said.values()), {'ok', 'removed'})
+        self.assertEqual(set(dict(self.collect(message, {})).values()), {'same'})
 
 
 if __name__ == '__main__':

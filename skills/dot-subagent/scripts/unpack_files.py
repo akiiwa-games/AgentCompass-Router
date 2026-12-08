@@ -157,7 +157,8 @@ def admit(root, shown, name, data):
     None when the runner removed it. `shown` is the manifest's {name: digest} of what the runner was shown. Returns
     (status, target): status None to write (or remove), 'same' when the file here is already as returned, else a key of
     APPLY_SAYS. The rule: a plain relative path that stays inside `root` with no part that starts with a dot, both as
-    returned and as the file system resolves it (links followed: a link to .git is not a way in), and the file here still what the runner was shown: listed with the same digest, or absent from both
+    returned and as the file system resolves it (links followed: a link to .git is not a way in), and the file here
+    still what the runner was shown: listed with the same digest, or absent from both
     and, for a new file, on a path git does not ignore (so `git status` shows it)."""
     try:
         parts = safe_parts(name)
