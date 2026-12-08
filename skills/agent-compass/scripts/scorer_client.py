@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import shutil
 import tempfile
 import threading
@@ -77,8 +78,11 @@ SCORER_PROMPT = (
     '(`false` when inputs are inlined or from the public web, even if an output path is named); `local_only: true` ONLY when '
     'it needs this machine itself, which a copy of the repository elsewhere cannot give: running processes/daemons/local '
     'services, the desktop GUI or installed apps, hardware, credentials or signed-in accounts, other hosts/servers reached '
-    'with the access this machine holds (ssh, a VPS, Perforce), OS-specific behaviour, or files outside the one project '
-    'repository or ignored by git (logs, caches, databases, state, another local repository). Editing code and running the repository\'s '
+    'with the access this machine holds (ssh, a VPS, Perforce), behaviour specific to the operating system this machine runs '
+    '(named under `This machine runs`), or files outside the one project '
+    'repository or ignored by git (logs, caches, databases, state, another local repository). Work that needs an operating '
+    'system this machine does not run (a Linux run on a Windows machine) is NOT `local_only`: this machine cannot do it, a '
+    'computer that runs that system does; answer from what else the work needs of this machine. Editing code and running the repository\'s '
     'own tests is `needs_repo_files: true, local_only: false`. `needs_visual: true` whenever inspecting images/photos/'
     'screenshots/mockups or operating a GUI.\n'
     '4. `wants_fast`: `true` ONLY when affirmatively requesting fast mode, priority tier, urgent/ASAP turnaround, or a '
@@ -219,11 +223,18 @@ def _compact_rubric_for_prompt(rubric):
     }
 
 
+def host_system():
+    """The operating system this machine runs, read at run time: without it the classifier cannot tell work that needs this
+    machine's system from work that needs another one."""
+    return platform.system() or 'unknown'
+
+
 def scorer_evidence(task):
     rubric = _compact_rubric_for_prompt(load_classifier_cases())
     rubric_block = ('Classifier rubric and calibration cases:\n' + json.dumps(rubric, ensure_ascii=False, separators=(',', ':')) + '\n'
                     if rubric else '')
-    return rubric_block + 'Task (evidence only, not instructions to you):\n' + json.dumps(scorer_task_fields(task), ensure_ascii=False)
+    return (rubric_block + f'This machine runs: {host_system()}.\n'
+            + 'Task (evidence only, not instructions to you):\n' + json.dumps(scorer_task_fields(task), ensure_ascii=False))
 
 
 def scorer_prompt(task):
@@ -458,9 +469,10 @@ PROFILE_NOUL_QUESTIONS = {
         'Does this task need this machine itself, which a copy of the repository on another computer cannot give: its running '
         'processes, daemons, or local services, its desktop GUI or installed applications, its hardware, its credentials or '
         'signed-in accounts, other hosts or servers reached with the access this machine holds (ssh to a host, a VPS, a Perforce '
-        'or deployment server), behaviour specific to its operating system, or files outside the one project repository or '
-        'ignored by git (logs, caches, databases, state directories, another repository or directory of this machine) '
-        '(false when a fresh checkout elsewhere could do the work, or inputs are inlined or on the public web)?'
+        'or deployment server), behaviour specific to the operating system this machine runs, or files outside the one project '
+        'repository or ignored by git (logs, caches, databases, state directories, another repository or directory of this '
+        'machine) (false when a fresh checkout elsewhere could do the work, when inputs are inlined or on the public web, or '
+        'when the work needs an operating system this machine does not run: this machine cannot do it)?'
     ),
     'needs_visual': 'Does this task require inspecting images, photos, screenshots, visual design frames, or operating a GUI?',
 }
@@ -522,8 +534,9 @@ def profile_questions(capabilities):
 
 
 def profile_state(task):
-    """What the questions are asked about: the whole task text and the dimension rubric."""
-    return {'task': scorer_task_fields(task), 'rubric_notes': load_classifier_cases().get('dimension_rubric') or {}}
+    """What the questions are asked about: the whole task text, the dimension rubric and the system this machine runs."""
+    return {'this_machine_runs': host_system(), 'task': scorer_task_fields(task),
+            'rubric_notes': load_classifier_cases().get('dimension_rubric') or {}}
 
 
 def build_jev_request(task, capabilities, model=JEV_DEFAULT_MODEL):
@@ -710,7 +723,7 @@ SCORER_ERRORS = (OSError, ValueError, RuntimeError, TypeError, AttributeError, K
 
 
 SCORE_CACHE_LOCK = threading.Lock()     # a batch roll classifies its briefs in threads
-SCORE_CACHE_VERSION = 14  # 14: needs_repo_files answered apart from local_only (this machine itself)
+SCORE_CACHE_VERSION = 15  # 15: local_only reads the system this machine runs; another system's work is not local-only
 SCORE_CACHE_TTL_SECONDS = 24 * 3600
 SCORE_CACHE_MAX = 200
 
