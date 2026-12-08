@@ -538,7 +538,8 @@ def five_axis_overlay(accounts, data=None, *, read_local_state=True, public_scor
     now = now or datetime.now(timezone.utc)
     cfg_path = five_axis_config(accounts.get('scoring')).get('path')
     data = data if explicit_data else load_five_axis(cfg_path)
-    overrides = reference_overrides.load() if read_local_state else {}
+    templates = provider_inventory.shipped_plan_templates()
+    overrides = reference_overrides.load(accounts, data, templates) if read_local_state else {}
     out = copy.deepcopy(accounts)
     rows = data.get('models') or {}
     for name, info in (out.get('models') or {}).items():
@@ -579,7 +580,7 @@ def five_axis_overlay(accounts, data=None, *, read_local_state=True, public_scor
     quota_weights = data.get('quota_weights') or {}
     cap_rules = _capacity_rules(out)
     rule_families = {fam for fam, _ in cap_rules}
-    shipped_templates = provider_inventory.shipped_plan_templates()
+    shipped_templates = templates
     families_by_account = {}
     for name, spec in (out.get('accounts') or {}).items():
         if not isinstance(spec, dict):
@@ -721,7 +722,8 @@ def five_axis_overlay(accounts, data=None, *, read_local_state=True, public_scor
         custom = overrides.get('quota_weights', {}).get(cap_family, {})
         if custom:
             spec['quota_weights'] = {**spec['quota_weights'], **{
-                model: {**spec['quota_weights'].get(model, {}), **{w: {'value': v} for w, v in weights.items()}}
+                model: {**({} if '*' in weights else spec['quota_weights'].get(model, {})),
+                        **{w: {'value': v} for w, v in weights.items()}}
                 for model, weights in custom.items()}}
         spec['capacity_usd'] = caps
         if unpublished:

@@ -71,3 +71,44 @@ def test_window_weight_counts_once_in_percent_and_live_reservation():
                 'expected_usd': amount, 'lease_until': (now + timedelta(seconds=10)).isoformat()}]
     assert quota_pools.inflight_reserved_usd('sample', spec, wid, spec['windows'][wid],
                                              {}, 100, records, accounts, {}, now) == 12
+
+
+def test_local_wildcard_supersedes_public_window_but_not_local_specific(tmp_path, monkeypatch):
+    monkeypatch.setattr(state_upgrade, 'state_dir', lambda **_: tmp_path)
+    local = tmp_path / 'reference-overrides.json'
+    local.write_text(json.dumps({'quota_weights': {'antigravity': {'gemini-4-carbon': {'*': 2, 'gemini-5h': 4}}}}))
+    document = account_fleet.fleet_document()
+    document['accounts']['antigravity'].update(family='antigravity', plan='pro', windows={
+        'gemini-weekly': {'hours': 168}, 'gemini-5h': {'hours': 5}})
+    spec = axis_scores.five_axis_overlay(document)['accounts']['antigravity']
+    assert quota_economy.window_weight(spec, 'gemini-weekly', 'gemini-4-carbon') == 2
+    assert quota_economy.window_weight(spec, 'gemini-5h', 'gemini-4-carbon') == 4
+
+
+def test_an_unknown_local_effort_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(state_upgrade, 'state_dir', lambda **_: tmp_path)
+    (tmp_path / 'reference-overrides.json').write_text(json.dumps(
+        {'models': {'gemini-4-carbon': {'duration': {'hihg': 123}}}}))
+    with pytest.raises(ValueError, match=r'reference-overrides.json: unknown key models.gemini-4-carbon.duration.hihg'):
+        axis_scores.five_axis_overlay(account_fleet.fleet_document())
+
+
+def test_model_figures_cannot_borrow_the_baseline_after_the_value_changes():
+    doc = axis_scores.load_five_axis()
+    row = doc['models']['gemini-4-carbon']
+    row['duration_multiplier']['by_effort']['high'] += 1
+    with pytest.raises(ValueError, match=r'duration_multiplier.by_effort.high.*dated source'):
+        reference_provenance.validate_fixed_figures(doc)
+    doc = axis_scores.load_five_axis()
+    del doc['fixed_baseline']
+    doc['models']['gemini-4-carbon']['usd_per_hour'] = {'value': 987}
+    with pytest.raises(ValueError, match=r'models\..*dated source'):
+        reference_provenance.validate_fixed_figures(doc)
+
+
+def test_weighted_figures_do_not_publish_to_the_unweighted_reader_channel():
+    from pathlib import Path
+    previous = account_fleet.REFERENCES.parents[2] / 'published' / '11'
+    manifest = json.loads((previous / public_data.MANIFEST).read_bytes())
+    assert public_data.check_set(previous, manifest)[0] == 'schema'
+    assert public_data.config({'AGENTCOMPASS_PUBLIC_DATA': 'on'})['url'].endswith(f'/{public_data.SCHEMA_VERSION}/')

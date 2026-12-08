@@ -1180,3 +1180,44 @@ class FloorScoreProvenanceTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FixedRuntimeRules(unittest.TestCase):
+    def test_an_incompatible_axis_schema_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'restore the reference set'):
+            axis_scores.require_current_schema({'schema': 'agent-compass.five-axis-scores/5'})
+        axis_scores.require_current_schema(axis_scores.load_five_axis())
+
+    def test_level_three_is_the_panel_maximum_not_the_anchor(self):
+        import user_scores
+        panel = [-2.0, -0.5, 2.0]
+        self.assertEqual(user_scores.z_to_level(max(panel), *panel), 3)
+        self.assertLess(user_scores.z_to_level(0.0, *panel), 3)
+        self.assertGreater(user_scores.z_to_level(3.0, *panel), 3)
+
+    def test_shipped_duration_efforts_carry_same_effort_basis_or_explicit_gap(self):
+        import user_scores
+        for model, row in axis_scores.load_five_axis()['models'].items():
+            duration = row['duration_multiplier']
+            available = set(duration['by_effort'])
+            self.assertEqual(available, set(duration['basis_by_effort']), model)
+            self.assertEqual(available | set(duration['efforts_without_time']), set(user_scores.EFFORTS), model)
+            self.assertTrue(all(b.get('method') for b in duration['basis_by_effort'].values()), model)
+
+    def test_shipped_declared_response_floors_bound_the_fixed_estimates(self):
+        data = axis_scores.load_five_axis()
+        scale = data['response_floor_scale']
+        for model, entry in account_fleet.fleet_document()['models'].items():
+            decl = entry.get('response_time_source')
+            if not decl:
+                continue
+            row = data['models'][model]
+            duration = row['duration_multiplier']
+            floor = round(decl['min_seconds'] / 60, 3)
+            for effort, basis in duration['basis_by_effort'].items():
+                if basis['method'] == 'declared_response_floor' and 'bounded_by' not in basis:
+                    self.assertGreaterEqual(duration['minutes_by_effort'][effort], floor, model)
+            resp = row['axes']['tool_operation']['facets']['responsiveness']
+            if resp.get('estimate', {}).get('method') == 'declared_response_floor':
+                z_floor = (-math.log(decl['min_seconds']) - scale['anchor_raw']) / scale['sd_panel']
+                self.assertTrue(all(v <= z_floor + 2e-4 for v in resp['by_effort'].values()), model)

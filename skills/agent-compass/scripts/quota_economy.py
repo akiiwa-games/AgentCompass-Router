@@ -560,6 +560,7 @@ def pool_record(st, cap, recs):
 
 
 def member_view(m, rec, terms):
+    # Monetary terms here are denominated in quota-equivalent dollars.
     """One pool member's row in a capacity or report block, by its position alone (owner 2026-11-24: the decision
     snapshot written to the ledger keeps no label; the masked label stays on the usage reading the tray hover reads)."""
     return {'position': m.get('position'), 'capacity_usd': round(rec['capacity_usd'], 2),
@@ -630,7 +631,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
                 'remaining': rem, 'full': st['full'], 'after': rem - step_pct, 'step_pct': step_pct, 'chain_pct': chain_pct,
                 'capacity_usd': round(cap_usd_w, 2), 'remaining_usd': round(rem_usd, 2),
                 'reserved_usd': round(st.get('reserved_usd', 0.0), 2),
-                'expected_usd': round(spend, 2), 'chain_usd': round(chain_usd, 2), 'after_usd': round(rem_usd - spend, 2),
+                'expected_quota_usd': round(spend, 2), 'chain_quota_usd': round(chain_usd, 2), 'after_usd': round(rem_usd - spend, 2),
                 'used_usd': round(rec['used_usd'], 2), 'line_now_usd': round(rec['line_now_usd'], 2),
                 'period_hours': None if period is None else round(period, 2),
                 'elapsed_hours': None if period is None else round(period - reset_h, 2),
@@ -656,7 +657,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
                            spend_after_reset=round(sum(g['spend_after'] for g in gots), 2))
                 if st.get('members'):
                     row['members'] = [member_view(m, m_rec, {'quota_price': g['lambda_start'], 'need_start': g['need_start'],
-                                                             'cost': g['cost'], 'spend_usd': spend * share})
+                                                             'cost': g['cost'], 'spend_quota_usd': spend * share})
                                       for (m, m_rec, share), g in zip(recs, gots)]
             rows.append(row)
         if not rows:
@@ -667,7 +668,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
             'windows': [{k: r[k] for k in ('quota_source', 'window', 'capacity_usd', 'used_usd', 'period_hours',
                                            'elapsed_hours', 'cost', 'quota_price', 'need_start',
                                            'need_end', 'spend_before_reset', 'spend_after_reset')}
-                        | {'spend_usd': r['expected_usd'],
+                        | {'spend_usd': r['expected_quota_usd'], 'spend_unit': 'quota_equivalent_usd',
                            'reset_in_hours': None if r['reset_hours'] is None else round(r['reset_hours'], 2)}
                         | ({'members': r['members']} if 'members' in r else {})
                         for r in priced],

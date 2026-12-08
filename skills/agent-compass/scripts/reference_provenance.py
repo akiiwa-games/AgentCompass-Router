@@ -6,6 +6,7 @@ rule: every declaration in accounts.json and plan-templates.json is a dated publ
 declaration, and references/user-scores.json holds maintainer scores only. `data publish` and an install run them before accepting a published set
 (public_data.accept); axis_scores.py applies the declaration checks to the entries it reads.
 """
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -613,15 +614,50 @@ def validate_fixed_figures(doc):
         if not ok:
             raise ValueError(f'{where} needs a dated source (HTTPS URL or dated maintainer declaration)')
 
+    def numeric_tree(value, path):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                yield from numeric_tree(child, f'{path}.{key}')
+        elif value is not None:
+            require(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value), path)
+            yield path, value
+
     for name, row in (doc.get('models') or {}).items():
-        if 'fixed_baseline' not in doc:
-            continue  # previously published model rows retain their original citation shape
         where = f'models.{name}'
-        require(cited(row.get('fixed_source')), where)
+        inherited = row.get('inherited_figures') or {}
+        explicit = row.get('figure_sources') or {}
+        baseline = doc.get('fixed_baseline')
+        duration = row.get('duration_multiplier') or {}
+        values = []
+        for effort, value in (duration.get('by_effort') or {}).items():
+            key = f'duration_multiplier.by_effort.{effort}'
+            require(bool((duration.get('basis_by_effort') or {}).get(effort, {}).get('method')), f'{where}.{key} basis')
+            require(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0,
+                    f'{where}.{key}')
+            values.append((key, value))
+        for category, cell in (row.get('axes') or {}).items():
+            prefix = f'axes.{category}'
+            for key in ('value', 'by_effort', 'by_level'):
+                # Tier-level cells may also carry descriptive metadata outside the numeric effort map.
+                datum = cell.get(key)
+                if key == 'by_level' and isinstance(datum, dict):
+                    for level, spec in datum.items():
+                        for field in ('value', 'by_effort'):
+                            values.extend(numeric_tree((spec or {}).get(field), f'{prefix}.{key}.{level}.{field}'))
+                else:
+                    values.extend(numeric_tree(datum, f'{prefix}.{key}'))
+            for facet, sub in (cell.get('facets') or {}).items():
+                for key in ('value', 'by_effort'):
+                    values.extend(numeric_tree(sub.get(key), f'{prefix}.facets.{facet}.{key}'))
         hourly = row.get('usd_per_hour') or {}
         if hourly.get('value') is not None:
-            require(any(cited(r) for r in (hourly.get('sources') or {}).values())
-                    or cited(hourly.get('fixed_source')), where + '.usd_per_hour')
+            values.extend(numeric_tree(hourly['value'], 'usd_per_hour.value'))
+        for key, value in values:
+            if key == 'usd_per_hour.value' and (key not in inherited and any(cited(rec) and rec.get('value') == value
+                                                              for rec in (hourly.get('sources') or {}).values())):
+                continue
+            digest = hashlib.sha256(json.dumps([key, value], separators=(',', ':')).encode()).hexdigest()
+            require(cited(explicit.get(key)) or (cited(baseline) and inherited.get(key) == digest), f'{where}.{key}')
     for family, plans in (doc.get('capacity') or {}).items():
         for plan, windows in plans.items():
             for wid, row in windows.items():

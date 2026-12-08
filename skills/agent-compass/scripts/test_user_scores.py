@@ -269,6 +269,17 @@ class FixRoundRegressionTests(unittest.TestCase):
 
 
 
+    def test_missing_required_facet_never_makes_higher_demand_easier(self):
+        targets = axis_scores.load_five_axis()['anchor']['targets']
+        values = {'creativity': 0.0, 'coding': 0.0,
+                  'aesthetics': {'design': 0.0, 'image_recognition': 0.5},
+                  'tool_operation': {'responsiveness': None, 'image_recognition': 0.5}}
+        for level in (2, 3):
+            demand = {'creativity': 0, 'coding': 0, 'aesthetics': 0, 'tool_operation': level}
+            fit, _ = axis_scores.five_axis_fit(values, demand, axis_scores.five_axis_targets(demand, targets))
+            self.assertEqual(fit, 0.0)
+        self.assertIsNone(axis_scores.five_axis_shares(values, targets)['tool_operation'])
+
     def test_f3_economy_cost_is_inside_net_score_without_score_rounding(self):
         accounts = account_fleet.load_accounts(account_fleet.reference_fleet_path())
         now = self.now
