@@ -10,7 +10,7 @@ import {randomUUID, createHash} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
 import {execute, project, normalizeProviderModels, notificationStep, notificationEvents, ensureNotification, notificationReceipt,
   creationFailureClass, creationFailureCode, parentRefusal, creationRecord, creationFailureText, cutText, resolvePaseoPlacement, providerRetry, retryStreak, retryIsStuck,
-  workedBeforeRetrying, endedOnReply, turnFailure, followupEnding, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
+  workedBeforeRetrying, endedOnReply, turnFailure, followupEnding, followupStreamEnding, claimFollowupWatch, saveFollowupFailure, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
   attemptsNote, notificationFile, agentResumed, settleArgv, settleBeforeExit, enterRecovery, leaveRecovery, reviveRetryWatch,
   finalReplyText, reportSection, composeNotice, notifyEnd, hostFailure, hostFailureClass, CONDITIONS, RECORDED_ENDS,
   BridgeError, createClient, continuationVerdict, REPORT_INLINE_LIMIT, REPORT_SUMMARY_LIMIT, sendNotice} from './paseo_dispatch_bridge.mjs';
@@ -3362,4 +3362,54 @@ test('a follow-up failure must belong to the bound worker and a newer, ended pro
   assert.deepEqual(followupEnding(agent, watched, now), {done: true, receipt: {agent_id: 'worker',
     turn_at: '2026-12-08T14:01:00.000Z', terminal: {reason: 'error', at: '2026-12-08T14:02:00.000Z',
       failure_code: TURN_FAILED_CODE, provider_message: 'opaque refusal'}}});
+});
+
+test('a terminal dispatch continuation verdict has the same deadline as telemetry alone', async () => {
+  const budget = 10000;
+  const argv = [process.execPath, '-e', 'setTimeout(() => console.log("Continuation: too late"), 10500)', '--'];
+  const start = Date.now();
+  const text = await continuationVerdict('worker',
+    {...process.env, AGENTCOMPASS_CONTINUATION_ARGV: JSON.stringify(argv)}, 'd1');
+  assert.match(text, /^Continuation: unknown \(verdict_unavailable\)/);
+  assert.ok(Date.now() - start < budget + 2500);
+});
+
+
+test('only one worker observer owns a live claim and a matched stream completion ends it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'followup-claim-'));
+  try {
+    const lock = path.join(root, 'worker.lock');
+    assert.equal(claimFollowupWatch(lock), true);
+    assert.equal(claimFollowupWatch(lock), false);
+    const w = {agentId: 'worker', baseline: '2026-12-08T14:00:00Z'};
+    const stream = {};
+    const ev = (type, turnId) => ({type: 'agent_stream', payload: {agentId: 'worker',
+      timestamp: '2026-12-08T14:01:00Z', event: {type, turnId}}});
+    assert.equal(followupStreamEnding(ev('turn_started', 'ours'), w, stream), null);
+    assert.equal(followupStreamEnding(ev('turn_completed', 'other'), w, stream), null);
+    assert.deepEqual(followupStreamEnding(ev('turn_completed', 'ours'), w, stream), {done: true});
+  } finally { fs.rmSync(root, {recursive: true, force: true}); }
+});
+
+test('a metadata update cannot date a stale error from an earlier turn', () => {
+  const w = {dispatchId: 'd1', agentId: 'worker', parentId: 'parent', baseline: '2026-12-08T14:00:00Z'};
+  const a = {id: 'worker', labels: {'router.dispatch_id': 'd1', 'router.parent_id': 'parent'},
+    lastUserMessageAt: '2026-12-08T14:01:00Z', updatedAt: '2026-12-08T14:02:00Z',
+    status: 'idle', attentionReason: 'error', lastError: 'old error'};
+  assert.deepEqual(followupEnding(a, w, Date.parse('2026-12-08T14:03:00Z')), {done: false});
+});
+
+test('the follow-up watcher hands off a durable deduplicated receipt without starting a classifier', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'followup-handoff-'));
+  try {
+    const watch = {dispatchId: 'd1', agentId: 'worker'};
+    const receipt = {agent_id: 'worker', turn_at: '2026-12-08T14:01:00Z',
+      terminal: {reason: 'error', at: '2026-12-08T14:02:00Z', failure_code: TURN_FAILED_CODE}};
+    saveFollowupFailure(watch, receipt, root);
+    saveFollowupFailure(watch, receipt, root);
+    const folder = path.join(root, 'paseo-followup-failures');
+    const names = fs.readdirSync(folder);
+    assert.equal(names.length, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, names[0]), 'utf8')), {...receipt, dispatch_id: 'd1'});
+  } finally { fs.rmSync(root, {recursive: true, force: true}); }
 });

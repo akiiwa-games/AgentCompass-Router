@@ -137,6 +137,7 @@ export function continuationVerdict(agentId, env = process.env, dispatchId = nul
     const args = [...argv.slice(1), agentId ?? '', ...(dispatchId ? [dispatchId] : [])];
     try { child = spawn(argv[0], args, {windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env}); }
     catch { resolve(unknown); return; }
+    // The verdict reads only; the watcher settles the saved failure after it delivers the notice.
     const timer = setTimeout(() => child.kill(), 10000);
     child.stdout.on('data', chunk => { if (output.length < 4096) output += chunk; });
     child.once('error', () => {clearTimeout(timer); resolve(unknown);});
@@ -977,7 +978,7 @@ export async function notificationStep(client, record, persist, now = Date.now()
   }
   if (!record.pending) {
     if (event) {
-      // The verdict can read this terminal receipt before fallback or registry settlement.
+      // Keep the terminal available for ordinary settlement even if notice delivery fails.
       if (event.key === 'terminal' && record.terminal?.failure_code === TURN_FAILED_CODE) persist();
       const text = await composeNotice(client, record, event);
       // A timeline that could not be read is not an empty reply. Leave the record and try on the next poll.
@@ -1208,7 +1209,7 @@ export function followupEnding(agent, watched, now = Date.now()) {
   if (!(prompt > Date.parse(watched.baseline))) return {done: false};
   if (agent.activeTurn || agent.status === 'running' || agent.status === 'initializing' || agent.attentionReason === 'permission'
       || agent.pendingPermissions?.length) return {done: false};
-  const at = Date.parse(agent.attentionTimestamp ?? agent.updatedAt ?? '');
+  const at = Date.parse(agent.attentionTimestamp ?? '');
   if (!(at >= prompt && at <= now)) return {done: false};
   if (agent.status === 'error' || agent.attentionReason === 'error') {
     const failure = turnFailure(agent);
@@ -1221,80 +1222,99 @@ export function followupEnding(agent, watched, now = Date.now()) {
   return {done: agent.status === 'closed' || (agent.status === 'idle' && agent.attentionReason === 'finished')};
 }
 
-async function reportFollowup(receipt) {
-  const argv = JSON.parse(process.env.AGENTCOMPASS_FOLLOWUP_FAILURE_ARGV ?? 'null');
-  if (!Array.isArray(argv) || !argv.length || !argv.every(a => typeof a === 'string' && a)) return false;
-  return new Promise(resolve => {
-    let child;
-    try {
-      child = spawn(argv[0], argv.slice(1), {windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], env: process.env});
-    } catch { resolve(false); return; }
-    child.stdin.on('error', () => {}); // Child exit code owns the outcome, including failure before reading stdin.
-    child.once('error', () => resolve(false));
-    child.once('close', code => resolve(code === 0));
-    child.stdin.end(JSON.stringify(receipt));
-  });
+// Stream completions can still identify a successful turn after attention has been cleared. Only a
+// terminal carrying the same ID as a post-baseline start is authoritative on this path.
+export function followupStreamEnding(message, watched, state) {
+  const m = message?.payload;
+  const event = m?.event;
+  if (message?.type !== 'agent_stream' || m.agentId !== watched.agentId || !event?.turnId) return null;
+  const at = Date.parse(m.timestamp);
+  if (!(at > Date.parse(watched.baseline))) return null;
+  if (!state.turnId && event.type === 'turn_started') {
+    state.turnId = event.turnId;
+    state.startedAt = at;
+  }
+  if (event.turnId !== state.turnId || at < state.startedAt) return null;
+  if (event.type === 'turn_completed' || event.type === 'turn_canceled') return {done: true};
+  if (event.type !== 'turn_failed') return null;
+  const failure = turnFailure({lastError: event.error});
+  return {done: true, ...(failure.failure_code ? {receipt: {
+    agent_id: watched.agentId, turn_at: new Date(state.startedAt).toISOString(),
+    terminal: {reason: 'error', at: new Date(at).toISOString(), ...failure},
+  }} : {})};
+}
+
+// Claim one detached observer per worker. A stale PID can be reclaimed under the same recovery
+// protocol as the dispatch watcher. This lock is in the observer, not the pre-turn gate.
+export function claimFollowupWatch(file, pid = process.pid) {
+  const claim = enterRecovery(file + '.recovery');
+  if (claim === null) return false;
+  try {
+    const owner = fs.existsSync(file) ? Number(retryBusySync(() => fs.readFileSync(file, 'utf8'))) : 0;
+    if (alive(owner)) return false;
+    retryBusySync(() => fs.writeFileSync(file, String(pid)));
+    return true;
+  } finally { leaveRecovery(file + '.recovery', claim); }
+}
+
+// The bridge has no classifier subprocess. A normal router/usage pass owns the durable handoff instead.
+export function saveFollowupFailure(watched, receipt, root = process.env.ROUTER_STATE_DIR ?? path.join(os.homedir(), '.agent-compass')) {
+  const folder = path.join(root, 'paseo-followup-failures');
+  fs.mkdirSync(folder, {recursive: true});
+  const id = createHash('sha256').update(JSON.stringify([watched.dispatchId, watched.agentId, receipt.turn_at])).digest('hex');
+  saveRecord(path.join(folder, id + '.json'), {...receipt, dispatch_id: watched.dispatchId});
 }
 
 async function watchFollowup(dispatchId, agentId, parentId, baseline) {
-  let client, unsubscribe;
+  if (!dispatchId || !agentId || !parentId || !Number.isFinite(Date.parse(baseline))) return;
+  const folder = path.dirname(notificationFile(dispatchId));
+  fs.mkdirSync(folder, {recursive: true});
+  const lock = path.join(folder, createHash('sha256').update(agentId).digest('hex') + '.followup.lock');
+  if (!claimFollowupWatch(lock)) return;
+  let client, subscription;
   const watched = {dispatchId, agentId, parentId, baseline};
   try {
     client = await createClient();
-    let ending, started = false;
-    const observe = agent => {
-      if (!ending && agent?.id === agentId) {
-        started ||= Date.parse(agent.lastUserMessageAt ?? '') > Date.parse(baseline);
-        const event = followupEnding(agent, watched);
-        if (event.done) ending = event;
-      }
-    };
-    unsubscribe = client.on('agent_update', event => {
-      if (event.payload.kind === 'upsert') observe(event.payload.agent);
+    const stream = {};
+    let candidate, ending, started = false, firstPrompt;
+    subscription = client.subscribeAgentTimeline(agentId, message => {
+      if (!candidate && !ending) candidate = followupStreamEnding(message, watched, stream) ?? undefined;
     });
-    // Establish the subscription before the gate lets the send through. Polling fills gaps after a reconnect.
-    await client.connect();
-    process.send?.({ready: true});
-    if (process.connected) process.disconnect();
     const startBy = Date.now() + CREATE_LIMIT_MS;
-    const finishBy = Date.now() + WATCH_LIMIT_MS;
+    // A later turn is observed for at most the existing lease, not a week after missed terminal evidence.
+    const finishBy = Date.now() + RUN_LEASE_MS;
     while (!ending && Date.now() < (started ? finishBy : startBy)) {
       try {
         if (!client.isConnected) await client.connect();
-        const found = await client.fetchAgent({agentId, timeout: POLL_MS});
-        if (!found?.agent) break;
-        observe(found.agent);
-      } catch { /* A transport outage is not a provider failure. Retry until the applicable deadline. */ }
+        const agent = (await client.fetchAgent({agentId, timeout: POLL_MS}))?.agent;
+        if (!agent || agent.archivedAt || agent.labels?.['router.dispatch_id'] !== dispatchId
+            || agent.labels?.['router.parent_id'] !== parentId) break;
+        const prompt = Date.parse(agent.lastUserMessageAt ?? '');
+        if (prompt > Date.parse(baseline)) {
+          started = true;
+          if (firstPrompt === undefined) firstPrompt = prompt;
+          if (firstPrompt !== prompt) break; // This observer never consumes the next prompt's outcome.
+          if (!stream.turnId && agent.activeTurn?.turnId) {
+            stream.turnId = agent.activeTurn.turnId;
+            stream.startedAt = prompt;
+          }
+        }
+        if (candidate && started && (!stream.startedAt || prompt <= stream.startedAt)) {
+          // Deduplicate both observation paths on the same host prompt timestamp.
+          if (candidate.receipt) candidate.receipt.turn_at = new Date(prompt).toISOString();
+          ending = candidate;
+        } else {
+          const snapshot = followupEnding(agent, watched);
+          if (snapshot.done) ending = snapshot;
+        }
+      } catch { /* A transport outage is not a provider failure. Retry inside the observer's deadline. */ }
       if (!ending) await pause(POLL_MS);
     }
-    if (ending?.receipt && !await reportFollowup(ending.receipt)) {
-      await pause(POLL_MS);
-      await reportFollowup(ending.receipt);
-    }
+    if (ending?.receipt) saveFollowupFailure(watched, ending.receipt);
   } finally {
-    unsubscribe?.();
-    if (client) await client.close().catch(() => {});
+    try { subscription?.(); await client?.close(); }
+    finally { try { fs.unlinkSync(lock); } catch { /* the next owner can reclaim a stale PID */ } }
   }
-}
-
-async function ensureFollowupWatch(dispatchId, agentId, parentId, baseline) {
-  if (!dispatchId || !agentId || !parentId || !Number.isFinite(Date.parse(baseline))) return false;
-  return new Promise(resolve => {
-    let child;
-    try {
-      child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--watch-followup', dispatchId, agentId, parentId, baseline],
-        {detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: process.env});
-    } catch { resolve(false); return; }
-    const timer = setTimeout(() => { child.kill(); resolve(false); }, 7000);
-    const settle = ok => { clearTimeout(timer); resolve(ok); };
-    child.once('error', () => settle(false));
-    child.once('exit', () => settle(false));
-    child.once('message', result => {
-      if (child.connected) child.disconnect();
-      child.unref();
-      settle(result?.ready === true);
-    });
-  });
 }
 
 async function watch(dispatchId, parentId, agentId, createDeadline) {
@@ -2081,10 +2101,6 @@ export function hostFailure(error, connected, input, credential = {}) {
 
 async function main() {
   if (process.argv[2] === '--watch-followup') return watchFollowup(...process.argv.slice(3, 7));
-  if (process.argv[2] === '--ensure-followup-watch') {
-    console.log(JSON.stringify({watching: await ensureFollowupWatch(...process.argv.slice(3, 7))}));
-    return;
-  }
   if (process.argv[2] === '--watch') return watch(process.argv[3], process.argv[4], process.argv[5], process.argv[6]);
   if (process.argv[2] === '--ensure-watch') {
     const [, , , dispatchId, parentId, agentId, createDeadline, mode, retryAt] = process.argv;

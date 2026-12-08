@@ -140,9 +140,11 @@ def collect(*, force: bool = False):
     selected = usage.active_providers(subscriptions)
     observations = usage.fetch_all(selected, force=force)
     try:
+        import dispatch_registry
         import provider_retry
         # Holds a worker the bridge stopped for a stuck provider retry, so the tray shows it before the next roll.
         provider_retry.ingest()
+        dispatch_registry.ingest_followup_failures()
     except Exception as error:  # noqa: BLE001 - never costs the usage reading
         with (STATE / 'usage-collector.log').open('a', encoding='utf-8') as stream:
             stream.write(f'{datetime.datetime.now().isoformat()} provider_retry {type(error).__name__}\n')

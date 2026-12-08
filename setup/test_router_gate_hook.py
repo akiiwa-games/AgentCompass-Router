@@ -4328,3 +4328,18 @@ def test_gate_matches_bundle_wire_launch_model_without_crossing_provider_identit
         ):
             verdict = gate.evaluate_payload({"tool_name": tname, "tool_input": tinput}, ledger_path=ledger_path, now=T0)
             assert verdict == {} or (verdict.get("decision") == "block" and bool(verdict.get("reason"))), (tname, odd_str, verdict)
+
+
+def test_followup_start_never_waits_for_the_detached_connection():
+    import time
+    flow = gate.router_module('dispatch_flow')
+    worker = mock.Mock()
+    # A connect that would be slow if the hook waited on the observer.
+    worker.wait.side_effect = lambda *_: time.sleep(0.3)
+    with mock.patch.object(flow.registry, 'followup_watch_row', return_value={'state': 'completed'}), \
+            mock.patch.object(flow.subprocess, 'Popen', return_value=worker) as spawn:
+        started = time.monotonic()
+        assert flow.start_followup_watch('d1', 'worker', 'parent', '2026-12-08T14:00:00Z')
+        assert time.monotonic() - started < 0.25
+    worker.wait.assert_not_called()
+    assert '--watch-followup' in spawn.call_args.args[0]

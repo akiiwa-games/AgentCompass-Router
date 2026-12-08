@@ -448,22 +448,13 @@ def start_followup_watch(dispatch_id, agent_id, parent_id, baseline):
     bridge = Path(os.environ.get('ROUTER_PASEO_BRIDGE') or _DEFAULT_BRIDGE)
     if bridge.resolve() != _DEFAULT_BRIDGE.resolve():
         return False
-    env = bridge_env()
-    env['AGENTCOMPASS_FOLLOWUP_FAILURE_ARGV'] = json.dumps(entry.argv(
-        'dispatch', '--dispatch-action', 'followup-failure', '--dispatch-id', dispatch_id))
-    with tempfile.TemporaryFile() as stdout:
-        process = subprocess.Popen(['node', str(bridge), '--ensure-followup-watch',
-                                    dispatch_id, agent_id, parent_id, baseline],
-                                   stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL, env=env,
-                                   creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-        try:
-            process.wait(8)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-            return False
-        stdout.seek(0)
-        return process.returncode == 0 and json.loads(stdout.read().decode('utf-8')).get('watching') is True
+    # Spawn only; the detached observer owns connection, subscription and its deadline. The gate never waits.
+    subprocess.Popen(['node', str(bridge), '--watch-followup', dispatch_id, agent_id, parent_id, baseline],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=os.name != 'nt',
+                     creationflags=(subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                                    if os.name == 'nt' else 0))
+    return True
 
 
 def watcher_confirmed(receipt, dispatch_id=None):
@@ -1331,10 +1322,6 @@ def cli(args):
         if not args.dispatch_id:
             raise registry.Refused('abandon requires --dispatch-id')
         return dispatch_fallback.abandon(args.dispatch_id)
-    if action == 'followup-failure':
-        if not args.dispatch_id:
-            raise registry.Refused('followup-failure requires --dispatch-id')
-        return {'recorded': registry.record_followup_failure(args.dispatch_id, json.loads(caller_input.stdin_bytes(args)))}
     if action == 'settle':
         if not args.dispatch_id:
             raise registry.Refused('settle requires --dispatch-id')

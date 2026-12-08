@@ -977,6 +977,7 @@ def plan_task(task, args, unavailable=None, bound_task=None):
         try:
             # A worker the bridge stopped for a stuck provider retry is held before this plan, not after the next reconcile.
             provider_retry.ingest()
+            dispatch_registry.ingest_followup_failures()
         except Exception:  # noqa: BLE001 - a hold that cannot be recorded now is recorded by the next observation
             pass
         import usage_collector
@@ -1233,7 +1234,7 @@ def build_parser():
     parser.add_argument('--objective', help='scorer test: the sample task to classify.')
     parser.add_argument('--input', type=Path, help='plan/score/dispatch prepare: the input JSON document. '
                         'record: a task document ({"task": ...}), to compare the forced route with the router\'s own choice.')
-    parser.add_argument('--dispatch-action', choices=('prepare', 'start', 'status', 'reconcile', 'release', 'fallback', 'abandon', 'settle', 'followup-failure'), default='prepare')
+    parser.add_argument('--dispatch-action', choices=('prepare', 'start', 'status', 'reconcile', 'release', 'fallback', 'abandon', 'settle'), default='prepare')
     parser.add_argument('--dispatch-id')
     parser.add_argument('--carry-fallback', action='store_true',
                         help='dispatch reconcile: also carry due retries, stopped fallback steps, and missing watcher receipts.')
@@ -1470,7 +1471,7 @@ def _stage_result(args):
         result = {**accounts['_discovery'], 'host_policy_sync': accounts.get('_host_policy_sync'),
                   'public_data': public_data.status()}
         import provider_retry
-        holds = {k: provider_retry.describe(v) for k, v in provider_retry.active().items() if v.get('sign_in_at')}
+        holds = {k: provider_retry.describe(v) for k, v in provider_retry.active().items() if 'sign_in_at' in v}
         if holds:
             result['inference_authentication_holds'] = holds
         code = 0

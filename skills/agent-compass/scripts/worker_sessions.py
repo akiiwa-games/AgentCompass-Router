@@ -220,4 +220,6 @@ def continuation_verdict(agent_id, dispatch_id=None):
 
 
 if __name__ == '__main__':
-    print(continuation_verdict(sys.argv[1] if len(sys.argv) > 1 else '', sys.argv[2] if len(sys.argv) > 2 else None))
+    agent_id = sys.argv[1] if len(sys.argv) > 1 else ''
+    dispatch_id = sys.argv[2] if len(sys.argv) > 2 else None
+    print(continuation_verdict(agent_id, dispatch_id))

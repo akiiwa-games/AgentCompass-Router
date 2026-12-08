@@ -7,7 +7,6 @@ import dispatch_flow
 import dispatch_registry as registry
 import provider_retry
 import quota_exhaustion
-import route_judge
 
 NOW = datetime(2026, 12, 8, 14, 36, tzinfo=timezone.utc)
 DISPATCH = 'first-dispatch'
@@ -35,16 +34,20 @@ def failure(at=NOW, code='provider_turn_failed', text="You've hit your 5-hour li
         'provider_message': text}}
 
 
-def test_later_turn_uses_provider_scope_and_latches_the_window_through_the_cli(monkeypatch, tmp_path):
+def test_later_turn_uses_provider_scope_and_latches_the_window_from_durable_handoff(monkeypatch, tmp_path):
     setup_dispatch(monkeypatch, tmp_path)
     end = failure()
-    args = route_judge.build_parser().parse_args(['--dispatch-action', 'followup-failure', '--dispatch-id', DISPATCH])
-    args.stage = 'dispatch'
-    with patch.object(dispatch_flow.caller_input, 'stdin_bytes', return_value=json.dumps(end).encode()), \
-            patch.object(registry, 'quota_latch', return_value=(True, ['five_hour'])), \
+    inbox = tmp_path / 'paseo-followup-failures'
+    inbox.mkdir()
+    handoff = inbox / 'receipt.json'
+    handoff.write_text(json.dumps(dict(end, dispatch_id=DISPATCH)), encoding='utf-8')
+    with patch.object(registry, 'record_followup_failure', side_effect=OSError('busy')):
+        assert registry.ingest_followup_failures() == 0
+        assert handoff.exists()
+    with patch.object(registry, 'quota_latch', return_value=(True, ['five_hour'])), \
             patch.object(provider_retry, 'classify_scope', return_value=('account', {'quota_exhausted': True})) as judge:
-        result = dispatch_flow.cli(args)
-        assert result['recorded'] is True
+        assert registry.ingest_followup_failures() == 1
+        assert not handoff.exists()
         judge.assert_called_once_with(ACCOUNT, 'test-provider', MODEL, end['terminal']['provider_message'], 'provider_turn_failed')
     row = registry.inspect(DISPATCH)
     assert row['state'] == 'completed' and row['released_at'] == registry.stamp(NOW - timedelta(hours=1))

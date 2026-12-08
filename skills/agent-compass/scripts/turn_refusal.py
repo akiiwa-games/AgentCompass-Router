@@ -121,7 +121,7 @@ def worker_row(agent_id, stored):
 
 
 def worker_authentication(agent_id, dispatch_id=None):
-    """Safe account auth advice independent of context, including the notice's own unprocessed receipt."""
+    """Safe account auth advice independent of context, including the notice's own classified receipt."""
     stored = registry.read_dispatches()
     if dispatch_id:
         row = next((r for r in stored if r.get('dispatch_id') == dispatch_id
@@ -135,11 +135,6 @@ def worker_authentication(agent_id, dispatch_id=None):
     if dispatch_id:
         if advice := provider_retry.auth_receipt(dispatch_id):
             return f"Account {account}: {advice}"
-        terminal = (registry.watcher_receipt(dispatch_id) or {}).get('terminal')
-        if registry.admits_provider_failure(row, terminal) and terminal['failure_code'] == provider_retry.TURN_FAILED_CODE:
-            message = provider_retry.turn_error_text(terminal.get('provider_message'))
-            if location := provider_retry.turn_authentication(message):
-                return f"Account {account} could not authenticate: sign in again in {location}"
     return provider_retry.auth_reason(account)
 
 

@@ -3,7 +3,7 @@
 Plan records are never reservations. Only prepared/launching/launched/started rows
 with a live lease hold budget. No daemon or agent is started by this module.
 """
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from worker_context import own_session_ids, require_parent_id
 from datetime import datetime, timedelta, timezone
@@ -2810,9 +2810,13 @@ def followup_watch_row(dispatch_id, agent_id, parent_id, path=None):
     """The gate may observe only a settled Paseo launch that is still this worker's current binding."""
     if not all(_safe_dispatch_id(value) for value in (dispatch_id, agent_id, parent_id)):
         return None
+    db = Path(path or db_path())
+    if not db.exists():
+        return None
     try:
-        row = inspect(dispatch_id, path)
-    except Refused:
+        with closing(_read_only(db, timeout=0)) as connection:
+            row = get(connection, 'dispatches', dispatch_id)
+    except (Refused, sqlite3.Error):
         return None
     return row if (row.get('dispatch_mode', 'paseo') == 'paseo' and row.get('agent_id') == agent_id
                    and row.get('parent_id') == parent_id and not row.get('not_sent') and row.get('launched_at')
@@ -2864,6 +2868,36 @@ def record_followup_failure(dispatch_id, receipt, path=None):
                 'failure_code': provider_retry.outcome_code(terminal['failure_code'], scope)})
             save(db, current)
     return True
+
+
+def ingest_followup_failures(folder=None, path=None):
+    """Drain the bounded observer's durable handoff in a normal router/collector pass.
+    A transient store failure leaves the receipt for the next pass; successful reads are retry-safe."""
+    import provider_retry
+    if not provider_retry.enabled():
+        return 0
+    folder = Path(folder) if folder is not None else provider_retry.state_dir() / 'paseo-followup-failures'
+    count = 0
+    for file in sorted(folder.glob('*.json')):
+        try:
+            receipt = json.loads(file.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(receipt, dict):
+            continue
+        try:
+            recorded = record_followup_failure(receipt.get('dispatch_id'), receipt, path)
+        except (OSError, sqlite3.Error):
+            continue
+        # False can mean a duplicate, an unrelated turn or a currently unreadable effect. Retain for retry,
+        # but never keep an unprocessable handoff past the watcher's own seven-day limit.
+        try:
+            if recorded or file.stat().st_mtime < time.time() - 7 * 86400:
+                file.unlink(missing_ok=True)
+        except OSError:
+            pass  # May have been consumed by another router process after this scan listed it.
+        count += bool(recorded)
+    return count
 
 
 def classify_provider_failure(dispatch_id, terminal, path=None):
