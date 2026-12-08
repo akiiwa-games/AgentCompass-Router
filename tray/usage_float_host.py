@@ -240,6 +240,9 @@ def attach(root, scope, watched_cache: Path | None = None):
                         scope["refresh_async"](force=False)
             if root.winfo_exists():
                 publish()
+        except TclError:
+            # The quit action can destroy Tk while this callback is running; finally closes the server.
+            pass
         except Exception:
             # A Windows reader can briefly prevent replacing menu.json. Keep the
             # existing snapshot and retry on the UI loop instead of disconnecting

@@ -145,6 +145,16 @@ def digest(data):
     return hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest()
 
 
+def _keep_crlf(target, data):
+    """Keep CRLF line endings when replacing a CRLF file here with LF text (`parse` normalizes a reply to LF)."""
+    if b'\n' not in data or b'\r\n' in data or not target.is_file() or target.is_symlink():
+        return data
+    existing = target.read_bytes()
+    if b'\r\n' in existing and b'\n' not in existing.replace(b'\r\n', b''):
+        return data.replace(b'\n', b'\r\n')
+    return data
+
+
 def git_ignores(root, name):
     """Whether git ignores `name` in the repository at `root`; True also when git cannot say."""
     try:
@@ -227,8 +237,9 @@ def apply(reply, manifest):
             results.append((name, 'duplicate'))
             continue
         if status is None:
+            out_bytes = _keep_crlf(target, data)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+            target.write_bytes(out_bytes)
         results.append((name, 'ok' if status in (None, 'same') else status))
     return results
 

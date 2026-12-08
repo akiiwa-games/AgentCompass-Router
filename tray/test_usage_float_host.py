@@ -176,11 +176,11 @@ class ControlRecoveryTests(unittest.TestCase):
         self.assertFalse((server.directory / "menu.json").exists())
         self.assertEqual(self.root.callbacks, [])
 
-    def test_destroyed_tk_interpreter_stops_retries(self):
+    def test_destroyed_tk_interpreter_stops_retries_without_error_log(self):
         from tkinter import TclError
         server = self.attach()
         with mock.patch.object(self.root, "winfo_exists", side_effect=TclError("destroyed")), \
-                self.assertLogs(host.__name__, level="ERROR"):
+                self.assertNoLogs(host.__name__, level="ERROR"):
             self.root.tick()
         self.assertFalse((server.directory / "menu.json").exists())
         self.assertEqual(self.root.callbacks, [])
