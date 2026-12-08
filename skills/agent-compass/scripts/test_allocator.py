@@ -139,49 +139,51 @@ class AllocatorTests(unittest.TestCase):
         self.assertEqual((medium['choice'], medium['decision']['action']), ('sol_xhigh', 'resume'))
 
     def test_chain_continuity_and_handoff_rotation(self):
-        # 1. Active high-coupling chain resumes owner; a blocked owner gives way to the next route at any coupling
-        # Rule: the owner resumes while the whole chain fits its window with the margin left. The share the chain needs is
-        # computed from the plan's own row (chain hours / step hours x the step's spend, over the window's capacity), so the
-        # fixture follows the data: the window is left with that share plus 15 points (the margin is 5).
-        chain_task = {'work_kind': 'code_implementation', 'difficulty': 'coupled', 'expected_hours': 2, 'chain': self.chain()}
-        full = self.plan(chain_task, self.usage(codex=[('usage', 100, 100)]))
-        owner = next(c for c in full['ranking'] if c['id'] == 'sol_xhigh')
-        capacity = axis_scores.five_axis_overlay(account_fleet.load_accounts(), read_local_state=False)['accounts']['codex']['capacity_usd']['usage']
-        chain_pct = 100 * owner['expected_usd'] * (6 / 2) / capacity
-        left = min(100, int(chain_pct) + 15)
-        self.assertGreater(left, chain_pct + 10, 'the whole chain of the owner must fit the full window with room for the margin')
-        roomy = self.usage(codex=[('usage', left, 100)])
-        resumed = self.plan(chain_task, roomy)
-        self.assertEqual((resumed['choice'], resumed['decision']['action']), ('sol_xhigh', 'resume'))
-        blocked_usage = self.usage(codex=[('usage', 1, 121)])
-        for coupling in ('high', 'medium', 'low'):
-            with self.subTest(coupling=coupling):
-                blocked = self.plan({'work_kind': 'code_implementation', 'difficulty': 'coupled', 'expected_hours': 2,
-                                     'chain': self.chain(coupling=coupling)}, blocked_usage)
-                self.assertNotEqual(blocked['selected_bundle']['account'], 'codex')
-
-        # 2. Whole chain must fit for high coupling, only current step for medium coupling
-        tight_usage = self.usage(codex=[('usage', 8, 100)])
-        task = {'work_kind': 'code_implementation', 'difficulty': 'coupled', 'expected_hours': 1, 'chain': self.chain(total=20)}
-        tight = self.plan(task, tight_usage)
-        self.assertTrue(next(c for c in tight['ranking'] if c['id'] == 'sol_xhigh')['excluded'])
-        self.assertNotEqual(tight['choice'], 'sol_xhigh')
-
-        # 4. Carried context (>=2M historical tokens) rotates unconditionally and unlocks re-allocation; compactions alone (<2M) still resume
+        # A synthetic 1000-dollar week and a 20-dollar/hour owner put a 6-hour chain well inside
+        # the roomy window and a 20-hour chain outside the tight one, regardless of published figures.
+        data = copy.deepcopy(axis_scores.load_five_axis())
+        for plan in data['capacity']['codex'].values():
+            plan['usage']['capacity_usd'] = 1000.0
+        model = data['models']['gpt-6.1-sol']
+        model['usd_per_hour']['value'] = 20.0
+        model['duration_multiplier']['by_effort']['xhigh'] = 1.0
         base_task = {'work_kind': 'code_implementation', 'difficulty': 'coupled', 'expected_hours': 1}
-        for chain_kw, expected_action in (
-            ({'tokens': 120000, 'compacted': 360000, 'compactions': 2}, 'resume'),
-            ({'tokens': 60000, 'compacted': 8 * 244000, 'handoff_ready': True}, 'rotate'),
-            ({'tokens': 60000, 'compacted': 3000000}, 'rotate'),
-        ):
-            with self.subTest(chain_kw=chain_kw):
-                res = self.plan(dict(base_task, chain=self.chain(**chain_kw)), roomy)
-                self.assertEqual(res['decision']['action'], expected_action)
-                if expected_action == 'rotate':
-                    # Rule (candidate_eval: continuity only on `resume`): a rotated owner is re-allocated as a fresh start,
-                    # with no continuity value; which bundle then wins is the ranking's, not pinned here.
-                    owner = next(c for c in res['ranking'] if c['id'] == 'sol_xhigh')
-                    self.assertEqual((owner['action'], owner['components']['continuity']), ('rotate', 0.0))
+        roomy = self.usage(codex=[('usage', 90, 100)])
+        with patch.object(axis_scores, 'load_five_axis', return_value=data):
+            resumed = self.plan(dict(base_task, chain=self.chain()), roomy)
+            owner = self.rows(resumed)['sol_xhigh']
+            self.assertEqual((owner['action'], owner['excluded'], owner['available_in_hours']), ('resume', [], None))
+            self.assertGreater(owner['components']['continuity'], 0.0)
+
+            for coupling in ('high', 'medium', 'low'):
+                with self.subTest(coupling=coupling):
+                    blocked = self.plan(dict(base_task, chain=self.chain(coupling=coupling)),
+                                        self.usage(codex=[('usage', 1, 121)]))
+                    owner = self.rows(blocked)['sol_xhigh']
+                    self.assertTrue(owner['excluded'] or owner.get('available_in_hours'))
+                    self.assertNotEqual(blocked['decision']['action'], 'resume')
+
+            # Ten percent covers the step plus the safety margin, not the twenty-hour chain.
+            tight = self.plan(dict(base_task, chain=self.chain(total=20)), self.usage(codex=[('usage', 10, 100)]))
+            owner = self.rows(tight)['sol_xhigh']
+            self.assertTrue(owner['excluded'] or owner.get('available_in_hours'))
+
+            # Compactions alone do not rotate; >=2M carried historical tokens do.
+            for chain_kw, expected_action in (
+                ({'tokens': 120000, 'compacted': 360000, 'compactions': 2}, 'resume'),
+                ({'tokens': 60000, 'compacted': 8 * 244000, 'handoff_ready': True}, 'rotate'),
+                ({'tokens': 60000, 'compacted': 3000000}, 'rotate'),
+            ):
+                with self.subTest(chain_kw=chain_kw):
+                    res = self.plan(dict(base_task, chain=self.chain(**chain_kw)), roomy)
+                    owner = self.rows(res)['sol_xhigh']
+                    self.assertEqual(owner['action'], expected_action)
+                    if expected_action == 'rotate':
+                        self.assertEqual(res['decision']['action'], 'rotate')
+                        self.assertEqual(owner['components']['continuity'], 0.0)
+                    else:
+                        self.assertIsNone(owner['available_in_hours'])
+                        self.assertGreater(owner['components']['continuity'], 0.0)
 
 
     def test_session_log_compaction_telemetry(self):

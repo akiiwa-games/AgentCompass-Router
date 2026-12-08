@@ -93,8 +93,14 @@ class FastModeFactTests(NamedRouteCase):
         self.assertEqual(reason, f'{model} has no verified fast mode on {harness}')
         named = dict(account=bundle['account'], provider=bundle['provider'], model=bundle['model'],
                      effort=bundle['effort'])
-        fast_result, fast_row = self.launched(fast=True, **named)
-        plain_result, plain_row = self.launched(**named)
+        # Leave the plain route ample room; the rule is about feature/receipt parity, not quota.
+        five = copy.deepcopy(axis_scores.load_five_axis())
+        for plan in five['capacity']['claude'].values():
+            for window in plan.values():
+                window['capacity_usd'] = 1000.0
+        with patch.object(axis_scores, 'load_five_axis', return_value=five):
+            fast_result, fast_row = self.launched(fast=True, **named)
+            plain_result, plain_row = self.launched(**named)
         self.assertNotIn('fast', fast_result['selected_bundle'])
         self.assertNotIn('force_fast', fast_result.get('_route') or {})
         self.assertEqual(fast_result['fast_not_applied'], reason)
@@ -116,7 +122,7 @@ class FastModeFactTests(NamedRouteCase):
         """Owner, 2026-11-24: a route the user named with --fast that only the fast mode's consumption estimate holds
         launches fast, with one warning in the estimate's numbers; record and prepare agree; a fact (a window at 0) still
         refuses it; automatic routing offers no fast twin on that reading. No shipped row cites its fast multipliers, so
-        a synthetic cited row stands in (`cited_fast`), on a Codex plan whose capacity the shipped data cites."""
+        a synthetic cited row stands in (`cited_fast`) along with a synthetic capacity, rate and duration."""
         from router_test_support import CITED_FAST, cited_fast, usage_windows
         fleet = copy.deepcopy(self.accounts)
         fleet['accounts']['codex']['plan'] = 'pro'
@@ -141,7 +147,13 @@ class FastModeFactTests(NamedRouteCase):
                                                 copy.deepcopy(self.usage), accounts=copy.deepcopy(fleet), now=NOW)
             return task, row
 
-        with cited_fast('gpt-6.1-sol'):
+        with cited_fast('gpt-6.1-sol') as data:
+            # 8 hours at $10/h on a $1000 window spends 8% plain and 16% fast; 15% leaves the
+            # 5% reserve for plain only. The test does not depend on any published plan figure.
+            data['capacity']['codex']['pro']['usage']['capacity_usd'] = 1000.0
+            model = data['models']['gpt-6.1-sol']
+            model['usd_per_hour']['value'] = 10.0
+            model['duration_multiplier']['by_effort']['high'] = 1.0
             task, plain = run(15)
             _, fast = run(15, fast=True)
             self.assertTrue(fast['bundle'].get('fast'))

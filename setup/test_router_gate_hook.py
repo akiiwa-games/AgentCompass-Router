@@ -1004,9 +1004,12 @@ process.stdout.write(JSON.stringify(out));
         )
         self.assertEqual((code_c1, res_c1["status"], res_c1["native_tool"]),
                          (0, "native", "shell:orca worker launch"))
+        # Replay the exact fields handed back by roll, not a model/effort picked by another data set.
+        import shlex
+        flags = shlex.join([part for key, value in res_c1["launch_fields"].items() for part in (key, value)])
         c1_payload = {
             "session_id": "claude-s1", "tool_use_id": "c1-a", "tool_name": "Bash",
-            "tool_input": {"command": 'orca orchestration worker-start --spec "x" --agent claude --model claude-sonnet-5-5 --effort high --json'},
+            "tool_input": {"command": f'orca orchestration worker-start --spec "x" {flags} --json'},
         }
         self.assertEqual(gate.evaluate_payload(c1_payload, ledger_path=ledger, now=dt.datetime.now(UTC)), {})
         self.assertEqual(

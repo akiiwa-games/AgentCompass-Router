@@ -369,7 +369,9 @@ def iter_production_python_files(root: Path = REPO_ROOT) -> list[Path]:
     for path in sorted(candidates):
         if path.name.startswith('test_') or path.name in NON_PRODUCTION_FILES:
             continue
-        if any(part.startswith('.') for part in path.relative_to(root).parts):
+        parts = path.relative_to(root).parts
+        # Offline evidence tooling has no task-classification path and is not shipped to users.
+        if parts[:2] == ('audit', 'calibration') or any(part.startswith('.') for part in parts):
             continue
         files.append(path)
     return files

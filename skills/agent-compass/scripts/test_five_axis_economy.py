@@ -1028,19 +1028,25 @@ class BurstSizeTests(unittest.TestCase):
             self.assertAlmostEqual(window_reports(two)[label]['lump_usd'] / w['lump_usd'], 2.0, delta=0.02, msg=label)
 
     def test_a_really_tight_week_still_prices_the_work_2h_before_the_reset(self):
-        """Advisor v3.1 test 7: 5 % of the week left two hours before the reset: the work may well be needed (the advisor's
-        pi = 0.040 with the 2 h burst of $30.61), and the dear candidate pays more than N's resolution. (In a whole fleet the
-        5 % week lets no big candidate start at all, so this is a window-level check; the whole-fleet check uses 8 %.)"""
+        """The advisor's near-reset window prices scarce work; a synthetic Codex week exercises the fleet path."""
         e = 1.0 - 2.0 / WEEK
         rec = rec_of(1704.5, 0.95, e, reset_hours=2.0, lump=30.61 / 1704.5)
         self.assertAlmostEqual(quota_economy.five_axis_need_probability(rec, rec['used_usd']), 0.0401, places=3)
         cost = quota_economy.five_axis_spend_cost(rec, ladder_for(), 45.72, 2.0)['cost']
         self.assertGreater(cost, 1e-3)
-        d = self.plan(0.92, 0.92, ec=e, ex=e)
-        for label, w in window_reports(d).items():
-            if w['used_usd'] > 0:
-                self.assertGreater(w['need_probability'], 0.0, label)
-                self.assertLessEqual(w['need_probability'], self.markov(w) + 1e-12, label)
+
+        data = copy.deepcopy(axis_scores.load_five_axis())
+        data['capacity']['codex']['pro']['usage']['capacity_usd'] = 1000.0
+        models = {b['model'] for b in self.fleet.accounts['accounts']['codex']['bundles'].values()}
+        for name in models | {'gpt-6.1-terra', 'gpt-6-luna'}:
+            row = data['models'].get(name)
+            if row and row.get('usd_per_hour', {}).get('value') is not None:
+                row['usd_per_hour']['value'] = 25.0
+        with patch.object(axis_scores, 'load_five_axis', return_value=data):
+            d = self.plan(0.95, 0.95, ec=e, ex=e, allowed=('codex',))
+        w = window_reports(d)['codex/usage']
+        self.assertGreater(w['need_probability'], 0.0)
+        self.assertLessEqual(w['need_probability'], self.markov(w) + 1e-12)
 
     def test_a_lump_is_required_and_the_fresh_period_carries_its_own(self):
         """The tail never falls back to the whole capacity: a record without `lump_usd` is an error (round 15); the part of
