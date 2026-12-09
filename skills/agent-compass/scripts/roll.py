@@ -134,7 +134,7 @@ def build_task(args, text, parent, said=None):
         # --workspace says where the work is, not that it must run here: a runner on a computer of its own may take it
         # when the workspace can reach it (workspace_transfer.transfer reads these facts in candidate_eval). What git
         # says is read once; the launch sends from the same reading (args._workspace_state).
-        args._workspace_state = workspace_transfer.read(ws)
+        args._workspace_state = workspace_transfer.read(ws, defer=True)
         task['needs'] = {'workspace': workspace_transfer.facts(args._workspace_state, getattr(args, 'access', None))}
     if getattr(args, 'file', None) or getattr(args, 'apply_to', None):
         task.setdefault('needs', {})['file_transfer'] = True

@@ -9,6 +9,7 @@ while it does. No test says which route wins.
 """
 import argparse
 import copy
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -24,6 +25,7 @@ import gemini_task
 import host_placement
 import roll
 import scorer_client
+import second_opinion
 import task_intake
 import transfer_repo
 import test_dispatch as td
@@ -86,6 +88,80 @@ class OnlyLocalOnlyKeepsTheWorkHere(Base):
         kept = roll.build_task(self.args(self.brief_file(), workspace=ws, local_only='needs this machine'), 'x', 'parent-a', [])
         self.assertEqual((kept['needs']['local_only'], kept['needs']['local_only_by']), (True, '--local-only'))
         self.assertNotIn('workspace', kept['needs'])
+
+    def test_workspace_probe_runs_only_for_a_remote_candidate_open_by_other_gates(self):
+        ws = repository(self.root / 'r', {'calc.py': 'x = 1\n'})
+        git(ws, 'remote', 'add', 'origin', 'https://git.example.org/o/r.git')
+        git(ws, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+        accounts = copy.deepcopy(self.accounts)
+        for model in self.remote_rows(accounts):
+            accounts['models'][model]['workspace_access'] = dict(ABLE)
+        with patch.object(wt, 'answers_a_stranger', return_value=True) as probe:
+            args = self.args(self.brief_file(), workspace=ws)
+            task = roll.build_task(args, 'x', 'parent-a', [])
+            probe.assert_not_called()
+            def plan(unavailable):
+                return allocator.plan({**tra.with_profile({'work_kind': 'code_implementation', 'difficulty': 'hard',
+                                                            'expected_hours': .1}), 'needs': task['needs']},
+                                      self.usage, self.now, accounts=accounts, unavailable=unavailable,
+                                      host_policy_config={'allowed_accounts': list(accounts['accounts'])})
+            remote = self.remote_rows(accounts)
+            import account_fleet
+            remote_ids = [b['id'] for b in account_fleet.bundles(accounts).values() if b['model'] in remote]
+            self.assertTrue(remote_ids)
+            plan(remote_ids)
+            probe.assert_not_called()
+            changed = plan([])
+            self.assertTrue(probe.called, [(c['bundle']['model'], c['excluded'])
+                                           for c in changed['ranking'] if c['bundle']['model'] in remote])
+            probe.assert_called_once_with('https://git.example.org/o/r.git')
+            eager = wt.facts(wt.read(ws, probe=lambda _: True))
+            self.assertEqual(dict(task['needs']['workspace']), eager)
+            self.assertTrue(any(not c['excluded'] and c['bundle']['model'] in remote for c in changed['ranking']))
+
+    def unpublished_remote(self):
+        """A workspace whose commit is on a remote-tracking branch (the probe decides), too large for a packet of ABLE."""
+        ws = repository(self.root / 'r', {'calc.py': 'x = 1\n' * 500})
+        git(ws, 'remote', 'add', 'origin', 'https://git.example.org/o/r.git')
+        git(ws, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+        accounts = copy.deepcopy(self.accounts)
+        for model in self.remote_rows(accounts):
+            accounts['models'][model]['workspace_access'] = dict(ABLE)
+        return ws, accounts
+
+    def remote_plan(self, needs, accounts, **task):
+        plan = allocator.plan({**tra.with_profile({'work_kind': 'code_implementation', 'difficulty': 'hard',
+                                                   'expected_hours': .1}), 'needs': needs, **task},
+                              self.usage, self.now, accounts=accounts,
+                              host_policy_config={'allowed_accounts': list(accounts['accounts'])})
+        remote = self.remote_rows(accounts)
+        return plan, {c['id']: c['excluded'] for c in plan['ranking'] if c['bundle']['model'] in remote}
+
+    def test_a_stored_deferred_reading_replanned_decides_as_the_eager_read(self):
+        # Rule (workspace_transfer.resolved): a re-plan of the stored allocation task (roll.reread, dispatch_fallback)
+        # reads the probe when a remote candidate is open, in this process or another one.
+        ws, accounts = self.unpublished_remote()
+        with patch.object(wt, 'answers_a_stranger', return_value=True):
+            stored = json.loads(json.dumps(wt.facts(wt.read(ws, defer=True))))
+            eager = self.remote_plan({'workspace': wt.facts(wt.read(ws))}, accounts)
+            with patch.dict(wt._DEFERRED, clear=True):      # the relaunch observer: another process
+                again = self.remote_plan({'workspace': stored}, accounts)
+        self.assertEqual((again[0]['choice'], again[1]), (eager[0]['choice'], eager[1]))
+        self.assertTrue(any(not reasons for reasons in eager[1].values()))
+
+    def test_the_advisor_with_a_named_model_stays_closed_on_a_workspace_that_cannot_reach_it(self):
+        # Rule (candidate_eval, second_opinion.route): an exclusion a reader sets aside (the worker choice) does not
+        # hide the workspace verdict the eager read gives.
+        ws, accounts = self.unpublished_remote()
+        local = next(m for m in accounts['models'] if m not in self.remote_rows(accounts)
+                     and isinstance(accounts['models'][m], dict))
+        review = tra.with_profile({'work_kind': 'code_audit', 'difficulty': 'hard', 'expected_hours': .1})
+        with patch.object(wt, 'answers_a_stranger', return_value=False):
+            plan, _ = self.remote_plan({'workspace': wt.facts(wt.read(ws, defer=True), 'read-only')}, accounts,
+                                       profile=review['profile'], work_kind='code_audit', constraints={'model': local})
+        found = second_opinion.route(plan, accounts)
+        self.assertIsNotNone(found)
+        self.assertIn('cannot reach', found['why'] or '')
 
     def test_local_only_work_goes_to_no_remote_runner_whatever_the_workspace_allows(self):
         # Rule (candidate_eval; decision d-7711a10328): the classifier's answer and --local-only keep the work off every

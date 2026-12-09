@@ -323,9 +323,12 @@ def evaluate_bundle(bundle, task, ctx):
     def exclude(reason):
         result['excluded'].append(reason)
 
+    setting_reasons = []
+
     def setting_exclude(kind, reason):
         """An exclusion by one of the user's local settings (LIFTED_BY_NAMING, cwd_regex)."""
         exclude(reason)
+        setting_reasons.append(reason)
         result.setdefault('local_settings', []).append(kind)
 
     def task_exclude(reason):
@@ -413,15 +416,14 @@ def evaluate_bundle(bundle, task, ctx):
           and not (user_named or pin_hit or task.get('pinned_bundle') == bundle['id'])):
         task_exclude(SECOND_OPINION)
     account_out = bool(result['excluded'])      # out by the host, the checkbox, a hold or billing: not by this task
-    if info.get('excluded_when') == 'local_only' and task['local_only']:
-        by = task_intake.LOCAL_ONLY_BY.get(task.get('local_only_by'), "the caller marked this work local-only (needs.local_only)")
-        task_exclude(f'{by}: it must run on this machine (in-place edits, local tools, secrets or live accounts), and this '
-                     'worker runs remotely')
-    elif info.get('excluded_when') == 'local_only' and task.get('workspace'):
+    workspace = task.get('workspace')
+    deferred_workspace = False
+
+    def check_workspace():
         # Work on a workspace of this machine reaches a runner on a computer of its own only as its declared abilities
         # and what git says of the workspace allow (workspace_transfer.transfer); never by the runner's name.
-        chosen = workspace_transfer.transfer(info.get('workspace_access'), task['workspace'],
-                                             workspace_transfer.writes(task['workspace'], task.get('profile')))
+        chosen = workspace_transfer.transfer(info.get('workspace_access'), workspace,
+                                             workspace_transfer.writes(workspace, task.get('profile')))
         if chosen.get('refused'):
             task_exclude(chosen['refused'])
         elif chosen.get('mode') == 'transfer' and (seen := transfer_repo.unreadable(bundle['account'],
@@ -439,6 +441,15 @@ def evaluate_bundle(bundle, task, ctx):
             else:
                 task_exclude(f"the work reaches this worker through the private transfer repository, and {said}; "
                              f"it is tried for such work again after {until}")
+
+    if info.get('excluded_when') == 'local_only' and task['local_only']:
+        by = task_intake.LOCAL_ONLY_BY.get(task.get('local_only_by'), "the caller marked this work local-only (needs.local_only)")
+        task_exclude(f'{by}: it must run on this machine (in-place edits, local tools, secrets or live accounts), and this '
+                     'worker runs remotely')
+    elif info.get('excluded_when') == 'local_only' and workspace:
+        deferred_workspace = workspace_transfer.deferred(workspace)
+        if not deferred_workspace:
+            check_workspace()
     elif info.get('excluded_when') == 'local_only' and task.get('needs_repo_files') and not task.get('file_transfer'):
         # The classifier's other fact (task_intake.NEEDS_REPO_FILES_QUESTION): the repository's files reach a runner on
         # a computer of its own only with a named --workspace (above) or as files the parent sends (--file).
@@ -1114,6 +1125,10 @@ def evaluate_bundle(bundle, task, ctx):
             exclude(fast_modes.refusal(harness, model, info))
         else:
             exclude(FAST_WAIT_REFUSAL)
+    # The probe is asked only when its answer can show: the candidate is open, or held only by reasons a reader sets
+    # aside (the worker choice: second_opinion.route; the user's local settings: local_settings, roll.none_next).
+    if deferred_workspace and all(r in WORKER_CHOICE or r in setting_reasons for r in result['excluded']):
+        check_workspace()
     if not result['excluded'] and not result.get('_five_fast_candidate') and 'fast_not_offered' not in result:
         result['fast_not_offered'] = ('fast mode is switched off for this task' if task.get('disable_fast') else
                                       FAST_WAIT_REFUSAL if available_at is not None else None)
