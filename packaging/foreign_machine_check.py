@@ -325,6 +325,25 @@ class ForeignFixtureServer:
         self.server.server_close()
 
 
+def provide_dependencies(site_packages: Path) -> None:
+    """The wheel's declared dependencies (pyproject `dependencies`), copied from this interpreter into a venv the check
+    installed with --no-deps: the box has no package index (PIP_NO_INDEX), so a later `pip install --upgrade` of the
+    wheel must find them already satisfied, as on a machine that installed the release normally."""
+    import importlib.metadata
+    import tomllib
+    from packaging.requirements import Requirement
+    declared = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"].get("dependencies", [])
+    for text in declared:
+        req = Requirement(text)
+        if req.marker is not None and not req.marker.evaluate():
+            continue
+        dist = importlib.metadata.distribution(req.name)
+        for item in {Path(str(f)).parts[0] for f in dist.files or ()}:
+            source = Path(dist.locate_file(item))
+            if source.is_dir():
+                shutil.copytree(source, site_packages / item, dirs_exist_ok=True)
+
+
 def write_foreign_netguard(targets, fixture_url: str, ports: list[int], log: Path) -> None:
     config = {
         "proxy": fixture_url,
@@ -2118,6 +2137,7 @@ def verify_f12_self_update_and_version_display(ctx: dict):
         capture_output=True,
     )
     old_sites = (old_venv / "Lib" / "site-packages") if os.name == "nt" else next((old_venv / "lib").glob("python*/site-packages"))
+    provide_dependencies(old_sites)
     write_foreign_netguard([old_sites], ctx["fixture"].url, [ctx["fixture"].port], ctx["base"] / "net-foreign.jsonl")
 
     env = base_cli_env(box, ctx, include_clis=())

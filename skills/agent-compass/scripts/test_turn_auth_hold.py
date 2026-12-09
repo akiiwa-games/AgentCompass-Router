@@ -194,3 +194,23 @@ def test_sign_in_place_is_not_a_route_alias(inventory, place):
     assert 'gateway-alias' not in cue
     assert ('sign in again in claude' if place else 'sign in to the configured account again') in cue
     assert provider_retry.reason(BUNDLE, provider_retry.active(now=NOW)).startswith(provider_retry.AUTH_PREFIX)
+
+
+def test_an_owed_failure_record_runs_on_the_row_after_it_settled(tmp_path):
+    # Rule (dispatch_registry._finish_pending_side_effects): a record the transition to failed owed is made though the
+    # settled row now reads `failed` with no code of its own; only the receipt's failure of this launch is checked.
+    terminal = {'reason': 'error', 'at': NOW.isoformat(), 'failure_code': 'provider_turn_failed',
+                'provider_message': MESSAGE}
+    row = {'dispatch_id': 'owed', 'state': 'failed', 'bundle': BUNDLE, 'side_effects_due': ['provider_failure_record'],
+           'launched_at': (NOW - timedelta(seconds=1)).isoformat(), 'events': [{'state': 'failed', 'reason': ''}]}
+    db = tmp_path / 'dispatch.sqlite3'
+    db.write_bytes(b'')
+    with patch.object(dispatch_registry, '_read_only'), \
+            patch.object(dispatch_registry, '_pending_side_effect_rows', return_value=[row]), \
+            patch.object(dispatch_registry, 'watcher_receipt', return_value={'terminal': terminal}), \
+            patch.object(dispatch_registry, 'transaction'), \
+            patch.object(dispatch_registry, 'get', return_value=dict(row)), \
+            patch.object(dispatch_registry, 'save'), \
+            patch.object(provider_retry, 'record') as recorded:
+        dispatch_registry._finish_pending_side_effects(db, NOW)
+    recorded.assert_called_once()

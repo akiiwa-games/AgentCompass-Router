@@ -1904,7 +1904,9 @@ def _finish_pending_side_effects(path, now):
         done = []
         if 'provider_failure_record' in due:
             try:
-                if admits_provider_failure(row, terminal):
+                # Owed when the transition to failed admitted it (admits_provider_failure, before the row settled);
+                # the settled row reads `failed` now, so only the receipt's failure of this same launch is checked.
+                if not row.get('not_sent') and provider_failed(terminal, row.get('launched_at') or ''):
                     provider_retry.record(row.get('bundle'), terminal, dispatch_id=row['dispatch_id'])
                 done.append('provider_failure_record')
             except Exception:
