@@ -30,6 +30,8 @@ import usage_reading
 import worker_sessions
 from tk_test_support import desktop_test, require_tk, import_theatre_without_user_diagnostics
 require_tk()
+from tk_test_support import require_pillow
+require_pillow()
 decision_theatre = import_theatre_without_user_diagnostics()
 from datetime import timedelta
 import radar_chart

@@ -7,10 +7,9 @@ import unittest
 from unittest import mock
 
 import pytest
-from PIL import Image
 
 import ui_theme as theme
-from tk_test_support import desktop_test, require_windows, require_tk
+from tk_test_support import desktop_test, require_windows, require_tk, require_pillow
 
 
 class IdentityTests(unittest.TestCase):
@@ -26,6 +25,8 @@ class IdentityTests(unittest.TestCase):
             shell.SetCurrentProcessExplicitAppUserModelID.assert_called_once_with(theme.APP_ID)
 
     def test_cache_contains_all_shell_sizes_and_is_reused(self):
+        require_pillow()
+        from PIL import Image
         with tempfile.TemporaryDirectory() as directory:
             path = theme.window_icon_path(Path(directory))
             with Image.open(path) as icon:
@@ -35,6 +36,7 @@ class IdentityTests(unittest.TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [path])
 
     def test_readonly_cache_keeps_photo_icon(self):
+        require_pillow()
         require_tk()
         root = mock.Mock()
         with mock.patch.object(sys, "platform", "win32"), \

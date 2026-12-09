@@ -37,6 +37,12 @@ def require_windows(*modules):
         raise unittest.SkipTest("Windows integration dependencies unavailable: " + ", ".join(missing))
 
 
+def require_pillow():
+    """Only tray tests that render an image or import the rendered UI need the tray extra."""
+    if importlib.util.find_spec("PIL") is None:
+        raise unittest.SkipTest("Pillow is required for tray rendering (install the tray extra)")
+
+
 def require_tk(*, display=False):
     """Guard Tk-dependent imports separately from display-dependent test setup."""
     if tk is None:

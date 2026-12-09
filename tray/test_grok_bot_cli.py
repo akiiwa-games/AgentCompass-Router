@@ -14,6 +14,8 @@ pytestmark = pytest.mark.slow
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tk_test_support import require_tk, import_theatre_without_user_diagnostics
 require_tk()
+from tk_test_support import require_pillow
+require_pillow()
 import_theatre_without_user_diagnostics()
 import grok_bot_cli as cli
 import plugins

@@ -78,6 +78,7 @@ def wait_for(path: Path, seconds: float = 15) -> str:
     raise AssertionError(f"{path} was not written")
 
 
+@unittest.skipUnless(os.name == "nt", "requires Windows npm .cmd shims and SystemRoot")
 class CliUpdateCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="cli update ")    # spaces in every path

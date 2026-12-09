@@ -9,6 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tk_test_support import require_tk
 require_tk()
+from tk_test_support import require_pillow
+require_pillow()
 import radar_chart as radar
 
 
