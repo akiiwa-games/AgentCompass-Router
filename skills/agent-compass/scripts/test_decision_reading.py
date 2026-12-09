@@ -65,6 +65,22 @@ def test_chosen_route_is_read_and_decided_again_on_the_reading(monkeypatch):
     assert decision['decision_id'] == 'd2'
 
 
+def test_a_reread_keeps_the_routes_the_caller_excluded(monkeypatch):
+    # Rule (roll.reread `excluded`): a relaunch's re-plan on a new reading keeps its chain's exclusions.
+    _stale_source(monkeypatch)
+    _stored(monkeypatch)
+    _fake_reading(monkeypatch, [])
+    seen = []
+
+    def plan_task(task, args, unavailable, bound_task=None):
+        seen.append(list(unavailable))
+        return _decision('d2', 'codex', 'codex-route'), 0
+
+    roll.reread(_decision('d1', 'claude', 'claude-route'), _args(), _judge(plan_task=plan_task), roll.DecisionReads(),
+                TASK, {'dot', 'claude-a'})
+    assert seen and seen[0] == ['claude-a', 'dot']
+
+
 def test_refusing_reading_gives_another_decision_in_the_same_command(monkeypatch):
     # Rule: when the reading changes the route, the new route is the answer of this same roll, and the first is passed over.
     _stale_source(monkeypatch)
@@ -224,7 +240,7 @@ def test_a_relaunch_is_decided_on_a_reading_taken_for_it(monkeypatch):
         {'decision_id': 'd1', 'choice': 'claude-route', 'selected_bundle': {'account': 'claude', 'bundle_id': 'claude-route'}}, 0))
     seen = []
 
-    def fake_reread(decision, args, judge, reads, bound_task):
+    def fake_reread(decision, args, judge, reads, bound_task, excluded=()):
         seen.append(decision['decision_id'])
         assert reads is chain.reads and reads is not None
         assert bound_task is chain.task       # the task the relaunch prepares, not the classified one

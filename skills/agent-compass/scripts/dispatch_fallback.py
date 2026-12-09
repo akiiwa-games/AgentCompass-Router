@@ -806,7 +806,7 @@ class Chain:
             decision, _ = self.judge.plan_task(self.task, args, sorted(excluded))
             if decision.get('error'):
                 raise NotReplanned(decision['error'])
-            decision = roll.reread(decision, args, self.judge, reads, self.task)
+            decision = roll.reread(decision, args, self.judge, reads, self.task, excluded)
             bundle = decision.get('selected_bundle') or {}
             if (decision.get('choice') in (None, 'none', 'split') or not bundle
                     or (decision.get('decision') or {}).get('action') == 'defer'
