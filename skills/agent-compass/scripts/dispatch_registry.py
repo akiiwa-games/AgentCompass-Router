@@ -2900,14 +2900,19 @@ def ingest_followup_failures(folder=None, path=None):
     return count
 
 
-def classify_provider_failure(dispatch_id, terminal, path=None):
+def classify_provider_failure(dispatch_id, terminal, path=None, *, snapshot=None):
     """Record a provider failure the notifier saw (provider_retry asks the classifier, so outside the registry's
     transaction) and return the scope it was recorded with, or None."""
     import provider_retry
     if not isinstance(terminal, dict) or terminal.get('failure_code') not in provider_retry.FAILURE_CODES:
         return None
     try:
-        row = inspect(dispatch_id, path)
+        if snapshot is None:  # A caller already has a trusted receipt, without a host snapshot to validate.
+            row = inspect(dispatch_id, path)
+        else:
+            with transaction(path, upkeep=True) as connection:
+                row = get(connection, 'dispatches', dispatch_id)
+                _validate_observed_binding(row, snapshot, _later_dispatch_ids(connection, row))
     except (ValueError, OSError):
         return None
     if not admits_provider_failure(row, terminal):
@@ -3078,13 +3083,62 @@ def agent_resumed(snapshot, row, terminal=None):
     return False
 
 
+def _validate_observed_binding(row, snapshot, later_ids):
+    """Check the same host binding before classifying or accepting an observation."""
+    agent_id = snapshot.get('id')
+    labels = snapshot.get('labels') or {}
+    if any(labels.get(k) != row['request']['labels'][k] for k in LABELS):
+        prev_label = labels.get('router.dispatch_id') or ''
+        owner = labels.get('router.parent_id') or labels.get('paseo.parent-agent-id')
+        ref_stamp = row.get('created_at') or row.get('launched_at')
+        last_msg = snapshot.get('lastUserMessageAt')
+        try:
+            # The resume's own send: at or after it was written, and before resume_deadline (a turn that started
+            # later is the worker's next one).
+            msg_after_send = (isinstance(last_msg, str) and isinstance(ref_stamp, str)
+                              and parse(last_msg) >= parse(ref_stamp)
+                              and not (row.get('launched_at') and parse(last_msg) >= resume_deadline(row)))
+        except ValueError:
+            msg_after_send = False
+        delivered_unlabeled = (
+            row.get('operation') == 'resume'
+            and isinstance(agent_id, str) and agent_id == row.get('agent_id')
+            and (not owner or owner == row.get('parent_id'))
+            and prev_label not in set(later_ids)
+            and (
+                ('bound_unlabeled_from' in row and prev_label == row.get('bound_unlabeled_from'))
+                or (
+                    not row.get('observed_at')
+                    and not snapshot.get('archivedAt')
+                    and snapshot.get('status') == 'running'
+                    and msg_after_send
+                )
+            )
+        )
+        if not delivered_unlabeled:
+            raise NotBound('Host snapshot belongs to another dispatch/parent/task')
+        row.setdefault('bound_unlabeled_from', prev_label)
+    if not isinstance(agent_id, str) or not agent_id or row.get('agent_id') not in (None, agent_id):
+        raise Refused('Host agent ID mismatch')
+    provider, _, model = row['request']['provider'].partition('/')
+    if snapshot.get('provider') != provider or snapshot.get('model') != model:
+        raise Refused('Host provider/model differs from dispatched bundle')
+    if snapshot.get('status') == 'running':
+        settings = row['request']['settings']
+        if settings.get('modeId') and snapshot.get('currentModeId') != settings['modeId']:
+            raise Refused('Host permission mode differs from dispatched settings')
+        effort = snapshot.get('effectiveThinkingOptionId') or snapshot.get('thinkingOptionId')
+        if settings.get('thinkingOptionId') and effort != settings['thinkingOptionId']:
+            raise Refused('Host thinking option differs from dispatched settings')
+
+
 def observe(dispatch_id, snapshot, now=None, path=None, terminal=None):
     """Accept only the bound host agent; start/terminal receipts are idempotent.
 
     `terminal` is the notifier's first terminal sighting of this dispatch, when it has one."""
     now = now or utcnow()
     import provider_retry
-    scope = classify_provider_failure(dispatch_id, terminal, path)
+    scope = classify_provider_failure(dispatch_id, terminal, path, snapshot=snapshot)
     with transaction(path, upkeep=True) as connection:
         row = get(connection, 'dispatches', dispatch_id)
         agent_id = snapshot.get('id')
@@ -3106,51 +3160,8 @@ def observe(dispatch_id, snapshot, now=None, path=None, terminal=None):
                 if root['dispatch_id'] == dispatch_id:
                     row = root
             return row
-        labels = snapshot.get('labels') or {}
         later_ids = _later_dispatch_ids(connection, row)
-        if any(labels.get(k) != row['request']['labels'][k] for k in LABELS):
-            prev_label = labels.get('router.dispatch_id') or ''
-            owner = labels.get('router.parent_id') or labels.get('paseo.parent-agent-id')
-            ref_stamp = row.get('created_at') or row.get('launched_at')
-            last_msg = snapshot.get('lastUserMessageAt')
-            try:
-                # The resume's own send: at or after it was written, and before resume_deadline (a turn that started
-                # later is the worker's next one).
-                msg_after_send = (isinstance(last_msg, str) and isinstance(ref_stamp, str)
-                                  and parse(last_msg) >= parse(ref_stamp)
-                                  and not (row.get('launched_at') and parse(last_msg) >= resume_deadline(row)))
-            except ValueError:
-                msg_after_send = False
-            delivered_unlabeled = (
-                row.get('operation') == 'resume'
-                and isinstance(agent_id, str) and agent_id == row.get('agent_id')
-                and (not owner or owner == row.get('parent_id'))
-                and prev_label not in set(later_ids)
-                and (
-                    ('bound_unlabeled_from' in row and prev_label == row.get('bound_unlabeled_from'))
-                    or (
-                        not row.get('observed_at')
-                        and not snapshot.get('archivedAt')
-                        and snapshot.get('status') == 'running'
-                        and msg_after_send
-                    )
-                )
-            )
-            if not delivered_unlabeled:
-                raise NotBound('Host snapshot belongs to another dispatch/parent/task')
-            row.setdefault('bound_unlabeled_from', prev_label)
-        if not isinstance(agent_id, str) or not agent_id or row.get('agent_id') not in (None, agent_id):
-            raise Refused('Host agent ID mismatch')
-        provider, _, model = row['request']['provider'].partition('/')
-        if snapshot.get('provider') != provider or snapshot.get('model') != model:
-            raise Refused('Host provider/model differs from dispatched bundle')
-        if snapshot.get('status') == 'running':
-            settings = row['request']['settings']
-            if settings.get('modeId') and snapshot.get('currentModeId') != settings['modeId']:
-                raise Refused('Host permission mode differs from dispatched settings')
-            effort = snapshot.get('effectiveThinkingOptionId') or snapshot.get('thinkingOptionId')
-            if settings.get('thinkingOptionId') and effort != settings['thinkingOptionId']:
-                raise Refused('Host thinking option differs from dispatched settings')
+        _validate_observed_binding(row, snapshot, later_ids)
         # A completed worker can be resumed; its later lapse still matters. The bridge's snapshot carries no error text
         # (`project`): only its structured class is read here; the text reaches the classifier through the watcher's
         # terminal (provider_retry.record).

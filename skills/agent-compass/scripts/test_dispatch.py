@@ -4794,6 +4794,16 @@ class ProviderRetryTests(unittest.TestCase):
         plan = allocator.plan(dict(self.task), self.usage, self.now, accounts=self.accounts)
         return plan, next(c for c in plan['ranking'] if c['id'] == bundle_id)['excluded']
 
+    def test_unbound_snapshot_does_not_record_provider_failure(self):
+        import provider_retry
+        row = self.launched()
+        registry.observe(row['dispatch_id'], self.snapshot(row), now=self.now)
+        wrong = self.snapshot(row, id='a-different-agent', status='idle')
+        with patch.object(provider_retry, 'record') as record:
+            with self.assertRaisesRegex(registry.Refused, 'Host agent ID mismatch'):
+                registry.observe(row['dispatch_id'], wrong, now=self.now, terminal=self.stuck(self.now))
+        record.assert_not_called()
+
     def test_a_stuck_terminal_fails_the_dispatch_and_holds_the_model_with_the_provider_message(self):
         import provider_retry
         row = self.launched()
