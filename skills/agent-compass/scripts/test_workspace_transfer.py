@@ -87,6 +87,36 @@ class OnlyLocalOnlyKeepsTheWorkHere(Base):
         self.assertEqual((kept['needs']['local_only'], kept['needs']['local_only_by']), (True, '--local-only'))
         self.assertNotIn('workspace', kept['needs'])
 
+    def test_workspace_probe_runs_only_for_a_remote_candidate_open_by_other_gates(self):
+        ws = repository(self.root / 'r', {'calc.py': 'x = 1\n'})
+        git(ws, 'remote', 'add', 'origin', 'https://git.example.org/o/r.git')
+        git(ws, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+        accounts = copy.deepcopy(self.accounts)
+        for model in self.remote_rows(accounts):
+            accounts['models'][model]['workspace_access'] = dict(ABLE)
+        with patch.object(wt, 'answers_a_stranger', return_value=True) as probe:
+            args = self.args(self.brief_file(), workspace=ws)
+            task = roll.build_task(args, 'x', 'parent-a', [])
+            probe.assert_not_called()
+            def plan(unavailable):
+                return allocator.plan({**tra.with_profile({'work_kind': 'code_implementation', 'difficulty': 'hard',
+                                                            'expected_hours': .1}), 'needs': task['needs']},
+                                      self.usage, self.now, accounts=accounts, unavailable=unavailable,
+                                      host_policy_config={'allowed_accounts': list(accounts['accounts'])})
+            remote = self.remote_rows(accounts)
+            import account_fleet
+            remote_ids = [b['id'] for b in account_fleet.bundles(accounts).values() if b['model'] in remote]
+            self.assertTrue(remote_ids)
+            plan(remote_ids)
+            probe.assert_not_called()
+            changed = plan([])
+            self.assertTrue(probe.called, [(c['bundle']['model'], c['excluded'])
+                                           for c in changed['ranking'] if c['bundle']['model'] in remote])
+            probe.assert_called_once_with('https://git.example.org/o/r.git')
+            eager = wt.facts(wt.read(ws, probe=lambda _: True))
+            self.assertEqual(dict(task['needs']['workspace']), eager)
+            self.assertTrue(any(not c['excluded'] and c['bundle']['model'] in remote for c in changed['ranking']))
+
     def test_local_only_work_goes_to_no_remote_runner_whatever_the_workspace_allows(self):
         # Rule (candidate_eval; decision d-7711a10328): the classifier's answer and --local-only keep the work off every
         # remote runner, also when its workspace would reach one.

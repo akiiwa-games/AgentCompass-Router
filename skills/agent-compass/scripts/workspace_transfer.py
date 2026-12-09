@@ -215,12 +215,13 @@ def _fetchable(workspace, commit, probe):
     return None, why
 
 
-def read(workspace, probe=answers_a_stranger, reach=None):
+def read(workspace, probe=None, reach=None, *, defer=False):
     """What git says the canonical `workspace` holds. `{'dir', 'unreadable': why}` when git cannot say; else the commit,
     whether a runner can fetch it (`fetch`, else `no_fetch`: why not), `files` ({name: bytes}: what may be sent),
     `held_back` ({name: why}: tracked but never sent, or not tracked yet), `changed` (names that differ from the commit and
     exist), `deleted` (names of the commit that are gone) and, for a commit no stranger can fetch, `transfer`: whether
     the configured transfer repository can carry it (transfer_repo.reach; None when none is configured)."""
+    probe = probe or answers_a_stranger
     state = {'dir': workspace}
     try:
         top = _git(workspace, 'rev-parse', '--show-toplevel').strip()
@@ -238,7 +239,6 @@ def read(workspace, probe=answers_a_stranger, reach=None):
             commit = _git(workspace, 'rev-parse', '--verify', 'HEAD').strip()
         except OSError:
             commit = None       # no commit yet
-        fetch, no_fetch = _fetchable(workspace, commit, probe) if commit else (None, 'the workspace has no commit yet')
     except (OSError, subprocess.TimeoutExpired) as exc:
         return dict(state, unreadable=f'git could not read it ({exc})')
     root, real_root = Path(workspace), Path(workspace).resolve()
@@ -256,10 +256,42 @@ def read(workspace, probe=answers_a_stranger, reach=None):
     # A file git does not track yet is the user's own until they add it: named, never sent.
     held_back.update({entry[3:]: UNTRACKED for entry in status if entry.startswith('?? ')})
     differs = [entry[3:] for entry in status]
-    carried = (reach or transfer_repo.reach)(workspace, commit, held_back) if commit and not fetch else None
-    return dict(state, commit=commit, fetch=fetch, no_fetch=no_fetch, files=files, held_back=held_back, transfer=carried,
-                changed=[n for n in differs if n in files or n in held_back],
-                deleted=[n for n in differs if n not in files and n not in held_back])
+    state.update(commit=commit, fetch=None, no_fetch=None, files=files, held_back=held_back, transfer=None,
+                 changed=[n for n in differs if n in files or n in held_back],
+                 deleted=[n for n in differs if n not in files and n not in held_back])
+
+    def resolve():
+        try:
+            fetch, no_fetch = _fetchable(workspace, commit, probe) if commit else (
+                None, 'the workspace has no commit yet')
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            state.update(unreadable=f'git could not read it ({exc})')
+            return
+        carried = (reach or transfer_repo.reach)(workspace, commit, held_back) if commit and not fetch else None
+        state.update(fetch=fetch, no_fetch=no_fetch, transfer=carried)
+
+    if defer:
+        state['_resolve_reach'] = resolve
+    else:
+        resolve()
+    return state
+
+
+class WorkspaceFacts(dict):
+    """Same serializable fields as eager facts; only an eligible remote candidate resolves reach."""
+    def __init__(self, state, access, values):
+        super().__init__(values)
+        self.state, self.access = state, access
+
+    def resolve(self):
+        if resolve := self.state.pop('_resolve_reach', None):
+            resolve()
+        new = facts(self.state, self.access)
+        if self != new:
+            self.update(new)
+            for key in self.keys() - new.keys():
+                self.pop(key)
+
 
 
 def _block_cost(name, size):
@@ -289,11 +321,12 @@ def facts(state, access=None):
             forms[form] = dict(sizes, changed=len(own), changed_bytes=_packed(state, own))
         out = dict(out, **({'no_transfer': carried['why']} if carried.get('why') else
                            {'transfer': {'files': carried['files'], 'bytes': carried['bytes'], 'forms': forms}}))
-    return dict(out, commit=state['commit'], fetch=state['fetch'], no_fetch=state['no_fetch'],
+    value = dict(out, commit=state['commit'], fetch=state['fetch'], no_fetch=state['no_fetch'],
                 files=len(state['files']), bytes=_packed(state, state['files']),
                 changed=len(sent_changes), changed_bytes=_packed(state, sent_changes),
                 deleted=len(state['deleted']), held_back=len(state['held_back']),
                 held_back_changed=len([n for n in state['changed'] if n in state['held_back']]))
+    return WorkspaceFacts(state, access, value) if '_resolve_reach' in state else value
 
 
 def writes(found, profile):
@@ -317,6 +350,9 @@ def transfer(abilities, found, writing):
                            'its own'}
     if writing and not abilities.get('returns_files'):
         return {'refused': 'the work changes the workspace, and this worker cannot return files'}
+    if isinstance(found, WorkspaceFacts):
+        found.resolve()
+        return transfer(abilities, dict(found), writing)
     limit = abilities.get('packet_bytes') if abilities.get('receives_files') else None
     fits = lambda size: limit is not None and size <= limit       # noqa: E731
     why = []
