@@ -78,6 +78,21 @@ def test_a_pool_reading_in_which_no_member_can_take_a_turn_releases_no_latch(tmp
     assert q.exhausted_windows('pool', reading, path=path) == set()
 
 
+def test_magpie_pool_usage_does_not_clear_a_confirmed_latch_before_reset(tmp_path):
+    path = tmp_path / 'quota.json'
+    at = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+    reset = at + timedelta(hours=2)
+    q.record('pool', '', windows=['five_hour'], at=at.isoformat(), path=path, resets_at=reset)
+    read_at = at + timedelta(minutes=1)
+    reading = {'available': True, 'fetched_at': read_at.isoformat(),
+               'usage_details': {'kind': 'magpie_pool'},
+               'windows': [{'id': 'five_hour', 'used_pct': 51, 'accounts': 2,
+                            'members': [{'label': 'A', 'used_pct': 2}, {'label': 'B', 'used_pct': 100}]}]}
+    # A's quota is not evidence the gateway can route a turn to A.
+    assert q.exhausted_windows('pool', reading, path=path, now=read_at) == {'five_hour'}
+    assert q.exhausted_windows('pool', reading, path=path, now=reset) == set()
+
+
 def test_account_wide_latch_narrows_to_exhausted_windows_and_reset_releases(tmp_path):
     path = tmp_path / 'quota.json'
     q.record('agy', 'quota exhausted', at=RECENT, path=path)

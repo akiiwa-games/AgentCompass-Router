@@ -7,7 +7,8 @@ stay usable. A latched window is released by a
 successful reading newer than the latch that shows it under 100% used, by that
 reading's reset time passing, or by an explicit clear; an account-wide latch narrows
 to the windows such a reading shows exhausted. A pool's reading in which no member can
-take a turn (quota_pools.pool_stopped) releases and narrows nothing. No latch waits for a person (owner,
+take a turn (quota_pools.pool_stopped) releases and narrows nothing. Magpie pool quota readings cannot show
+inference reachability, so they never clear a confirmed latch early. No latch waits for a person (owner,
 2026-11-24): every latch is also due at a time (`due_at`), after which the next roll
 may pick its candidates again and so re-probes the quota: the reset the error itself
 states (`stated_reset`, the one parse of a vendor's sentence; an allowance with no
@@ -318,6 +319,11 @@ def exhausted_windows(account, usage=None, *, path=None, now=None, read_only=Fal
         if read_only:
             return set()
         return set() if clear(account, path=path, expected_observed_at=row['observed_at']) else latched
+    details = usage.get('usage_details')
+    if isinstance(details, dict) and details.get('kind') == 'magpie_pool':
+        # Usage is read from individual accounts, not from successful inference through the gateway. Apparent room
+        # does not overturn a confirmed exhaustion until the provider reset (or the usual timed re-probe above).
+        return latched
     fetched = _time(usage.get('fetched_at'))
     observed = _time(row.get('observed_at'))
     readings = {w['id']: w for w in usage.get('windows') or [] if isinstance(w, dict) and isinstance(w.get('id'), str)}
