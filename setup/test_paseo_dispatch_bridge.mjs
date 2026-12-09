@@ -13,7 +13,7 @@ import {execute, project, normalizeProviderModels, notificationStep, notificatio
   workedBeforeRetrying, endedOnReply, turnFailure, followupEnding, followupStreamEnding, claimFollowupWatch, saveFollowupFailure, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
   attemptsNote, notificationFile, agentResumed, settleArgv, settleBeforeExit, enterRecovery, leaveRecovery, reviveRetryWatch,
   finalReplyText, reportSection, composeNotice, notifyEnd, hostFailure, hostFailureClass, CONDITIONS, RECORDED_ENDS,
-  BridgeError, createClient, continuationVerdict, REPORT_INLINE_LIMIT, REPORT_SUMMARY_LIMIT, sendNotice} from './paseo_dispatch_bridge.mjs';
+  BridgeError, createClient, continuationVerdict, PASEO_CLIENT_VERSION, REPORT_INLINE_LIMIT, REPORT_SUMMARY_LIMIT, sendNotice} from './paseo_dispatch_bridge.mjs';
 
 const notifier = async () => ({status: 'watching', pid: 123, state_file: 'fixture.json'});
 
@@ -28,6 +28,12 @@ if (!sdkRoot) throw new Error('Paseo bridge dependencies are missing in ' + sdkC
   '. Run: npm --prefix setup/paseo-bridge ci, or set ROUTER_PASEO_SDK_ROOT.');
 const require = createRequire(path.join(path.resolve(sdkRoot), '_test.cjs'));
 const {SessionInboundMessageSchema} = await import(pathToFileURL(require.resolve('@getpaseo/protocol/messages')).href);
+
+// The daemon gates behaviour on the hello's `appVersion`, so the bridge names the client the manifest pins.
+test('the hello names the pinned @getpaseo/client version', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('./paseo-bridge/package.json', import.meta.url), 'utf8'));
+  assert.equal(PASEO_CLIENT_VERSION, manifest.dependencies['@getpaseo/client']);
+});
 
 test('SDK creation uses its documented fields, parentage and idempotency', async () => {
   let calls = 0;
@@ -1866,7 +1872,7 @@ test('a relabel whose outcome is not known is put back before the resume is repo
 const sdkModule = await import(pathToFileURL(require.resolve('@getpaseo/client/internal/daemon-client')).href);
 const {WebSocket: SdkWebSocket, WebSocketServer: SdkWebSocketServer} = require('ws');
 const sdkClient = (url, extra = {}) => new sdkModule.DaemonClient({url, clientId: randomUUID(), clientType: 'cli',
-  appVersion: '0.11.2', localCredential: () => 'x', reconnect: {enabled: false}, ...extra,
+  appVersion: PASEO_CLIENT_VERSION, localCredential: () => 'x', reconnect: {enabled: false}, ...extra,
   webSocketFactory: (target, config) => new SdkWebSocket(target, {headers: config?.headers, protocols: config?.protocols})});
 const closedPort = async () => {
   const probe = net.createServer();

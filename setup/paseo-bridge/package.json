@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "dependencies": {
-    "@getpaseo/client": "0.11.2",
+    "@getpaseo/client": "0.20.0",
     "ws": "8.22.0"
   }
 }
