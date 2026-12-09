@@ -508,6 +508,13 @@ class DetectionTests(HomeCase):
         self.assertFalse(names["codex"]["signed_in"])
 
 
+    def test_the_proxy_variables_reach_detection(self):
+        # Rule (onboard.detection_environ): the proxy variables pass through; they name no account.
+        source = {"PATH": "", "HTTPS_PROXY": "http://127.0.0.1:7890", "no_proxy": "localhost"}
+        env = onboard.detection_environ(self.home, source)
+        self.assertEqual((env["HTTPS_PROXY"], env["no_proxy"]), ("http://127.0.0.1:7890", "localhost"))
+
+
 class OverrideTests(HomeCase):
     def detection(self):
         return {"accounts": [{"name": "claude", "signed_in": True}, {"name": "opencode", "signed_in": None},

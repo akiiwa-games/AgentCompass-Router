@@ -61,7 +61,9 @@ def detection_environ(home: Path, environ: dict | None = None) -> dict:
     """
     source = dict(os.environ if environ is None else environ)
     env = {"PATH": source.get("PATH", "")}
-    for key in ("SYSTEMROOT", "PATHEXT", "TEMP", "TMP"):
+    # The proxy variables carry no account: a machine that reaches providers only through a proxy needs them.
+    proxies = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+    for key in ("SYSTEMROOT", "PATHEXT", "TEMP", "TMP", *proxies):
         if source.get(key):
             env[key] = source[key]
     env.update(ROUTER_PROVIDER_HOME=str(home), ROUTER_STATE_DIR=str(home / ".agent-compass"),
