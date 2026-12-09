@@ -278,17 +278,27 @@ def unreplayable(row: dict) -> bool:
     return snapshot_result(row) is None and profile_invalid(row.get("profile"))
 
 
+NAMED_ROUTE_NOTE = "点名路由「{0}」，未经评分；路由原选 {1}"
+
+
+def named_route(row: dict) -> bool:
+    """A route the caller named (a ledger `record` row of a constraint, `agentcompass record`): a decision too, made
+    without the router's ranking, so it is listed but has nothing to replay."""
+    return row.get("stage") == "record" and bool(row.get("constraint")) and isinstance(row.get("bundle"), dict)
+
+
 def recent_ledger_with_skipped(limit: int = 30, path: Path | None = None) -> tuple[list[dict], int]:
-    """The latest valid plan decisions (newest first) and the count of skipped older-shape rows."""
+    """The latest valid plan decisions and named routes (newest first) and the count of skipped older-shape rows."""
     modules()
     import decision_ledger
     import state_upgrade
     rows = decision_ledger.read_ledger(path) if path else decision_ledger.read_ledger()
-    plans = [r for r in rows if isinstance(r, dict) and r.get("stage") == "plan" and r.get("choice")]
+    plans = [r for r in rows if isinstance(r, dict)
+             and ((r.get("stage") == "plan" and r.get("choice")) or named_route(r))]
     valid = []
     skipped = 0
     for r in plans:
-        if state_upgrade.row_has_old_profile(r) or unreplayable(r):
+        if not named_route(r) and (state_upgrade.row_has_old_profile(r) or unreplayable(r)):
             skipped += 1
         else:
             valid.append(r)
@@ -304,6 +314,10 @@ def ledger_summary(row: dict) -> dict:
     objective = " ".join(str(row.get("objective") or row.get("task_id") or "").split())
     if objective.startswith("#"):
         objective = objective.lstrip("# ")
+    if named_route(row):
+        return {"at": local, "objective": objective[:48], "kind": row.get("kind") or "—",
+                "choice": row["bundle"].get("bundle_id") or "—", "kind_label": _tr("点名"),
+                "choice_label": display_names.candidate_label(row["bundle"]), "margin": None, "unreplayable": False}
     stale = unreplayable(row)
     return {"at": local, "objective": (f"{_tr(UNREPLAYABLE_NOTE)} · {objective}" if stale else objective)[:48],
             "kind": row.get("kind") or "—", "choice": row.get("choice") or "—",
@@ -396,7 +410,12 @@ def simulate(objective: str, hours: float, local_only: bool = False, needs_visua
 
 
 def replay(row: dict) -> dict:
-    """Use an immutable candidate snapshot when present; a row without one replans from its recorded profile."""
+    """Use an immutable candidate snapshot when present; a row without one replans from its recorded profile. A named
+    route has no ranking: its note says what was named and what the router would have chosen."""
+    if named_route(row):
+        return {"choice": None, "ranking": [], "theatre_source": "unreplayable",
+                "replay_note": _tr(NAMED_ROUTE_NOTE).format(row.get("basis") or row.get("constraint"),
+                                                            row.get("router_choice") or "—")}
     snapshot = snapshot_result(row)
     if snapshot is not None:
         if "quota_line" not in snapshot:

@@ -230,6 +230,8 @@ EN = {
     '可选': 'Eligible',
     '评分完成：{0} 个候选，胜出 {1}': 'Scored {0} candidates; winner: {1}',
     '旧记录缺字段，无法重放': 'Old record is missing fields and cannot be replayed',
+    '点名': 'Named',
+    '点名路由「{0}」，未经评分；路由原选 {1}': 'Named route "{0}", not scored; the router would have chosen {1}',
     '（小模型 {0} · {1}ms）': ' (Scorer {0} · {1}ms)',
     '{0} 被拦截：{1}': '{0} blocked: {1}',
     '刷新额度': 'Refresh Quota',

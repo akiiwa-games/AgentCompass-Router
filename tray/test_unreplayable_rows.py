@@ -1,7 +1,9 @@
 """A ledger row whose profile the classifier's current schema rejects (an older row without the split answer or the category demand) cannot be replayed honestly."""
+import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -64,6 +66,23 @@ class UnreplayableRowTests(unittest.TestCase):
         self.assertTrue(router_data.ledger_summary(row_of(MISSING_FLAGS))["unreplayable"])
         self.assertTrue(router_data.ledger_summary(row_of(MISSING_DEMAND))["unreplayable"])
         self.assertFalse(router_data.ledger_summary(row_of(CURRENT))["unreplayable"])
+
+    def test_a_named_route_is_listed_with_its_note_and_nothing_to_replay(self):
+        # Rule: a route the caller named (a ledger `record` row of a constraint) is a decision the list shows, by the
+        # bundle named; it has no ranking, so its replay is the note of what was named and what the router chose.
+        named = {"stage": "record", "source": "constraint_record", "at": "2026-10-02T00:00:00+00:00",
+                 "objective": "review the change", "constraint": "user_override", "basis": "use agy",
+                 "router_choice": "opus55_medium", "choice": "constraint",
+                 "bundle": {"bundle_id": "carbon_medium", "account": "antigravity", "model": "gemini-4-carbon",
+                            "effort": "medium"}}
+        ledger = Path(self.enterContext(tempfile.TemporaryDirectory())) / "ledger.jsonl"
+        ledger.write_text("".join(json.dumps(r) + "\n" for r in (row_of(CURRENT), named)), encoding="utf-8")
+        rows, skipped = router_data.recent_ledger_with_skipped(path=ledger)
+        self.assertEqual(([r["stage"] for r in rows], skipped), (["record", "plan"], 0))
+        self.assertEqual(router_data.ledger_summary(named)["choice"], "carbon_medium")
+        result = router_data.replay(named)
+        self.assertEqual((result["theatre_source"], result["ranking"]), ("unreplayable", []))
+        self.assertIn("opus55_medium", result["replay_note"])
 
     def test_build_task_refuses_rather_than_reclassifies(self):
         allocator, _ = router_data.modules()
