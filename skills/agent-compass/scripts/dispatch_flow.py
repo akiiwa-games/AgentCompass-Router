@@ -441,10 +441,15 @@ def ensure_watcher(row, *, host=None, retry_at=None):
 
 
 def start_followup_watch(dispatch_id, agent_id, parent_id, baseline):
-    """Arm the terminal-only observer before a gated Paseo continuation; never send or change a turn."""
+    """Arm the terminal-only observer before a gated Paseo continuation; never send or change a turn. A turn counts
+    when its prompt is newer than `baseline`, the worker's last prompt; a worker whose record carries none (Paseo writes
+    `lastUserMessageAt` only after a later prompt) is read from the dispatch's release, which its first turn precedes."""
     import provider_retry
-    if not provider_retry.enabled() or not registry.followup_watch_row(dispatch_id, agent_id, parent_id):
+    row = provider_retry.enabled() and registry.followup_watch_row(dispatch_id, agent_id, parent_id)
+    if not row:
         return False
+    if not (isinstance(baseline, str) and baseline):
+        baseline = row['released_at']
     bridge = Path(os.environ.get('ROUTER_PASEO_BRIDGE') or _DEFAULT_BRIDGE)
     if bridge.resolve() != _DEFAULT_BRIDGE.resolve():
         return False

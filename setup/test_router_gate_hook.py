@@ -4346,3 +4346,19 @@ def test_followup_start_never_waits_for_the_detached_connection():
         assert time.monotonic() - started < 0.25
     worker.wait.assert_not_called()
     assert '--watch-followup' in spawn.call_args.args[0]
+
+
+def test_a_first_followup_without_a_prompt_stamp_is_read_from_the_release():
+    # Rule (dispatch_flow.start_followup_watch): a worker record without lastUserMessageAt (Paseo writes it only after a
+    # later prompt) still arms the observer, with the dispatch's release as the baseline its first turn precedes.
+    flow = gate.router_module('dispatch_flow')
+    env = {k: v for k, v in os.environ.items() if k not in ('ROUTER_PROVIDER_RETRY', 'ROUTER_PASEO_BRIDGE')}
+    row = {'state': 'completed', 'released_at': '2026-12-08T13:00:00Z'}
+    with mock.patch.dict(os.environ, env, clear=True), \
+            mock.patch.object(flow.registry, 'followup_watch_row', return_value=row), \
+            mock.patch.object(flow.subprocess, 'Popen') as spawn:
+        assert flow.start_followup_watch('d1', 'worker', 'parent', None)
+    assert spawn.call_args.args[0][-1] == '2026-12-08T13:00:00Z'
+    with mock.patch.object(flow, 'start_followup_watch') as observe:
+        gate.observe_admitted_paseo_turn('worker', {'labels': {'router.dispatch_id': 'd1', 'router.parent_id': 'parent'}})
+    observe.assert_called_once_with('d1', 'worker', 'parent', None)

@@ -2214,7 +2214,7 @@ def observe_admitted_paseo_turn(agent_id, doc):
     labels = agent_labels(doc)
     dispatch_id, parent_id = labels.get('router.dispatch_id'), labels.get('router.parent_id')
     baseline = doc.get('lastUserMessageAt')
-    if not all(isinstance(value, str) and value for value in (dispatch_id, parent_id, baseline)):
+    if not all(isinstance(value, str) and value for value in (dispatch_id, parent_id)):
         return
     try:
         router_module('dispatch_flow').start_followup_watch(dispatch_id, agent_id, parent_id, baseline)
