@@ -846,12 +846,13 @@ class QuotaPage:
         refreshable = bool(widgets.get("refreshable"))
         clear = widgets.get("clear")
         if clear is not None:
-            pool = card.get("retry_clear_pool") if card.get("retry_hold") else None
+            shown = card.get("retry_clearable")
+            pool = card.get("retry_clear_pool") if shown else None
             clear.hold_pool = pool
             clear.configure(text=_tr("清除 {0}").format(pool) if pool else _tr("清除"))
             if widgets.get("clear_layout") == "grid":
-                clear.grid() if card.get("retry_hold") else clear.grid_remove()
-            elif card.get("retry_hold"):
+                clear.grid() if shown else clear.grid_remove()
+            elif shown:
                 clear.pack(side="left")
             else:
                 clear.pack_forget()

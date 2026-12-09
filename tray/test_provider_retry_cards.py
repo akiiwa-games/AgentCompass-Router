@@ -54,6 +54,17 @@ class ProviderRetryCardTests(unittest.TestCase):
         self.assertNotIn('成功派发', card['badge'])
         self.assertNotEqual(panel_quota.card_title(card), card['label'])   # the card itself says it is in trouble
 
+    def test_an_authentication_hold_gives_the_sign_in_advice_and_no_clear_link(self):
+        # Rule (router_data.retry_hold_text, retry_clearable): an inference authentication hold ends by time only
+        # (provider_retry.clear leaves it), so the card says where to sign in and offers no clear link.
+        observed = datetime.now(timezone.utc) - timedelta(minutes=1)
+        card = self.card({'opencode': {'account': 'opencode', 'model': None, 'scope': 'account', 'sign_in_at': 'magpie',
+                                       'failure_code': 'provider_turn_failed', 'observed_at': observed.isoformat()}})
+        self.assertTrue(card['retry_hold'])
+        self.assertFalse(card['retry_clearable'])
+        self.assertIn('请在 magpie 重新登录', card['badge'])
+        self.assertNotIn('清除', card['badge'])
+
     def test_a_model_hold_names_the_model_and_its_next_retry(self):
         retry = datetime.now(timezone.utc) + timedelta(minutes=4)
         card = self.card({'opencode/glm-5.3-flash-free': {'account': 'opencode', 'model': 'glm-5.3-flash-free',
@@ -92,10 +103,10 @@ class ProviderRetryCardTests(unittest.TestCase):
         clear = Mock()
         widgets = {'clear': clear, 'clear_layout': 'pack', 'windows': [], 'refreshable': False}
         card = {'account': 'opencode', 'label': 'OpenCode', 'kind': 'warn', 'badge': 'x', 'windows': [],
-                'retry_hold': True}
+                'retry_hold': True, 'retry_clearable': True}
         panel_quota.QuotaPage.fill_quota_card(widgets, card)
         clear.pack.assert_called_once_with(side='left')
-        panel_quota.QuotaPage.fill_quota_card(widgets, {**card, 'retry_hold': False})
+        panel_quota.QuotaPage.fill_quota_card(widgets, {**card, 'retry_hold': False, 'retry_clearable': False})
         clear.pack_forget.assert_called_once_with()
         grid = Mock()
         panel_quota.QuotaPage.fill_quota_card({'clear': grid, 'clear_layout': 'grid', 'windows': [], 'refreshable': False},

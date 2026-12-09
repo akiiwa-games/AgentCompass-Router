@@ -1014,6 +1014,7 @@ def account_cards() -> list[dict]:
         cards.append({"account": name, "label": spec.get("label") or account_label(name, account_family(name, row)),
                       "badge": text, "kind": kind,
                       "status": status, "status_reason": (row or {}).get("reason"), "retry_hold": bool(held),
+                      "retry_clearable": bool(held) and retry_clearable(retry_holds, name),
                       "retry_clear_pool": retry_clear_pool(retry_holds, name) if held else None,
                       "last_success_at": (row or {}).get("last_success_at"),
                       "fetched_at": fetched_at,
@@ -2011,7 +2012,13 @@ def retry_hold_text(holds: dict, account: str) -> str | None:
                                        retry_hold_pool(v) or v.get("model") or "")):
         message = entry.get("message") or _tr("无提供方消息")
         pool = retry_hold_pool(entry)
-        if pool:
+        if "sign_in_at" in entry:
+            # An inference authentication hold ends by time only (provider_retry.clear leaves it): no clear link.
+            place = entry.get("sign_in_at")
+            notes.append((_tr("推理登录失效，整个账号已排除派发：请在 {0} 重新登录（{1} 自动恢复）").format(place, _retry_due(entry))
+                          if place else _tr("推理登录失效，整个账号已排除派发：请重新登录该账号（{0} 自动恢复）").format(
+                              _retry_due(entry))))
+        elif pool:
             notes.append(_tr("{0}，额度池 {1} 已排除派发：{2}（下次重试 {3}，或点卡片上的“清除 {1}”）").format(
                 _retry_what(entry), pool, message, _retry_due(entry)))
         elif entry.get("model") is None:
@@ -2021,6 +2028,11 @@ def retry_hold_text(holds: dict, account: str) -> str | None:
             notes.append(_tr("{0} {1}，已排除派发：{2}（下次重试 {3}）").format(
                 model_label(entry["model"]), _retry_what(entry), message, _retry_due(entry)))
     return "；".join(notes) or None
+
+
+def retry_clearable(holds: dict, account: str) -> bool:
+    """Whether the card's clear link can drop something: a hold of the account other than an authentication hold."""
+    return any(v.get("account") == account and "sign_in_at" not in v for v in holds.values())
 
 
 def clear_retry_holds(account: str, pool: str | None = None) -> bool:

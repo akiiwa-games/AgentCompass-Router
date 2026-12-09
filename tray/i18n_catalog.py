@@ -97,6 +97,10 @@ EN = {
     '没有需要清除的提供方失败标记': 'No provider failure hold to clear',
     '{0}，整个账号已排除派发：{1}（下次重试 {2}，或点卡片上的“清除”）':
         '{0}, whole account excluded from dispatch: {1} (next retry {2}, or press Clear on the card)',
+    '推理登录失效，整个账号已排除派发：请在 {0} 重新登录（{1} 自动恢复）':
+        'Inference sign-in failed, whole account excluded from dispatch: sign in again in {0} (back by itself {1})',
+    '推理登录失效，整个账号已排除派发：请重新登录该账号（{0} 自动恢复）':
+        'Inference sign-in failed, whole account excluded from dispatch: sign in to the account again (back by itself {0})',
     '默认分': 'Default score',
     '估价': 'Estimated price',
     '未验证': 'Unverified',
