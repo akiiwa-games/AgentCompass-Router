@@ -404,6 +404,13 @@ def preview(state, chosen):
     return out
 
 
+def inline_patch(state, chosen, abilities, writing):
+    """Only a clean fetched base can be reconstructed exactly without retaining an overlay."""
+    return (writing and chosen['mode'] == 'fetch' and not state['changed'] and not state['deleted']
+            and not chosen.get('overlay') and (abilities.get('transfer_repository') or {}).get('form') == 'archive'
+            and (abilities.get('transfer_repository') or {}).get('files_bytes')) or None
+
+
 def manifest(state, chosen, abilities, writing):
     """What the runner was shown, for the return: `files` holds the digest of every file it saw as the workspace holds it
     (the packet's files; with a fetch, also every file of the commit unchanged here). A returned file replaces only a
@@ -424,7 +431,9 @@ def manifest(state, chosen, abilities, writing):
                        - set(packet(state, chosen))) if chosen['mode'] == 'transfer' else None)
     # The import form pushes in the launch's own command, right before it sends (record_push adds the tree then).
     pushed = chosen.get('pushed') or ({**chosen['planned'], 'tree': None} if chosen.get('planned') else {})
-    return {'schema': 'agent-compass.workspace-transfer/1', 'root': state['dir'], 'apply': bool(writing),
+    patch_bound = inline_patch(state, chosen, abilities, writing)
+    return {**({'inline_patch': {'commit': state['commit'], 'bound': patch_bound}} if patch_bound else {}),
+            'schema': 'agent-compass.workspace-transfer/1', 'root': state['dir'], 'apply': bool(writing),
             'mode': chosen['mode'], 'commit': state['commit'] if chosen['mode'] in ('fetch', 'transfer') else None,
             # The tree the runner must report (section): the return is taken only from a reply that shows it. With a
             # return branch, the files it was given (entries) are what its change is applied to before anything is
@@ -515,6 +524,17 @@ def section(state, chosen, abilities, writing):
         lines.append('- Return every file you create or change, complete, in the File Return Format below, with its path '
                      'relative to the workspace root; return no file you did not change. Push nothing and open no pull '
                      'request.')
+        if inline_patch(state, chosen, abilities, writing):
+            lines += [
+                '- If whole files are too large for the reply, send one patch instead (no file blocks). Stage only '
+                'the intended changes. Generate the raw patch with '
+                '`git diff --cached --binary --full-index --no-renames <fetched-commit>` '
+                '(or use that diff between the fetched commit and your new commit).',
+                '- Emit `=== PATCH: base=<fetched-commit> tree=<result-tree> gzip+base64 ===`, '
+                'then base64 of the gzip-compressed raw patch, then `=== END PATCH ===` on its own line. '
+                'Use the full commit hash and the full result tree hash (`git write-tree` for staged changes, '
+                'or `git rev-parse HEAD^{tree}` after committing).',
+            ]
     else:
         lines.append('- This work only reports: return no files.')
     lines.append('- End your reply with one line `Verified on: <OS and version>, <language runtime and version>` read from '

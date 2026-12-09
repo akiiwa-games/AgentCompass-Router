@@ -28,6 +28,9 @@ import unpack_files
 
 PATCH = 'change.patch'
 RESULT_TREE = re.compile(r'^\W*RESULT TREE[ \t]+([0-9a-f]{40})\W*$', re.M)
+INLINE_PREFIX = '=== PATCH:'
+INLINE_HEADER = re.compile(r'=== PATCH: base=([0-9a-f]{40}) tree=([0-9a-f]{40}) gzip\+base64 ===')
+INLINE_END = '=== END PATCH ==='
 READ_MARK = 'return-read'      # beside the manifest: the returned change was read (it may now be removed there)
 GIT_SECONDS = 120
 
@@ -104,7 +107,7 @@ def _not_text(data):
     return False
 
 
-def changes(root, transfer, patch, tree):
+def changes(root, transfer, patch, tree, *, admitted=None):
     """Apply `patch` to the files the runner was given, in a scratch repository that reads the workspace's objects, and
     check that it gives `tree`. Returns [(path, new mode or None when removed, bytes as git keeps them or None, bytes
     as they would be checked out here or None, problem or None)] for each file the change touches; `problem`
@@ -117,8 +120,11 @@ def changes(root, transfer, patch, tree):
         _git('init', '-q', scratch, env=_env())
         (Path(scratch) / '.git' / 'objects' / 'info' / 'alternates').write_text(str(objects) + '\n', encoding='utf-8',
                                                                                 newline='\n')
-        rows = ''.join(f'{mode} blob {blob}\t{path}\n' for path, mode, blob in transfer['entries'])
-        _git('update-index', '--index-info', data=rows.encode('utf-8'), env=env, cwd=scratch)
+        if transfer.get('commit'):
+            _git('read-tree', transfer['commit'], env=env, cwd=scratch)
+        else:
+            rows = ''.join(f'{mode} blob {blob}\t{path}\n' for path, mode, blob in transfer['entries'])
+            _git('update-index', '--index-info', data=rows.encode('utf-8'), env=env, cwd=scratch)
         base = _git('write-tree', env=env, cwd=scratch).decode().strip()
         if base != transfer['tree']:
             raise Refused(f"the files the runner was given give tree {base} here, not {transfer['tree']}")
@@ -144,6 +150,9 @@ def changes(root, transfer, patch, tree):
                 name = path.decode('utf-8')
             except UnicodeDecodeError:
                 out.append((path.decode('utf-8', 'backslashreplace'), None, None, None, 'not_utf8_name'))
+                continue
+            if admitted is not None and name not in admitted and status != 'A':
+                out.append((name, None, None, None, 'left_out'))
                 continue
             if status == 'D':
                 out.append((name, None, None, None, None))
@@ -194,17 +203,69 @@ def collect(message, manifest, saved_dir, get=github_return.gh_get):
             raise
         saved.write_bytes(patch)
         _mark(saved_dir)            # saved here first: from now on a collection reads it from here
+    return apply_checked(manifest, transfer, patch, tree, binary=returns.get('binary'))
+
+
+def has_inline(message):
+    for line in message.splitlines():
+        if unpack_files.HEADER.fullmatch(line):
+            return False
+        if line.startswith(INLINE_PREFIX) or line == INLINE_END:
+            return True
+    return False
+
+
+def collect_inline(message, manifest):
+    spec = manifest.get('inline_patch')
+    if not spec or manifest.get('mode') != 'fetch':
+        raise Refused('the workspace manifest did not offer an inline patch on a fetched commit')
+    lines = message.splitlines()
+    headers = [i for i, line in enumerate(lines) if line.startswith(INLINE_PREFIX)]
+    ends = [i for i, line in enumerate(lines) if line == INLINE_END]
+    if (len(headers) != 1 or len(ends) != 1 or ends[0] <= headers[0]
+            or not (header := INLINE_HEADER.fullmatch(lines[headers[0]]))
+            or any(unpack_files.HEADER.fullmatch(line) for line in lines)):
+        raise Refused('expected exactly one inline patch block and no file blocks')
+    commit, tree = header.groups()
+    if commit != spec['commit'] or commit != manifest['commit']:
+        raise Refused('the inline patch names a different base from the fetched commit')
+    bound = spec['bound']
+    if sum(map(len, lines[headers[0] + 1:ends[0]])) > 4 * ((bound + 2) // 3):
+        raise Refused(f'the encoded inline patch exceeds the {bound}-byte patch bound')
+    try:
+        zipped = base64.b64decode(''.join(lines[headers[0] + 1:ends[0]]), validate=True)
+        unzip = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        patch = unzip.decompress(zipped, bound + 1)
+        if len(patch) > bound:
+            raise Refused(f'the inline patch expands beyond {bound} bytes')
+        if not unzip.eof or unzip.unused_data:
+            raise ValueError('expected one complete gzip stream')
+    except Refused:
+        raise
+    except (ValueError, zlib.error) as exc:
+        raise Refused(f'the inline patch did not decode: {exc}') from None
+    root = Path(manifest['root']).resolve()
+    base = _git('rev-parse', commit + '^{tree}', cwd=root, env=_env()).decode().strip()
+    return apply_checked(manifest, {'commit': commit, 'tree': base}, patch, tree, binary=False, strict=True)
+
+
+def apply_checked(manifest, transfer, patch, tree, *, binary, strict=False):
     root = Path(manifest['root']).resolve()
     shown = manifest.get('files') or {}
     planned, seen = [], set()
-    for name, mode, kept, here, problem in changes(root, transfer, patch, tree):
+    withheld = set(manifest.get('left_out') or ())
+    for name, mode, kept, here, problem in changes(root, transfer, patch, tree,
+                                                   admitted=shown if strict else None):
+        if name in withheld:
+            planned.append((name, 'left_out', None, None))
+            continue
         if problem:
             planned.append((name, problem, None, None))
             continue
         if mode is not None and here is None:
             planned.append((name, 'not_a_file', None, None))
             continue
-        if kept is not None and not returns.get('binary') and _not_text(kept):
+        if kept is not None and not binary and _not_text(kept):
             planned.append((name, 'binary', None, None))
             continue
         status, target = unpack_files.admit(root, shown, name, here)
@@ -213,7 +274,7 @@ def collect(message, manifest, saved_dir, get=github_return.gh_get):
         elif status is None:
             status = blocked(root, target, here is None)
         planned.append((name, status, target, here))
-    if any(status == 'blocked' for _, status, _, _ in planned):
+    if any(status == 'blocked' or (strict and status not in (None, 'same')) for _, status, _, _ in planned):
         # What can be known before writing says not every admitted file can be written: none is.
         return [(name, 'held' if status is None else status) for name, status, _, _ in planned]
     return [write(root, name, status, target, here) for name, status, target, here in planned]

@@ -319,8 +319,12 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     try:
         # Work that went through the transfer repository and changes the workspace returns as one patch on the
         # return branch (return_change); any other returns its files as blocks in the reply.
-        results = (return_change.collect(message, manifest, manifest_path.parent) if returned
-                   else unpack_files.apply(message, manifest))
+        if returned:
+            results = return_change.collect(message, manifest, manifest_path.parent)
+        elif manifest.get("apply") and return_change.has_inline(message):
+            results = return_change.collect_inline(message, manifest)
+        else:
+            results = unpack_files.apply(message, manifest)
     except return_change.Refused as exc:
         print(f"ERROR: nothing was written: {exc}. The reply is kept at {saved}"
               + ("; the next run of this command reads the returned change again" if isinstance(exc, return_change.NotFetched)

@@ -89,6 +89,48 @@ class ACollectedChangeIsTheRunnersChangeToTheCommitItWasGiven(unittest.TestCase)
         with mock.patch.object(unpack_files, 'git_ignores', return_value=False):
             return return_change.collect(message, manifest or self.manifest, self.saved, get=get)
 
+    def inline_reply(self, *, result=None):
+        commit = git(self.ws, 'rev-parse', 'HEAD').decode().strip()
+        git(self.runner.dir, 'add', '-A')
+        patch = git(self.runner.dir, 'diff', '--cached', '--binary', '--full-index', '--no-renames', self.tree)
+        made = git(self.runner.dir, 'write-tree').decode().strip()
+        block = base64.encodebytes(gzip.compress(patch, mtime=0)).decode()
+        self.manifest.update(mode='fetch', commit=commit, inline_patch={'commit': commit, 'bound': 1000000})
+        del self.manifest['transfer']
+        return f'=== PATCH: base={commit} tree={result or made} gzip+base64 ===\n{block}=== END PATCH ===\n'
+
+    def test_inline_patch_is_collected_by_the_workspace_status_path(self):
+        import contextlib
+        import io
+        import json
+        import run_dot_task
+
+        (self.runner.dir / 'doc.md').write_bytes(b'updated\n')
+        reply = self.inline_reply()
+        manifest = self.saved / 'manifest.json'
+        manifest.write_text(json.dumps(self.manifest), encoding='utf-8')
+        holder = mock.Mock(hold_external_workspace=mock.Mock(return_value=None))
+        with mock.patch.object(run_dot_task, '_registry', return_value=(holder, self.saved / 'db')), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(run_dot_task.apply_workspace_reply(reply, manifest), 0)
+        self.assertEqual((self.ws / 'doc.md').read_bytes(), b'updated\n')
+
+    def test_inline_patch_with_wrong_result_tree_writes_nothing(self):
+        (self.runner.dir / 'doc.md').write_bytes(b'updated\n')
+        with self.assertRaisesRegex(return_change.Refused, 'not the tree'):
+            return_change.collect_inline(self.inline_reply(result='a' * 40), self.manifest)
+        self.assertEqual((self.ws / 'doc.md').read_bytes(), b'x\n=== END FILE ===\ny\n')
+
+    def test_inline_patch_cannot_modify_a_file_not_admitted_by_the_manifest(self):
+        (self.runner.dir / 'doc.md').write_bytes(b'updated\n')
+        (self.runner.dir / 'kept.txt').write_bytes(b'not admitted\n')
+        reply = self.inline_reply()
+        del self.manifest['files']['kept.txt']
+        self.assertEqual(dict(return_change.collect_inline(reply, self.manifest)),
+                         {'doc.md': 'held', 'kept.txt': 'left_out'})
+        self.assertEqual((self.ws / 'doc.md').read_bytes(), b'x\n=== END FILE ===\ny\n')
+        self.assertEqual((self.ws / 'kept.txt').read_bytes(), b'kept\n')
+
     def change(self):
         d = self.runner.dir
         (d / 'doc.md').write_bytes(b'x\n=== END FILE ===\nz\n')
