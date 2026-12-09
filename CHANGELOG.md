@@ -10,6 +10,8 @@ One entry per released tag, newest first. The full notes of each release are on 
 - A dispatched worker's later turns are watched like its first: a later turn that fails on quota, plan or authentication is recorded and latches or holds the account. The first follow-up turn is watched too.
 - A gateway pool's usage reading (a Magpie pool) no longer releases a confirmed quota latch before its reset: a member's room does not show whether inference reaches it.
 - The completion observer checks that a sighting is of the bound worker before it records a provider failure.
+- A worker started without Paseo (a CLI worker) that exits with an error is recorded as the provider failure of its turn, from the end of what it printed, so an account the provider refuses (a payment past due) is held instead of chosen again. Its claim lasts until the CLI itself ends.
+- Tray: the decision list also shows routes a session named (`点名`), with what the router would have chosen.
 - A Dot reply that returns a patch (when whole files are too large) is applied by `next_argv` only when it applies to the commit that was sent, gives the declared tree and touches only admitted files; otherwise nothing is written and the reason is printed. A task read the Dot refuses with HTTP 429 is reported open (exit 3) and retried within `--wait`, not as a failed task.
 - `roll --workspace` asks the git host whether a commit is publicly fetchable only when a remote runner could take the work.
 - Classifier: work that must use this machine's existing sign-in (a push with its GitHub credentials) is `local_only`; running existing tests once and reporting is read-only exploration.

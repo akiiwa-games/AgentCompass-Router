@@ -175,6 +175,7 @@ class RollNotificationTests(unittest.TestCase):
             with patch.object(subscription_cli, 'subscription_env', return_value={}),                     patch.object(roll, 'CLI_RUNS_DIR', Path(folder)), \
                     patch.object(roll, 'provider_definition', return_value=('codex', {})), \
                     patch.object(roll, 'cli_command', return_value=['fake-codex']), \
+                    patch.object(roll.shutil, 'which', return_value='fake-codex'), \
                     patch.object(roll.subprocess, 'Popen', return_value=process):
                 result, code = roll.cli(args, {'parent_id': 'parent', 'parent_host': 'native',
                     'parent_address': 'inbox'}, {'provider': 'codex', 'model': 'fixture'}, 'fixture')

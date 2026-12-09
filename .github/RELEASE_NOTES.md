@@ -3,6 +3,8 @@ AgentCompass v0.7.16 decides each launch on a quota reading taken for it, and st
 - **A launch reads the quota it is decided on.** The chosen route's quota is collected right before the launch (at most 20 s). If the fresh reading refuses it, the same `roll` picks the next route; a relaunch after a failed attempt does the same.
 - **A failed sign-in holds the account.** When a worker's turn ends because the provider or gateway cannot authenticate the account, the account takes no work for six hours or until it replies again. The tray card says where to sign in again.
 - **Later worker turns count.** A turn you give a dispatched worker later (`send_agent_prompt`) that fails on quota or sign-in is recorded like a first turn, so the router stops choosing that account.
+- **A refused CLI worker counts too.** A worker started without Paseo that exits on the provider's refusal (a payment past due, a used-up quota) is recorded, so the router stops choosing that account.
+- **Named routes in the tray.** The decision list shows the routes a session named itself, with the router's own choice.
 - **Gateway pools are not read as free.** A Magpie pool member that shows room no longer releases a used-up quota before its reset.
 - **Dot work comes back without hand steps.** A patch the Dot returns is checked against the commit it was given and written by `next_argv`; a rate-limited status read is reported as still open.
 - **Reference figures are fixed values** with source and date, and can be overridden locally in `reference-overrides.json`. `agentcompass data refresh` is gone.

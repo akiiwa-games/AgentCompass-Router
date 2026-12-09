@@ -1802,6 +1802,7 @@ class PinIdentityMatchesBundle(unittest.TestCase):
                     patch.object(account_fleet, 'load_accounts', return_value=proxy_fleet), \
                     patch.object(roll, 'CLI_RUNS_DIR', Path(td) / 'cli-runs'), \
                     patch.object(roll, 'cli_command', return_value=['claude-bin']), \
+                    patch.object(roll.shutil, 'which', return_value='claude-bin'), \
                     patch.object(roll.subprocess, 'Popen', return_value=fake_proc) as popen_mock:
                 cli_res, cli_code = roll.cli(
                     argparse.Namespace(workspace=None),
