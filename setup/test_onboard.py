@@ -83,6 +83,19 @@ class MarkerBlockTests(unittest.TestCase):
         self.assertEqual(sg.merge_block("generated\r\n", "generated\n"), (sg.make_block("generated"), "block"))
         self.assertEqual(sg.merge_block("old text", "new text", {sg.sha256("old text")}), (sg.make_block("new text"), "block"))
 
+    def test_a_record_of_the_whole_file_only_does_not_read_an_outside_edit_as_drift(self):
+        # Rule (merge_block block_recorded): a v0.7.15 manifest recorded only the whole file; an edit outside the block
+        # changed that digest, so the marked block is replaced (as v0.7.15 did) instead of reported as drift forever.
+        written, _ = sg.merge_block("# mine\n", "v1\n")
+        entry = {"sha256": sg.sha256(written)}
+        outside = written + "\n# added outside\n"
+        self.assertFalse(sg.block_recorded(entry))
+        merged, _ = sg.merge_block(outside, "v2\n", sg.last_written(entry), sg.block_recorded(entry))
+        self.assertIn("# added outside", merged)
+        self.assertIn("v2", merged)
+        with self.assertRaises(sg.BlockDrift):
+            sg.merge_block(outside, "v2\n", sg.last_written(entry))
+
     def test_a_block_edited_by_hand_is_left_alone(self):
         written, _ = sg.merge_block("# mine\n", "v1\n")
         recorded = {sg.sha256(written), sg.block_sha("v1\n")}

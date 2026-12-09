@@ -454,13 +454,16 @@ def block_sha(content: str) -> str:
     return sha256(content.replace(CRLF, LF).strip(LF))
 
 
-def merge_block(existing: str | None, content: str, last_written: set[str] | None = None) -> tuple[str, str]:
+def merge_block(existing: str | None, content: str, last_written: set[str] | None = None,
+                block_recorded: bool = True) -> tuple[str, str]:
     """Return ``(new_text, "block")``: ``existing`` with only the managed block set to ``content``.
 
     ``last_written`` holds the digests recorded when setup last wrote this text (None: setup never wrote it). When it is
     given and the current block (or, without markers, the whole file setup once wrote) matches none of them, the text
     was edited by hand: BlockDrift is raised and nothing is overwritten. A block that already equals ``content`` is
-    never drift. Raises ValueError when the file has an unbalanced begin marker.
+    never drift. ``block_recorded`` False says the record names only the whole file (a manifest of v0.7.15 or older):
+    an edit outside the block changes that digest, so a marked block is then replaced, as those versions did, and its
+    digest is recorded from now on. Raises ValueError when the file has an unbalanced begin marker.
     """
     block = make_block(content)
     if existing is None or not existing.strip():
@@ -469,7 +472,7 @@ def merge_block(existing: str | None, content: str, last_written: set[str] | Non
     if span is not None:
         current = existing[span[0] : span[1]]
         edited = current.replace(CRLF, LF).rstrip(LF) != block.replace(CRLF, LF).rstrip(LF)
-        if edited and last_written is not None and not (_managed_shas(existing, span) & last_written):
+        if edited and block_recorded and last_written is not None and not (_managed_shas(existing, span) & last_written):
             raise BlockDrift("the managed block was edited by hand since setup last wrote it")
         return existing[: span[0]] + block + existing[span[1] :], "block"
     if existing.replace(CRLF, LF) == content or (last_written is not None and sha256(existing) in last_written):
@@ -483,6 +486,11 @@ def last_written(entry: dict | None) -> set[str] | None:
     """The digests a manifest entry recorded for the text setup last wrote, or None when it never wrote it."""
     shas = {entry.get("block_sha256"), entry.get("sha256")} - {None} if entry else set()
     return shas or None
+
+
+def block_recorded(entry: dict | None) -> bool:
+    """Whether a manifest entry recorded the digest of the managed block itself (`block_sha256`), not only the file's."""
+    return bool(entry and entry.get("block_sha256"))
 
 
 def report_drift(where: str, rule_file: Path) -> None:
@@ -660,7 +668,7 @@ def unify_global_docs(homes: list[tuple[str, Path]] | None = None) -> None:
         entry = MANIFEST["docs"].get(key)
         existing = read_text(path)
         try:
-            new_text, mode = merge_block(existing, content, last_written(entry))
+            new_text, mode = merge_block(existing, content, last_written(entry), block_recorded(entry))
         except BlockDrift:
             report_drift(str(path), host_rules.overlay_dir(HOME) / host_rules.OVERLAY_FILES[kind])
             continue
@@ -733,7 +741,7 @@ def update_paseo_config() -> None:
     previous = daemon.get("appendSystemPrompt")
     try:
         new_prompt, mode = merge_block(previous if isinstance(previous, str) else None, content,
-                                       last_written(state.get("append")))
+                                       last_written(state.get("append")), block_recorded(state.get("append")))
     except BlockDrift:
         report_drift(f"{cfg_path} appendSystemPrompt", host_rules.overlay_dir(HOME) / host_rules.OVERLAY_FILES["daemon-append"])
         new_prompt, mode = previous, "skipped"
