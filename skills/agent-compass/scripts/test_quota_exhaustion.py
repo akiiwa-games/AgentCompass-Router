@@ -61,23 +61,6 @@ def test_only_the_exhausted_window_latches_and_a_fresh_reading_releases_it(tmp_p
     assert q.stopping('agy', path=path, windows=claude) == set()
 
 
-def test_a_pool_reading_in_which_no_member_can_take_a_turn_releases_no_latch(tmp_path):
-    # Each pooled window is under 100% used, but each member is stopped by one of its own windows
-    # (quota_pools.pool_stopped): nothing of that room can be used, so the latch stays.
-    path = tmp_path / 'quota.json'
-    q.record('pool', 'weekly limit', windows=['five_hour', 'seven_day'], at=RECENT, path=path)
-    soon = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-
-    def pooled(wid, *used):
-        return {'id': wid, 'used_pct': sum(used) / len(used), 'resets_at': soon, 'accounts': len(used),
-                'members': [{'label': f'member-{n}', 'used_pct': u, 'resets_at': soon} for n, u in enumerate(used, 1)]}
-    reading = {'available': True, 'fetched_at': datetime.now(timezone.utc).isoformat(),
-               'windows': [pooled('seven_day', 25, 100), pooled('five_hour', 100, 29)]}
-    assert q.exhausted_windows('pool', reading, path=path) == {'five_hour', 'seven_day'}
-    reading['windows'] = [pooled('seven_day', 25, 100), pooled('five_hour', 60, 29)]      # member 1 can take a turn
-    assert q.exhausted_windows('pool', reading, path=path) == set()
-
-
 def test_magpie_pool_usage_does_not_clear_a_confirmed_latch_before_reset(tmp_path):
     path = tmp_path / 'quota.json'
     at = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)

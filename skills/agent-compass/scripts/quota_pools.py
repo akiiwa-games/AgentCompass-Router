@@ -210,12 +210,6 @@ def turn_holds(account_spec, windows):
     return holds
 
 
-def pool_stopped(account_spec, windows):
-    """True when the account is a pool none of whose members can take a turn (`turn_holds`)."""
-    positions = {m.get('position') for w in _general_pooled(account_spec, windows) for m in w['members']}
-    return bool(positions) and positions <= set(turn_holds(account_spec, windows))
-
-
 def _held_reading(member, hold):
     """One window of a member that cannot take a turn: nothing left until the member can (its own reading under `held`,
     which comes back then: after_reset). A window the member has no reading of stays unread."""
