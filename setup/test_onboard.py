@@ -78,10 +78,21 @@ class MarkerBlockTests(unittest.TestCase):
         self.assertEqual(replaced, "intro\n\n" + sg.make_block("v2") + "\noutro\n")
         self.assertEqual(sg.merge_block(replaced, "v2\n")[0], replaced)      # idempotent
 
-    def test_generated_text_is_wholly_managed(self):
-        self.assertEqual(sg.merge_block("generated\n", "generated\n"), ("generated\n", "whole"))
-        self.assertEqual(sg.merge_block("generated\r\n", "generated\n"), ("generated\n", "whole"))
-        self.assertEqual(sg.merge_block("old text", "new text", recorded_whole_sha=sg.sha256("old text")), ("new text", "whole"))
+    def test_only_the_block_is_written_never_the_whole_file(self):
+        # A file equal to the generated text, or one setup once wrote whole, becomes the managed block.
+        self.assertEqual(sg.merge_block("generated\r\n", "generated\n"), (sg.make_block("generated"), "block"))
+        self.assertEqual(sg.merge_block("old text", "new text", {sg.sha256("old text")}), (sg.make_block("new text"), "block"))
+
+    def test_a_block_edited_by_hand_is_left_alone(self):
+        written, _ = sg.merge_block("# mine\n", "v1\n")
+        recorded = {sg.sha256(written), sg.block_sha("v1\n")}
+        outside = written + "\n# added outside\n"
+        self.assertIn("# added outside", sg.merge_block(outside, "v2\n", recorded)[0])   # edits outside are kept
+        with self.assertRaises(sg.BlockDrift):
+            sg.merge_block(written.replace("v1", "v1 edited"), "v2\n", recorded)
+        with self.assertRaises(sg.BlockDrift):                                        # written whole once, then edited
+            sg.merge_block("generated, edited\n", "v2\n", {sg.sha256("generated\n")})
+        self.assertEqual(sg.merge_block(sg.make_block("v2"), "v2\n", {"other"})[0], sg.make_block("v2"))
 
     def test_unbalanced_marker_is_refused(self):
         with self.assertRaises(ValueError):
@@ -131,10 +142,13 @@ class RuleSourceTests(HomeCase):
         self.write(".agent-compass/host-rules/shared.md", legacy)
         rendered = legacy.replace("@@ROUTER_HOOK_SCRIPT@@", host_rules.ROUTER_HOOK_SCRIPT)
         claude = self.write(".claude/CLAUDE.md", rendered)
-        before = claude.read_bytes()
         self.sync()
-        self.assertEqual(claude.read_bytes(), before)           # whole-file managed: no markers added
-        self.assertEqual(self.backups(), [])                    # nothing changed, nothing backed up
+        self.assertEqual(claude.read_text(encoding="utf-8"), sg.make_block(rendered))   # same text, now in the block
+        after = claude.read_bytes()
+        self.sync()
+        self.assertEqual(claude.read_bytes(), after)            # a second run changes nothing
+        self.quiet(sg.uninstall)
+        self.assertEqual(claude.read_text(encoding="utf-8"), rendered)   # uninstall gives the file back, not deletes it
 
 
 @pytest.mark.slow

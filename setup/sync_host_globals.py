@@ -5,9 +5,9 @@ What it touches, and how it stays reversible:
 * Which harness homes are touched comes from a single scan: ``provider_inventory.discover(home=HOME, environ=...)``,
   paired with ``FAMILY_SPECS`` below (one per-family table of global instruction files, rule kinds, skills layout and
   hook locations).
-* Global rule files (~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ...) get a managed block between
-  ``<!-- agentcompass:begin -->`` and ``<!-- agentcompass:end -->``; everything outside it is preserved. A file that
-  already equals the generated text is treated as wholly managed (the pre-marker behaviour), as is one recorded as such.
+* Global rule files (~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ...) and the Paseo prompt get a managed block between
+  ``<!-- agentcompass:begin -->`` and ``<!-- agentcompass:end -->``; only that block is ever written, everything outside
+  it is preserved. A block edited by hand since setup last wrote it is left untouched and reported as drift.
 * The rule text is the neutral default in ``host_rules.py`` unless an overlay exists in ``~/.agent-compass/host-rules/``.
 * Every file that is about to change is first copied into a per-run backup directory
   ``~/.agent-compass/backups/host-setup-<timestamp>/``; nothing is skipped because an older backup exists.
@@ -211,6 +211,7 @@ RUN_ID = datetime.now().strftime("%Y%m%d-%H%M%S")
 DRY_RUN = False
 MANIFEST: dict = {}
 ACTIONS: list[str] = []
+DRIFTED: list[str] = []
 
 
 def set_home(path: Path | str | None = None) -> None:
@@ -266,6 +267,7 @@ def begin_run(dry_run: bool = False) -> None:
     DRY_RUN = dry_run
     RUN_ID = new_run_id()
     ACTIONS.clear()
+    DRIFTED.clear()
     MANIFEST = load_manifest()
     MANIFEST.setdefault("schema", 1)
     for key in ("docs", "junctions", "hooks", "files", "materialized"):
@@ -433,20 +435,60 @@ def _block_span(text: str) -> tuple[int, int] | None:
     return start, end
 
 
-def merge_block(existing: str | None, content: str, recorded_whole_sha: str | None = None) -> tuple[str, str]:
-    """Return ``(new_text, mode)``; mode is ``whole`` (the file is the generated text) or ``block``.
+class BlockDrift(ValueError):
+    """The managed text was edited by hand since setup last wrote it; setup leaves it alone."""
 
-    Raises ValueError when the file has an unbalanced begin marker (the caller leaves such a file alone).
-    """
-    if existing is None or not existing.strip():
-        return make_block(content), "block"
-    if existing.replace(CRLF, LF) == content or (recorded_whole_sha is not None and sha256(existing) == recorded_whole_sha):
-        return content, "whole"
-    span = _block_span(existing)
-    block = make_block(content)
+
+def _managed_shas(existing: str, span: tuple[int, int] | None) -> set[str]:
+    """Digests under which ``existing`` counts as what setup last wrote: the whole file, and the block's inner text."""
+    shas = {sha256(existing)}
     if span is not None:
+        inner = existing[span[0] + len(MARKER_BEGIN) : span[1]].replace(CRLF, LF).rstrip(LF)
+        inner = inner[: -len(MARKER_END)].strip(LF)
+        shas |= {sha256(inner), sha256(inner + LF)}
+    return shas
+
+
+def block_sha(content: str) -> str:
+    """The digest recorded for a block written from ``content`` (compared by ``_managed_shas``)."""
+    return sha256(content.replace(CRLF, LF).strip(LF))
+
+
+def merge_block(existing: str | None, content: str, last_written: set[str] | None = None) -> tuple[str, str]:
+    """Return ``(new_text, "block")``: ``existing`` with only the managed block set to ``content``.
+
+    ``last_written`` holds the digests recorded when setup last wrote this text (None: setup never wrote it). When it is
+    given and the current block (or, without markers, the whole file setup once wrote) matches none of them, the text
+    was edited by hand: BlockDrift is raised and nothing is overwritten. A block that already equals ``content`` is
+    never drift. Raises ValueError when the file has an unbalanced begin marker.
+    """
+    block = make_block(content)
+    if existing is None or not existing.strip():
+        return block, "block"
+    span = _block_span(existing)
+    if span is not None:
+        current = existing[span[0] : span[1]]
+        edited = current.replace(CRLF, LF).rstrip(LF) != block.rstrip(LF)
+        if edited and last_written is not None and not (_managed_shas(existing, span) & last_written):
+            raise BlockDrift("the managed block was edited by hand since setup last wrote it")
         return existing[: span[0]] + block + existing[span[1] :], "block"
-    return existing.rstrip("\n") + "\n\n" + block, "block"
+    if existing.replace(CRLF, LF) == content or (last_written is not None and sha256(existing) in last_written):
+        return block, "block"  # a file setup once wrote whole, unchanged since: it becomes the block
+    if last_written is not None:
+        raise BlockDrift("setup wrote this file without markers and it was edited by hand since")
+    return existing.rstrip(LF) + LF + LF + block, "block"
+
+
+def last_written(entry: dict | None) -> set[str] | None:
+    """The digests a manifest entry recorded for the text setup last wrote, or None when it never wrote it."""
+    shas = {entry.get("block_sha256"), entry.get("sha256")} - {None} if entry else set()
+    return shas or None
+
+
+def report_drift(where: str, rule_file: Path) -> None:
+    DRIFTED.append(where)
+    report(f"[drift] {where}: the managed block was edited by hand since setup last wrote it; left untouched. "
+           f"Move the edit into {rule_file} (or undo it) and run setup again.")
 
 
 def strip_block(existing: str) -> str | None:
@@ -618,7 +660,10 @@ def unify_global_docs(homes: list[tuple[str, Path]] | None = None) -> None:
         entry = MANIFEST["docs"].get(key)
         existing = read_text(path)
         try:
-            new_text, mode = merge_block(existing, content, entry.get("sha256") if entry and entry.get("mode") == "whole" else None)
+            new_text, mode = merge_block(existing, content, last_written(entry))
+        except BlockDrift:
+            report_drift(str(path), host_rules.overlay_dir(HOME) / host_rules.OVERLAY_FILES[kind])
+            continue
         except ValueError as exc:
             report(f"[docs] Skipped {path}: {exc}; fix or remove the marker by hand.")
             continue
@@ -632,7 +677,7 @@ def unify_global_docs(homes: list[tuple[str, Path]] | None = None) -> None:
                 entry["backup"] = backup
             write_text(path, new_text)
             report(f"[docs] Updated {path} ({mode}, {source} rules)")
-        entry.update(mode=mode, sha256=sha256(new_text))
+        entry.update(mode=mode, sha256=sha256(new_text), block_sha256=block_sha(content))
         MANIFEST["docs"][key] = entry
     for stale_key in sorted(set(MANIFEST["docs"]) - active_keys):
         stale_path = Path(stale_key)
@@ -686,9 +731,12 @@ def update_paseo_config() -> None:
     state = MANIFEST["paseo"]
     content, source = host_rules.load("daemon-append", HOME)
     previous = daemon.get("appendSystemPrompt")
-    whole_sha = (state.get("append") or {}).get("sha256") if (state.get("append") or {}).get("mode") == "whole" else None
     try:
-        new_prompt, mode = merge_block(previous if isinstance(previous, str) else None, content, whole_sha)
+        new_prompt, mode = merge_block(previous if isinstance(previous, str) else None, content,
+                                       last_written(state.get("append")))
+    except BlockDrift:
+        report_drift(f"{cfg_path} appendSystemPrompt", host_rules.overlay_dir(HOME) / host_rules.OVERLAY_FILES["daemon-append"])
+        new_prompt, mode = previous, "skipped"
     except ValueError as exc:
         report(f"[paseo] Left appendSystemPrompt alone: {exc}")
         new_prompt, mode = previous, "skipped"
@@ -697,7 +745,7 @@ def update_paseo_config() -> None:
         if "append" not in state:
             state["append"] = {"had_key": "appendSystemPrompt" in daemon, "previous": previous,
                                "leave": isinstance(previous, str) and previous == content}
-        state["append"].update(mode=mode, sha256=sha256(new_prompt))
+        state["append"].update(mode=mode, sha256=sha256(new_prompt), block_sha256=block_sha(content))
         if previous != new_prompt:
             daemon["appendSystemPrompt"] = new_prompt
             changed = True
@@ -1236,9 +1284,13 @@ def _uninstall_one_doc(path: Path, entry: dict) -> None:
         report(f"[uninstall] {path}: no managed block found")
         return
     if not stripped.strip():
-        if not DRY_RUN:
-            path.unlink()
-        report(f"[uninstall] {path}: removed (only the managed block was left)")
+        # Only the block is left: a file setup took over whole gets its backup back; one it created goes.
+        backup = entry.get("backup")
+        if (backup and Path(backup).exists()) or entry.get("created", True):
+            report(f"[uninstall] {path}: {_restore_file(path, backup, entry.get('created', True))}")
+        else:
+            write_text(path, stripped)
+            report(f"[uninstall] {path}: managed block removed")
     else:
         write_text(path, stripped)
         report(f"[uninstall] {path}: managed block removed")
@@ -1531,6 +1583,9 @@ def main(argv: list[str] | None = None) -> int:
         return uninstall(args.dry_run)
     sync(docs=not args.skip_docs, skills=not args.skip_skills, hooks=args.hooks, dry_run=args.dry_run)
     print("Host globals synchronized." if not args.dry_run else "Dry run complete; nothing was changed.")
+    if DRIFTED:
+        print(f"{len(DRIFTED)} managed block(s) edited by hand were left untouched; see the [drift] lines above.")
+        return 1
     return 0
 
 
