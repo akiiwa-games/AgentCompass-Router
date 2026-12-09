@@ -530,8 +530,8 @@ class ScoringPage:
         rows = getattr(self, "ledger_rows", ())
         if not iid.isdigit() or int(iid) >= len(rows):
             return ""
-        row = rows[int(iid)]
-        return f"{row.get('kind') or '—'} · {row.get('choice') or '—'}"
+        summary = self.data_module().ledger_summary(rows[int(iid)])
+        return f"{summary['kind']} · {summary['choice']}"
 
     def breakdown_row_tip(self, iid):
         rows = getattr(self, "breakdown_rows", ())

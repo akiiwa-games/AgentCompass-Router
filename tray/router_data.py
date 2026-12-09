@@ -284,7 +284,8 @@ NAMED_ROUTE_NOTE = "点名路由「{0}」，未经评分；路由原选 {1}"
 def named_route(row: dict) -> bool:
     """A route the caller named (a ledger `record` row of a constraint, `agentcompass record`): a decision too, made
     without the router's ranking, so it is listed but has nothing to replay."""
-    return row.get("stage") == "record" and bool(row.get("constraint")) and isinstance(row.get("bundle"), dict)
+    return (row.get("stage") == "record" and row.get("source") == "constraint_record" and bool(row.get("constraint"))
+            and isinstance(row.get("bundle"), dict))
 
 
 def recent_ledger_with_skipped(limit: int = 30, path: Path | None = None) -> tuple[list[dict], int]:

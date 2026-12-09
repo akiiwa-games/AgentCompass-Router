@@ -4157,6 +4157,36 @@ class WorkspaceWriterTests(unittest.TestCase):
         self.assertEqual(failure['failure_code'], provider_retry.TURN_FAILED_CODE)
         self.assertIn('payment is past due', failure['provider_message'])
 
+    def test_a_cli_worker_whose_wrapper_was_stopped_alone_holds_its_claim_until_it_ends(self):
+        # Rule: a wrapper that ended without an exit code names its worker (worker.json); the claim is decided by that
+        # worker while it runs, so a worker left running holds its workspace.
+        ws, run = self.ws_dir('W'), Path(self.ws_dir('run'))
+        wrapper = subprocess.Popen(
+            [sys.executable, '-I', str(Path(registry.__file__).with_name('cli_worker_exit.py')), str(run / 'exit.json'),
+             sys.executable, '-I', '-c', 'import os, sys, time\nwhile not os.path.exists(sys.argv[1]): time.sleep(0.05)',
+             str(run / 'end')], stdout=subprocess.DEVNULL)
+        deadline = time.monotonic() + 10
+        while not (run / 'worker.json').is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        child = json.loads((run / 'worker.json').read_text(encoding='utf-8'))['pid']
+
+        def end_child():   # the worker ends itself (this test run did not start it and may not stop it), before
+            (run / 'end').touch()   # the temp root and its flag file are removed
+            wait_for_exit(child, 10.0)
+        self.addCleanup(end_child)
+        claim = registry.record_host_claim('cli', {'decision_id': 'decision-orphan'}, dict(self.task, task_id='orphan'),
+                                           {'bundle_id': 'fixture'}, workspace=ws, now=self.now)
+        claim = registry.host_claim_launched(claim['dispatch_id'], now=self.now, process={
+            'pid': wrapper.pid, 'started': registry.process_started(wrapper.pid), 'run': str(run)})
+        wrapper.kill()
+        wrapper.wait()
+        soon = self.now + timedelta(seconds=1)
+        self.assertEqual(len(registry.writers_at(ws, now=soon)), 1)
+        end_child()
+        self.assertTrue(wait_for_exit(child, 10.0))
+        self.assertEqual(registry.writers_at(ws, now=soon), [])
+        self.assertEqual(registry.inspect(claim['dispatch_id'])['state'], 'completed')
+
     def test_a_cli_claim_holds_the_workspace_past_its_lease_while_its_process_runs(self):
         # Rule: a running CLI worker keeps its claim when the lease lapses (renewed, never past hard_until).
         ws, worker = self.ws_dir('W'), self.cli_worker()

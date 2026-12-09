@@ -1865,7 +1865,13 @@ def cli(args, out, bundle, text, *, native_spec=None, why_not_native=''):
                 worker=worker,
                 next='No automatic completion notification is installed for this CLI worker. '
                      f'The worker runs as PID {process.pid}; the caller must watch worker.output and worker.stderr. You own this process: '
-                     'wait for it, or stop it before you finish.'), 0
+                     'wait for it, or stop it with its child processes before you finish '
+                     f'({stop_tree_text(process.pid)}).'), 0
+
+
+def stop_tree_text(pid):
+    """How a caller stops a CLI worker: the process roll names is cli_worker_exit, which runs the CLI as its child."""
+    return f'taskkill /PID {pid} /T /F' if os.name == 'nt' else f'kill -- -{pid}'
 
 
 def status_of(result, code):
@@ -1894,7 +1900,7 @@ def launched_next(result, worker, argv):
     if mode == 'cli':
         if exit_code is None:
             return (f"Worker is running as PID {worker.get('pid')} and nothing calls back: watch worker_output until it exits, "
-                    'or stop it before you finish.')
+                    f"or stop it with its child processes before you finish ({stop_tree_text(worker.get('pid'))}).")
         return 'Worker finished; read worker_output.' if exit_code == 0 else f'Worker exited with code {exit_code}; read worker_output and worker_stderr.'
     notif_status = dispatch_flow.notice_promised(worker.get('completion_notification'))
     if notif_status == 'watching':

@@ -3748,12 +3748,20 @@ def cli_worker_runs(row):
     """Whether the process `roll.cli` started for this launched `cli` claim still runs (process_runs, on the pid and start
     time the launch recorded). None when the row names no process (a claim recorded before launches named one, or a
     launch whose process could not be read) or the process cannot be read now, whatever the reason: its lease decides,
-    as for the other host claims."""
+    as for the other host claims. The process is cli_worker_exit's: one that ended without keeping an exit code was
+    stopped from outside, and the worker it names (`worker.json`) is read in its place, as it may still run."""
     process = row.get('worker_process')
     if row.get('dispatch_mode') != 'cli' or row.get('state') != 'launched' or not isinstance(process, dict):
         return None
     try:
-        return process_runs(process.get('pid'), process.get('started'))
+        runs = process_runs(process.get('pid'), process.get('started'))
+        if runs is not False or cli_exit_code(row) is not None or not isinstance(row.get('cli_run'), str):
+            return runs
+        try:
+            worker = json.loads((Path(row['cli_run']) / 'worker.json').read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return False   # the wrapper ended before its worker started
+        return process_runs(worker.get('pid'), worker.get('started'))
     except Exception:   # a query that failed is no answer about the process, and never ends expire's transaction
         return None
 
