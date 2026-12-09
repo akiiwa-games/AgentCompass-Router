@@ -60,6 +60,28 @@ class WaitTests(unittest.TestCase):
         self.assertIn("task_id=task_x", err)
         self.assertIn("OPEN status=running", err)
 
+    def test_a_rate_limited_read_is_an_open_task_not_a_failed_one(self):
+        # Rule (run_dot_task.ReadLimited): HTTP 429 on reading a task says nothing about the task; the read is retried
+        # within the wait and, past it, the task is reported open (exit 3), never failed.
+        reads = iter([runner.ReadLimited(runner.READ_LIMITED), {"status": "completed", "result": {"content": "done"}}])
+
+        def view(config, task_id):
+            item = next(reads)
+            if isinstance(item, Exception):
+                raise item
+            return item
+        runner.task_view = view
+        with mock.patch.object(runner.time, "sleep"):
+            self.assertEqual(runner.wait_task({}, "task_x", 10**12), (0, "done"))
+
+        def limited(config, task_id):
+            raise runner.ReadLimited(runner.READ_LIMITED)
+        runner.task_view = limited
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(runner.wait_task({}, "task_x", 0)[0], 3)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.status_command({}, "task_x"), 3)
+
     def test_status_command_exit_codes_follow_the_runner_convention(self):
         for state, expected in (("completed", 0), ("running", 3), ("failed", 1)):
             runner.task_view = lambda config, task_id, state=state: {"status": state, "error": "boom"}

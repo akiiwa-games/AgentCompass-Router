@@ -150,8 +150,17 @@ def parse_sse(payload: bytes) -> tuple[str, str | None, str | None]:
     return "".join(text), task_id, error
 
 
+class ReadLimited(RuntimeError):
+    """Dot2API refused a task read for its rate limit (HTTP 429): the task is not failed, read it again later."""
+
+
+READ_LIMITED = "Dot limits how often a task is read (HTTP 429); the task is still open, read this task id later."
+
+
 def task_view(config: dict, task_id: str) -> dict:
     status, raw = request(config, "GET", f"/v1/tasks/{task_id}", None, 30)
+    if status == 429:
+        raise ReadLimited(READ_LIMITED)
     if status != 200:
         raise RuntimeError(f"Reading task failed with HTTP {status}")
     body = json.loads(raw.decode())
@@ -382,8 +391,20 @@ def submit_task_api(
 
 
 def wait_task(config: dict, task_id: str, deadline: float) -> tuple[int, str]:
+    limited = 0
     while True:
-        task = task_view(config, task_id)
+        try:
+            task = task_view(config, task_id)
+        except ReadLimited:
+            # A rate-limited read says nothing about the task: wait longer each time, within the caller's wait.
+            limited += 1
+            if time.monotonic() >= deadline:
+                print(f"task_id={task_id}", file=sys.stderr)
+                print("OPEN read rate-limited", file=sys.stderr)
+                return EXIT_PENDING, READ_LIMITED
+            time.sleep(max(0.0, min(2.0 * 2 ** limited, 60.0, deadline - time.monotonic())))
+            continue
+        limited = 0
         status = task.get("status")
         if status == "completed":
             return EXIT_OK, reply_text(task.get("result"))
@@ -510,7 +531,13 @@ def status_command(
         if code == EXIT_FAILED:
             _transfer_collected(apply_manifest)
         return code
-    task = task_view(config, task_id)
+    try:
+        task = task_view(config, task_id)
+    except ReadLimited:
+        print(f"task_id={task_id}")
+        print("OPEN read rate-limited")
+        print(READ_LIMITED)
+        return EXIT_PENDING
     print(f"task_id={task_id}")
     print(describe(task))
     state = task.get("status")

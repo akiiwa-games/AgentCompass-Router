@@ -66,7 +66,7 @@ that starts with a dot (`.github/...`) is not written, and neither is a new file
   1. `python -X utf8 ~/.codex/skills/dot-subagent/scripts/run_dot_task.py submit --prompt-file <packet.md> --file <path1> --apply-to .` -> prints `task_id=task_...` immediately.
   2. `python -X utf8 ~/.codex/skills/dot-subagent/scripts/run_dot_task.py status --task-id <id> --wait 90 --apply-to .` -> waits up to 90s per call without ever cancelling the task on timeout.
 
-**Outcomes.** Exit 0: the reply is on stdout (or the `task_id` on `submit` / `--no-wait`). Exit 2 with `Status: blocked`: the service is not running, or it rejected the credential; stderr says which and what to do. Exit 3: still open, stderr has `task_id=` and `OPEN status=… age=…`. Exit 1:
+**Outcomes.** Exit 0: the reply is on stdout (or the `task_id` on `submit` / `--no-wait`). Exit 2 with `Status: blocked`: the service is not running, or it rejected the credential; stderr says which and what to do. Exit 3: still open, stderr has `task_id=` and `OPEN status=… age=…` (or `OPEN read rate-limited`: Dot refused the read with HTTP 429, retried within `--wait`; read the task id later). Exit 1:
 failed, stderr has `task_id=`, `FAILED status=… attempts=n/3` and then Dot's own message (it can be in Chinese; it says
 what happened, so read it before resending). A failed task is already finished: resending creates a new task. **There is
 no heartbeat**: a `running` task shows no progress and its `idle` age only grows, so the reply is the only proof of work.
