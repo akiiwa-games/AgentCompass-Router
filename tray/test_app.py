@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 from tk_test_support import import_theatre_without_user_diagnostics
+from tk_test_support import require_pillow
+require_pillow()
 
 import_theatre_without_user_diagnostics()
 

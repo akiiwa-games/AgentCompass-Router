@@ -1,3 +1,4 @@
+import os
 import re
 import sys
 import unittest
@@ -159,6 +160,7 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("reason=read_failed: 更新失败", text)
         self.assertIn("last_good_reading=2026-11-07T01:00:00+00:00", text)
 
+    @unittest.skipUnless(os.name == "nt", "checks Windows Scripts and installer .exe discovery")
     def test_doctor_names_the_active_install_and_an_agentcompass_that_hides_the_installer(self):
         import os
         from unittest import mock
@@ -238,6 +240,7 @@ class DoctorTests(unittest.TestCase):
             }), encoding="utf-8")
             self.assertEqual(doctor._hook_installed(claude_cfg), "installed")
 
+    @unittest.skipUnless(os.name == "nt", "checks the Windows bun.exe installer location")
     def test_without_a_checkout_a_tool_in_its_installers_own_location_is_found_off_path(self):
         # Bun's installer puts bun.exe in ~/.bun/bin; the tray finds it there, so doctor must not call it missing.
         from unittest import mock

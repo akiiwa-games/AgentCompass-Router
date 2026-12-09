@@ -21,7 +21,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import plugins
-import radar_chart
 import router_priority
 import i18n
 import display_names
@@ -259,8 +258,23 @@ def profile_invalid(profile) -> bool:
         return True
 
 
+def snapshot_result(row):
+    """Single schema boundary: an allocator-shaped `decision_snapshot` (or flat plan).
+
+    Returns None for legacy records, never invents missing ranking or components.
+    A snapshot may wrap task metadata in `task`; ranking/bundle fields retain the
+    allocator's shape. Backend aliases are intentionally limited to `snapshot`.
+    """
+    snapshot = row.get("decision_snapshot", row.get("snapshot"))
+    if snapshot is None and isinstance(row.get("ranking"), list):
+        snapshot = row
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("ranking"), list):
+        return None
+    metadata = {k: row[k] for k in ("objective", "work_kind", "kind", "profile", "at") if k in row}
+    return {**metadata, **snapshot, "theatre_source": "snapshot"}
+
+
 def unreplayable(row: dict) -> bool:
-    from decision_theatre import snapshot_result
     return snapshot_result(row) is None and profile_invalid(row.get("profile"))
 
 
@@ -383,7 +397,6 @@ def simulate(objective: str, hours: float, local_only: bool = False, needs_visua
 
 def replay(row: dict) -> dict:
     """Use an immutable candidate snapshot when present; a row without one replans from its recorded profile."""
-    from decision_theatre import snapshot_result
     snapshot = snapshot_result(row)
     if snapshot is not None:
         if "quota_line" not in snapshot:
@@ -479,6 +492,8 @@ def decision_pair(result: dict, first: str | None = None, second: str | None = N
 
 
 def decision_series(pair: list[dict]) -> tuple[list[dict], list[dict]]:
+    import radar_chart
+
     series = [{"label": f"{display_names.candidate_label(r)} · {r['score']:.3f}", "values": radar_chart.score_dimensions(r["components"]),
                "estimated": _estimated_axes(r)} for r in pair]
     raw = [radar_chart.score_raw(r["components"], r.get("headroom")) for r in pair]
@@ -501,6 +516,8 @@ def model_table() -> dict:
 
 
 def dna_series(models: dict, first: str, second: str | None) -> tuple[list[dict], list[dict]]:
+    import radar_chart
+
     picked = [m for m in (first, second) if m and m in models]
     prices = [float(row["usd_per_hour"]) for row in models.values() if row.get("usd_per_hour") is not None]
     ceiling = max(prices, default=None)

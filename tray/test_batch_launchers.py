@@ -43,6 +43,7 @@ class TrayBatchLauncherTests(unittest.TestCase):
         self.assertEqual((env['SHIM_SET'], env['BASE']), ('from-the-launcher', '1'))
         self.assertEqual(owned_process.direct([sys.executable, HOSTILE], None), ([sys.executable, HOSTILE], None))
 
+    @unittest.skipUnless(os.name == "nt", "checks the Windows .cmd process entry point")
     def test_a_launcher_that_cannot_be_read_starts_nothing(self):
         with patch.object(owned_process.subprocess, 'Popen', side_effect=AssertionError('started')):
             with self.assertRaisesRegex(owned_process.OwnedProcessError, 'cannot be started without cmd.exe'):

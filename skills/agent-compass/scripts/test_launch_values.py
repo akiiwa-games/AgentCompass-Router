@@ -90,6 +90,7 @@ class BatchLauncherTests(unittest.TestCase):
         self.assertEqual(env, {'SHIM_SET': 'from-the-launcher'})
         self.assertEqual(launch_values.program(self.folder / 'tool.exe'), ([str(self.folder / 'tool.exe')], {}))
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows .cmd discovery and launch")
     def test_the_cli_worker_passes_every_value_as_one_argument(self):
         """roll.cli for the npm-shim CLIs (pi, opencode): the model and the prompt reach the program unchanged."""
         for family in ('pi', 'opencode'):
@@ -118,6 +119,7 @@ class BatchLauncherTests(unittest.TestCase):
         self.assertNotIn('EXPANDED', json.dumps(seen))
         self.assert_nothing_injected()
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows .cmd discovery and launch")
     def test_the_scorer_and_cli_worker_command_passes_values_unchanged(self):
         """subscription_cli.cli_prefix (the scorer's command and roll's CLI worker command) on an npm shim."""
         self.shim('claude', NPM_SHIM)
@@ -129,6 +131,7 @@ class BatchLauncherTests(unittest.TestCase):
         self.assertEqual([line['argv'][-1] for line in self.recorded()], self.hostile)
         self.assert_nothing_injected()
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows .cmd discovery and launch")
     def test_herdr_core_runs_as_its_program(self):
         self.shim('hc', NPM_SHIM)
         for value in self.hostile:
@@ -136,6 +139,7 @@ class BatchLauncherTests(unittest.TestCase):
         self.assertEqual([line['argv'][-1] for line in self.recorded()], self.hostile)
         self.assert_nothing_injected()
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows .cmd discovery and launch")
     def test_a_launcher_that_cannot_be_read_refuses_the_launch_and_runs_nothing(self):
         for family in ('pi', 'opencode', 'claude'):
             self.shim(family, UNREADABLE_SHIM)

@@ -85,14 +85,15 @@ class UnreplayableRowTests(unittest.TestCase):
         self.assertEqual(result["task"]["profile"]["primary_level"], 3)
 
     def test_a_row_with_a_saved_snapshot_is_shown_as_saved(self):
-        with mock.patch("decision_theatre.snapshot_result", return_value={"choice": "saved", "theatre_source": "snapshot"}):
+        with mock.patch.object(router_data, "snapshot_result", return_value={"choice": "saved", "theatre_source": "snapshot"}):
             self.assertEqual(router_data.replay(row_of(OLD))["choice"], "saved")
             self.assertFalse(router_data.ledger_summary(row_of(OLD))["unreplayable"])
 
     @pytest.mark.slow
     def test_the_panel_says_so_and_plays_nothing(self):
-        import router_window
         import tk_test_support
+        tk_test_support.require_pillow()
+        import router_window
         root = tk_test_support.shared_tk_root(self)
         root.withdraw()
         with mock.patch.object(router_window.Panel, "run"), mock.patch.object(router_window.Panel, "prefill"), \

@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import pickle
 import tempfile
 import threading
@@ -25,6 +26,15 @@ def setUpModule():
 def tearDownModule():
     _plugins_isolation[1].stop()
     _plugins_isolation[0].cleanup()
+
+class HiddenProcessTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "checks the fallback without Windows StartupInfo")
+    def test_posix_child_has_no_windows_creation_options(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(services.subprocess, "Popen") as popen:
+            services.hidden_popen(["helper"], {}, Path(folder), Path(folder) / "log")
+        self.assertNotIn("startupinfo", popen.call_args.kwargs)
+        self.assertNotIn("creationflags", popen.call_args.kwargs)
+
 
 class PublishTests(unittest.TestCase):
     def test_publish_rewrites_mcp_url_without_logging_token(self):

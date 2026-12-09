@@ -18,6 +18,13 @@ import consult_bridge
 from consult_bridge import receive, answer_text
 
 
+class _WindowsOs:
+    name = 'nt'
+
+    def __getattr__(self, member):
+        return getattr(os, member)
+
+
 class CaptureTests(unittest.TestCase):
     @pytest.mark.slow
     def test_cli_sends_one_pinned_pro_request_and_captures_answer(self):
@@ -262,7 +269,8 @@ class CaptureTests(unittest.TestCase):
         # like a failed model selection; a consultation that is then sent lifts it.
         root = self.surface_home()
         failed = self.preflight_said('error', 'Browser surface not ready (error)')
-        with mock.patch.object(consult_bridge.os, 'name', 'nt'), mock.patch.object(consult_bridge, 'observed_surface', return_value='ready'), \
+        with mock.patch.object(consult_bridge, 'user_env', os.environ.get), \
+                mock.patch.object(consult_bridge, 'os', _WindowsOs()), mock.patch.object(consult_bridge, 'observed_surface', return_value='ready'), \
                 mock.patch.object(consult_bridge.subprocess, 'run', side_effect=[failed, mock.Mock(returncode=0, stderr=b'')]):
             with self.assertRaisesRegex(consult_bridge.Refusal, 'not ready to send .Browser surface not ready'):
                 self.run_main(root, 'first', self.COMPLETED)
@@ -286,7 +294,8 @@ class CaptureTests(unittest.TestCase):
                     self.assertEqual(consult_bridge.blocker(root, '6.1.18') is None, seen in lifted_by, (status, seen))
         # The helper failed without a status: the next send that gets through the preflight ends it.
         failed = self.preflight_said(None, 'No unique observed Browser navigation control')
-        with mock.patch.object(consult_bridge.os, 'name', 'nt'), mock.patch.object(consult_bridge, 'observed_surface', return_value='ready'), \
+        with mock.patch.object(consult_bridge, 'user_env', os.environ.get), \
+                mock.patch.object(consult_bridge, 'os', _WindowsOs()), mock.patch.object(consult_bridge, 'observed_surface', return_value='ready'), \
                 mock.patch.object(consult_bridge.subprocess, 'run', side_effect=[failed, mock.Mock(returncode=0, stderr=b'')]):
             with self.assertRaises(consult_bridge.Refusal):
                 self.run_main(root, 'first', self.COMPLETED)
@@ -301,7 +310,8 @@ class CaptureTests(unittest.TestCase):
         # BUSY_HOLD_MINUTES (the router and `--check` read the hold), ended by that time or by the surface observed ready.
         root = self.surface_home()
         ready = mock.Mock(returncode=0, stdout=b'', stderr=b'')
-        with mock.patch.object(consult_bridge.os, 'name', 'nt'), mock.patch.object(consult_bridge.time, 'sleep') as slept:
+        with mock.patch.object(consult_bridge, 'user_env', os.environ.get), \
+                mock.patch.object(consult_bridge, 'os', _WindowsOs()), mock.patch.object(consult_bridge.time, 'sleep') as slept:
             with mock.patch.object(consult_bridge, 'observed_surface', side_effect=['running', 'loading', 'ready']), \
                     mock.patch.object(consult_bridge.subprocess, 'run', side_effect=[ready]) as clicked, \
                     mock.patch.object(sys, 'stderr', io.StringIO()) as told:

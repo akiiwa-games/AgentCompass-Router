@@ -619,7 +619,9 @@ class ScoreCacheTests(unittest.TestCase):
         self.assertEqual((self.calls, again, cached.get('cached'), meta.get('cached')), (1, first, True, None))
         self.score('Fix the lexer bug')
         self.assertEqual(self.calls, 2)
-        self.score(config={'scorer_type': 'jev', 'jev_api_key': 'k1', 'fallback_to_agy': True})
+        with patch.object(scorer_client, 'DEFAULT_SCORER_ORDER', ('jev', 'agy_flash_low')), \
+                patch.object(scorer_client, 'post_json', side_effect=OSError('Jev unavailable')):
+            self.score(config={'scorer_type': 'jev', 'jev_api_key': 'k1', 'fallback_to_agy': True})
         self.assertEqual(self.calls, 3)  # different scorer identity (the jev call fails, cascade answers)
 
     def test_corrupt_stale_and_fallback_results_never_serve_from_cache(self):

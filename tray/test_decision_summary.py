@@ -1,3 +1,5 @@
+from tk_test_support import require_pillow
+require_pillow()
 import decision_summary as summary
 from test_decision_theatre import result
 import router_data

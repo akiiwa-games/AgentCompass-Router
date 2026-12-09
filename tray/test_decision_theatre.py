@@ -1,4 +1,3 @@
-from PIL import ImageChops
 """Scene/render contracts, lifecycle, and opt-in diagnostics on a hidden real Tk canvas."""
 import copy
 import math
@@ -11,6 +10,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+
+from tk_test_support import require_pillow
+require_pillow()
+from PIL import ImageChops
+import router_data
 
 # Import our own module instance: a developer's optional import-time diagnostic
 # must not wrap scene methods or write traces during deterministic render tests.
@@ -101,11 +105,11 @@ def test_scene_preserves_real_choice_scores_and_deduplicates_models():
 def test_snapshot_is_not_recomputed_and_missing_fields_are_not_invented():
     source=result()
     row=dict(decision_snapshot=source,objective='fallback title')
-    snap=dt.snapshot_result(row)
+    snap=router_data.snapshot_result(row)
     assert snap['ranking'] is source['ranking']
     assert snap['theatre_source'] == 'snapshot'
-    assert dt.snapshot_result(dict(choice='a')) is None
-    assert dt.snapshot_result(dict(decision_snapshot=dict(ranking='bad'))) is None
+    assert router_data.snapshot_result(dict(choice='a')) is None
+    assert router_data.snapshot_result(dict(decision_snapshot=dict(ranking='bad'))) is None
     scene=dt.scene_from_result(dict(choice='unknown',ranking=[dict(id='a',score=None)]))
     assert scene.winner is None and scene.pair == ()
     assert scene.candidates[0].values == ()

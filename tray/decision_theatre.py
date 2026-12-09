@@ -226,22 +226,6 @@ def finite(value):
     return isinstance(value, (int, float)) and math.isfinite(value)
 
 
-def snapshot_result(row):
-    """Single schema boundary: an allocator-shaped `decision_snapshot` (or flat plan).
-
-    Returns None for legacy records, never invents missing ranking or components.
-    A snapshot may wrap task metadata in `task`; ranking/bundle fields retain the
-    allocator's shape. Backend aliases are intentionally limited to `snapshot`.
-    """
-    snapshot = row.get("decision_snapshot", row.get("snapshot"))
-    if snapshot is None and isinstance(row.get("ranking"), list):
-        snapshot = row
-    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("ranking"), list):
-        return None
-    metadata = {k: row[k] for k in ("objective", "work_kind", "kind", "profile", "at") if k in row}
-    return {**metadata, **snapshot, "theatre_source": "snapshot"}
-
-
 @dataclass(frozen=True)
 class Candidate:
     id: str

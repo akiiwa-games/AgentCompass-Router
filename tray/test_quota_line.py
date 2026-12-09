@@ -5,6 +5,8 @@ from pathlib import Path
 import sys
 
 import pytest
+from tk_test_support import require_pillow
+require_pillow()
 from PIL import ImageChops, ImageColor
 
 from tk_test_support import import_theatre_without_user_diagnostics

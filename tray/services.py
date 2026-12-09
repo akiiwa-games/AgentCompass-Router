@@ -71,11 +71,14 @@ def safe_cwd(cwd: Path | str | None = None) -> Path:
 
 def hidden_popen(args: list[str], env: dict[str, str], cwd: Path, log_path: Path, extra_flags: int = 0) -> subprocess.Popen:
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    startup = subprocess.STARTUPINFO()
-    exe_name = Path(args[0]).name.lower() if args else ""
-    if "--hidden" in args or "--quit" in args or not exe_name.startswith(("electron", "pythonw", "agentcompass")):
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = 0
+    options = {}
+    if os.name == "nt":
+        startup = subprocess.STARTUPINFO()
+        exe_name = Path(args[0]).name.lower() if args else ""
+        if "--hidden" in args or "--quit" in args or not exe_name.startswith(("electron", "pythonw", "agentcompass")):
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = 0
+        options.update(startupinfo=startup, creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | extra_flags)
     with open(log_path, "ab", buffering=0) as log:
         return subprocess.Popen(
             args,
@@ -84,9 +87,8 @@ def hidden_popen(args: list[str], env: dict[str, str], cwd: Path, log_path: Path
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
-            startupinfo=startup,
-            creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | extra_flags,
             close_fds=True,
+            **options,
         )
 
 

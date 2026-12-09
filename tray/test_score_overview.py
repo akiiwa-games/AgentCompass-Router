@@ -15,6 +15,8 @@ import axis_scores
 import display_names
 import i18n
 import quota_economy
+from tk_test_support import require_pillow
+require_pillow()
 import radar_chart
 import router_data
 import score_overview as so

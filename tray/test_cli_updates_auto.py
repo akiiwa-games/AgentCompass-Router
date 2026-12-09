@@ -188,6 +188,7 @@ def _hermetic_npm_fixture(tmp_path: Path, monkeypatch):
 @pytest.mark.parametrize('result', [owned_process.Result(1073807364, '', ''),
                                   owned_process.Result(-15, 'extracting', ''),
                                   owned_process.Result(1, '', 'EACCES')])
+@pytest.mark.skipif(os.name != "nt", reason="checks recognition and rediscovery of Windows npm .cmd shims")
 def test_failed_install_is_reported_and_does_not_schedule_a_session_retry(tmp_path, monkeypatch, result):
     env = _hermetic_npm_fixture(tmp_path, monkeypatch)
     _write_npm_package(env['prefix'], '@openai/codex', 'codex', '0.166.0')
@@ -210,6 +211,7 @@ def test_failed_install_is_reported_and_does_not_schedule_a_session_retry(tmp_pa
     assert not cli.maybe_trigger_auto_update(now=300060, uptime=1000)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="checks recognition and rediscovery of Windows npm .cmd shims")
 def test_package_present_with_missing_command_triggers_reinstall_at_latest_version(tmp_path, monkeypatch):
     env = _hermetic_npm_fixture(tmp_path, monkeypatch)
     prefix = env['prefix']
@@ -257,6 +259,7 @@ def test_package_present_with_missing_command_triggers_reinstall_at_latest_versi
     assert len([argv for argv in calls if 'install' in argv]) == 1
 
 
+@pytest.mark.skipif(os.name != "nt", reason="checks recognition and rediscovery of Windows npm .cmd shims")
 def test_configured_provider_with_missing_command_reinstalls_into_launcher_prefix(tmp_path, monkeypatch):
     env = _hermetic_npm_fixture(tmp_path, monkeypatch)
     home = env['home']
