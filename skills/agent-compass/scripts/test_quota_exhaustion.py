@@ -61,21 +61,19 @@ def test_only_the_exhausted_window_latches_and_a_fresh_reading_releases_it(tmp_p
     assert q.stopping('agy', path=path, windows=claude) == set()
 
 
-def test_a_pool_reading_in_which_no_member_can_take_a_turn_releases_no_latch(tmp_path):
-    # Each pooled window is under 100% used, but each member is stopped by one of its own windows
-    # (quota_pools.pool_stopped): nothing of that room can be used, so the latch stays.
+def test_magpie_pool_usage_does_not_clear_a_confirmed_latch_before_reset(tmp_path):
     path = tmp_path / 'quota.json'
-    q.record('pool', 'weekly limit', windows=['five_hour', 'seven_day'], at=RECENT, path=path)
-    soon = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-
-    def pooled(wid, *used):
-        return {'id': wid, 'used_pct': sum(used) / len(used), 'resets_at': soon, 'accounts': len(used),
-                'members': [{'label': f'member-{n}', 'used_pct': u, 'resets_at': soon} for n, u in enumerate(used, 1)]}
-    reading = {'available': True, 'fetched_at': datetime.now(timezone.utc).isoformat(),
-               'windows': [pooled('seven_day', 25, 100), pooled('five_hour', 100, 29)]}
-    assert q.exhausted_windows('pool', reading, path=path) == {'five_hour', 'seven_day'}
-    reading['windows'] = [pooled('seven_day', 25, 100), pooled('five_hour', 60, 29)]      # member 1 can take a turn
-    assert q.exhausted_windows('pool', reading, path=path) == set()
+    at = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+    reset = at + timedelta(hours=2)
+    q.record('pool', '', windows=['five_hour'], at=at.isoformat(), path=path, resets_at=reset)
+    read_at = at + timedelta(minutes=1)
+    reading = {'available': True, 'fetched_at': read_at.isoformat(),
+               'usage_details': {'kind': 'magpie_pool'},
+               'windows': [{'id': 'five_hour', 'used_pct': 51, 'accounts': 2,
+                            'members': [{'label': 'A', 'used_pct': 2}, {'label': 'B', 'used_pct': 100}]}]}
+    # A's quota is not evidence the gateway can route a turn to A.
+    assert q.exhausted_windows('pool', reading, path=path, now=read_at) == {'five_hour'}
+    assert q.exhausted_windows('pool', reading, path=path, now=reset) == set()
 
 
 def test_account_wide_latch_narrows_to_exhausted_windows_and_reset_releases(tmp_path):

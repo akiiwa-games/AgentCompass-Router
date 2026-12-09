@@ -6,8 +6,8 @@ windows the failing model draws (the whole account when they are unknown); other
 stay usable. A latched window is released by a
 successful reading newer than the latch that shows it under 100% used, by that
 reading's reset time passing, or by an explicit clear; an account-wide latch narrows
-to the windows such a reading shows exhausted. A pool's reading in which no member can
-take a turn (quota_pools.pool_stopped) releases and narrows nothing. No latch waits for a person (owner,
+to the windows such a reading shows exhausted. A gateway pool's reading
+(a Magpie pool) cannot show whether inference reaches a member, so it never releases or narrows a confirmed latch. No latch waits for a person (owner,
 2026-11-24): every latch is also due at a time (`due_at`), after which the next roll
 may pick its candidates again and so re-probes the quota: the reset the error itself
 states (`stated_reset`, the one parse of a vendor's sentence; an allowance with no
@@ -318,12 +318,17 @@ def exhausted_windows(account, usage=None, *, path=None, now=None, read_only=Fal
         if read_only:
             return set()
         return set() if clear(account, path=path, expected_observed_at=row['observed_at']) else latched
+    details = usage.get('usage_details')
+    if isinstance(details, dict) and details.get('kind') == 'magpie_pool':
+        # Usage is read from individual accounts, not from successful inference through the gateway. Apparent room
+        # does not overturn a confirmed exhaustion until the provider reset (or the usual timed re-probe above).
+        return latched
     fetched = _time(usage.get('fetched_at'))
     observed = _time(row.get('observed_at'))
     readings = {w['id']: w for w in usage.get('windows') or [] if isinstance(w, dict) and isinstance(w.get('id'), str)}
     remaining = latched
     if (usage.get('available') is True and not usage.get('stale') and fetched and observed and fetched > observed
-            and readings and not _pool_stopped(usage['windows'], now)):
+            and readings):
         exhausted = set()
         for wid, window in readings.items():
             used = window.get('used_pct')
@@ -346,14 +351,6 @@ def exhausted_windows(account, usage=None, *, path=None, now=None, read_only=Fal
         current['windows'] = sorted(remaining)
         override_store.write(path, doc)
     return remaining
-
-
-def _pool_stopped(windows, now):
-    """True for a pool's reading in which no member can take a turn (quota_pools.pool_stopped): each pooled window may
-    show room, but none of it can be used, so the reading releases no latch."""
-    import quota_pools
-    import usage_reading
-    return quota_pools.pool_stopped(None, [usage_reading.window_state(w, now) for w in windows if isinstance(w, dict)])
 
 
 def stopping(account, usage=None, *, path=None, windows=None, now=None, read_only=False):
