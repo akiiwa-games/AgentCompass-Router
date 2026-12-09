@@ -2,6 +2,22 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.16 - 2026-12-09
+
+- Shipped reference figures are fixed values, each with its source and date. The fetching and parsing chain leaves the install (`agentcompass data refresh` and the `calibration` extra are gone); window capacities from community measurements and quota weights are filled in. A user can override hourly cost, duration, window capacity and quota weights in `reference-overrides.json` under the local state directory. Reference data schema 12; installs of v0.7.15 keep the set published for schema 11.
+- A launch is decided on a quota reading taken for it: the chosen route's source is collected once (at most 20 s per source and per roll); a reading older than 120 s re-runs the same plan on the stored task, and a route the fresh reading refuses is passed over in the same command (`readings`, `passed_over`). A relaunch after a failed attempt is decided the same way and keeps its chain's exclusions.
+- A worker turn that ends because the provider or gateway cannot authenticate the account holds that account for six hours, or until it is seen replying; the classifier says so (`authentication_failed`), not a pattern in code. A route the user names is refused by that fact. Tray: the card says where to sign in again and offers no clear link, since the hold ends by itself.
+- A dispatched worker's later turns are watched like its first: a later turn that fails on quota, plan or authentication is recorded and latches or holds the account. The first follow-up turn is watched too.
+- A gateway pool's usage reading (a Magpie pool) no longer releases a confirmed quota latch before its reset: a member's room does not show whether inference reaches it.
+- The completion observer checks that a sighting is of the bound worker before it records a provider failure.
+- A Dot reply that returns a patch (when whole files are too large) is applied by `next_argv` only when it applies to the commit that was sent, gives the declared tree and touches only admitted files; otherwise nothing is written and the reason is printed. A task read the Dot refuses with HTTP 429 is reported open (exit 3) and retried within `--wait`, not as a failed task.
+- `roll --workspace` asks the git host whether a commit is publicly fetchable only when a remote runner could take the work.
+- Classifier: work that must use this machine's existing sign-in (a push with its GitHub credentials) is `local_only`; running existing tests once and reporting is read-only exploration.
+- `agentcompass setup` keeps the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`) for its usage collection. Global rules and the Paseo prompt are written only inside the managed block; a block edited by hand is left alone and reported as drift (exit 1), and a v0.7.15 record does not make that report repeat.
+- The Paseo bridge uses `@getpaseo/client` 0.20.0 and `ws` 8.23.1 (no known advisories); it reports that version to the daemon.
+- `tzdata` is installed on Windows, so a reset stated in a named time zone is read.
+- The fast test suite runs on Linux as well; the tray's hidden launches pass Windows-only options only on Windows.
+
 ## v0.7.15 - 2026-12-08
 
 - The Gemini app's Task mode reads work on a commit no stranger can fetch. Its row declares the private transfer repository in a new form, `import`: `agentcompass gemini-task run` pushes the job branch right before it sends, the app imports it by its address, and the branch is removed when the run ends. Bounds: 100 MB (the app's stated limit) and 5,000 files (the vendor's page). The account's Gemini must have GitHub linked and Google's GitHub app installed on that repository; an account whose import is refused for that reason leaves this kind of work for 6 hours, or until it is seen importing, and the brief rolls on to another route. A named route is not refused by that record.
