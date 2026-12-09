@@ -323,9 +323,12 @@ def evaluate_bundle(bundle, task, ctx):
     def exclude(reason):
         result['excluded'].append(reason)
 
+    setting_reasons = []
+
     def setting_exclude(kind, reason):
         """An exclusion by one of the user's local settings (LIFTED_BY_NAMING, cwd_regex)."""
         exclude(reason)
+        setting_reasons.append(reason)
         result.setdefault('local_settings', []).append(kind)
 
     def task_exclude(reason):
@@ -444,7 +447,7 @@ def evaluate_bundle(bundle, task, ctx):
         task_exclude(f'{by}: it must run on this machine (in-place edits, local tools, secrets or live accounts), and this '
                      'worker runs remotely')
     elif info.get('excluded_when') == 'local_only' and workspace:
-        deferred_workspace = isinstance(workspace, workspace_transfer.WorkspaceFacts)
+        deferred_workspace = workspace_transfer.deferred(workspace)
         if not deferred_workspace:
             check_workspace()
     elif info.get('excluded_when') == 'local_only' and task.get('needs_repo_files') and not task.get('file_transfer'):
@@ -1122,8 +1125,9 @@ def evaluate_bundle(bundle, task, ctx):
             exclude(fast_modes.refusal(harness, model, info))
         else:
             exclude(FAST_WAIT_REFUSAL)
-    # An advisor reserved for the companion review still uses the workspace; SECOND_OPINION is not a hard refusal.
-    if deferred_workspace and all(r == SECOND_OPINION for r in result['excluded']):
+    # The probe is asked only when its answer can show: the candidate is open, or held only by reasons a reader sets
+    # aside (the worker choice: second_opinion.route; the user's local settings: local_settings, roll.none_next).
+    if deferred_workspace and all(r in WORKER_CHOICE or r in setting_reasons for r in result['excluded']):
         check_workspace()
     if not result['excluded'] and not result.get('_five_fast_candidate') and 'fast_not_offered' not in result:
         result['fast_not_offered'] = ('fast mode is switched off for this task' if task.get('disable_fast') else

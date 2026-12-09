@@ -272,9 +272,34 @@ def read(workspace, probe=None, reach=None, *, defer=False):
 
     if defer:
         state['_resolve_reach'] = resolve
+        _DEFERRED[workspace] = state
     else:
         resolve()
     return state
+
+
+# Deferred readings of this process by workspace: a re-plan of a stored task (its facts carry REACH_DEFERRED) resolves
+# the same reading the launch sends from (roll args._workspace_state); another process reads the workspace again.
+_DEFERRED = {}
+REACH_DEFERRED = 'deferred'
+
+
+def deferred(found):
+    """Whether `found` (facts) still lacks the answer of the git host probe: a live reading, or one stored as JSON."""
+    return isinstance(found, WorkspaceFacts) or (isinstance(found, dict) and found.get('reach') == REACH_DEFERRED)
+
+
+def resolved(found):
+    """The facts the eager read gives of the workspace `found` describes: the probe asked once per reading."""
+    if isinstance(found, WorkspaceFacts):
+        found.resolve()
+        return dict(found)
+    state = _DEFERRED.get(found['dir'])
+    if state is None or state.get('commit') != found.get('commit'):
+        state = read(found['dir'], defer=True)
+    if resolve := state.pop('_resolve_reach', None):
+        resolve()
+    return facts(state, found.get('access'))
 
 
 class WorkspaceFacts(dict):
@@ -326,7 +351,9 @@ def facts(state, access=None):
                 changed=len(sent_changes), changed_bytes=_packed(state, sent_changes),
                 deleted=len(state['deleted']), held_back=len(state['held_back']),
                 held_back_changed=len([n for n in state['changed'] if n in state['held_back']]))
-    return WorkspaceFacts(state, access, value) if '_resolve_reach' in state else value
+    if '_resolve_reach' not in state:
+        return value
+    return WorkspaceFacts(state, access, dict(value, reach=REACH_DEFERRED))
 
 
 def writes(found, profile):
@@ -350,9 +377,8 @@ def transfer(abilities, found, writing):
                            'its own'}
     if writing and not abilities.get('returns_files'):
         return {'refused': 'the work changes the workspace, and this worker cannot return files'}
-    if isinstance(found, WorkspaceFacts):
-        found.resolve()
-        return transfer(abilities, dict(found), writing)
+    if deferred(found):
+        return transfer(abilities, resolved(found), writing)
     limit = abilities.get('packet_bytes') if abilities.get('receives_files') else None
     fits = lambda size: limit is not None and size <= limit       # noqa: E731
     why = []
