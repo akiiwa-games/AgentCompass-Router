@@ -477,7 +477,8 @@ def setup_main(argv: list[str] | None = None) -> int:
         onboarding_path(home).write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     _line("\nSummary")
     _line(f"  accounts file : {override['path']}")
-    _line(f"  global rules  : {'written' if do_docs else 'skipped'}  (overlay folder: {home / '.agent-compass' / 'host-rules'})")
+    rules_state = "skipped" if not do_docs else f"{len(sg.DRIFTED)} edited by hand, left untouched" if sg.DRIFTED else "written"
+    _line(f"  global rules  : {rules_state}  (overlay folder: {home / '.agent-compass' / 'host-rules'})")
     _line(f"  router hook   : {summary['hooks']}")
     _line(f"  backups       : {home / '.agent-compass' / 'backups'}")
     _line(f"  undo          : {_undo_command()}")
@@ -487,7 +488,7 @@ def setup_main(argv: list[str] | None = None) -> int:
         _line("\nDry run complete; nothing was changed.")
     else:
         _line(f"\nTry it: {_try_command()}")
-    return 0
+    return 1 if sg.DRIFTED else 0
 
 
 def uninstall_main(argv: list[str] | None = None) -> int:
