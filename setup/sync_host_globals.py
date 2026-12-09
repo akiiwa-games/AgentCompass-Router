@@ -468,7 +468,7 @@ def merge_block(existing: str | None, content: str, last_written: set[str] | Non
     span = _block_span(existing)
     if span is not None:
         current = existing[span[0] : span[1]]
-        edited = current.replace(CRLF, LF).rstrip(LF) != block.rstrip(LF)
+        edited = current.replace(CRLF, LF).rstrip(LF) != block.replace(CRLF, LF).rstrip(LF)
         if edited and last_written is not None and not (_managed_shas(existing, span) & last_written):
             raise BlockDrift("the managed block was edited by hand since setup last wrote it")
         return existing[: span[0]] + block + existing[span[1] :], "block"

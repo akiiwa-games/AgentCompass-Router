@@ -93,6 +93,7 @@ class MarkerBlockTests(unittest.TestCase):
         with self.assertRaises(sg.BlockDrift):                                        # written whole once, then edited
             sg.merge_block("generated, edited\n", "v2\n", {sg.sha256("generated\n")})
         self.assertEqual(sg.merge_block(sg.make_block("v2"), "v2\n", {"other"})[0], sg.make_block("v2"))
+        self.assertEqual(sg.merge_block(sg.make_block("a\nb"), "a\r\nb\r\n", {"other"})[1], "block")   # line endings only
 
     def test_unbalanced_marker_is_refused(self):
         with self.assertRaises(ValueError):
