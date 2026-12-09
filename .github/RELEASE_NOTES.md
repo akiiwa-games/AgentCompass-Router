@@ -15,7 +15,7 @@ Upgrade notes: reference data moves to schema 12; nothing to do. If you used `ag
 
 The full list is in the [changelog](https://github.com/akiiwa-games/AgentCompass-Router/blob/v0.7.16/CHANGELOG.md).
 
-VERIFIED_PLACEHOLDER
+Verified on the released tree: full regression (`pytest -n 4`: 3118 passed, 6 skipped; two CLI tests that stubbed no executable check fixed and re-run green); each rule and gate change of the version carries its able-to-fail run in its commit; `packaging/verify_release.py` (privacy check, foreign-machine check F01 to F13, zero-dispatch check, gateway coverage, the published reference set and its released readers, and the `setup/`, `skills/agent-compass/scripts/`, `tray/` and usage-float suites, all PASS); the installer's install, use and uninstall check on a GitHub Windows runner (`release.yml` job `installer-check`).
 
 The Windows tray installer is unsigned; Windows SmartScreen may warn on first launch. See [packaging/SIGNING.md](https://github.com/akiiwa-games/AgentCompass-Router/blob/v0.7.16/packaging/SIGNING.md).
 
