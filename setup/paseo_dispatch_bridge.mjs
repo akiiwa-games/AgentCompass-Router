@@ -1991,6 +1991,10 @@ export async function execute(client, input, notify = ensureNotification) {
     ...(creation !== undefined ? {creation} : {}), completion_notification};
 }
 
+// The `@getpaseo/client` version setup/paseo-bridge/package.json pins. The hello names it as `appVersion`, and the
+// daemon gates behaviour on that (session.js `isAppVersionAtLeast`), so it moves with the pin.
+export const PASEO_CLIENT_VERSION = '0.20.0';
+
 // `credential.unreadable` is set when the local credential file cannot be read (the SDK reports that as a plain Error),
 // and `credential.opened` when the socket's upgrade completed (a daemon answered), for `hostFailureClass`.
 export async function createClient(credential = {}) {
@@ -2020,7 +2024,7 @@ export async function createClient(credential = {}) {
     }
   } catch {}
   return new DaemonClient({url: `ws://${listen}/ws`, clientId: randomUUID(),
-    clientType: 'cli', appVersion: '0.11.2', connectTimeoutMs: 10000,
+    clientType: 'cli', appVersion: PASEO_CLIENT_VERSION, connectTimeoutMs: 10000,
     localCredential: () => {
       try { return fs.readFileSync(path.join(home, 'local-credential'), 'utf8').trim(); }
       catch (error) { credential.unreadable = true; throw error; }
@@ -2062,7 +2066,7 @@ export function hostFailureClass(error, connected, credential = {}) {
     // The local credential is read by the bridge's own callback (`createClient`) when the SDK connects; the SDK
     // turns that failure into a plain Error, so the callback's flag is the only sign of it.
     if (credential.unreadable) return 'credential_unreadable';
-    // `Connection timed out`: @getpaseo/client 0.11.2 daemon-client.js:515, the connect timer.
+    // `Connection timed out`: @getpaseo/client daemon-client-core.js `armHandshakeTimeout`, the connect timer.
     if (message === 'Connection timed out') return 'timeout';
     // A daemon can speak before the connection is open: it accepts the upgrade and closes the handshake with a reason
     // (daemon-client-transport-utils.js describeTransportClose returns that reason as the error's message, with no
@@ -2077,10 +2081,10 @@ export function hostFailureClass(error, connected, credential = {}) {
   if (error?.name === 'DaemonConnectionError') return error.code === 'DAEMON_REQUEST_TIMEOUT' ? 'timeout' : 'connection_lost';
   if (error?.name === 'DaemonProtocolError' || error?.code === 'invalid_response') return 'invalid_response';
   if (error?.name === 'DaemonRpcError') return 'daemon_error';
-  // The SDK's own plain texts for a client that is not connected (0.11.2): `Daemon client closed` (daemon-client.js:642),
-  // `Daemon client is closed` (:456), `Daemon client is disposed` (:434, :452), `Transport not connected (status: ...)`
-  // (:836, :854, :1170), and the WebSocket transport's `WebSocket not open (readyState=N)`
-  // (daemon-client-websocket-transport.js:35). Anchored whole: the daemon's answers are also plain Errors, and its
+  // The SDK's own plain texts for a client that is not connected (daemon-client-core.js): `Daemon client closed`
+  // (`close`), `Daemon client is closed` / `Daemon client is disposed` (`connect`), `Transport not connected (status: ...)`
+  // (the send paths), and the WebSocket transport's `WebSocket not open (readyState=N)`
+  // (daemon-client-websocket-transport.js). Anchored whole: the daemon's answers are also plain Errors, and its
   // words ("session is closed") are not these.
   if (/^(Daemon client (is )?(closed|disposed)|Transport not connected \(status: \w+\)|WebSocket not open \(readyState=\d+\))$/.test(message))
     return 'connection_lost';
