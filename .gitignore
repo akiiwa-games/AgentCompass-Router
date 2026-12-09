@@ -42,8 +42,6 @@
 !/audit/calibration/
 !/audit/calibration/**
 !/audit/calibrate/
-!/audit/calibration/
-!/audit/calibration/**
 !/audit/calibrate/**
 !/setup/
 /setup/*

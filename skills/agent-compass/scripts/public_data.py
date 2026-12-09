@@ -71,8 +71,7 @@ SCHEMA_VERSION = 12
 # schema-10 reader does not tell its classifier.
 UPDATE_APP = 'update AgentCompass to the latest release to receive new reference data'
 # What a run-time reader reads (router-internals.md, Reference data). Left out on purpose: level-3-conversion.json (the
-# frozen conversion of the user-scores upgrade step, owned with that code), public-measurements.json (read only by the
-# maintainer's refresh) and the generated model-capabilities.{json,md} (documentation views, no run-time reader).
+# frozen conversion of the user-scores upgrade step, owned with that code) and the generated model-capabilities.{json,md} (documentation views, no run-time reader).
 FILES = ('accounts.json', 'plan-templates.json', 'classifier-cases.json', 'five-axis-scores.json', 'user-scores.json')
 MANIFEST = 'public-data.json'
 CONFIG_FILE = 'public-data-config.json'
