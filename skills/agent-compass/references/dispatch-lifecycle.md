@@ -20,8 +20,8 @@ any open state ──host already ended, or the watcher exits──► completed
 | `prepared` | Yes | 5 min | Route bound, nothing sent. |
 | `launching` | Yes | 10 min | Single-use claim taken, create sent or being sent; no agent observed yet. |
 | `launched` / `started` | Yes | 10 min, renewed by each observation | The host shows the bound agent; `started` once it has run. |
-| `completed` | No | Released | The host reports the worker finished, or a CLI worker's process exited (`cli_process_exited`: no exit code is read, so not a verdict of success). |
-| `failed` | No | Released | The worker errored, or the host refused before sending (no parent, no notifier). |
+| `completed` | No | Released | The host reports the worker finished, or a CLI worker's process exited with code 0 or kept none (`cli_process_exited`: a worker stopped from outside keeps none, so not a verdict of success). |
+| `failed` | No | Released | The worker errored, or the host refused before sending (no parent, no notifier). A CLI worker that exited with another code (`cli_process_failed`, kept by `cli_worker_exit.py`) is recorded as the provider failure of its turn with the end of what it printed, as a Paseo worker's failed turn is, so a refused account is held. |
 | `create_failed` | No | Released | Paseo created no worker and none can appear later. Candidate-attributed refusals cool down and fall back; request-scoped or unclassified refusals stop immediately as a request error. |
 | `canceled` | No | Released | Released before launch, or the host's worker was closed or removed unfinished. |
 | `expired` | No | Released | The lease lapsed without a fresh observation. Not an outcome: a launched row stays open for a later observation. That observation restores an active state only when the snapshot shows the worker still running or waiting on permission, and the event records that evidence (`host_still_running`). An idle snapshot does not. A launched `cli` claim that names its worker's process (pid and start time) does not expire while that process runs: a lapsed lease is renewed, up to the 24 h lifetime. |

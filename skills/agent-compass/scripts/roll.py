@@ -1216,7 +1216,7 @@ def settle_claim(claim_row, res, refusal, *, new_worker=False):
         worker = res.get('worker') if res.get('dispatch_mode') == 'cli' else None
         registry.host_claim_launched(
             claim_row['dispatch_id'],
-            process={'pid': worker.get('pid'), 'started': worker.get('started'),
+            process={'pid': worker.get('pid'), 'started': worker.get('started'), 'run': worker.get('run'),
                      'exited': worker.get('exit') is not None} if isinstance(worker, dict) else None)
 
 
@@ -1839,10 +1839,14 @@ def cli(args, out, bundle, text, *, native_spec=None, why_not_native=''):
                 *flags(model, effort, cwd, bool(bundle.get('fast')))]
         if family in PROMPT_FILE:
             argv += ['--prompt-file', str(run / 'brief.md')]
+        if shutil.which(argv[0]) is None:   # the wrapper would start and its worker not: refused here, as Popen would
+            raise FileNotFoundError(argv[0])
         with open(run / 'brief.md', 'rb') as brief, open(run / 'output.txt', 'wb') as stdout, \
                 open(run / 'stderr.txt', 'wb') as stderr:
             public_data.effect('cli worker launch')
-            process = subprocess.Popen(argv + [text] if prompt_argument else argv, cwd=cwd, env=env,
+            # Through cli_worker_exit, so the worker's exit code outlives this process and the registry reads it back.
+            process = subprocess.Popen(python(Path(__file__).with_name('cli_worker_exit.py'), run / 'exit.json',
+                                              *(argv + [text] if prompt_argument else argv)), cwd=cwd, env=env,
                                        stdin=subprocess.DEVNULL if prompt_argument or family in PROMPT_FILE else brief,
                                        stdout=stdout, stderr=stderr, **options)
     except (RuntimeError, OSError, launch_values.UnreadableLauncher) as exc:
@@ -1855,7 +1859,7 @@ def cli(args, out, bundle, text, *, native_spec=None, why_not_native=''):
     # One that has already ended has no start time to read back: its exit code, which this process alone holds, says so.
     started = registry.process_started(process.pid)
     worker = {'provider': bundle['provider'], 'cli': executable, 'pid': process.pid, 'started': started,
-              'output': str(run / 'output.txt'), 'stderr': str(run / 'stderr.txt'),
+              'output': str(run / 'output.txt'), 'stderr': str(run / 'stderr.txt'), 'run': str(run),
               'exit': process.poll() if started is None else None}
     return dict(out, launched=True, dispatch_mode='cli', caller_action='already_launched_do_not_respawn',
                 worker=worker,

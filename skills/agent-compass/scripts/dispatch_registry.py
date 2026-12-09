@@ -519,11 +519,11 @@ def expire(connection, now):
     settle_ended_workers(connection, now)
     refresh_live_rounds(connection, now)
     for row in _active_rows(connection):
-        # A CLI worker is observed by its own process (cli_worker_runs): its exit ends the claim, with no exit code to
-        # tell success from failure; while it runs, a lapsed lease is renewed up to hard_until instead of expiring.
+        # A CLI worker is observed by its own process (cli_worker_runs): its exit ends the claim, by the exit code it
+        # kept (end_cli_worker); while it runs, a lapsed lease is renewed up to hard_until instead of expiring.
         runs = cli_worker_runs(row)
         if runs is False:
-            event(row, 'completed', now, CLI_PROCESS_EXITED)
+            end_cli_worker(row, now)
             save(connection, row)
         elif row['state'] in ACTIVE and parse(row['lease_until']) <= now:
             if runs and now < parse(row['hard_until']):
@@ -1899,8 +1899,11 @@ def _finish_pending_side_effects(path, now):
     import provider_retry
     for row in pending:
         due = list(row.get('side_effects_due') or [])
-        receipt = watcher_receipt(row['dispatch_id']) or {}
-        terminal = receipt.get('terminal') if isinstance(receipt.get('terminal'), dict) else None
+        if row.get('dispatch_mode') == 'cli':
+            terminal = row.get('cli_failure')   # a CLI worker has no watcher: its own failed exit (end_cli_worker)
+        else:
+            receipt = watcher_receipt(row['dispatch_id']) or {}
+            terminal = receipt.get('terminal') if isinstance(receipt.get('terminal'), dict) else None
         done = []
         if 'provider_failure_record' in due:
             try:
@@ -3644,6 +3647,53 @@ def roll_decision_ids(path=None, *, timeout=0.5):
 
 
 CLI_PROCESS_EXITED = 'cli_process_exited'
+CLI_PROCESS_FAILED = 'cli_process_failed'
+
+
+def cli_exit_code(row):
+    """The code this `cli` claim's worker exited with, as cli_worker_exit kept it in the run directory roll.cli made;
+    None when none was kept (a worker stopped from outside, a run from before the wrapper, a file that cannot be read)."""
+    run = row.get('cli_run')
+    if not isinstance(run, str) or not run:
+        return None
+    try:
+        code = json.loads((Path(run) / 'exit.json').read_text(encoding='utf-8')).get('code')
+    except (OSError, ValueError, AttributeError):
+        return None
+    return code if isinstance(code, int) and not isinstance(code, bool) else None
+
+
+def cli_failure_text(run):
+    """The end of what a failed CLI worker printed, its stderr before its stdout: where a CLI states why it stopped.
+    Cut at provider_retry.MESSAGE_LIMIT from the end. None when it printed nothing readable."""
+    import provider_retry
+    for name in ('stderr.txt', 'output.txt'):
+        try:
+            text = (Path(run) / name).read_bytes()[-4 * provider_retry.MESSAGE_LIMIT:].decode('utf-8', 'replace').strip()
+        except OSError:
+            continue
+        if text:
+            return text[-provider_retry.MESSAGE_LIMIT:]
+    return None
+
+
+def end_cli_worker(row, now):
+    """End a `cli` claim whose worker process has exited. Exit code 0, or no code kept, is `completed`; any other code
+    is `failed`, and what the worker printed is owed to provider_retry as the provider failure of its turn (the same
+    record a Paseo worker's failed turn makes, _finish_pending_side_effects), so a refused account is held and not
+    routed to again."""
+    code = cli_exit_code(row)
+    if code is None or code == 0:
+        event(row, 'completed', now, CLI_PROCESS_EXITED)
+        return
+    import provider_retry
+    message = cli_failure_text(row['cli_run'])
+    row['failure_detail'] = {'exit_code': code, **({'worker_error': message} if message else {})}
+    event(row, 'failed', now, CLI_PROCESS_FAILED)
+    if message:
+        row['cli_failure'] = {'failure_code': provider_retry.TURN_FAILED_CODE, 'provider_message': message,
+                              'at': stamp(now)}
+        row['side_effects_due'] = [*(row.get('side_effects_due') or ()), 'provider_failure_record']
 
 
 def process_runs(pid, started):
@@ -3722,9 +3772,11 @@ def host_claim_launched(dispatch_id, *, process=None, now=None, path=None):
                        lease_until=stamp(min(now + timedelta(seconds=RUN_LEASE), parse(row['hard_until']))))
             if isinstance(process, dict) and process.get('started') is not None:
                 row['worker_process'] = {'pid': process['pid'], 'started': process['started']}
+            if isinstance(process, dict) and isinstance(process.get('run'), str):
+                row['cli_run'] = process['run']
             event(row, 'launched', now)
             if isinstance(process, dict) and process.get('exited') and row.get('dispatch_mode') == 'cli':
-                event(row, 'completed', now, CLI_PROCESS_EXITED)
+                end_cli_worker(row, now)
             save(connection, row)
         return row
 

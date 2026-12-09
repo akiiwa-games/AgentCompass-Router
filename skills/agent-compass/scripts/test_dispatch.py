@@ -96,6 +96,12 @@ def test_host_bridge_does_not_open_a_console():
         assert calls[0]['creationflags'] == 0
 
 
+def worker_argv(command):
+    """The CLI worker's own argument vector inside roll.cli's launch, which runs it through cli_worker_exit."""
+    assert Path(command[3]).name == 'cli_worker_exit.py', command
+    return command[5:]
+
+
 class DispatchTests(unittest.TestCase):
     def test_fast_opt_out_after_record_is_rechecked_at_prepare(self):
         # Rule (fast-modes.md): fast runs only on a verified contract (the Codex service tier here). A contract withdrawn
@@ -2318,8 +2324,7 @@ class RollTests(unittest.TestCase):
                 result, code = self.grok_roll(command)
             self.assertEqual((result['launched'], result['dispatch_mode'], code), (False, 'none', 2))
             self.assertEqual(result['error'], 'cli_launch_failed')
-        self.assertEqual(starts, [['grok-missing', '--always-approve', '-m', 'grok-4.7', '--reasoning-effort', 'high',
-                                   '--cwd', str(Path.cwd()), '--prompt-file', starts[0][-1]]])
+        self.assertEqual(starts, [])   # a vanished executable is refused before anything starts
         # Inside Orca (whose worker-start expresses grok), CLI fallback records a real one-use native hand-over:
         with patch.object(roll_module.subprocess, 'Popen', missing):
             orca_res, orca_code = self.grok_roll(
@@ -2472,7 +2477,7 @@ class RollTests(unittest.TestCase):
                 poll = staticmethod(lambda: None)   # still running
 
                 def __init__(self, command, stdin=None, stdout=None, env=None, **_):
-                    calls.append({'argv': command, 'env': env,
+                    calls.append({'argv': worker_argv(command), 'env': env,
                                   'stdin': stdin.read().decode() if hasattr(stdin, 'read') else None})
                     stdout.write(b'worker reply')
             bundle = dict(bundles[choice], bundle_id=choice)
@@ -2524,7 +2529,7 @@ class RollTests(unittest.TestCase):
             poll = staticmethod(lambda: None)   # still running
 
             def __init__(self, command, stdin=None, stdout=None, env=None, **_):
-                calls.append({'argv': command, 'env': env})
+                calls.append({'argv': worker_argv(command), 'env': env})
                 stdout.write(b'proxy reply')
 
             def wait(self, timeout=None):
@@ -4127,6 +4132,30 @@ class WorkspaceWriterTests(unittest.TestCase):
                                                process={'pid': worker.pid, 'started': started, 'exited': True})
         self.assertEqual((settled['state'], settled['events'][-1].get('reason')), ('completed', 'cli_process_exited'))
         self.assertEqual(registry.writers_at(ws, now=self.now + timedelta(seconds=1)), [])
+
+    def test_a_cli_worker_that_exits_failed_is_recorded_as_a_provider_failure(self):
+        # Rule: a CLI worker's non-zero exit, kept by cli_worker_exit, fails its claim and owes provider_retry the
+        # provider failure of its turn with what it printed (a code of 0 or none stays completed).
+        import provider_retry
+        ws, run = self.ws_dir('W'), Path(self.ws_dir('run'))
+        child = [sys.executable, '-I', '-c', "print('API Error: 403 payment is past due'); raise SystemExit(1)"]
+        with open(run / 'output.txt', 'wb') as out:
+            worker = subprocess.Popen(
+                [sys.executable, '-I', str(Path(registry.__file__).with_name('cli_worker_exit.py')),
+                 str(run / 'exit.json'), *child], stdout=out)
+            worker.wait()
+        claim = registry.record_host_claim('cli', {'decision_id': 'decision-denied'}, dict(self.task, task_id='denied'),
+                                           {'bundle_id': 'fixture', 'account': 'acct', 'model': 'm'},
+                                           workspace=ws, now=self.now)
+        with patch.object(provider_retry, 'record') as record:
+            settled = registry.host_claim_launched(claim['dispatch_id'], now=self.now,
+                                                   process={'pid': worker.pid, 'started': None, 'exited': True,
+                                                            'run': str(run)})
+            registry.reservations(now=self.now + timedelta(seconds=1))
+        self.assertEqual((settled['state'], settled['events'][-1].get('reason')), ('failed', 'cli_process_failed'))
+        failure = record.call_args.args[1]
+        self.assertEqual(failure['failure_code'], provider_retry.TURN_FAILED_CODE)
+        self.assertIn('payment is past due', failure['provider_message'])
 
     def test_a_cli_claim_holds_the_workspace_past_its_lease_while_its_process_runs(self):
         # Rule: a running CLI worker keeps its claim when the lease lapses (renewed, never past hard_until).
