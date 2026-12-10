@@ -129,6 +129,8 @@ def test_running_image_keeps_old_code_and_new_launch_uses_replacement(tmp_path, 
     package = prefix / "node_modules/@openai/codex"
     dependency = (package if layout == "nested" else prefix / "node_modules/@openai/codex-win32-x64")
     extra = {} if layout == "nested" else {"optionalDependencies": {"@openai/codex-win32-x64": "1"}}
+    extra["bin"] = {"codex": "bin/codex.js"}
+    write(package / "bin/codex.js", "// npm entry for the native image fixture")
     manifest(package, "@openai/codex", **extra)
     if layout == "hoisted":
         manifest(dependency, "@openai/codex-win32-x64")
