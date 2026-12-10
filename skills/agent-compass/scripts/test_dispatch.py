@@ -4640,7 +4640,7 @@ class ModelLatchTests(unittest.TestCase):
         env = patch.dict(os.environ, {'ROUTER_MODEL_LATCH': str(self.store), 'ROUTER_STATE_DIR': str(self.root)})
         env.start()
         self.addCleanup(env.stop)
-        self.creates, self.choices, self.chosen, self.refused = [], [], [], None
+        self.creates, self.chosen, self.refused = [], [], None
         self.refusal = {'ok': False, 'sent': False, 'error': 'host_creation_failed', 'failure_class': 'unknown',
                         'failure_code': 'INVALID_MODEL'}
 
@@ -4657,14 +4657,13 @@ class ModelLatchTests(unittest.TestCase):
         brief = self.root / 'task.md'
         brief.write_bytes(self.brief.encode('utf-8'))
         args = argparse.Namespace(brief=brief, file=[], apply_to=None, local_only=None, hours=0.5, title=None,
-            workspace=None, task_id=f'test-task-{len(self.choices)}', parent_id=None, parent_host=None,
+            workspace=None, task_id=f'test-task-{len(self.chosen)}', parent_id=None, parent_host=None,
             parent_address=None, provider=None, model=None, effort=None, basis=None, usage_cache=None, dry_run=False,
             verbose=False, task=None, new_worker=True, resume=None, fast=False, keep_whole=None, access=None,
             account=None)
 
         def plan_stage(document, _):
             planned = allocator.plan(dict(self.task), self.usage, self.now, accounts=self.accounts)
-            self.choices.append(planned['choice'])
             self.chosen.append(planned.get('selected_bundle') or {})
             return dict(planned, **registry.issue(planned, document['task'], self.now)), 0
         judge = planning_judge(plan_stage)
@@ -4694,23 +4693,29 @@ class ModelLatchTests(unittest.TestCase):
         first, code = self.roll(self.refuse_first)
         self.assertEqual((first['status'], code), ('launched', 0))
         self.assertEqual(self.creates[0], self.refused)
-        top = self.chosen[0]
-        self.assertNotEqual(self.chosen[1]['model'], top['model'])       # every effort of that model
+        # The latch covers all efforts for the account and launch model, including when another harness
+        # can still offer the same canonical model under a different launch identifier.
+        def latch_key(bundle):
+            return model_latch.key(bundle['account'], model_latch.launch_model(bundle))
+
+        refused_key = latch_key(self.chosen[0])
         self.assertIn('INVALID_MODEL', first['attempts'][0])
         self.assertIn('switched to', first['attempts'][0])
-        latched = set(model_latch.active())
-        self.assertEqual(len(latched), 1)
-        second, _ = self.roll(self.refuse_first)
-        self.assertNotEqual(self.chosen[2]['model'], top['model'])
+        self.assertEqual(set(model_latch.active()), {refused_key})
+        second, code = self.roll(self.refuse_first)
+        self.assertEqual((second['status'], code), ('launched', 0))
+        self.assertNotIn(refused_key, [latch_key(bundle) for bundle in self.chosen[1:]])
         self.assertEqual(len(self.creates), 3)
         self.assertNotIn(self.refused, self.creates[1:])
-        self.assertTrue(any(w.startswith(f'{next(iter(latched))}: model launch failed: unavailable')
+        self.assertTrue(any(w.startswith(f'{refused_key}: model launch failed: unavailable')
                             for w in second['warnings']), second)
         # The user's model checkboxes are untouched: the latch lives in its own file.
         self.assertFalse((self.root / 'accounts-override.json').exists())
         plan = allocator.plan(dict(self.task), self.usage, self.now, accounts=self.accounts)
-        excluded = next(c for c in plan['ranking'] if c['id'] == self.choices[0])['excluded']
-        self.assertTrue(any('next retry at' in e for e in excluded), excluded)
+        candidates = [c for c in plan['ranking'] if latch_key(c['bundle']) == refused_key]
+        self.assertTrue(candidates)
+        for candidate in candidates:
+            self.assertTrue(any('next retry at' in e for e in candidate['excluded']), candidate)
 
     def test_a_failure_without_a_model_code_latches_nothing(self):
         import model_latch
