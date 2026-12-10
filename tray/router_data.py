@@ -1784,11 +1784,37 @@ def harness_model_rows() -> list[dict]:
     rows = []
     import model_catalog
     import model_latch
-    latch = model_latch
-    latches = latch.active(path=None if os.environ.get("ROUTER_MODEL_LATCH") else STATE_DIR / latch.FILE,
-                           catalog=model_catalog.read(STATE_DIR / "model-catalog.json"))
+    catalog = model_catalog.read(STATE_DIR / "model-catalog.json")
     retry_holds = provider_retry_holds()
     live_doc = live_model_state(accounts)
+    providers = dict(catalog.get("providers") or {})
+    for provider, live in (live_doc.get("providers") or {}).items():
+        cached = providers.get(provider) or {}
+        fetched = _iso_datetime(live.get("fetched_at"))
+        if cached.get("type") not in (None, "paseo_provider") or live_models.is_unknown_provider(live):
+            continue
+        if not cached or fetched and fetched.timestamp() >= (cached.get("attempted_at") or cached.get("checked_at") or 0):
+            entry = {**cached, **live, "type": "paseo_provider"}
+            if live.get("ok") and fetched:
+                entry["checked_at"] = fetched.timestamp()
+            providers[provider] = entry
+        elif live.get("ok") and cached.get("ok"):
+            # Older tray caches omitted aliases. Only recover them for IDs still in the latest listing.
+            aliases = {m["id"]: m["aliases"] for m in live.get("models", []) if isinstance(m, dict) and "aliases" in m}
+            providers[provider] = {**cached, "models": [
+                {**m, "aliases": aliases[m["id"]]} if isinstance(m, dict) and "aliases" not in m and m.get("id") in aliases else m
+                for m in cached.get("models", [])]}
+    advertised_ids = {}
+    for provider, entry in providers.items():
+        if not entry.get("ok") or entry.get("type") == "static":
+            continue
+        for item in entry.get("models") or ():
+            raw = item.get("id") if isinstance(item, dict) else item
+            for name in live_models.offered_model_ids(provider, {"ok": True, "models": [item]}):
+                advertised_ids[provider, name] = raw
+    catalog = {**catalog, "providers": providers}
+    latches = model_latch.active(path=None if os.environ.get("ROUTER_MODEL_LATCH") else STATE_DIR / model_latch.FILE,
+                                 catalog=catalog)
     for (account, harness), models in groups.items():
         if not any(not bundle.get("discovery_unavailable") for entries in models.values() for _, _, bundle in entries):
             continue
@@ -1812,24 +1838,41 @@ def harness_model_rows() -> list[dict]:
         row["cwd_pattern"] = row["cwd_regex"]
         row["providers"] = list(dict.fromkeys(bundle.get("provider") or owner for entries in models.values()
                                               for owner, _, bundle in entries)) or [harness if harness == "pi" else account]
+        failed_launches = 0
+        current = {}
+        offered_groups = {}
         for model, bundles in models.items():
+            for owner, bid, bundle in bundles:
+                provider = live_models.bundle_provider(bundle, owner)
+                entry = providers.get(provider) or {}
+                name = live_models.launch_model(bundle)
+                raw = advertised_ids.get((provider, name))
+                if bundle.get("availability") == "expired" or (
+                        name and entry.get("ok") and entry.get("type") != "static" and raw is None):
+                    continue
+                key = model
+                if raw:
+                    base = account_fleet.row_key(raw, accounts)
+                    key = offered_groups.setdefault((provider, raw), base if base in models else model)
+                current.setdefault(key, []).append((owner, bid, bundle))
+        for model, bundles in current.items():
             flags = [not bool(b.get("_model_disabled", b.get("disabled"))) for _, _, b in bundles]
             group = {"model": model, "model_label": model_label(model), "enabled": all(flags),
                      "partial": any(flags) and not all(flags), "bundle_ids": [bid for _, bid, _ in bundles],
                      "bundle_refs": [(owner, bid) for owner, bid, _ in bundles],
                      "choice_ids": sorted({sid for _, _, b in bundles for sid in b.get("_choice_ids") or ()})}
             group.update(_model_group_tags([b for _, _, b in bundles], flags))
-            unavailable = (launch_unavailable_text(latches, account, bundles)
-                           or retry_model_text(retry_holds, account, bundles)
-                           or live_model_group_text(live_doc, account, spec, bundles))
+            launch_error = launch_unavailable_text(latches, account, bundles)
+            if launch_error:
+                failed_launches += 1
+            unavailable = launch_error or retry_model_text(retry_holds, account, bundles)
             if unavailable:
                 group["launch_unavailable"] = unavailable
             row["models"].append(group)
-        failing = sum(1 for group in row["models"] if group.get("launch_unavailable"))
         account_hold = retry_holds.get(account)
         pool_holds = {k: v for k, v in retry_holds.items() if v.get("account") == account and retry_hold_pool(v)}
         unavail_provs = [
-            live_models.unavailable_detail((live_doc.get("providers") or {}).get(p))
+            live_models.unavailable_detail(providers.get(p))
             for p in row["providers"]
         ]
         unavail_provs = [d for d in unavail_provs if d]
@@ -1837,8 +1880,8 @@ def harness_model_rows() -> list[dict]:
             note = retry_hold_text({account: account_hold}, account)
         elif pool_holds:
             note = retry_hold_text(pool_holds, account)
-        elif failing:
-            note = _tr("{0} 个模型启动失败，已排除派发").format(failing)
+        elif failed_launches:
+            note = _tr("{0} 个模型启动失败，已排除派发").format(failed_launches)
         elif unavail_provs:
             note = _tr("模型列表暂不可用（{0}）").format(unavail_provs[0])
         else:
@@ -1875,7 +1918,7 @@ def harness_model_rows() -> list[dict]:
             'cwd_regex': '', 'cwd_pattern': ''})
     order = {name: index for index, name in enumerate(HARNESS_ORDER)}
     rows = sorted(rows, key=lambda row: (order.get(row["harness"], len(order)), row["account"]))
-    return decorate_model_rows(rows, accounts, model_catalog.read(STATE_DIR / "model-catalog.json"))
+    return decorate_model_rows(rows, accounts, catalog)
 
 
 def launch_unavailable_text(latches: dict, account: str, bundles: list) -> str | None:
@@ -1948,7 +1991,7 @@ def _resolve_live_models_module():
 
 
 def live_model_hold_text(live_doc: dict, account: str, spec: dict) -> str | None:
-    """Account card note when live Paseo model list omits configured models or is unavailable."""
+    """Account card note when the provider model list could not be read."""
     if not isinstance(live_doc, dict) or not isinstance(spec, dict):
         return None
     providers = live_doc.get("providers")
@@ -1957,7 +2000,6 @@ def live_model_hold_text(live_doc: dict, account: str, spec: dict) -> str | None
     live_mod = _resolve_live_models_module()
     if live_mod is None:
         return None
-    unoffered_models: list[str] = []
     unavail_details: list[str] = []
     for bid, bspec in (spec.get("bundles") or {}).items():
         if not isinstance(bspec, dict) or bspec.get("disabled") or bspec.get("discovery_unavailable"):
@@ -1974,30 +2016,10 @@ def live_model_hold_text(live_doc: dict, account: str, spec: dict) -> str | None
             detail = live_mod.unavailable_detail(entry)  # None for a provider Paseo does not know
             if detail and detail not in unavail_details:
                 unavail_details.append(detail)
-        elif entry.get("ok") is True:
-            mod = live_mod.launch_model(bspec)
-            if mod and not live_mod.offers_model(b_prov, mod, entry) and mod not in unoffered_models:
-                unoffered_models.append(mod)
     notes: list[str] = []
-    for mod in unoffered_models:
-        notes.append(_tr("{0} 已排除派发（provider no longer offers {1}）").format(model_label(mod), mod))
     for detail in unavail_details:
         notes.append(_tr("模型列表暂不可用（{0}）").format(detail))
     return "；".join(notes) or None
-
-
-def live_model_group_text(live_doc: dict, account: str, spec: dict, bundles: list) -> str | None:
-    """Model row note when the provider's live model list no longer offers a bundle's launch model."""
-    if not isinstance(live_doc, dict) or not isinstance(live_doc.get("providers"), dict) or not live_doc["providers"]:
-        return None
-    live_mod = _resolve_live_models_module()
-    if live_mod is None:
-        return None
-    for owner, _, bundle in bundles:
-        unoffered = live_mod.reason(bundle, live_doc, owner, spec)
-        if unoffered:
-            return _tr("提供方不再提供该模型（{0}），已排除派发").format(unoffered)
-    return None
 
 
 def _retry_what(entry: dict) -> str:
@@ -2106,6 +2128,7 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
     modules()
     import account_fleet
     import auto_bundles
+    import live_models
     inventory = (accounts.get("_discovery") or {}).get("accounts") or {}
     def canonical(raw, served=()):
         # An endpoint's advertised name reads that endpoint's declaration, as auto_bundles.derive reads it.
@@ -2113,7 +2136,7 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
         return re.sub(r"-(low|medium|high|xhigh|max|minimal|default|standard|extended)$", "", resolved)
     for row in rows:
         row['models'] = [group for group in row['models'] if group.get('routed', True)]
-        detected, known = {}, False
+        detected, launch_names, known_providers = {}, {}, set()
         exact_catalog = row.get('harness') in ('omp', 'dsh')
         checked, failures = [], []
         for provider in row.get("providers", []):
@@ -2121,13 +2144,15 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
             advertised = (inventory.get(provider) or {}).get("models")
             if entry is not None:
                 models = entry.get("models", []) if entry.get("ok") and entry.get("type") != "static" else []
-                known = known or bool(entry.get("ok") and entry.get("type") != "static")
+                if entry.get("ok") and entry.get("type") != "static" and isinstance(entry.get("models"), list):
+                    known_providers.add(provider)
                 if entry.get("checked_at"):
                     checked.append(entry["checked_at"])
                 failures.append(entry.get("ok") is False)
             else:
                 models = advertised if isinstance(advertised, list) else []
-                known = known or isinstance(advertised, list)
+                if isinstance(advertised, list):
+                    known_providers.add(provider)
             for model in models:
                 raw = model.get("id") if isinstance(model, dict) else model
                 if not isinstance(raw, str):
@@ -2137,20 +2162,34 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
                 label = (model.get("label") or model.get("model") or raw) if isinstance(model, dict) else raw
                 label = re.sub(r"\s*\((Low|Medium|High|XHigh|Max)\)$", "", label, flags=re.I)
                 detected[key] = display_names.catalog_labels().get(key, label)
+                for spelling in live_models.offered_model_ids(provider, {"ok": True, "models": [model]}):
+                    launch_names[provider, spelling] = key
         row["models_checked_at"] = max(checked, default=None)
         row["models_probe_failed"] = any(failures)
-        configured = {}
+        visible = []
         consumed = set()
         models_map = accounts.get("models") or {}
         for group in row["models"]:
             key = group["model"] if group["model"] in models_map else canonical(group["model"])
-            configured[key] = group
             matched = next((item for item in detected if (item == key or (exact_catalog and canonical(item) == key)) and item not in consumed), None)
+            refs = group.get("bundle_refs") or []
+            owners = set()
+            for owner, bid in refs:
+                bundle = ((accounts.get("accounts") or {}).get(owner, {}).get("bundles") or {}).get(bid, {})
+                provider = bundle.get("provider") or owner
+                owners.add(provider)
+                if matched is None:
+                    matched = launch_names.get((provider, live_models.launch_model(bundle)))
+            owners = owners or set(row.get("providers", []))
             if matched is not None:
                 consumed.add(matched)
+            elif owners and owners <= known_providers:
+                continue
+            visible.append(group)
             group["routed"] = True
-            group["availability"] = ("missing" if group.get("auto_stale") else
-                                     "detected" if matched is not None else "missing" if known else "unknown")
+            group["availability"] = ("detected" if matched is not None else
+                                     "missing" if group.get("auto_stale") else "unknown")
+        row["models"] = visible
         # Discovery is a catalog, not an instruction to enable paid routing.
         for key, label in detected.items():
             if key not in consumed:
@@ -2158,6 +2197,8 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
                     'partial': False, 'bundle_ids': [], 'bundle_refs': [], 'tags': ['仅目录'],
                     'auto': False, 'auto_stale': False, 'efforts_on': [], 'efforts_off': [],
                     'routed': False, 'availability': 'detected'})
+        if known_providers and row.get("kind") == "ok" and not any(group["routed"] for group in row["models"]):
+            row["badge"], row["kind"] = _tr("没有可派发的模型；请刷新模型列表并检查模型设置"), "warn"
     return rows
 
 

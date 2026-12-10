@@ -118,6 +118,14 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(panel.cli_status.get(), 'CLIs: 1 installed · 1 updates')
         self.assertEqual(panel.current_setting, 'models')
 
+    def test_warning_renders_its_status_and_reason_once(self):
+        panel = self.open()
+        warning = dict(row(), badge="已排除派发：额度已耗尽", kind="warn")
+        panel.models_rows_loaded([warning])
+        widgets = panel.model_widgets[0]
+        self.assertEqual(widgets["pill"].cget("text").strip(), "已排除派发")
+        self.assertEqual(widgets["reason"].cget("text"), "额度已耗尽")
+
     def test_harness_and_account_rows_keep_model_partial_state_and_readiness_separate(self):
         panel = self.open()
         panel.models_rows_loaded([row(partial=True), row('pi', enabled=False), row(account='codex-work')])

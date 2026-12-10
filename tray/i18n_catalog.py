@@ -911,8 +911,6 @@ EN = {
     'API 余额未提供，非无限额度': 'API balance not reported; not unlimited',
     '已刷新 Venice API 余额': 'Refreshed Venice API balance',
     '模型列表暂不可用（{0}）': 'Model list temporarily unavailable ({0})',
-    '{0} 已排除派发（provider no longer offers {1}）': '{0} excluded from dispatch (provider no longer offers {1})',
-    '提供方不再提供该模型（{0}），已排除派发': 'Provider no longer offers this model ({0}); excluded from dispatch',
     'AgentCompass 已更新到新版本，关闭后重新打开即为新版': 'AgentCompass has been updated; close and reopen to use the new version',
     '旧版本': 'Outdated',
     'AgentCompass 更新失败：目标版本 v{0}，当前版本 v{1}': 'AgentCompass update failed: target v{0}, current v{1}',

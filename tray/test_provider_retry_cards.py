@@ -279,15 +279,14 @@ def test_account_cards_and_model_rows_surface_live_model_exclusions_and_unreadab
     live_models._MEM_CACHE.clear()
 
     cards = {c['account']: c for c in router_data.account_cards()}
-    assert cards['antigravity']['kind'] == 'warn'
-    assert 'provider no longer offers gemini-4-argon-high' in cards['antigravity']['badge']
+    assert cards['antigravity']['kind'] == 'ok'
     assert cards['codex']['kind'] == 'warn'
     assert 'model list unavailable' in cards['codex']['badge']
 
     rows = {(r['account'], r['harness']): r for r in router_data.harness_model_rows()}
     agy_row = rows[('antigravity', 'antigravity-resilient')]
-    argon_group = next(m for m in agy_row['models'] if 'argon' in m['model'])
-    assert 'provider no longer offers gemini-4-argon-high' in argon_group['launch_unavailable']
+    assert all('argon' not in m['model'] for m in agy_row['models'])
+    assert agy_row['kind'] == 'ok'
     flash_group = next(m for m in agy_row['models'] if 'flash' in m['model'])
     assert 'launch_unavailable' not in flash_group
     codex_row = rows[('codex', 'codex')]

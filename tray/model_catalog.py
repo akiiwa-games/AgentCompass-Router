@@ -76,6 +76,7 @@ def query_paseo(spec: dict) -> list[dict]:
     if not isinstance(rows, list):
         raise ValueError('Invalid model discovery result')
     return [{'id': row['id'], 'label': row.get('label') or row.get('model') or row['id'],
+             'aliases': [alias for alias in row.get('aliases') or () if isinstance(alias, str)],
              # The model's own thinking options (`paseo provider models` prints them as `thinkingOptionIds`); an empty
              # list says it takes none, and a provider that prints none leaves the key out.
              **({'thinkingOptionIds': [o for o in row['thinkingOptionIds'] if isinstance(o, str) and o],

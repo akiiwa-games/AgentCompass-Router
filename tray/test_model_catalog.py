@@ -73,7 +73,7 @@ def test_probe_registry_dispatch_defaults_and_explicit_static_override():
         assert model_catalog.query('plugin', definition={'model_probe': 'test_type'}) == [{'id': 'plugin'}]
 
 
-def test_union_marks_unrouted_and_missing_but_a_failed_probe_falls_back(tmp_path, monkeypatch):
+def test_union_drops_delisted_models_but_a_failed_probe_falls_back(tmp_path, monkeypatch):
     settings(tmp_path, monkeypatch)
     rows = router_data.harness_model_rows()
     accounts = account_fleet.load_accounts()
@@ -81,7 +81,7 @@ def test_union_marks_unrouted_and_missing_but_a_failed_probe_falls_back(tmp_path
     decorated = router_data.decorate_model_rows(copy.deepcopy(rows), accounts, catalog)
     codex = next(row for row in decorated if row['harness'] == 'codex')
     by_model = {model['model']: model for model in codex['models']}
-    assert by_model['gpt-6.1-sol']['availability'] == 'missing'
+    assert 'gpt-6.1-sol' not in by_model
     assert by_model['new-model']['routed'] is False
     assert by_model['new-model']['enabled'] is False
     failed = router_data.decorate_model_rows(copy.deepcopy(rows), accounts, {'providers': {'codex': {'ok': False}}})
@@ -119,7 +119,7 @@ def test_new_bundle_is_discovered_without_a_hardcoded_model_list(tmp_path, monke
 def test_bulk_selection_changes_all_efforts_once_and_skips_unrouted(tmp_path, monkeypatch):
     target = settings(tmp_path, monkeypatch)
     (target.parent / 'model-catalog.json').write_text(json.dumps({'providers': {
-        'codex': {'ok': True, 'models': [{'id': 'new-model', 'label': 'New Model'}]}}}))
+        'codex': {'ok': True, 'models': [{'id': 'new-model', 'label': 'New Model'}, {'id': 'gpt-6.1-sol'}, {'id': 'other'}]}}}))
     router_data.set_harness_models('codex', 'codex', 'clear')
     live = account_fleet.load_accounts()['accounts']['codex']['bundles']
     assert live['sol_high']['disabled'] and live['sol_medium']['disabled']
@@ -197,3 +197,38 @@ def test_an_endpoints_advertised_name_reads_the_declarations_derive_reads(tmp_pa
     zen_cat = {'providers': {'my-zen': {'ok': True, 'type': 'openai_compatible', 'models': [{'id': 'deepseek-v4-flash'}]}}}
     zen_dec = router_data.decorate_model_rows(zen_rows, shipped, zen_cat)
     assert [group['model'] for group in zen_dec[0]['models']] == ['opencode/deepseek-v4-flash']
+
+
+
+def test_latest_catalog_groups_offered_aliases_and_omits_expired_efforts(tmp_path, monkeypatch):
+    target = settings(tmp_path, monkeypatch)
+    accounts = account_fleet.load_accounts()
+    spec = accounts['accounts']['codex']
+    spec['verified'] = True
+    bundles = spec['bundles']
+    bundles['sol_medium']['availability'] = 'expired'
+    bundles['experimental']['launch_model'] = 'sol-alias'
+    monkeypatch.setattr(router_data, '_cached_accounts', lambda: accounts)
+    monkeypatch.setattr(router_data, 'account_badge', lambda *args: ('就绪', 'ok'))
+    live = {'ok': True, 'models': [{'id': 'gpt-6.1-sol', 'aliases': ['sol-alias']}]}
+    monkeypatch.setattr(router_data, 'live_model_state', lambda _: {'providers': {'codex': live}})
+    path = target.parent / 'model-catalog.json'
+    entry = {'type': 'paseo_provider', 'checked_at': 10000, 'ok': True, 'models': [{'id': 'gpt-6.1-sol'}]}
+    path.write_text(json.dumps({'providers': {'codex': entry}}))
+    def codex():
+        return next(row for row in router_data.harness_model_rows() if row['harness'] == 'codex')
+    group, = codex()['models']
+    assert set(group['bundle_ids']) == {'sol_high', 'experimental'} and group['partial']
+    live.update(ok=False, fetched_at='1970-01-01T00:00:01Z')
+    assert codex()['kind'] == 'ok'
+    entry['models'] = []
+    path.write_text(json.dumps({'providers': {'codex': entry}}))
+    row = codex()
+    assert row['models'] == [] and '没有可派发的模型' in row['badge']
+
+
+def test_paseo_probe_keeps_launch_aliases(monkeypatch):
+    monkeypatch.setenv('PASEO_CLI', 'paseo')
+    result = mock.Mock(returncode=0, stdout=json.dumps([{'id': 'sample', 'aliases': ['sample-high']}]))
+    monkeypatch.setattr(model_catalog.owned_process, 'run', lambda *args, **kwargs: result)
+    assert model_catalog.query_paseo({'provider': 'sample'})[0]['aliases'] == ['sample-high']

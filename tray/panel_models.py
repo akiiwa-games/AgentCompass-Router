@@ -104,8 +104,10 @@ class ModelsTab:
         self.model_inventory = rows
         for widgets, row in zip(self.model_widgets, rows):
             widgets["on"].set(bool(row["enabled"]))
-            theme.set_pill(widgets["pill"], short_badge(row["badge"]), row["kind"])
-            widgets["reason"].configure(text=row["badge"] if row["kind"] == "warn" else "")
+            badge = short_badge(row["badge"])
+            theme.set_pill(widgets["pill"], badge, row["kind"])
+            detail = row["badge"].removeprefix(badge).lstrip("：: ")
+            widgets["reason"].configure(text=detail if row["kind"] == "warn" else "")
             widgets["reason"]._tooltip_text = row.get("badge_hover") or ""
             widgets["row"] = row
             pattern = row.get("cwd_pattern") or row.get("cwd_regex") or ""
