@@ -118,6 +118,19 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(panel.cli_status.get(), 'CLIs: 1 installed · 1 updates')
         self.assertEqual(panel.current_setting, 'models')
 
+    def test_catalog_refresh_discards_late_snapshots_and_reads_concurrent_settings(self):
+        panel = self.open()
+        refresh_done = panel.run.call_args.args[1]
+        panel.read_model_rows()
+        stale_done = panel.run.call_args.args[1]
+        refresh_done([row()])
+        latest_done = panel.run.call_args.args[1]
+        with mock.patch.object(panel, 'models_rows_loaded') as draw:
+            stale_done([row(enabled=False)])
+            draw.assert_not_called()
+            latest_done([row()])
+            draw.assert_called_once_with([row()])
+
     def test_warning_renders_its_status_and_reason_once(self):
         panel = self.open()
         warning = dict(row(), badge="已排除派发：额度已耗尽", kind="warn")

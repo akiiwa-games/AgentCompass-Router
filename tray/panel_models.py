@@ -84,6 +84,10 @@ class ModelsTab:
         if getattr(self, "_catalog_refreshing", False) or self.closing:
             return
         self._catalog_refreshing = True
+        timer = getattr(self, "_catalog_timer", None)
+        if timer is not None:
+            self.root.after_cancel(timer)
+            self._catalog_timer = None
         self.model_refresh_button.state(["disabled"])
         generation = self._generation
         apply = self.next_model_read()
@@ -97,11 +101,13 @@ class ModelsTab:
         def done(rows):
             self._catalog_refreshing = False
             self.model_refresh_button.state(["!disabled"])
-            if getattr(self, '_model_applied', 0) > refresh_request:
+            if self._model_request > refresh_request:
+                # A concurrent read can still return a pre-refresh snapshot.
+                self._model_applied = self._model_request + 1
                 self.read_model_rows()
             else:
                 apply(rows)
-            self.root.after(model_catalog.BACKGROUND_REFRESH_SECONDS * 1000,
+            self._catalog_timer = self.root.after(model_catalog.BACKGROUND_REFRESH_SECONDS * 1000,
                             lambda: self.refresh_model_availability() if generation == self._generation else None)
         self.run(work, done, long=True)
 
