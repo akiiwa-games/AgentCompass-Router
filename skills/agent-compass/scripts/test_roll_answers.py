@@ -20,7 +20,7 @@ import dispatch_flow as flow
 import dispatch_registry as registry
 import route_judge
 import test_dispatch as td
-from router_test_support import isolated_router_state
+from router_test_support import cli_on_path, isolated_router_state
 
 
 def setUpModule():
@@ -333,7 +333,8 @@ class PaseoReplacedByCli(Plain):
     def test_the_condition_that_ended_paseo_is_named(self):
         import roll
         popen = MagicMock(return_value=MagicMock(pid=4242))
-        with patch.object(roll.subprocess, 'Popen', popen), patch.object(flow, 'paseo_reachable', return_value=False):
+        with cli_on_path('claude'), patch.object(roll.subprocess, 'Popen', popen), \
+                patch.object(flow, 'paseo_reachable', return_value=False):
             res, _ = self.run_roll(env={'PASEO_AGENT_ID': ''}, parent_id='parent-a', task_id='t-cli')
         self.assertEqual(res['status'], 'launched')
         self.assertTrue(any('Paseo was not used' in w and 'not reachable' in w for w in res.get('warnings', [])), res)

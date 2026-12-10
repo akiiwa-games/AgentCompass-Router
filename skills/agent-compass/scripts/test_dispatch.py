@@ -32,7 +32,7 @@ import worker_sessions
 import dispatch_flow as flow
 import dispatch_registry as registry
 
-from router_test_support import isolated_router_state, profile, profile_for, temporary_root
+from router_test_support import cli_on_path, isolated_router_state, profile, profile_for, temporary_root
 
 
 def fake_owners(test):
@@ -2482,7 +2482,7 @@ class RollTests(unittest.TestCase):
                     stdout.write(b'worker reply')
             bundle = dict(bundles[choice], bundle_id=choice)
             decision = dict(stage='plan', choice=choice, selected_bundle=bundle, decision={'action': 'start'})
-            with self.subTest(label), patch.object(roll, 'CLI_RUNS_DIR', self.root / 'runs'), \
+            with self.subTest(label), cli_on_path(argv[0]), patch.object(roll, 'CLI_RUNS_DIR', self.root / 'runs'), \
                     patch.object(roll.subprocess, 'Popen', Process), \
                     patch.object(flow, 'host_call', side_effect=AssertionError('no Paseo')):
                 (result, code), _ = self.roll(decision, parent='', parent_id='parent-a', parent_host='paseo', env=host)
@@ -2538,7 +2538,7 @@ class RollTests(unittest.TestCase):
         decision = dict(stage='plan', choice='team_proxy_sol',
                         selected_bundle={'provider': 'team-proxy', 'account': 'team-proxy', 'model': 'gpt-6.1-sol', 'effort': 'high'},
                         decision={'action': 'start'})
-        with patch.object(roll, 'CLI_RUNS_DIR', self.root / 'runs'), \
+        with cli_on_path('codex'), patch.object(roll, 'CLI_RUNS_DIR', self.root / 'runs'), \
                 patch.object(roll.subprocess, 'Popen', Process), \
                 patch.object(flow, 'host_call', side_effect=AssertionError('router-only proxy must not call Paseo')):
             (result, code), _ = self.roll(
@@ -2570,7 +2570,7 @@ class RollTests(unittest.TestCase):
                              'model': 'claude-sonnet-5-5', 'effort': 'high'},
             decision={'action': 'start'},
         )
-        with patch.object(roll, 'CLI_RUNS_DIR', self.root / 'runs'), \
+        with cli_on_path('claude'), patch.object(roll, 'CLI_RUNS_DIR', self.root / 'runs'), \
                 patch.object(roll.subprocess, 'Popen', Process), \
                 patch.object(flow, 'host_call', side_effect=AssertionError('router-only proxy must not call Paseo')):
             (c_res, c_code), _ = self.roll(
@@ -2596,7 +2596,7 @@ class RollTests(unittest.TestCase):
         # must launch via CLI even when Paseo daemon is reachable in the background.
         calls.clear()
         std_decision = dict(stage='plan', choice='lab_sonnet55_high', selected_bundle=self.bundle, decision={'action': 'start'})
-        with patch.object(roll, 'CLI_RUNS_DIR', self.root / 'runs'), \
+        with cli_on_path('claude'), patch.object(roll, 'CLI_RUNS_DIR', self.root / 'runs'), \
                 patch.object(roll.subprocess, 'Popen', Process), \
                 patch.object(flow, 'host_call', side_effect=AssertionError('auto-detected non-Paseo host must not call Paseo')):
             (std_res, std_code), _ = self.roll(

@@ -285,10 +285,11 @@ class NativeExpressibilityContractTests(unittest.TestCase):
                 return dict(dec, **self.registry.issue(dec, document['task'])), 0
             return orig_plan_stage(document, p_args)
 
-        popen_side = FakeProc if cli_ok else OSError('cli binary missing')
+        popen_side = FakeProc if cli_ok else AssertionError('must refuse the missing CLI before starting the wrapper')
         parsed = route_judge.build_parser().parse_args(['roll', '--brief', str(self.brief), *argv])
         parsed.brief = Path(parsed.brief[0])
-        with patch.dict(os.environ, clean_env, clear=False), \
+        with self.rts.cli_on_path('agy', 'claude', 'codex', 'opencode', 'pi', available=cli_ok), \
+                patch.dict(os.environ, clean_env, clear=False), \
                 patch.object(self.account_fleet, 'load_accounts', return_value=self.accounts), \
                 patch.object(self.registry.provider_inventory, 'current', return_value=self.discovery), \
                 patch.object(usage_reading, 'usage_snapshot', side_effect=lambda *_, **__: usage), \

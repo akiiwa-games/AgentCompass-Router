@@ -4,6 +4,7 @@ import copy
 from datetime import timedelta
 import os
 from pathlib import Path
+import shutil
 import tempfile
 from unittest.mock import patch
 
@@ -12,6 +13,18 @@ def temporary_root(add_cleanup):
     directory = tempfile.TemporaryDirectory(prefix='router-tests-')
     add_cleanup(directory.cleanup)
     return Path(directory.name)
+
+
+def cli_on_path(*commands, available=True):
+    """Declare PATH lookup results for fake CLI launches without changing other lookups."""
+    find = shutil.which
+
+    def which(command, *args, **kwargs):
+        if command in commands:
+            return command if available else None
+        return find(command, *args, **kwargs)
+
+    return patch.object(shutil, 'which', side_effect=which)
 
 
 def isolated_router_state(add_cleanup, *, discovery=True, policy=True):

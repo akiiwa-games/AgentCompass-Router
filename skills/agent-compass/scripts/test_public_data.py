@@ -39,7 +39,7 @@ import public_data
 import scorer_client
 import user_scores
 import worker_sessions
-from router_test_support import isolated_router_state
+from router_test_support import cli_on_path, isolated_router_state
 
 T0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
 URL = 'https://example.invalid/published/'
@@ -1163,7 +1163,7 @@ class LaunchValueTests(unittest.TestCase):
         class Process:
             pid = 4242
             poll = staticmethod(lambda: None)   # still running
-        with tempfile.TemporaryDirectory() as folder, \
+        with tempfile.TemporaryDirectory() as folder, cli_on_path('codex'), \
                 patch.object(roll, 'provider_definition', lambda provider, bundle=None: ('codex', {})), \
                 patch.object(roll, 'cli_command', lambda family, provider: ['codex']), \
                 patch.object(roll.host_placement, 'place', lambda *a, **k: {'cwd': folder}), \
@@ -1216,7 +1216,7 @@ class LaunchValueTests(unittest.TestCase):
             with patch.object(run_grok_bot, 'submit', starting('grok-bot')):
                 marked('grok-bot', lambda: roll.grok_bot(args, out, prompt, {'task_id': 't'},
                                                          {'model': 'grok-bot', 'account': 'grok-bot'}))
-            with patch.object(roll, 'provider_definition', lambda provider, bundle=None: ('codex', {})), \
+            with cli_on_path('codex'), patch.object(roll, 'provider_definition', lambda provider, bundle=None: ('codex', {})), \
                     patch.object(roll, 'cli_command', lambda family, provider: ['codex']), \
                     patch.object(roll.host_placement, 'place', lambda *a, **k: {'cwd': folder}), \
                     patch.object(roll, 'CLI_RUNS_DIR', Path(folder) / 'runs'), \

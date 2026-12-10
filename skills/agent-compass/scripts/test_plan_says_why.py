@@ -24,7 +24,7 @@ import host_policy
 import route_judge
 import test_dispatch as td
 import test_roll_answers as tra
-from router_test_support import isolated_router_state
+from router_test_support import cli_on_path, isolated_router_state
 
 
 def setUpModule():
@@ -467,7 +467,8 @@ class WorkerDirectory(Base):
         def popen(argv, cwd=None, **kw):
             started.append(cwd)
             raise OSError('test: not started')
-        with patch.object(roll.subprocess, 'Popen', popen), patch.object(roll, 'paseo_choice', lambda *a, **k: (False, 'test')):
+        with cli_on_path('claude'), patch.object(roll.subprocess, 'Popen', popen), \
+                patch.object(roll, 'paseo_choice', lambda *a, **k: (False, 'test')):
             res, _ = self.run_roll(env={'PASEO_AGENT_CWD': str(there)}, task_id='t-cli-dir')
         self.assertEqual([cwd_policy.normalized(c) for c in started], [cwd_policy.normalized(there)], res)
 
@@ -504,7 +505,8 @@ class WorkerDirectory(Base):
         for i, (surface, started, launcher) in enumerate(cases):
             env = {'PASEO_AGENT_ID': '', 'HC_TERMINAL_ID': 'term-1'} if surface == 'herdr' else {}
             over = {'parent_host': 'herdr'} if surface == 'herdr' else {}
-            with self.subTest(surface=surface, started=started), launcher,                     patch.object(roll, 'paseo_choice', lambda *a, **k: (False, 'test')):
+            with self.subTest(surface=surface, started=started), launcher, cli_on_path('claude'), \
+                    patch.object(roll, 'paseo_choice', lambda *a, **k: (False, 'test')):
                 seen.clear()
                 self.run_roll(env=env, task_id=f't-claim-{i}', **over)
                 row = claims()[-1]
