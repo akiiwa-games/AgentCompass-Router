@@ -270,7 +270,10 @@ def _account_harnesses(account, spec):
         if isinstance(bundle, dict):
             pairs.setdefault(bundle_harness(bundle, account, bid), bundle.get('provider') or account)
     if not pairs:
-        pairs[PER_MODEL] = account  # proxy / discovered account: harness chosen per model
+        # Proxy / discovered account: harness chosen per model, through the catalog provider the spec names
+        # (a discovered Pi Google account launches through Paseo's `pi` provider, not under its own name).
+        named = spec.get('provider') if isinstance(spec, dict) else None
+        pairs[PER_MODEL] = named if isinstance(named, str) and named else account
     return pairs
 
 
@@ -421,10 +424,16 @@ def derive(accounts, catalog, now, overrides=None, seen=None, account_families=N
         return default_profile(model, accounts, served)['model']
 
     released_accounts = released_names.as_v0_7_0(accounts)
+    # An account may claim the models carrying its own provider prefix (a discovered Pi Google account claims
+    # `google-ai-ultra/`): derivation gives those names to the claimant alone, so the same advertised model is
+    # never also derived under an account whose quota it does not draw on.
+    claimed_prefixes = tuple(sorted({p for s in (accounts.get('accounts') or {}).values() if isinstance(s, dict)
+                                     for p in (s.get('model_prefixes') or []) if isinstance(p, str) and p}))
 
     for account, spec in (accounts.get('accounts') or {}).items():
         if not isinstance(spec, dict):
             continue
+        own_prefixes = tuple(p for p in (spec.get('model_prefixes') or []) if isinstance(p, str) and p)
         # The id v0.7.0 gave each bundle, replayed in the same catalog order (owner review, round 9): the row v0.7.0
         # resolved the advertised name to (`released_names.as_v0_7_0`), and the tag of that advertised spelling when an
         # earlier name of the account already held the id. A choice the user stored under it is that name's own; the
@@ -445,6 +454,11 @@ def derive(accounts, catalog, now, overrides=None, seen=None, account_families=N
                 if not isinstance(raw, str) or not raw.strip():
                     continue
                 if '[' in raw:  # context-window variants (claude-opus-4-6[1m]) are the same model
+                    continue
+                if own_prefixes:
+                    if not any(raw.startswith(p) for p in own_prefixes):
+                        continue
+                elif any(raw.startswith(p) for p in claimed_prefixes):
                     continue
                 base, id_effort = split_effort(raw, accounts)
                 served = endpoint_providers(entry, provider, account, accounts)

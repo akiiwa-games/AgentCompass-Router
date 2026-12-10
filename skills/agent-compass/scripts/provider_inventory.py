@@ -1510,16 +1510,20 @@ def _paseo_advertised(definitions, accounts, launchers):
 
 
 def _discover_pi(home, environ, now, definitions, cache, accounts, launcher):
-    """Pi signed in to ChatGPT. Signed in as a native Codex account it shares that account's quota (`quota_account`)."""
+    """Pi signed in to ChatGPT shares that account's quota (`quota_account`); signed in to Google AI Ultra it is
+    its own account (`pi-google-ai-ultra`), because that subscription's quota is neither Codex's nor known here."""
     raw_pi = resolve_definition('pi', definitions)[1].get('PI_CODING_AGENT_DIR')
     pi_home = _expand_home(raw_pi, home) if raw_pi else home / '.pi/agent'
     pi_auth, _ = read_json(pi_home / 'auth.json')
     pi_codex = obj(pi_auth.get('openai-codex'))
+    pi_google = obj(pi_auth.get('google-ai-ultra'))
     pi_installed = bool(_which('pi', environ.get('PATH')))
     status = launcher['status']
-    if status == 'ready' and not pi_installed and not pi_codex.get('access'):
+    if status == 'ready' and not pi_installed and not pi_codex.get('access') and not pi_google.get('access'):
         status = 'missing_client'
     launchers = {'pi': {**launcher, 'status': status}}
+    found = {}
+    bindings = {}
     if pi_codex.get('access'):
         pi_facts = auth_facts('codex', {'tokens': {'access_token': pi_codex.get('access'),
                                                    'account_id': pi_codex.get('accountId')}}, pi_home)
@@ -1556,7 +1560,28 @@ def _discover_pi(home, environ, now, definitions, cache, accounts, launcher):
                                      COLLECTOR_REJECTED['codex'])
         elif pi_cached:
             pi_row['usage_binding'] = 'changed'
-        return {'accounts': {'pi': pi_row}, 'launchers': launchers, 'bindings': {'pi': binding}}
+        found['pi'] = pi_row
+        bindings['pi'] = binding
+    if pi_google.get('access'):
+        # No usage collector reads this subscription, so it carries no binding and no plan: its bundles route on
+        # unknown quota (never priced as unlimited), under their own account instead of Codex's `usage` window.
+        found['pi-google-ai-ultra'] = {
+            'family': 'pi', 'provider': 'pi', 'quota_family': 'google-ai-ultra',
+            'pi_provider': 'google-ai-ultra',
+            'home': str(pi_home),
+            'cli_installed': pi_installed,
+            'sources': ['native'] + (['paseo'] if 'pi' in definitions else []),
+            'status': status,
+            'plan': None,
+            'billing': 'subscription',
+            'identity': digest('google-ai-ultra', pi_google.get('dpopKey') or pi_google.get('access')),
+            'credential_key': digest(_resolved(pi_home), str(pi_google.get('access'))),
+        }
+    if found:
+        result = {'accounts': found, 'launchers': launchers}
+        if bindings:
+            result['bindings'] = bindings
+        return result
     if pi_installed or pi_home.is_dir() or (home / '.pi').is_dir():
         return {'accounts': {'pi': {
             'family': 'pi',
@@ -2420,6 +2445,12 @@ def _discovered_spec(name, row, templates, accounts):
             spec['capacity_usd'] = {'balance': float(budget)}
         return spec
     if family == 'pi':
+        if row.get('pi_provider') == 'google-ai-ultra':
+            # Its own subscription, unknown quota: no Codex template windows to draw on, and only the models its
+            # own provider prefix names (auto_bundles scopes the derivation by `model_prefixes`).
+            return {'family': 'pi', 'provider': 'pi', 'plan': row.get('plan') or 'unknown',
+                'billing': 'subscription', 'verified': True, 'expires_at': None, 'windows': {},
+                'model_prefixes': ['google-ai-ultra/'], 'bundles': {}}
         if row.get('quota_account') and row.get('quota_account') != name:
             return None
         base_tpl = copy.deepcopy(templates.get('codex', {}))

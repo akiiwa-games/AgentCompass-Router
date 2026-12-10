@@ -1230,6 +1230,55 @@ class DiscoveryTests(unittest.TestCase):
                 seen[key] = bid
         self.assertTrue(any(k[0] == 'pi' for k in seen))
 
+    def test_pi_google_login_is_its_own_account_and_derives_only_its_models(self):
+        # Pi signed in only to Google AI Ultra: the subscription is not Codex's, so the models route on their
+        # own account with unknown quota instead of drawing Codex's `usage` window or reading as unsigned-in.
+        self.write('.pi/agent/auth.json', {'google-ai-ultra': {
+            'type': 'oauth', 'access': 'SECRET-google', 'refresh': 'r'}})
+        snapshot = self.discover()
+        row = snapshot['accounts']['pi-google-ai-ultra']
+        self.assertEqual(row['status'], 'ready')
+        self.assertNotEqual(snapshot['accounts'].get('pi', {}).get('status'), 'missing_credentials')
+        row['models'] = ['google-ai-ultra/gemini-4-neon', 'google-ai-ultra/gemini-4-carbon']
+        accounts = self.apply(snapshot)
+        spec = accounts['accounts']['pi-google-ai-ultra']
+        self.assertEqual(spec['billing'], 'subscription')
+        self.assertEqual(spec['windows'], {})
+        bundles = account_fleet.bundles(accounts)
+        google = {bid: b for bid, b in bundles.items() if str(b.get('launch_model') or '').startswith('google-ai-ultra/')}
+        self.assertTrue(google)
+        for bid, b in google.items():
+            self.assertEqual(b['account'], 'pi-google-ai-ultra', bid)
+            self.assertEqual(b.get('draws'), [], bid)
+        self.assertIn('auto:pi-google-ai-ultra:pi:gemini-4-neon@high', google)
+
+    def test_pi_google_bundles_never_fold_into_the_matched_codex_account(self):
+        # Pi signed in as the Codex account and to Google at once: the Codex models keep folding into Codex,
+        # the Google models stay on their own account and are never derived under Codex (wrong quota window).
+        self.native_codex('codex', 'shared-acct')
+        self.write('.pi/agent/auth.json', {
+            'openai-codex': {'type': 'oauth', 'access': 'SECRET-shared-acct', 'refresh': 'r',
+                             'accountId': 'shared-acct'},
+            'google-ai-ultra': {'type': 'oauth', 'access': 'SECRET-google', 'refresh': 'r'}})
+        snapshot = self.discover()
+        self.assertEqual(snapshot['accounts']['pi'].get('quota_account'), 'codex')
+        self.assertEqual(snapshot['accounts']['pi-google-ai-ultra']['status'], 'ready')
+        snapshot['accounts']['pi']['models'] = ['openai-codex/gpt-6.1-sol', 'google-ai-ultra/gemini-4-neon']
+        accounts = account_fleet.load_accounts(account_fleet.reference_fleet_path())
+        # The shipped template's bundle-less `pi` account, which derives its bundles per model.
+        accounts['accounts']['pi'] = {'plan': 'Pi', 'billing': 'subscription', 'verified': False,
+                                      'windows': {'usage': {'hours': 168}}}
+        accounts = inventory.apply(accounts, snapshot)
+        bundles = account_fleet.bundles(accounts)
+        for bid, b in bundles.items():
+            launch = str(b.get('launch_model') or '')
+            if launch.startswith('google-ai-ultra/'):
+                self.assertEqual(b['account'], 'pi-google-ai-ultra', bid)
+            if b['account'] == 'pi-google-ai-ultra':
+                self.assertFalse(launch.startswith('openai-codex/'), bid)
+        self.assertTrue(any(b['account'] == 'codex' and str(b.get('launch_model') or '').startswith('openai-codex/')
+                            for b in bundles.values()))
+
     def test_pi_and_litellm_proxy_auto_enrolled_into_router(self):
         self.write('.pi/agent/auth.json', {
             'openai-codex': {
