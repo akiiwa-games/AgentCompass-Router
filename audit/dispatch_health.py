@@ -504,7 +504,7 @@ def build_findings(data: dict) -> list[dict]:
 
     bad_cache = [c for c in usage.get("cache_issues") or [] if c.get("issue") in ("flag_conflict", "unreadable", "stale")]
     if bad_cache:
-        summary = "; ".join(f"{c['account']}({c['issue']})" for c in bad_cache[:5])
+        summary = "; ".join(f"{c['account']}({c['issue']})" for c in bad_cache)
         add("warn", "reliability", "usage_cache_issues",
             f"用量快照存在 {len(bad_cache)} 个异常/过期账户", summary)
 
