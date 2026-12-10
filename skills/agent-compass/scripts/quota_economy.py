@@ -171,8 +171,7 @@ def five_axis_need_tail(rec, room_usd):
     P(K * q >= room) = I_{(1 - e) / (1 + s)}(room / q, n + 1). The mean of the demand still to come is
     (U + q) (1 - e) / (e + s), which at U = e C is exactly the remaining capacity C - U for every q (the mean identity).
     `rec` is `five_axis_window_recovery`'s answer plus `lump_usd`, which `FiveAxisEconomy.lump` builds from the account's own
-    candidates and the window's own reset clock; a record without it is an error, there is no fallback to C (round 15).
-    Only long reset-period windows are priced: a 5-hour window never calls this."""
+    candidates and the window's own reset clock; a record without it is an error, there is no fallback to C (round 15)."""
     lump = min(float(rec['capacity_usd']), float(rec['lump_usd']))      # KeyError when the record has no lump: no default
     if room_usd <= 0:
         return 1.0
@@ -375,8 +374,9 @@ class FiveAxisEconomy:
     Every long reset-period window w = (quota source, window id) is priced on its own account's quota alone (owner,
     2026-12-08, d-4941bdb69b): its own state and clock, and a value ladder from the candidates that draw it. No other
     account's candidates, room or price enter it: an account with room is cheaper by its own price, which is how work
-    moves to it. Only the other members of the window's own pool stand in for a member's dollars (`substitutes`). 5-hour
-    windows (`short`) keep their feasibility role in `evaluate_bundle` and never enter a price, a tail or a ladder here."""
+    moves to it. Only the other members of the window's own pool stand in for a member's dollars (`substitutes`). Short
+    (5-hour) windows price on their own period clock exactly as long ones do; their hard feasibility role in
+    `evaluate_bundle` is unchanged."""
 
     def __init__(self, pool, accounts, policy, task, extra=()):
         self.grid = FIVE_AXIS_DEMAND_GRID
@@ -389,10 +389,9 @@ class FiveAxisEconomy:
         self._tables, self._ladders, self._recs, self._lumps = {}, {}, {}, {}
         for c in [*pool, *extra]:
             qsrc = provider_inventory.quota_source(c['bundle']['account'], accounts)
-            states = {wid: (st, cap) for wid, (_, st, cap, _) in (c.get('_five_window_states') or {}).items()
-                      if not st.get('short')}
+            states = {wid: (st, cap) for wid, (_, st, cap, _) in (c.get('_five_window_states') or {}).items()}
             if not states:
-                continue        # no long-window state: nothing to ladder (a data error upstream)
+                continue        # no window state: nothing to ladder (a data error upstream)
             values = c.get('_five_values') or {}
             key = json.dumps(values, sort_keys=True)
             if key not in fit_cache:
@@ -464,7 +463,7 @@ class FiveAxisEconomy:
         of the highest fit), cut at the window's own reset: a task longer than the hours to the reset spends only the
         share `reset_hours / hours` of its dollars before it. `reset_hours` None means the untruncated size (a fresh
         period). Capped by the window's capacity. It reads only this account's candidates, their public `usd_per_hour` and
-        durations, and the reset clock: no 5-hour window, no outside point, no constant."""
+        durations, and the reset clock: no outside point, no constant."""
         tau = float('inf') if reset_hours is None else float(reset_hours)
         key = (wkey, tau)
         got = self._lumps.get(key)
@@ -593,8 +592,10 @@ def five_axis_make_fast(c, fast_cand, reason):
 def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=None):
     """Quota economy v3 (advisor report v3; owner decisions of round 13): cost_i = integral over the candidate's own spend
     of the window's quota price lambda_w(y) dy, N = F - cost, with lambda_w from the account's own value ladder (averaged
-    over the 63-point demand grid) and the period's own need probability pi_w(y). Only long reset-period windows price; the
-    5-hour windows keep their feasibility role. A multi-window candidate pays its most expensive window (never both).
+    over the 63-point demand grid) and the period's own need probability pi_w(y). Every window prices on its own period
+    clock — long and 5-hour alike, so a 5-hour window ahead of its pace penalises and one behind it rewards, exactly as
+    the weekly window does (its hard feasibility role in `evaluate_bundle` is unchanged). A multi-window candidate pays
+    its most expensive window (never both).
     Fast-mode variants are separate candidates appended to `candidates` and `eligible` at their real spend (a forced fast
     replaces the base). Returns the per-window report for the plan's `system.quota_windows`."""
     # The ladders and lumps come from the account's own pool (`rank` evaluates it with the task's flags
@@ -609,12 +610,8 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
         for wid, (wspec, st, cap_usd_w, _) in w_states.items():
             weight = window_weight(spec, wid, model)
             spend, chain_usd = base_spend * weight, base_chain_usd * weight
-            if st.get('short'):
-                rec = five_axis_window_recovery(st, cap_usd_w)
-                recs = []
-            else:
-                recs = econ.member_records((own_qsrc, wid), st, cap_usd_w, spend)
-                rec = pool_record(st, cap_usd_w, recs) if recs else None
+            recs = econ.member_records((own_qsrc, wid), st, cap_usd_w, spend)
+            rec = pool_record(st, cap_usd_w, recs) if recs else None
             if rec is None:
                 continue
             rem = st['remaining']
@@ -640,7 +637,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
                 'stale': st['stale'], 'priced': False, 'cost': 0.0, 'opportunity_cost': 0.0,
                 **({k: st[k] for k in ('natural_reset_hours', 'expected_reset_at') if k in st}),
             }
-            if not row['short'] and spend > 0:
+            if spend > 0:
                 # Each serving window prices its share of the spend on its own record; the window's term is their sum
                 # and its price and need the members' share-weighted mean (member_records; one window is one member).
                 gots = [econ.window_cost((own_qsrc, wid), m_rec, spend * share, econ_h,

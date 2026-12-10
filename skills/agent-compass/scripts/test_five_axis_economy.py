@@ -1,6 +1,7 @@
 """Quota economy v3 (round 13; advisor report v3 with the owner's D1-D3): the cost of a candidate is the integral of the
 window's quota price over its own spend, N = F - cost, the price comes from the account's own value ladder and the period's
-own need probability, substitutes enter only through their own slack, and no 5-hour window ever prices."""
+own need probability, substitutes enter only through their own slack, and every window prices on its own period clock,
+the 5-hour one included."""
 import copy
 from datetime import datetime, timedelta, timezone
 import math
@@ -446,9 +447,10 @@ class FleetEconomyTests(unittest.TestCase):
         self.assertEqual(price_of(d, 'claude'), price_of(alone, 'claude'))
         self.assertEqual(d['choice'], alone['choice'])
 
-    def test_a_five_hour_window_never_enters_a_tail_a_ladder_or_a_price(self):
-        """The owner's D3: none of the economics use 5-hour windows. Whatever a 5-hour window reads, no tail, price or ladder is
-        computed on it, its row is unpriced, and the answer is the same."""
+    def test_a_five_hour_window_prices_on_its_own_pace_and_moves_only_its_account(self):
+        """The 5-hour window prices like a long one, on its own clock: its tail is computed (period 5h reaches the
+        need tail), its row is priced, and a fuller 5-hour window costs more — while the other account's scores are
+        bit-identical (price independence across accounts)."""
         seen = []
         real = quota_economy.five_axis_need_tail
 
@@ -458,21 +460,14 @@ class FleetEconomyTests(unittest.TestCase):
         with patch.object(quota_economy, 'five_axis_need_tail', spy):
             relaxed = self.fleet.plan(0.6, 0.9, five_hour_used=0.05)
             squeezed = self.fleet.plan(0.6, 0.9, five_hour_used=0.7)
-        self.assertTrue(seen)
-        self.assertTrue(all(p is None or p >= 24.0 for p in seen), set(seen))
-        for d in (relaxed, squeezed):
-            for c in eligible(d):
-                cap = c.get('capacity') or {}
-                for w in (c.get('economy') or {}).get('windows', ()):
-                    self.assertNotEqual(w['window'], 'five_hour')
-                if cap.get('window') == 'five_hour':
-                    self.assertFalse(cap['priced'])
-                    self.assertEqual(cap['cost'], 0.0)
+        self.assertIn(5.0, seen)
+        def five_cost(d, bundle_id):
+            row = next(c for c in eligible(d) if c['id'] == bundle_id)
+            return next(w['cost'] for w in row['economy']['windows'] if w['window'] == 'five_hour')
+        self.assertGreater(five_cost(squeezed, 'sonnet55_high'), five_cost(relaxed, 'sonnet55_high'))
+        self.assertGreater(five_cost(relaxed, 'sonnet55_high'), 0.0)
         self.assertEqual([(c['id'], c['score']) for c in eligible(relaxed) if c['bundle']['account'] == 'codex'],
                          [(c['id'], c['score']) for c in eligible(squeezed) if c['bundle']['account'] == 'codex'])
-        for a, b in zip(eligible(relaxed), eligible(squeezed)):
-            if a['bundle']['account'] == 'claude' and a['id'] == b['id']:
-                self.assertEqual(a['components']['opportunity_cost'], b['components']['opportunity_cost'])
 
     def test_a_window_that_never_resets_is_priced_on_use_alone_and_serialises(self):
         """A starter allowance (no reset) is a window whose clock never runs: the price depends on its use only and the
@@ -502,7 +497,7 @@ class FleetEconomyTests(unittest.TestCase):
                     'need_start', 'need_end', 'quota_price'):
             self.assertIn(key, window, key)
         blocks = snap['decision']['system']['quota_windows']
-        self.assertEqual({b['window'] for b in blocks}, {'seven_day', 'weekly_fable', 'usage'})
+        self.assertEqual({b['window'] for b in blocks}, {'seven_day', 'weekly_fable', 'usage', 'five_hour'})
         for key in ('label', 'capacity_usd', 'used_usd', 'elapsed_hours', 'reset_in_hours', 'need_probability',
                     'quota_price'):
             self.assertIn(key, blocks[0], key)
@@ -514,8 +509,9 @@ class FleetEconomyTests(unittest.TestCase):
 
 
 class PriceIndependenceTests(unittest.TestCase):
-    """Owner decisions of round 14 and of 2026-12-08: a window's price depends on the account's own long windows and on
-    nothing else: not on another account, not on the current task's flags, and not on any 5-hour clock."""
+    """Owner decisions of round 14 and of 2026-12-08: a long window's price depends on the account's own long windows and
+    on nothing else: not on another account, not on the current task's flags, and not on any 5-hour clock (the 5-hour
+    window's own price does follow its clock)."""
 
     def setUp(self):
         self.fleet = Fleet()
@@ -552,19 +548,23 @@ class PriceIndependenceTests(unittest.TestCase):
     def test_varying_only_a_substitutes_5h_usage_leaves_every_other_windows_price_identical(self):
         """Claude's week is 90% free while Codex's is on its line. Whether Claude's 5-hour
         window is empty, nearly full (the work would wait for it) or even closes Claude out for the task never changes what
-        a dollar of Codex's week costs, nor Claude's own prices."""
+        a dollar of Codex's week costs, nor Claude's own long-window prices; Claude's own 5-hour price does move."""
         runs = [self.fleet.plan(0.1, 0.5, five_hour_used=u, axes=FRONTIER, hours=2.0) for u in (0.0, 0.5, 0.9, 0.95, 0.995)]
         waits = [[c.get('available_in_hours') for c in eligible(d) if c['bundle']['account'] == 'claude'] for d in runs]
         self.assertTrue(any(any(w for w in ws) for ws in waits) or any(not ws for ws in waits), waits)   # 5h really did bite
         base = self.metered_prices(runs[0])
         for d in runs[1:]:
             self.assertEqual(self.metered_prices(d), base)
+        five_prices = {(w['quota_price'], w['need_probability']) for d in runs
+                       for w in d['decision']['system']['quota_windows'] if w['label'] == 'claude/five_hour'}
+        self.assertGreater(len(five_prices), 1)   # the 5-hour price itself follows its own usage
 
     @staticmethod
     def metered_prices(d):
         out = {}
         for w in d['decision']['system']['quota_windows']:
-            out[w['label']] = (w['quota_price'], w['need_probability'])
+            if w['window'] != 'five_hour':   # the 5-hour price follows its own clock by design; every long price must not move
+                out[w['label']] = (w['quota_price'], w['need_probability'])
         codex = {c['id']: c['components']['opportunity_cost'] for c in eligible(d)
                  if c['bundle']['account'] == 'codex' and not c['bundle'].get('fast')}
         return out, codex
@@ -699,11 +699,16 @@ class ReadFailureAndHoldTests(unittest.TestCase):
             self.assertTrue(any('priced from the reading taken at ' + read_at.isoformat() in n for n in c['notes']))
         self.assertTrue(any(read_at.isoformat() in w and 'last good usage reading' in w
                             for w in failed['decision']['warnings']))
-        # the same reading prices the same: the scores of the startable candidates are the fresh ones (a stale state never
-        # renews, so candidates that wait for a reset in `fresh` and fast twins are left out here)
-        same = lambda d: [(c['id'], c['score']) for c in eligible(d)
-                          if c['bundle']['account'] == 'claude' and not c['bundle'].get('fast') and not c.get('available_in_hours')]
-        self.assertEqual(same(fresh), same(failed))
+        # the same reading prices the same long windows the same: every long window's price and need is bit-identical
+        # fresh vs stale, and Codex's scores do not move. (Claude's 5-hour price may move: a reading 3h old can be from
+        # the previous 5-hour period, which has since renewed — its own clock, priced like any other window now.)
+        def long_prices(d):
+            return {w['label']: (w['quota_price'], w['need_probability'])
+                    for w in d['decision']['system']['quota_windows'] if w['window'] != 'five_hour'}
+        self.assertEqual(long_prices(fresh), long_prices(failed))
+        codex_scores = lambda d: [(c['id'], c['score']) for c in eligible(d)
+                                  if c['bundle']['account'] == 'codex' and not c['bundle'].get('fast')]
+        self.assertEqual(codex_scores(fresh), codex_scores(failed))
         self.assertNotIn('reading_at', fresh['ranking'][0]['components'])
         snap = ledger_snapshot.decision_snapshot(failed)
         top_claude = next(r for r in snap['ranking'] if r.get('id') and 'reading_at' in (r.get('components') or {}))
@@ -905,14 +910,20 @@ class BurstSizeTests(unittest.TestCase):
                 for label, w in window_reports(d).items():
                     self.assertLessEqual(w['need_probability'], self.markov(w) + 1e-12, (label, left, tau))
                     self.assertGreater(w['lump_usd'], 0.0)
-                    self.assertLess(w['lump_usd'], w['capacity_usd'] * 0.1, (label, left, tau))
+                    if w['period_hours'] >= 24:   # the burst bound is a long-window property; a 5h burst is a larger share of its small capacity
+                        self.assertLess(w['lump_usd'], w['capacity_usd'] * 0.1, (label, left, tau))
                 inside = self.before_the_reset(d)
                 self.assertGreaterEqual(len(inside), 4, (left, tau))
                 for c in inside:
-                    self.assertLess(c['components']['opportunity_cost'], 5e-5, (c['id'], left, tau))
+                    # nothing of the long windows is needed this close to their reset; the 5-hour window (reset in
+                    # 5h here, not near its own reset) still prices its pace before the task ends
+                    for w in c['economy']['windows']:
+                        if w['window'] != 'five_hour':
+                            self.assertLess(w['cost'], 5e-5, (c['id'], w['window'], left, tau))
                 pairs = 0
                 ids = {c['id'] for c in inside}
-                for fast in [c for c in inside if c['bundle'].get('fast') and c['base_id'] in ids]:
+                for fast in [c for c in inside if c['bundle'].get('fast') and c['base_id'] in ids
+                             and c['bundle']['account'] == 'codex']:   # Codex's only window is the weekly one near its reset
                     base = row(d, fast['base_id'])
                     self.assertEqual(round(base['score'], 4), round(fast['score'], 4), (fast['id'], left, tau))
                     self.assertLess(candidate_ranking.five_axis_order(fast), candidate_ranking.five_axis_order(base), (fast['id'], left, tau))
@@ -921,9 +932,10 @@ class BurstSizeTests(unittest.TestCase):
                 self.assertGreaterEqual(pairs, 1, (left, tau))
                 assert_ranking_follows_the_documented_order(d)       # the fast twin ranks above its base (asserted pairwise above)
 
-    def test_the_5h_clock_usage_and_existence_move_neither_the_price_nor_the_probability_nor_the_lump(self):
-        """Advisor v3.1 test 2: the same fleet with the 5-hour window's reset, its use, and finally the window itself changed
-        or removed: every candidate's cost and need probability, and every weekly window's lump, are bit-identical."""
+    def test_the_5h_clock_moves_only_its_own_price_never_a_long_windows(self):
+        """Advisor v3.1 test 2, updated for 5-hour pricing: the same fleet with the 5-hour window's reset, its use, and
+        finally the window itself changed or removed: every long window's lump, need probability and price, and Codex's
+        candidate costs, are bit-identical; only the 5-hour window's own price follows its clock."""
         def with_five_hour(used, seconds):
             def hook(usage):
                 for w in usage['accounts']['claude']['windows']:
@@ -945,8 +957,10 @@ class BurstSizeTests(unittest.TestCase):
 
         def table(d):
             return ({c['id']: (c['components']['opportunity_cost'], c['components']['need_probability'],
-                               c['components']['quota_price']) for c in eligible(d)},
-                    {k: (w['need_probability'], w['lump_usd'], w['quota_price']) for k, w in window_reports(d).items()})
+                               c['components']['quota_price']) for c in eligible(d)
+                     if c['bundle']['account'] == 'codex'},
+                    {k: (w['need_probability'], w['lump_usd'], w['quota_price']) for k, w in window_reports(d).items()
+                     if w['period_hours'] >= 24})
         first_costs, first_windows = table(runs[0])
         for d in runs[1:]:
             costs, windows = table(d)
@@ -955,6 +969,9 @@ class BurstSizeTests(unittest.TestCase):
             for key in shared:
                 self.assertEqual(costs[key], first_costs[key], key)
             self.assertEqual(windows, first_windows)
+        five_prices = {(w['quota_price'], w['need_probability']) for d in runs[:-1]
+                       for w in window_reports(d).values() if w['period_hours'] < 24}
+        self.assertGreater(len(five_prices), 1)   # the 5-hour price itself does follow its clock and use
 
     def test_an_account_with_and_without_a_short_window_pays_the_same_weekly_cost(self):
         """Advisor v3.1 test 3: two accounts on the same plan with the same weekly state and bundles, one with a 5-hour window
@@ -1005,6 +1022,8 @@ class BurstSizeTests(unittest.TestCase):
         tau = 2.0
         long_task = self.plan(0.5, 0.5, ec=1 - tau / WEEK, ex=1 - tau / WEEK, hours=20.0)
         for label, w in window_reports(long_task).items():
+            if w['period_hours'] < 24:   # the 2h cut is the weekly reset's; the 5-hour burst is cut at its own 5h reset (above)
+                continue
             account = label.split('/')[0]
             # every candidate of the account counts, those the capacity check keeps out too: at the Time/Task they now take
             # (Fable 5.1 27 h for this 20 h task) the dearest Fable lines no longer fit the weekly Fable window
@@ -1025,7 +1044,9 @@ class BurstSizeTests(unittest.TestCase):
         one = self.plan(0.5, 0.5, ec=0.5, hours=1.0)
         two = self.plan(0.5, 0.5, ec=0.5, hours=2.0)
         for label, w in window_reports(one).items():
-            self.assertAlmostEqual(window_reports(two)[label]['lump_usd'] / w['lump_usd'], 2.0, delta=0.02, msg=label)
+            # the doubling is exact for long windows; the 5-hour burst's top candidate can shift with the task length
+            delta = 0.02 if w['period_hours'] >= 24 else 0.1
+            self.assertAlmostEqual(window_reports(two)[label]['lump_usd'] / w['lump_usd'], 2.0, delta=delta, msg=label)
 
     def test_a_really_tight_week_still_prices_the_work_2h_before_the_reset(self):
         """The advisor's near-reset window prices scarce work; a synthetic Codex week exercises the fleet path."""
@@ -1360,7 +1381,7 @@ class SnapshotQuotaLineTests(unittest.TestCase):
             self.assertEqual(w['window_id'], r['window'])
             self.assertEqual(label, f"{w['account']}/{w['window_id']}")
             self.assertGreater(w['capacity_usd'], 0)
-            self.assertAlmostEqual(w['elapsed_hours'] + w['reset_in_hours'], 168.0, places=1)
+            self.assertAlmostEqual(w['elapsed_hours'] + w['reset_in_hours'], r['period_hours'], places=1)
         # the old readers keep their fields
         self.assertTrue(self.snap['decision']['system']['quota_windows'])
         self.assertTrue(all('economy' in c for c in self.snap['ranking'] if not c['excluded']))

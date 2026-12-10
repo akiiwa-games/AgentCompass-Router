@@ -400,6 +400,25 @@ class AllocatorTests(unittest.TestCase):
                                    'needs': {'local_only': True}}, missing_5h)
         self.assertTrue(self.rows(res_sonnet_4h)['lab_sonnet55_high']['excluded'])
 
+    def test_five_hour_pace_penalises_ahead_and_rewards_behind(self):
+        # Rule (quota_economy.apply_five_axis_economy): a window's price follows its own pace — used share against
+        # elapsed share of its period (the recovery line). The 5-hour window prices like the weekly one now: ahead
+        # of pace costs more than behind pace, all else equal, instead of the 5-hour window scoring nothing.
+        task = {'work_kind': 'exploration_forensics', 'difficulty': 'hard', 'expected_hours': 0.2,
+                'needs': {'local_only': True}}
+        # Same account, same everything, only the 5-hour pace differs: 90% used with 3h left (elapsed 2/5, pace
+        # line 40%) against 10% used (behind pace). The window's own price must follow the pace.
+        def sonnet_five_cost(five_used):
+            usage = self.usage(claude=[('five_hour', five_used, 3), ('seven_day', 60, 100), ('weekly_fable', 100, 100)],
+                               **{'claude-lab': [('five_hour', 10, 3), ('seven_day', 60, 100), ('weekly_fable', 100, 100)]})
+            row = self.rows(self.plan(task, usage))['sonnet55_high']
+            self.assertFalse(row['excluded'], row)
+            return next(w for w in row['economy']['windows'] if w['window'] == 'five_hour')['cost']
+        ahead_cost = sonnet_five_cost(90)
+        behind_cost = sonnet_five_cost(10)
+        self.assertGreater(ahead_cost, 0.0)
+        self.assertGreater(ahead_cost, behind_cost)
+
     def test_constraints_and_validation(self):
         self.assertTrue(self.plan({'work_kind': 'code_implementation', 'difficulty': 'hard',
                                    'constraints': {'model': 'claude-opus-5'}})['selected_bundle']['model'].startswith('claude-opus-5-5'))

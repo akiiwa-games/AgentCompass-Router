@@ -903,9 +903,10 @@ def evaluate_bundle(bundle, task, ctx):
         elif (not spec.get('unlimited') and not account_out and not result.get('data_errors') and not latched_long
                 and not capacity_unpriced
                 and not any(not st.get('short') for _, st, _, _ in five_window_states.values())):
-            # Priced on the weekly window or not at all (round 15): a candidate with no long reset-period window in its
-            # state cannot be priced and cannot stand in for another account's work, so it leaves automatic routing as
-            # a surfaced data error. Three causes, three messages: nothing of the account can be read (round 13); the
+            # A long reset-period window or not at all for automatic routing (round 15): a candidate with no long
+            # window in its state leaves automatic routing as a surfaced data error, even though its 5-hour window
+            # now prices (its pace still rewards or penalises it wherever it is evaluated; it does not qualify an
+            # account on its own). Three causes, three messages: nothing of the account can be read (round 13); the
             # weekly window is declared but not read while the 5-hour window is; no weekly window exists at all.
             if not result.get('_five_axis_windows') or not long_applicable:
                 err = QUOTA_NO_LONG_WINDOW if not long_applicable else QUOTA_READING_UNAVAILABLE
