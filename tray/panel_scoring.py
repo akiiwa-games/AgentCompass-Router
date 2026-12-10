@@ -230,7 +230,7 @@ class ScoringPage:
 
     def models_loaded(self, models):
         self.models = models or {}
-        if "scoring" in self.built and not self.plan_result:
+        if "scoring" in self.built and (self.mode.get() == "dna" or not self.plan_result):
             self.set_mode("dna")
 
     def fill_pickers(self):

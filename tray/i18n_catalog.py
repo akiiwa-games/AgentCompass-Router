@@ -7,6 +7,7 @@ EN = {
         "Check the provider status. If the sign-in has expired, sign in again in the provider’s own CLI or app.",
     "请检查订阅状态并刷新额度": "Check the subscription and refresh usage.",
     "请刷新额度并检查提供方状态": "Refresh usage and check provider status.",
+    "当前目录没有已配置的模型": "No configured models in the current catalog",
     "没有可派发的模型；请刷新模型列表并检查模型设置": "No dispatchable models; refresh the model list and check model settings.",
     "无法确认账号可启动，已排除派发；请登录 CLI 并刷新额度，或重新运行 setup 确认登录": "Launch readiness unverified; excluded from routing. Sign in to the CLI and refresh usage, or rerun setup to confirm sign-in.",
     '用托盘里的「更新 AgentCompass」升级': 'upgrade with "Update AgentCompass" in the tray',

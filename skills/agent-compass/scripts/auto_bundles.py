@@ -427,8 +427,13 @@ def derive(accounts, catalog, now, overrides=None, seen=None, account_families=N
     # An account may claim the models carrying its own provider prefix (a discovered Pi Google account claims
     # `google-ai-ultra/`): derivation gives those names to the claimant alone, so the same advertised model is
     # never also derived under an account whose quota it does not draw on.
-    claimed_prefixes = tuple(sorted({p for s in (accounts.get('accounts') or {}).values() if isinstance(s, dict)
-                                     for p in (s.get('model_prefixes') or []) if isinstance(p, str) and p}))
+    claimed_prefixes = {}
+    for owner, account_spec in (accounts.get('accounts') or {}).items():
+        if isinstance(account_spec, dict) and account_spec.get('model_prefixes'):
+            for catalog_provider in _account_harnesses(owner, account_spec).values():
+                claimed_prefixes.setdefault(catalog_provider, set()).update(
+                    p for p in account_spec['model_prefixes'] if isinstance(p, str) and p)
+
 
     for account, spec in (accounts.get('accounts') or {}).items():
         if not isinstance(spec, dict):
@@ -458,7 +463,7 @@ def derive(accounts, catalog, now, overrides=None, seen=None, account_families=N
                 if own_prefixes:
                     if not any(raw.startswith(p) for p in own_prefixes):
                         continue
-                elif any(raw.startswith(p) for p in claimed_prefixes):
+                elif any(raw.startswith(p) for p in claimed_prefixes.get(provider, ())):
                     continue
                 base, id_effort = split_effort(raw, accounts)
                 served = endpoint_providers(entry, provider, account, accounts)

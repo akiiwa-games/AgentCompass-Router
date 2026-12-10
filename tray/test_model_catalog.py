@@ -224,7 +224,7 @@ def test_latest_catalog_groups_offered_aliases_and_omits_expired_efforts(tmp_pat
     entry['models'] = []
     path.write_text(json.dumps({'providers': {'codex': entry}}))
     row = codex()
-    assert row['models'] == [] and '没有可派发的模型' in row['badge']
+    assert row['models'] == [] and '当前目录没有已配置的模型' in row['badge']
 
 
 def test_paseo_probe_keeps_launch_aliases(monkeypatch):
@@ -232,3 +232,13 @@ def test_paseo_probe_keeps_launch_aliases(monkeypatch):
     result = mock.Mock(returncode=0, stdout=json.dumps([{'id': 'sample', 'aliases': ['sample-high']}]))
     monkeypatch.setattr(model_catalog.owned_process, 'run', lambda *args, **kwargs: result)
     assert model_catalog.query_paseo({'provider': 'sample'})[0]['aliases'] == ['sample-high']
+
+
+def test_advertised_exact_id_wins_over_an_alias_on_another_model(tmp_path, monkeypatch):
+    target = settings(tmp_path, monkeypatch)
+    models = [{'id': 'gpt-6.1-sol'}, {'id': 'other', 'aliases': ['gpt-6.1-sol']}]
+    for offered in (models, list(reversed(models))):
+        (target.parent / 'model-catalog.json').write_text(json.dumps({'providers': {'codex': {'ok': True, 'models': offered}}}))
+        row = next(row for row in router_data.harness_model_rows() if row['harness'] == 'codex')
+        assert {group['model']: set(group['bundle_ids']) for group in row['models']} == {
+            'gpt-6.1-sol': {'sol_medium', 'sol_high'}, 'other': {'experimental'}}

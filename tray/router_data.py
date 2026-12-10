@@ -1750,6 +1750,20 @@ HARNESS_LABELS = {"claude": "Claude Code", "codex": "Codex CLI", "pi": "Pi", "an
                   "grok-bot": "Grok Bot CLI"}
 
 
+def _catalog_ids(provider, models):
+    """Index provider-qualified spellings. An advertised ID takes precedence over another model's alias."""
+    import live_models
+    aliases, exact = {}, {}
+    for model in models:
+        raw = model.get("id") if isinstance(model, dict) else model
+        if not isinstance(raw, str):
+            continue
+        for index, item in ((aliases, model), (exact, raw)):
+            for spelling in live_models.offered_model_ids(provider, {"ok": True, "models": [item]}):
+                index[provider, spelling] = raw
+    return {**aliases, **exact}
+
+
 def harness_model_rows() -> list[dict]:
     """A compact row for each (harness, account), with effort bundles grouped by row_key.
 
@@ -1808,10 +1822,7 @@ def harness_model_rows() -> list[dict]:
     for provider, entry in providers.items():
         if not entry.get("ok") or entry.get("type") == "static":
             continue
-        for item in entry.get("models") or ():
-            raw = item.get("id") if isinstance(item, dict) else item
-            for name in live_models.offered_model_ids(provider, {"ok": True, "models": [item]}):
-                advertised_ids[provider, name] = raw
+        advertised_ids.update(_catalog_ids(provider, entry.get("models") or ()))
     catalog = {**catalog, "providers": providers}
     latches = model_latch.active(path=None if os.environ.get("ROUTER_MODEL_LATCH") else STATE_DIR / model_latch.FILE,
                                  catalog=catalog)
@@ -2153,6 +2164,7 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
                 models = advertised if isinstance(advertised, list) else []
                 if isinstance(advertised, list):
                     known_providers.add(provider)
+            ids = _catalog_ids(provider, models)
             for model in models:
                 raw = model.get("id") if isinstance(model, dict) else model
                 if not isinstance(raw, str):
@@ -2163,7 +2175,8 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
                 label = re.sub(r"\s*\((Low|Medium|High|XHigh|Max)\)$", "", label, flags=re.I)
                 detected[key] = display_names.catalog_labels().get(key, label)
                 for spelling in live_models.offered_model_ids(provider, {"ok": True, "models": [model]}):
-                    launch_names[provider, spelling] = key
+                    if ids.get((provider, spelling)) == raw:
+                        launch_names[provider, spelling] = key
         row["models_checked_at"] = max(checked, default=None)
         row["models_probe_failed"] = any(failures)
         visible = []
@@ -2198,7 +2211,7 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
                     'auto': False, 'auto_stale': False, 'efforts_on': [], 'efforts_off': [],
                     'routed': False, 'availability': 'detected'})
         if known_providers and row.get("kind") == "ok" and not any(group["routed"] for group in row["models"]):
-            row["badge"], row["kind"] = _tr("没有可派发的模型；请刷新模型列表并检查模型设置"), "warn"
+            row["badge"], row["kind"] = _tr("当前目录没有已配置的模型"), "warn"
     return rows
 
 

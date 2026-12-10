@@ -1279,6 +1279,18 @@ class DiscoveryTests(unittest.TestCase):
         self.assertTrue(any(b['account'] == 'codex' and str(b.get('launch_model') or '').startswith('openai-codex/')
                             for b in bundles.values()))
 
+    def test_pi_prefix_does_not_claim_an_independent_gateway_catalog(self):
+        import auto_bundles
+        accounts = account_fleet.load_accounts(account_fleet.reference_fleet_path())
+        accounts['accounts'] = {name: {'family': 'pi', 'provider': name} for name in ('gateway', 'pi')}
+        model = 'google-ai-ultra/gemini-4-neon'
+        catalog = {'providers': {name: {'ok': True, 'models': [model]} for name in ('gateway', 'pi')}}
+        accounts['accounts']['pi-google'] = {'family': 'pi', 'provider': 'pi', 'model_prefixes': ['google-ai-ultra/']}
+        result = auto_bundles.derive(accounts, catalog, 0)
+        self.assertTrue(result['bundles'].get('gateway'))
+        self.assertTrue(result['bundles'].get('pi-google'))
+        self.assertFalse(result['bundles'].get('pi'))
+
     def test_pi_and_litellm_proxy_auto_enrolled_into_router(self):
         self.write('.pi/agent/auth.json', {
             'openai-codex': {
