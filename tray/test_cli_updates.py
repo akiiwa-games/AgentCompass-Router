@@ -156,6 +156,34 @@ class DiscoveryTests(CliUpdateCase):
         self.assertFalse(by_id["pi"]["can_update"])
         self.assertEqual(self.calls(), [])    # no npm view, no install: nothing touched the network or the disk
 
+    def test_batch_updates_pi_and_the_opencode_package_selected_by_its_shim(self):
+        pi = "@earendil-works/pi-coding-agent"
+        npm_package(self.prefix, pi, "pi", "0.1.0")
+        previous = npm_package(self.prefix, "opencode-ai", "opencode", "0.1.0")
+        npm_package(self.prefix, "@opencode/cli", "opencode", "0.1.0")
+        result = cli_updates.update_all(home=self.home, environ=self.environ)
+        self.assertCountEqual(result["updated"], ["pi", "opencode"])
+        self.assertCountEqual([call[2] for call in self.installs()], [pi + "@latest", "@opencode/cli@latest"])
+        self.assertEqual(cli_updates.package_version(previous), "0.1.0")
+
+    def test_opencode_updates_resolved_command_before_an_orphaned_package(self):
+        npm_package(self.prefix, "@opencode/cli", "opencode", "0.1.0")
+        (self.prefix / "opencode.cmd").unlink()
+        npm_package(self.other_prefix, "opencode-ai", "opencode", "0.1.0")
+        self.environ["PATH"] += os.pathsep + str(self.other_prefix)
+        self.paseo({"work": {"extends": "opencode", "command": ["opencode"]}})
+        result = cli_updates.update_all(home=self.home, environ=self.environ)
+        self.assertEqual(result["updated"], ["opencode"])
+        self.assertEqual(self.installs()[0][2:5], ["opencode-ai@latest", "--prefix", str(self.other_prefix)])
+
+    def test_configured_opencode2_alias_shares_the_package_update(self):
+        npm_package(self.prefix, "@opencode/cli", "opencode", "0.1.0")
+        alias = self.prefix / "opencode2.cmd"
+        alias.write_bytes((self.prefix / "opencode.cmd").read_bytes())
+        self.paseo({"work": {"extends": "opencode", "command": [str(alias)]}})
+        rows = [t for t in cli_updates.targets(self.home, self.environ) if t.install.spec.id == "opencode"]
+        self.assertEqual([t.providers for t in rows], [["opencode", "work"]])
+
     def test_registered_npm_harness_updates_its_own_package(self):
         npm_package(self.other_prefix, "@vendor/harness", "custom", "0.1.0")
         self.paseo({"custom": {"extends": "acp", "command": [str(self.other_prefix / "custom.cmd")]}})

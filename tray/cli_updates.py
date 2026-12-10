@@ -24,7 +24,7 @@ import re
 import shutil
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import owned_process
@@ -81,13 +81,15 @@ class Spec:
     update: tuple = ()   # the vendor's own updater arguments, used for native installs only
     check: tuple = ()    # read-only newest-version probe of that updater, if it has one
     aliases: tuple = () # other executable names a provider's configured command may use for this tool
+    alternate_packages: tuple[str, ...] = ()
 
 
 SPECS = (
     Spec("claude", "Claude Code", "claude", ("claude",), "@anthropic-ai/claude-code", ((".local", "bin"),), ("update",)),
     Spec("codex", "Codex CLI", "codex", ("codex",), "@openai/codex"),
     Spec("pi", "Pi", "pi", ("pi",), "@earendil-works/pi-coding-agent"),
-    Spec("opencode", "OpenCode", "opencode", ("opencode",), "opencode-ai", ((".opencode", "bin"),), ("upgrade",)),
+    Spec("opencode", "OpenCode", "opencode", ("opencode",), "opencode-ai", ((".opencode", "bin"),), ("upgrade",),
+         aliases=("opencode2",), alternate_packages=("@opencode/cli",)),
     Spec("dsh", "DeepSeek Harness", "dsh", ("dsh",), "@deepseek-ai/dsh"),
     Spec("omp", "Oh My Pi", "omp", ("omp",), "@oh-my-pi/pi-coding-agent",
          ((".local", "bin"), ("%LOCALAPPDATA%", "omp"), (".bun", "bin")), ("update",)),
@@ -286,7 +288,22 @@ def npm_install(spec: Spec, path: Path | None, package_dir: Path, prefix: Path, 
                    "" if npm else _tr("找不到 npm，无法更新这个 npm 全局安装"))
 
 
-def orphaned_npm_on_path(spec: Spec, environ, before_dir: Path | None = None) -> Install | None:
+def npm_in_prefix(spec: Spec, prefix: Path, path: Path | None, environ) -> Install | None:
+    """Bind the update to the shim's package. With a missing shim only a unique install is recoverable."""
+    packages = (spec.package, *spec.alternate_packages)
+    if path is not None:
+        entry = shim_entry(path)
+        if not entry or entry[0] not in packages:
+            return None
+        packages = (entry[0],)
+    matches = [(name, directory) for name in packages if (directory := prefix_package(prefix, name))]
+    if len(matches) != 1:
+        return None
+    name, directory = matches[0]
+    return npm_install(replace(spec, package=name), path, directory, prefix, environ)
+
+
+def orphaned_npm_on_path(spec: Spec, environ) -> Install | None:
     """An npm package on PATH whose command shim is missing (for instance after an interrupted `npm install -g`)."""
     if not spec.package:
         return None
@@ -294,12 +311,10 @@ def orphaned_npm_on_path(spec: Spec, environ, before_dir: Path | None = None) ->
         if not raw.strip():
             continue
         entry = Path(raw)
-        if before_dir is not None and same(entry, before_dir):
-            return None
         prefix = entry.parent if os.name != "nt" and entry.name == "bin" and not (entry / "node_modules").is_dir() else entry
-        package_dir = prefix_package(prefix, spec.package)
-        if package_dir is not None:
-            return npm_install(spec, None, package_dir, prefix, environ)
+        install = npm_in_prefix(spec, prefix, None, environ)
+        if install:
+            return install
     return None
 
 
@@ -316,9 +331,9 @@ def classify(spec: Spec, path: Path, home: Path, environ) -> Install:
     """What kind of install this exact file is, and so which update method is provable for it."""
     suffix = path.suffix.lower()
     if suffix in (".cmd", ".bat") and spec.package:
-        package_dir = shim_package(path, spec.package)
-        if package_dir:
-            return npm_install(spec, path, package_dir, path.parent, environ)
+        install = npm_in_prefix(spec, path.parent, path, environ)
+        if install:
+            return install
     elif suffix in (".exe", "") and spec.update and any(same(path.parent, d) for d in native_directories(spec, home, environ)):
         return Install(spec, path, "native")
     return manual(spec, path, _tr(
@@ -328,10 +343,12 @@ def classify(spec: Spec, path: Path, home: Path, environ) -> Install:
 def locate_default(spec: Spec, home: Path, environ) -> Install:
     """The tool a provider without its own command gets: PATH, and Grok Build's installer folder."""
     found = _which(spec.command, environ.get("PATH"))
-    orphaned = orphaned_npm_on_path(spec, environ, Path(found).parent if found else None)
+    if found:
+        return classify(spec, Path(found), home, environ)
+    orphaned = orphaned_npm_on_path(spec, environ)
     if orphaned is not None:
         return orphaned
-    if not found and spec.id in ("grok", "omp"):
+    if spec.id in ("grok", "omp"):
         filename = spec.command + (".exe" if os.name == "nt" else "")
         found = next((str(folder / filename) for folder in native_directories(spec, home, environ)
                       if (folder / filename).is_file()), None)
@@ -360,8 +377,8 @@ def locate_configured(spec: Spec, command: str, home: Path, environ, provider_en
     elif configured.name == command:    # a bare name is resolved through PATH, never the current folder
         found = _which(command, launch.get("PATH"))
         resolved = Path(found) if found else None
-        orphaned = (orphaned_npm_on_path(spec, launch, resolved.parent if resolved else None)
-                    if configured.stem.lower() == spec.command else None)
+        orphaned = (orphaned_npm_on_path(spec, launch)
+                    if resolved is None and configured.stem.lower() == spec.command else None)
         if orphaned is not None:
             install = orphaned
         else:
@@ -375,11 +392,9 @@ def locate_configured(spec: Spec, command: str, home: Path, environ, provider_en
         if not configured.is_file():
             prefix = (configured.parent.parent if os.name != "nt" and configured.suffix == "" and configured.parent.name == "bin"
                       else configured.parent if configured.suffix.lower() in (".cmd", ".bat") else None)
-            package_dir = (prefix_package(prefix, spec.package)
-                           if prefix is not None and configured.stem.lower() == spec.command else None)
-            if package_dir is not None:
-                install = npm_install(spec, None, package_dir, prefix, launch)
-            else:
+            install = (npm_in_prefix(spec, prefix, None, launch)
+                       if prefix is not None and configured.stem.lower() == spec.command else None)
+            if install is None:
                 install = manual(spec, configured, _tr("配置的 {0} 可执行文件不存在：{1}").format(spec.name, command))
         else:
             install = classify(spec, configured, home, launch)
@@ -500,14 +515,14 @@ def targets(home: Path, environ) -> list[Target]:
                 launch = {**environ, **merged_env(name, providers)}
                 install = locate_default(spec, home, launch)
                 install.env = launch
-            anchor = install.path or install.prefix
+            anchor = install.package_dir or install.path or install.prefix
             key = os.path.normcase(str(anchor)) if anchor else ""
             groups.setdefault(key, [install, []])[1].append(name)
         if not names:    # every provider of this CLI is disabled: still show the process-PATH install
             default = locate_default(spec, home, environ)
             if default.source != "missing" or spec.id in DEFAULT_PROVIDERS:
                 default.env = dict(environ)
-                anchor = default.path or default.prefix
+                anchor = default.package_dir or default.path or default.prefix
                 key = os.path.normcase(str(anchor)) if anchor else ""
                 groups[key] = [default, []]
         for key, (install, provider_names) in list(groups.items()):
