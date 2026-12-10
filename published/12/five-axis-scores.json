@@ -152391,12 +152391,16 @@
     ]
    },
    "image_input": {
-    "value": null,
-    "status": "unknown",
-    "source": null,
-    "kind": null,
-    "sources": [],
-    "reason": "no cited public modality source"
+    "value": false,
+    "status": "no",
+    "source": "models.dev.modality",
+    "kind": "community",
+    "as_of": "2026-12-10",
+    "url": "https://github.com/anomalyco/models.dev/blob/dev/providers/opencode/models/big-pickle.toml",
+    "method": "models.dev OpenCode input modalities: text",
+    "sources": [
+     "models.dev.modality"
+    ]
    },
    "fast_mode": {
     "status": "unsupported",
@@ -152445,13 +152449,6 @@
      "reason": "no_time_per_task",
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
-    },
-    {
-     "model": "big-pickle",
-     "field": "image_input",
-     "reason": "no_cited_source",
-     "level": "red_if_vision_demanded",
-     "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     },
     {
      "model": "big-pickle",
@@ -152576,12 +152573,16 @@
     ]
    },
    "image_input": {
-    "value": null,
-    "status": "unknown",
-    "source": null,
-    "kind": null,
-    "sources": [],
-    "reason": "no cited public modality source"
+    "value": false,
+    "status": "no",
+    "source": "models.dev.modality",
+    "kind": "community",
+    "as_of": "2026-12-10",
+    "url": "https://github.com/anomalyco/models.dev/blob/dev/providers/opencode/models/flint-v1.1-free.toml",
+    "method": "models.dev OpenCode input modalities: text",
+    "sources": [
+     "models.dev.modality"
+    ]
    },
    "fast_mode": {
     "status": "unsupported",
@@ -152630,13 +152631,6 @@
      "reason": "no_time_per_task",
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
-    },
-    {
-     "model": "flint-v1.1",
-     "field": "image_input",
-     "reason": "no_cited_source",
-     "level": "red_if_vision_demanded",
-     "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     },
     {
      "model": "flint-v1.1",
@@ -152761,12 +152755,16 @@
     ]
    },
    "image_input": {
-    "value": null,
-    "status": "unknown",
-    "source": null,
-    "kind": null,
-    "sources": [],
-    "reason": "no cited public modality source"
+    "value": false,
+    "status": "no",
+    "source": "models.dev.modality",
+    "kind": "community",
+    "as_of": "2026-12-10",
+    "url": "https://github.com/anomalyco/models.dev/blob/dev/providers/opencode/models/iceman-free.toml",
+    "method": "models.dev OpenCode input modalities: text",
+    "sources": [
+     "models.dev.modality"
+    ]
    },
    "fast_mode": {
     "status": "unsupported",
@@ -152815,13 +152813,6 @@
      "reason": "no_time_per_task",
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
-    },
-    {
-     "model": "iceman-free",
-     "field": "image_input",
-     "reason": "no_cited_source",
-     "level": "red_if_vision_demanded",
-     "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     },
     {
      "model": "iceman-free",
@@ -153793,12 +153784,16 @@
     "efforts_without_time": []
    },
    "image_input": {
-    "value": null,
-    "status": "unknown",
-    "source": null,
-    "kind": null,
-    "sources": [],
-    "reason": "no cited public modality source"
+    "value": true,
+    "status": "yes",
+    "source": "models.dev.modality",
+    "kind": "community",
+    "as_of": "2026-12-10",
+    "url": "https://github.com/anomalyco/models.dev/blob/dev/providers/opencode/models/muse-ember-1.1-free.toml",
+    "method": "models.dev OpenCode input modalities: text, image, video, pdf",
+    "sources": [
+     "models.dev.modality"
+    ]
    },
    "fast_mode": {
     "status": "unsupported",
@@ -153830,10 +153825,12 @@
     "independent_sources": {
      "creativity": [],
      "coding": [],
-     "aesthetics": [],
+     "aesthetics": [
+      "lmarena.webdev"
+     ],
      "tool_operation": []
     },
-    "aa_only": true,
+    "aa_only": false,
     "catalog": {
      "kind": "community",
      "url": "https://models.dev/api.json",
@@ -153887,22 +153884,7 @@
      }
     }
    },
-   "data_errors": [
-    {
-     "model": "muse-ember-1.1",
-     "field": "image_input",
-     "reason": "no_cited_source",
-     "level": "red_if_vision_demanded",
-     "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
-    },
-    {
-     "model": "muse-ember-1.1",
-     "field": "axes",
-     "reason": "aa_only",
-     "level": "yellow",
-     "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
-    }
-   ],
+   "data_errors": [],
    "figure_sources": {
     "axes.creativity.value": {
      "kind": "maintainer",
@@ -154567,12 +154549,16 @@
     ]
    },
    "image_input": {
-    "value": null,
-    "status": "unknown",
-    "source": null,
-    "kind": null,
-    "sources": [],
-    "reason": "no cited public modality source"
+    "value": false,
+    "status": "no",
+    "source": "models.dev.modality",
+    "kind": "community",
+    "as_of": "2026-12-10",
+    "url": "https://github.com/anomalyco/models.dev/blob/dev/providers/opencode/models/seaglass-alpha-free.toml",
+    "method": "models.dev OpenCode input modalities: text",
+    "sources": [
+     "models.dev.modality"
+    ]
    },
    "fast_mode": {
     "status": "unsupported",
@@ -154621,13 +154607,6 @@
      "reason": "no_time_per_task",
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
-    },
-    {
-     "model": "seaglass-alpha-free",
-     "field": "image_input",
-     "reason": "no_cited_source",
-     "level": "red_if_vision_demanded",
-     "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     },
     {
      "model": "seaglass-alpha-free",
@@ -154794,12 +154773,16 @@
     ]
    },
    "image_input": {
-    "value": null,
-    "status": "unknown",
-    "source": null,
-    "kind": null,
-    "sources": [],
-    "reason": "no cited public modality source"
+    "value": true,
+    "status": "yes",
+    "source": "models.dev.modality",
+    "kind": "community",
+    "as_of": "2026-12-10",
+    "url": "https://github.com/anomalyco/models.dev/blob/dev/providers/opencode/models/subq-savant-1.4-free.toml",
+    "method": "models.dev OpenCode input modalities: text, image, pdf",
+    "sources": [
+     "models.dev.modality"
+    ]
    },
    "fast_mode": {
     "status": "unsupported",
@@ -154850,13 +154833,6 @@
      "reason": "no_time_per_task",
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
-    },
-    {
-     "model": "subq-savant-1.4",
-     "field": "image_input",
-     "reason": "no_cited_source",
-     "level": "red_if_vision_demanded",
-     "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     },
     {
      "model": "subq-savant-1.4",
@@ -155012,12 +154988,16 @@
     ]
    },
    "image_input": {
-    "value": null,
-    "status": "unknown",
-    "source": null,
-    "kind": null,
-    "sources": [],
-    "reason": "no cited public modality source"
+    "value": false,
+    "status": "no",
+    "source": "models.dev.modality",
+    "kind": "community",
+    "as_of": "2026-12-10",
+    "url": "https://github.com/anomalyco/models.dev/blob/dev/providers/opencode/models/tidepool-alpha-free.toml",
+    "method": "models.dev OpenCode input modalities: text",
+    "sources": [
+     "models.dev.modality"
+    ]
    },
    "fast_mode": {
     "status": "unsupported",
@@ -155066,13 +155046,6 @@
      "reason": "no_time_per_task",
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
-    },
-    {
-     "model": "tidepool-alpha-free",
-     "field": "image_input",
-     "reason": "no_cited_source",
-     "level": "red_if_vision_demanded",
-     "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     },
     {
      "model": "tidepool-alpha-free",
@@ -155197,12 +155170,16 @@
     ]
    },
    "image_input": {
-    "value": null,
-    "status": "unknown",
-    "source": null,
-    "kind": null,
-    "sources": [],
-    "reason": "no cited public modality source"
+    "value": true,
+    "status": "yes",
+    "source": "models.dev.modality",
+    "kind": "community",
+    "as_of": "2026-12-10",
+    "url": "https://github.com/anomalyco/models.dev/blob/dev/providers/opencode/models/tinsel-alpha-free.toml",
+    "method": "models.dev OpenCode input modalities: text, image, video, audio, pdf",
+    "sources": [
+     "models.dev.modality"
+    ]
    },
    "fast_mode": {
     "status": "unsupported",
@@ -155251,13 +155228,6 @@
      "reason": "no_time_per_task",
      "level": "red",
      "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
-    },
-    {
-     "model": "tinsel-alpha-free",
-     "field": "image_input",
-     "reason": "no_cited_source",
-     "level": "red_if_vision_demanded",
-     "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
     },
     {
      "model": "tinsel-alpha-free",
@@ -156637,13 +156607,6 @@
   },
   {
    "model": "big-pickle",
-   "field": "image_input",
-   "reason": "no_cited_source",
-   "level": "red_if_vision_demanded",
-   "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
-  },
-  {
-   "model": "big-pickle",
    "field": "creativity",
    "reason": "no_trusted_source",
    "level": "red_if_demanded",
@@ -156690,13 +156653,6 @@
    "reason": "no_time_per_task",
    "level": "red",
    "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
-  },
-  {
-   "model": "flint-v1.1",
-   "field": "image_input",
-   "reason": "no_cited_source",
-   "level": "red_if_vision_demanded",
-   "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
   },
   {
    "model": "flint-v1.1",
@@ -156749,13 +156705,6 @@
   },
   {
    "model": "iceman-free",
-   "field": "image_input",
-   "reason": "no_cited_source",
-   "level": "red_if_vision_demanded",
-   "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
-  },
-  {
-   "model": "iceman-free",
    "field": "creativity",
    "reason": "no_trusted_source",
    "level": "red_if_demanded",
@@ -156788,20 +156737,6 @@
    "reason": "no_overall_board",
    "level": "yellow",
    "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
-  },
-  {
-   "model": "muse-ember-1.1",
-   "field": "image_input",
-   "reason": "no_cited_source",
-   "level": "red_if_vision_demanded",
-   "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
-  },
-  {
-   "model": "muse-ember-1.1",
-   "field": "axes",
-   "reason": "aa_only",
-   "level": "yellow",
-   "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
   },
   {
    "model": "nemotron-3.5-lightning-free",
@@ -156826,13 +156761,6 @@
   },
   {
    "model": "seaglass-alpha-free",
-   "field": "image_input",
-   "reason": "no_cited_source",
-   "level": "red_if_vision_demanded",
-   "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
-  },
-  {
-   "model": "seaglass-alpha-free",
    "field": "creativity",
    "reason": "no_trusted_source",
    "level": "red_if_demanded",
@@ -156882,13 +156810,6 @@
   },
   {
    "model": "subq-savant-1.4",
-   "field": "image_input",
-   "reason": "no_cited_source",
-   "level": "red_if_vision_demanded",
-   "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
-  },
-  {
-   "model": "subq-savant-1.4",
    "field": "creativity",
    "reason": "no_trusted_source",
    "level": "red_if_demanded",
@@ -156928,13 +156849,6 @@
    "reason": "no_time_per_task",
    "level": "red",
    "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
-  },
-  {
-   "model": "tidepool-alpha-free",
-   "field": "image_input",
-   "reason": "no_cited_source",
-   "level": "red_if_vision_demanded",
-   "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
   },
   {
    "model": "tidepool-alpha-free",
@@ -156984,13 +156898,6 @@
    "reason": "no_time_per_task",
    "level": "red",
    "effect": "no Artificial Analysis Time/Task, and no arena.ai Agent Time/Task with a fit that has skill: out of automatic routing at every effort; a named dispatch carries the task's own hours estimate unscaled"
-  },
-  {
-   "model": "tinsel-alpha-free",
-   "field": "image_input",
-   "reason": "no_cited_source",
-   "level": "red_if_vision_demanded",
-   "effect": "unknown image-input modality; excluded from automatic routing when tool_operation is 3 (mode B)"
   },
   {
    "model": "tinsel-alpha-free",
