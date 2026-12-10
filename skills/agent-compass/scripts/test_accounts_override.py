@@ -254,6 +254,40 @@ class StoredChoiceFollowsTheNameTests(unittest.TestCase):
     """Round 8 item 1: a stored choice applies to the bundle its model name resolves to now, resolved where the choice
     is read (`auto_bundles.choice_for`, read by `accounts_override.apply` and by `auto_bundles.derive`)."""
 
+    def test_pi_google_split_inherits_legacy_model_choice_until_explicitly_changed(self):
+        import account_fleet
+        import auto_bundles
+        from router_test_support import fleet_with_derived_bundles
+
+        accounts = account_fleet.reference_fleet_document()
+        google = 'pi-google-ai-ultra'
+        pi = {'family': 'pi', 'billing': 'subscription', 'bundles': {}}
+        accounts['accounts'] = {
+            'pi': pi,
+            google: {**pi, 'provider': 'pi', 'model_prefixes': ['google-ai-ultra/'], 'bundles': {}},
+        }
+        now = 1_800_000_000
+        catalog = {'providers': {'pi': {'ok': True, 'checked_at': now, 'models': [
+            'google-ai-ultra/gemini-4-neon', 'openai-codex/gpt-6.1-sol',
+        ]}}}
+        legacy = 'auto:pi:pi:gemini-4-neon@high'
+        current = f'auto:{google}:pi:gemini-4-neon@high'
+        doc = {'schema_version': 2, 'accounts': {'pi': {'bundles': {legacy: {'disabled': True}}}}}
+
+        def read():
+            merged = fleet_with_derived_bundles(accounts, auto_bundles.derive(accounts, catalog, now))
+            accounts_override.apply(merged, doc)
+            bundle = merged['accounts'][google]['bundles'][current]
+            direct = auto_bundles.derive(accounts, catalog, now, overrides=doc)['bundles'][google][current]
+            self.assertEqual(bundle['disabled'], direct['disabled'])
+            return bundle
+
+        inherited = read()
+        self.assertTrue(inherited['disabled'])
+        accounts_override.set_bundle_choice(doc, google, current, False, inherited.get('_choice_ids', ()))
+        self.assertFalse(read()['disabled'])
+        self.assertTrue(doc['accounts']['pi']['bundles'][legacy]['disabled'])
+
     @staticmethod
     def accounts(spec, ref):
         return {'models': ref['models'], 'aliases': ref.get('aliases', {}), 'superseded': ref.get('superseded', {}),

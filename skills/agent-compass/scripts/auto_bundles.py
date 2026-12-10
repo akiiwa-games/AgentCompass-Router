@@ -27,6 +27,7 @@ import released_names
 from model_resolution import DIRECT_SOURCES, PROVIDER_NAME_STATUSES, expand_host_providers, resolve_in, split_model_effort
 
 AUTO_PREFIX = 'auto:'
+PI_GOOGLE_ACCOUNT = 'pi-google-ai-ultra'
 STALE_LIMIT_SECONDS = 7 * 24 * 3600
 EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 EFFORT_SUFFIX = re.compile(r'^(?P<base>.+?)-(?P<effort>' + '|'.join(EFFORTS) + r')$')
@@ -404,6 +405,17 @@ def mark_choice(bundle, ids, disagree):
         bundle['_choice_conflict'] = ids
 
 
+def account_choice(choices, account, bundle, accounts, by_model, owners):
+    """Read the account's choice, falling back to Pi's pre-split Google AI Ultra choice."""
+    current = choice_for(choices.get(account), bundle, accounts, by_model, owners)
+    if (current[0] is not None or account != PI_GOOGLE_ACCOUNT or bundle.get('harness') != 'pi'
+            or not (bundle.get('launch_model') or '').startswith('google-ai-ultra/')):
+        return current
+    inherited, _, _ = choice_for(choices.get('pi'), bundle, accounts, False, {})
+    # Setting a checkbox on the new account should leave the old account's stored choice intact.
+    return inherited, [], False
+
+
 def derive(accounts, catalog, now, overrides=None, seen=None, account_families=None, named=()):
     """Return {'bundles': {account: {bid: bundle}}, 'excluded': [...], 'seen': {...}}.
 
@@ -507,9 +519,9 @@ def derive(accounts, catalog, now, overrides=None, seen=None, account_families=N
             availability, last = _availability(entry, raw, now, seen.get(bid))
             if availability == 'detected':
                 seen[bid] = now
-            chosen, chosen_ids, disagree = choice_for(
-                choices.get(account), {'launch_model': raw, 'model': model_name, 'effort': effort, 'harness': harness,
-                                       '_v0_7_0_id': released_id}, accounts, pair_harness == PER_MODEL, owners)
+            chosen, chosen_ids, disagree = account_choice(
+                choices, account, {'launch_model': raw, 'model': model_name, 'effort': effort, 'harness': harness,
+                                   '_v0_7_0_id': released_id}, accounts, pair_harness == PER_MODEL, owners)
             # The checkbox default is public data alone: checked unless superseded there. The user's
             # model-management checkbox (`choice_for`) overrides it. Metered stays a last resort in routing.
             default_disabled = (superseded_by(raw, accounts, served) is not None

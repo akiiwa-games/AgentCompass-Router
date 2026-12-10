@@ -346,15 +346,17 @@ def apply(accounts, document):
                 target_bundle['disabled'] = bundle['disabled']
     choices = auto_bundles.stored_choices(document, accounts)
     for account, target in (accounts.get('accounts') or {}).items():
+        if account not in choices and (account != auto_bundles.PI_GOOGLE_ACCOUNT or 'pi' not in choices):
+            continue
         bundles = target.get('bundles') if isinstance(target, dict) else None
-        if not isinstance(bundles, dict) or account not in choices:
+        if not isinstance(bundles, dict):
             continue
         by_model = auto_bundles.harness_by_model(bundles)
         owners = auto_bundles.replayed_owners(bundles)
         for bundle in bundles.values():
             if not isinstance(bundle, dict) or not bundle.get('auto'):
                 continue
-            chosen, ids, disagree = auto_bundles.choice_for(choices[account], bundle, accounts, by_model, owners)
+            chosen, ids, disagree = auto_bundles.account_choice(choices, account, bundle, accounts, by_model, owners)
             if chosen is None:
                 continue
             # The user's checkbox replaces the public default; a model the provider stopped listing stays off.
