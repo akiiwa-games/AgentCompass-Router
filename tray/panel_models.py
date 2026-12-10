@@ -128,7 +128,7 @@ class ModelsTab:
                 widgets["reason"].pack(anchor="w")
             else:
                 widgets["reason"].pack_forget()
-            widgets["reason"]._tooltip_text = row.get("badge_hover") or ""
+            widgets["pill"]._tooltip_text = widgets["reason"]._tooltip_text = row.get("badge_hover") or ""
             widgets["row"] = row
             pattern = row.get("cwd_pattern") or row.get("cwd_regex") or ""
             widgets["cwd"].configure(text="⌁•" if pattern else "⌁")
@@ -175,6 +175,7 @@ class ModelsTab:
         status.pack(anchor="w")
         pill = theme.pill(status, "", "idle")
         pill.pack(side="left")
+        self.attach_tooltip(pill)
         if row["harness"] == "grok-bot":
             ttk.Button(status, text="↗", width=2, style="Tiny.TButton", command=lambda: self.show("plugins")).pack(side="left", padx=3)
         reason = ttk.Label(account, style="CardTiny.TLabel", wraplength=280)

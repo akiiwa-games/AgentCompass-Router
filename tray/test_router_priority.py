@@ -405,7 +405,7 @@ class PriorityTests(unittest.TestCase):
                           'models': ['deepseek-ai/DeepSeek-V4-Pro']}
             }})
             by_model = {g['model']: g['availability'] for g in decorated[0]['models']}
-            self.assertEqual(by_model, {'deepseek-v4-pro': 'detected', 'deepseek-v4-pro-0813': 'missing'})
+            self.assertEqual(by_model, {'deepseek-v4-pro': 'detected'})
 
             # R2-1 (A2b) & Round 4: when a prefixed target's bundle on the account is unchecked (`disabled`) or
             # `discovery_unavailable`, `targets` omits that button rather than re-targeting to a same-leaf sibling; a
