@@ -2,6 +2,13 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.17 - 2026-12-10
+
+- The model settings page removes delisted models after a successful catalog refresh, groups launch aliases, and shows dispatch exclusions once.
+- The decision panel reads models and recent decisions in the background. The model settings page reuses unchanged rows and open menus.
+- CLI updates recognize Pi and OpenCode installations by their launchers. The OpenCode catalog includes current dispatch IDs and updated benchmark evidence.
+- Pi Google AI Ultra uses its own account. Five-hour quota windows are priced against their own reset period.
+
 ## v0.7.16 - 2026-12-09
 
 - Shipped reference figures are fixed values, each with its source and date. The fetching and parsing chain leaves the install (`agentcompass data refresh` and the `calibration` extra are gone); window capacities from community measurements and quota weights are filled in. A user can override hourly cost, duration, window capacity and quota weights in `reference-overrides.json` under the local state directory. Reference data schema 12; installs of v0.7.15 keep the set published for schema 11.
