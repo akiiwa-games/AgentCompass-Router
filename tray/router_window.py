@@ -539,7 +539,7 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             self.refresh_page(key)
         elif key == "policy" and "models" in getattr(self, "settings_built", ()):
             if time.monotonic() - getattr(self, "_models_loaded_at", 0.0) >= 5.0:
-                self.run(lambda: self.data_module().harness_model_rows(), self.models_rows_loaded)
+                self.read_model_rows()
                 self.load_boost()
         self.stale.discard(key)
         self.page_stack.show(self.pages[key])

@@ -125,6 +125,10 @@ class PanelTests(unittest.TestCase):
         widgets = panel.model_widgets[0]
         self.assertEqual(widgets["pill"].cget("text").strip(), "已排除派发")
         self.assertEqual(widgets["reason"].cget("text"), "额度已耗尽")
+        status = "2 个模型启动失败，已排除派发"
+        panel.models_rows_loaded([dict(warning, badge=status)])
+        self.assertEqual(widgets["pill"].cget("text").strip(), status)
+        self.assertEqual(widgets["reason"].winfo_manager(), "")
 
     def test_harness_and_account_rows_keep_model_partial_state_and_readiness_separate(self):
         panel = self.open()
@@ -393,6 +397,10 @@ class PanelTests(unittest.TestCase):
                 panel.run.call_args.args[0]()
             self.assertEqual([call.args for call in save.call_args_list],
                              [('codex', 'codex', 'all'), ('codex', 'codex', 'invert'), ('codex', 'codex', 'clear')])
+        with mock.patch.object(panel, 'fill_model_menu') as rebuild, mock.patch.object(panel, 'fill_selected_models') as layout:
+            panel.models_rows_loaded([sample])
+            rebuild.assert_not_called()
+            layout.assert_not_called()
         sample['models'][0]['enabled'] = False
         panel.models_rows_loaded([sample])
         self.assertEqual(panel.model_widgets[0]['chip_labels'][0].cget('text'), '未选模型')

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from i18n import translate as _tr
 
+import copy
 import time
 from pathlib import Path
 
@@ -60,16 +61,24 @@ class ModelsTab:
         self.model_shape = None
         self.model_widgets = []
         self._catalog_refreshing = False
-        self._models_prefilled = False
-        self.prefill(lambda: self.data_module().harness_model_rows(), self.models_rows_loaded)
-        self.load_models(skip_rows=self._models_prefilled)
+        self.load_models(initial=True)
 
-    def load_models(self, skip_rows: bool = False):
-        if not skip_rows:
-            self.run(lambda: self.data_module().harness_model_rows(), self.models_rows_loaded)
-        self.load_cli()
+    def load_models(self, initial=False):
+        self.read_model_rows()
+        self.load_cli(prefill=initial)
         self.load_boost()
         self.refresh_model_availability()
+
+    def next_model_read(self):
+        self._model_request = request = getattr(self, "_model_request", 0) + 1
+        def apply(rows):
+            if request >= getattr(self, "_model_applied", 0):
+                self._model_applied = request
+                self.models_rows_loaded(rows)
+        return apply
+
+    def read_model_rows(self):
+        self.run(lambda: self.data_module().harness_model_rows(), self.next_model_read())
 
     def refresh_model_availability(self, force=False):
         if getattr(self, "_catalog_refreshing", False) or self.closing:
@@ -77,6 +86,8 @@ class ModelsTab:
         self._catalog_refreshing = True
         self.model_refresh_button.state(["disabled"])
         generation = self._generation
+        apply = self.next_model_read()
+        refresh_request = self._model_request
         def work():
             try:
                 return self.data_module().refresh_model_catalog(force=force)
@@ -86,13 +97,15 @@ class ModelsTab:
         def done(rows):
             self._catalog_refreshing = False
             self.model_refresh_button.state(["!disabled"])
-            self.models_rows_loaded(rows)
+            if getattr(self, '_model_applied', 0) > refresh_request:
+                self.read_model_rows()
+            else:
+                apply(rows)
             self.root.after(model_catalog.BACKGROUND_REFRESH_SECONDS * 1000,
                             lambda: self.refresh_model_availability() if generation == self._generation else None)
         self.run(work, done, long=True)
 
     def models_rows_loaded(self, rows):
-        self._models_prefilled = True
         self._models_loaded_at = time.monotonic()
         shape = tuple((row["account"], row["harness"]) for row in rows)
         if shape != getattr(self, "model_shape", None):
@@ -103,11 +116,18 @@ class ModelsTab:
                 self.model_shape = shape
         self.model_inventory = rows
         for widgets, row in zip(self.model_widgets, rows):
-            widgets["on"].set(bool(row["enabled"]))
+            if widgets["on"].get() != bool(row["enabled"]):
+                widgets["on"].set(bool(row["enabled"]))
+            if widgets.get("rendered_row") == row:
+                continue
             badge = short_badge(row["badge"])
             theme.set_pill(widgets["pill"], badge, row["kind"])
             detail = row["badge"].removeprefix(badge).lstrip("：: ")
             widgets["reason"].configure(text=detail if row["kind"] == "warn" else "")
+            if detail and row["kind"] == "warn":
+                widgets["reason"].pack(anchor="w")
+            else:
+                widgets["reason"].pack_forget()
             widgets["reason"]._tooltip_text = row.get("badge_hover") or ""
             widgets["row"] = row
             pattern = row.get("cwd_pattern") or row.get("cwd_regex") or ""
@@ -115,11 +135,18 @@ class ModelsTab:
             widgets["cwd"]._tooltip_text = pattern or _tr("不限目录")
             self.fill_selected_models(widgets, row)
             self.fill_harness_version(widgets, row)
+            widgets["rendered_row"] = copy.deepcopy(row)
         menu = getattr(self, "model_menu", None)
         if menu is not None and menu.winfo_exists():
             row = next((row for row in rows if (row["account"], row["harness"]) == self.model_menu_key), None)
-            if row:
+            if row is None:
+                self.close_model_menu()
+            elif getattr(menu, "_rendered_row", None) != row:
                 self.fill_model_menu(row)
+            else:
+                for model, var, _ in self.model_menu_items:
+                    if var.get() != model["enabled"]:
+                        var.set(model["enabled"])
 
     def build_model_row(self, index, row):
         tk, ttk = self.tk, self.ttk
@@ -303,6 +330,7 @@ class ModelsTab:
     def fill_model_menu(self, row):
         tk, ttk = self.tk, self.ttk
         menu = self.model_menu
+        menu._rendered_row = copy.deepcopy(row)
         for child in menu.winfo_children():
             child.destroy()
         head = ttk.Frame(menu, style="Card.TFrame", padding=(8, 6))
@@ -365,7 +393,7 @@ class ModelsTab:
 
     def after_model_change(self):
         self._cards_cache = None
-        self.run(lambda: self.data_module().harness_model_rows(), self.models_rows_loaded)
+        self.read_model_rows()
         if "quota" in self.built:
             self.load_quota(True)
 
@@ -565,7 +593,6 @@ class ModelsTab:
                                               command=self.set_cli_auto_update)
         self.cli_auto_check.pack(side="right", padx=(0, 6))
         self.cli_updating = False
-        self.prefill(lambda: cli_updates.snapshot(probe=False), self.cli_loaded)
 
     def open_cli_log(self):
         import cli_updates
@@ -575,11 +602,17 @@ class ModelsTab:
         import update_status
         self.run(update_status.open_log, self.say())
 
-    def load_cli(self, summary=None, result=None):
+    def load_cli(self, summary=None, result=None, prefill=False):
         import cli_updates
         self._cli_generation = getattr(self, "_cli_generation", 0) + 1
         generation = self._cli_generation
+        probed = False
+        if prefill:
+            self.run(lambda: cli_updates.snapshot(probe=False),
+                     lambda rows: self.cli_loaded(rows) if generation == self._cli_generation and not probed else None)
         def done(rows):
+            nonlocal probed
+            probed = True
             if generation == self._cli_generation:
                 self.cli_loaded(rows)
                 if summary is not None:

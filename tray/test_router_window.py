@@ -335,7 +335,11 @@ class DecisionBindingTests(unittest.TestCase):
         summary = {"at": "t", "kind_label": "k", "choice_label": "c", "objective": "o"}
         with mock.patch.object(router_data, 'replay', side_effect=lambda row: none if row["id"] == "empty" else PLAN), \
                 mock.patch.object(router_data, 'ledger_summary', return_value=summary):
-            panel.ledger_loaded(rows)
+            with mock.patch.object(panel, 'run') as submit:
+                panel.ledger_loaded(rows)
+            work, done = submit.call_args.args
+            self.assertFalse(panel.ledger_table.selection())
+            done(work())
         self.assertEqual(panel.ledger_table.selection(), ("1",))
         self.assertIs(panel.plan_result, PLAN)
         self.assertEqual(panel.theatre.scene.winner.id, 'opus')

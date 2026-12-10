@@ -67,6 +67,7 @@ class ScoringPage:
         tk, ttk = self.tk, self.ttk
         self.header(page, _tr("决策罗盘"), ((_tr("刷新"), self.load_ledger, "SmallAccent.TButton"),))
         # One chart: decision components when available, otherwise the model catalog.
+        self._reading_models = False
         self.mode = tk.StringVar(value="score")
         body = ttk.Frame(page)
         body.pack(fill="both", expand=True)
@@ -174,8 +175,8 @@ class ScoringPage:
         self.theatre.on_frame = self.quota_line.follow
         self.show_list("ledger")
         self.set_mode("score")
-        self.prefill(lambda: self.data_module().model_table(), self.models_loaded)
-        self.prefill(lambda: self.data_module().recent_ledger_with_skipped(30), self.ledger_loaded)
+        self.load_scoring_models()
+        self.load_ledger()
         if self.plan_result:
             self.plan_loaded(self.plan_result)
 
@@ -206,14 +207,26 @@ class ScoringPage:
 
     def set_mode(self, mode):
         self.mode.set(mode)
-        if mode == "dna":
-            if not self.models:
-                try:
-                    self.models = self.data_module().model_table()
-                except Exception as exc:
-                    panel_widgets.log_error(exc)
+        if mode == "dna" and not self.models:
+            self.load_scoring_models()
         self.fill_pickers()
         self.render_radar()
+
+    def load_scoring_models(self):
+        if getattr(self, "_reading_models", False):
+            return
+        self._reading_models = True
+        def work():
+            try:
+                return self.data_module().model_table()
+            except Exception as exc:
+                panel_widgets.log_error(exc)
+                return None
+        def done(models):
+            self._reading_models = False
+            if models:
+                self.models_loaded(models)
+        self.run(work, done)
 
     def models_loaded(self, models):
         self.models = models or {}
@@ -223,8 +236,9 @@ class ScoringPage:
     def fill_pickers(self):
         self.pick_ids = {}
         if self.mode.get() == "dna":
+            catalog = display_names.catalog_labels()
             for m in self.models:
-                label = self.data_module().model_label(m)
+                label = catalog.get(m, m)
                 self.pick_ids[m if label in self.pick_ids else label] = m
             labels = list(self.pick_ids)
             defaults = list(self.pick_ids.values())[:2]
@@ -376,6 +390,7 @@ class ScoringPage:
         except ValueError:
             self.status.set(_tr("预计工时需为正数"))
             return
+        self.auto_replayed = True
         self.simulate_button.configure(state="disabled", text=_tr("评分中…"))
         local, visual, live = self.local_only.get(), self.needs_visual.get(), self.live_scorer.get()
 
@@ -485,7 +500,9 @@ class ScoringPage:
             self.render_radar()
 
     def load_ledger(self):
-        self.run(lambda: self.data_module().recent_ledger_with_skipped(30), self.ledger_loaded)
+        self._ledger_request = request = getattr(self, "_ledger_request", 0) + 1
+        self.run(lambda: self.data_module().recent_ledger_with_skipped(30),
+                 lambda payload: self.ledger_loaded(payload) if self._ledger_request == request else None)
 
     def ledger_loaded(self, payload):
         if isinstance(payload, tuple) and len(payload) == 2:
@@ -502,12 +519,16 @@ class ScoringPage:
                                      values=(s["at"], s["kind_label"], s["choice_label"], s["objective"]))
         # Open on the latest real decision so the radar is never empty on first sight.
         if self.ledger_rows and not self.plan_result and not self.auto_replayed:
-            self.auto_replayed = True
-            self.prefill(self.latest_decision, self.auto_selected)
+            snapshot = self.ledger_rows
+            def selected(found):
+                if self.ledger_rows is snapshot and not self.auto_replayed and not self.plan_result and not self.ledger_table.selection():
+                    self.auto_replayed = True
+                    self.auto_selected(found)
+            self.run(lambda: self.latest_decision(snapshot), selected)
 
-    def latest_decision(self):
+    def latest_decision(self, rows):
         """The newest ledger row whose replay names a winner; a None result has no film to play."""
-        for index, row in enumerate(self.ledger_rows[:AUTO_REPLAY_ROWS]):
+        for index, row in enumerate(rows[:AUTO_REPLAY_ROWS]):
             try:
                 result = self.data_module().replay(row)
             except Exception as exc:

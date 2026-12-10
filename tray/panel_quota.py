@@ -899,8 +899,12 @@ class QuotaPage:
             # A small card keeps its note (a balance, or why the balance could not be read) beside the refresh state.
             plan = card.get('usage_note') or clip(card.get("plan"), 14)
             badge = refresh_state or short_badge(card.get("badge"))
+            title_status = title.removeprefix(card["label"] + " · ") if stamp_below else ""
+            if title_status and badge.startswith(title_status):
+                badge = badge[len(title_status):].lstrip("，, ：:")
+            parts = dict.fromkeys(value for value in (badge, plan) if value and value not in ("—", title_status))
             if "detail" in widgets:
-                widgets["detail"].configure(text=f"{badge} · {plan}" if plan and plan != "—" else badge,
+                widgets["detail"].configure(text=" · ".join(parts),
                                             fg=theme.AMBER if refresh_failed else theme.MUTED)
             return
         for (w_name, w_share, bar, w_detail), window in zip(widgets["windows"], card["windows"]):
