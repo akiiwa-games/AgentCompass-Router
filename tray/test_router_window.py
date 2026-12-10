@@ -322,6 +322,18 @@ class DecisionBindingTests(unittest.TestCase):
             self.assertEqual(len(series), 2)
             self.assertFalse(hasattr(panel.radar, "need") or hasattr(panel.radar, "cost_axis"))
 
+    def test_model_table_arriving_after_a_decision_fills_an_open_dna_picker(self):
+        import router_window
+        import tk_test_support
+        root = tk_test_support.shared_tk_root(self)
+        root.withdraw()
+        with mock.patch.object(router_window.Panel, 'run'), mock.patch.object(router_window.theme, 'set_window_icon'):
+            panel = router_window.Panel(root, 'scoring')
+            panel.plan_loaded(PLAN)
+            panel.set_mode('dna')
+            panel.models_loaded({'sample': {}})
+            self.assertIn('sample', panel.pick_a.cget('values'))
+
     def test_opening_decision_skips_a_newest_row_that_replays_to_none(self):
         import router_window
         import tk_test_support
