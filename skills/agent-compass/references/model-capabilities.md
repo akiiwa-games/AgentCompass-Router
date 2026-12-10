@@ -9,6 +9,7 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | Model | Tier | Creativity | Coding | Aesthetics | Tool operation | USD per hour | Image input |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
 | `beam-free` | -0.59 | -3.61 | -3.35 | -3.85 | missing! | - | unknown |
+| `big-pickle` | - | missing! | missing! | missing! | missing! | - | no |
 | `claude-fable-5` | -0.02 | -0.44 | -1.30~ | -1.25 | 0.05~ | 48.409 | yes |
 | `claude-fable-5-1` | -0.02 | -0.89 | -0.53 | -0.67 | -0.21 | 39.05 | yes |
 | `claude-fable-5-2` | 0.20 | 0.21u | 0.05u | 0.37u | -0.19u | 28.383 | yes |
@@ -31,7 +32,7 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | `deepseek-v4.1-flash` | -0.48 | -2.40~ | -1.93~ | -1.20 | -2.16~ | 0.955 | yes |
 | `deepseek-v4.1-flash-1017` | -0.48 | -2.64~ | -1.96~ | -1.27 | -1.72 | 0.955 | yes |
 | `deepseek-v4.1-flash-economy` | -0.48 | -2.64~ | -1.96~ | -1.20~ | -1.72~ | - | unknown |
-| `deepseek-v4.1-flash-free` | -0.48 | -2.40~ | -1.93~ | -1.20 | -2.16~ | 0.955 | yes |
+| `deepseek-v4.1-flash-free` | -0.54 | -2.83~ | -1.96~ | -1.30 | -1.72 | 0.955 | yes |
 | `deepseek-v4.1-flash-promo` | -0.48 | -2.64~ | -1.96~ | -1.20~ | -1.72~ | - | unknown |
 | `dot` | 0.06 | -2.13~ | 0.01u | -0.19u | -1.86u | - | yes |
 | `doubao-seed-2-1-pro-260628` | - | -3.45u | -2.62u | missing! | -2.85u | - | unknown |
@@ -40,6 +41,7 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | `doubao-seed-2.1-pro` | - | missing! | missing! | missing! | missing! | - | unknown |
 | `doubao-seed-evolving` | - | missing! | missing! | missing! | missing! | - | unknown |
 | `flint-40b-free` | - | -3.45u | -2.62u | -2.78u | -2.85u | - | unknown |
+| `flint-v1.1` | - | missing! | missing! | missing! | missing! | - | no |
 | `gemini-2.5-flash-lite` | -0.28 | -1.70~ | -2.92~ | -3.41~ | -7.75 | 0.704 | yes |
 | `gemini-3-flash-preview` | -0.28 | -1.70 | -2.92~ | -3.41 | -1.34 | 3.755 | yes |
 | `gemini-3.1-flash-lite` | -0.74 | -3.66~ | -3.71~ | -5.11~ | -2.89 | 1.877 | yes |
@@ -109,8 +111,9 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | `grok-build-0.1` | -0.37 | -2.41~ | -2.04~ | -2.45~ | -1.68~ | 4.387 | yes |
 | `hy3` | -0.43 | -2.62 | -2.91~ | -2.54 | -1.94~ | 1.2 | no |
 | `hy4` | -0.07 | -1.05~ | -0.87~ | -2.28 | -2.28~ | 2.26 | yes |
-| `hy4-flash` | - | -1.40~ | -1.22~ | -2.63 | -2.28~ | 0.189 | yes |
+| `hy4-flash` | -0.67 | -3.60~ | -2.04~ | -2.75 | -2.37~ | 0.189 | yes |
 | `hy4-preview` | -0.07 | -1.05~ | -1.85 | -2.12 | -2.28~ | 1.872 | no |
+| `iceman-free` | - | missing! | missing! | missing! | missing! | - | no |
 | `kimi-for-coding-highspeed` | -0.20 | -2.37~ | -2.83~ | -2.58~ | -1.45~ | - | unknown |
 | `kimi-k2.6` | -0.37 | -2.37 | -2.85~ | -2.38 | -1.95 | 2.38 | yes |
 | `kimi-k2.7-code` | -0.37 | -2.37~ | -2.83~ | -2.58 | -1.45~ | 2.651 | yes |
@@ -120,7 +123,7 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | `kimi-k3.1-pro-highspeed` | -0.02 | -2.06~ | -1.41~ | -0.11~ | -1.49~ | - | unknown |
 | `mimo-v2.5` | -0.60 | -3.47 | -2.88~ | -2.72 | -2.46~ | 0.188 | yes |
 | `mimo-v2.5-pro` | -0.33 | -2.36 | -2.88~ | -2.58 | -1.28~ | 0.52 | no |
-| `mimo-v2.6-flash-free` | -0.48 | -3.50 | -2.38~ | -1.72 | -2.64 | 0.281 | yes |
+| `mimo-v2.6-flash-free` | -0.48 | -3.34 | -2.43~ | -1.75 | -2.63 | 0.281 | yes |
 | `mimo-v2.6-pro` | -0.22 | -1.93 | -1.50 | -1.25 | -1.53 | 0.667 | yes |
 | `mimo-v2.6-pro-ultraspeed` | -0.22 | -1.93~ | -1.50~ | -1.25~ | -1.53~ | 6.67 | yes |
 | `minimax-m3` | -0.58 | -3.38 | -2.62 | -2.78 | -2.00 | 7.448 | yes |
@@ -131,12 +134,13 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | `mistral-large-4` | -0.70 | -4.42 | -2.42~ | -2.48 | -2.10 | 3.0 | yes |
 | `mistral-small-2603` | -0.70 | -3.84~ | -3.43~ | -3.72~ | -3.15~ | 0.665 | yes |
 | `muse-ember` | -0.04 | -1.00~ | -1.85~ | -0.39 | -0.24~ | 2.769 | yes |
+| `muse-ember-1.1` | -0.05 | -1.10~ | -1.22~ | -2.01~ | -0.38~ | 0.296 | yes |
 | `muse-spark-1.3` | -0.04 | -2.34~ | -1.95~ | -0.86~ | -1.00~ | 7.297 | yes |
 | `muse-spark-open` | -0.04 | -1.00~ | -3.24~ | -1.76~ | -1.54~ | 8.232 | yes |
 | `muse-wonder-1.0` | -0.04 | -1.39 | -1.35 | -0.72 | -0.57 | 19.412 | yes |
 | `nemotron-3-ultra-free` | -0.64 | -3.57~ | -3.83~ | -3.74 | -2.87~ | 2.545 | unknown |
-| `nemotron-3.5-lightning-free` | -0.99 | -5.08~ | -4.74~ | -5.75~ | -4.41~ | 3.952 | no |
-| `nemotron-3.5-super-vl-free` | -0.64 | -3.57~ | -3.47~ | -4.42 | -2.87~ | 6.161 | yes |
+| `nemotron-3.5-lightning-free` | -0.67 | -3.60~ | -3.77~ | -4.26~ | -2.37~ | 3.952 | no |
+| `nemotron-3.5-super-vl-free` | -0.67 | -3.60~ | -3.49~ | -4.26 | -2.37~ | 6.161 | yes |
 | `qwen-max` | -0.30 | -3.12~ | -4.00~ | -3.02~ | -2.88~ | - | unknown |
 | `qwen-plus` | -0.30 | -2.11~ | -1.84~ | -2.19~ | -1.38~ | 1.715 | no |
 | `qwen3-coder-flash` | -0.90 | -6.03~ | -5.62~ | -6.71~ | -4.61~ | - | no |
@@ -162,10 +166,14 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | `qwen3.8-max` | -0.19 | -1.27 | -2.04 | -1.45 | -2.17 | 5.299 | yes |
 | `qwen3.8-omni-flash` | -0.60 | -4.41~ | -2.62~ | -2.23~ | -2.17~ | 0.367 | yes |
 | `qwen4-max` | -0.04 | -0.63~ | -1.60~ | -0.71~ | -2.60~ | 5.478 | yes |
+| `seaglass-alpha-free` | - | missing! | missing! | missing! | missing! | - | no |
 | `step-3.5-flash` | -0.93 | -4.83 | -3.70~ | -3.81~ | -2.95~ | 0.589 | unknown |
 | `step-3.5-flash-2603` | -0.93 | -4.83~ | -3.70~ | -3.81~ | -2.95~ | 0.589 | unknown |
 | `step-3.7-flash` | -0.93 | -4.83~ | -3.70~ | -3.81 | -2.95 | 1.254 | yes |
 | `step-5-preview` | -0.48 | -2.92 | -2.23 | -2.42 | -2.13 | 3.894 | yes |
+| `subq-savant-1.4` | - | missing! | -1.66~ | missing! | missing! | - | yes |
+| `tidepool-alpha-free` | - | missing! | missing! | missing! | missing! | - | no |
+| `tinsel-alpha-free` | - | missing! | missing! | missing! | missing! | - | yes |
 | `voxtral-small-2507` | - | missing! | missing! | missing! | missing! | - | unknown |
 
 Tier is the arena.ai Overall position at High relative to the anchor (or its linear alignment from the Artificial Analysis Intelligence Index at High, or its same-series sibling tier); it is not a score and only estimates facets a model lacks when the panel regression has positive leave-one-out skill. A value marked `~` holds such an estimate (a same-series sibling, else an accepted fit of that facet on the tier); `u` marks a manual score (`user-scores.json`); `f` marks a maintainer score that its operating point bounds: the row is declared as another row at an operating point and the cell of that row there, above the score, is the value (`operating_point_floor` in the overlay); `!` marks a category with one or more missing facets (`tool_operation` keeps its level-2 responsiveness when `image_recognition` is missing; `coding` stays `missing!` so a missing facet is never silently skipped); `missing` excludes the model under mode B when a demanded level requires that facet. The record of each estimate is in `five-axis-scores.json` (`estimate`).

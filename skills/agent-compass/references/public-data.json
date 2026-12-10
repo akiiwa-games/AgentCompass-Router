@@ -1,11 +1,11 @@
 {
   "schema_version": 12,
-  "version": "89d2c45bed39",
-  "published_at": "2026-12-10T15:15:28Z",
+  "version": "37cb366a99b7",
+  "published_at": "2026-12-10T15:48:44Z",
   "files": {
     "accounts.json": {
-      "sha256": "323eeb95f9e9776e94b133d726eb0d37a82459e2c6f942954c60e8f6ad106d4d",
-      "bytes": 177680
+      "sha256": "3496d284b1520e0008123b731b4651459f0bbaad66e298d56b24b52b1be8cf79",
+      "bytes": 178734
     },
     "plan-templates.json": {
       "sha256": "f5766968e80a594f71af1e72d50b7ae8952fdd100b75e34f3dffcbb7a524d5f2",

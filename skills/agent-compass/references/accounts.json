@@ -643,6 +643,26 @@
      "statement": "Mistral's model page of Ministral 3 8B gives the API id ministral-8b-2512, version v25.12, the row's model; it does not name the variant. models.dev's mistral listing gives ministral-8b-2512 the canonical_model_id mistral/ministral-3-8b-instruct-2512 (snapshot of 2026-11-10), the instruct post-trained weights Mistral publishes as mistralai/Ministral-3-8B-Instruct-2512 (https://huggingface.co/mistralai/Ministral-3-8B-Instruct-2512 for 14B), while other providers list it as mistral/ministral-8b-2512: one model under two spellings"
     }
    },
+   "munito": {
+    "deepseek-ai/deepseek-v4-flash": {
+     "model": null,
+     "status": "other_weights",
+     "kind": "community",
+     "url": "https://github.com/yetone/magpie/blob/9314999a4a771eccda4888d3fa7cde84e8bef855/internal/catalog/bundled/api.json.gz",
+     "as_of": "2026-11-10",
+     "statement": "The models.dev snapshot bundled by Magpie v0.1.4470 lists deepseek-ai/deepseek-v4-flash on munito with canonical_model_id deepseek/deepseek-v4-flash-0731. The catalog has no row for the 0731 snapshot."
+    }
+   },
+   "munito-eu": {
+    "deepseek-ai/deepseek-v4-flash": {
+     "model": null,
+     "status": "other_weights",
+     "kind": "community",
+     "url": "https://github.com/yetone/magpie/blob/9314999a4a771eccda4888d3fa7cde84e8bef855/internal/catalog/bundled/api.json.gz",
+     "as_of": "2026-11-10",
+     "statement": "The models.dev snapshot bundled by Magpie v0.1.4470 lists deepseek-ai/deepseek-v4-flash on munito-eu with canonical_model_id deepseek/deepseek-v4-flash-0731. The catalog has no row for the 0731 snapshot."
+    }
+   },
    "opencode": {
     "deepseek-v4-flash": {
      "model": null,
