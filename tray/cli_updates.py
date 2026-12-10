@@ -24,7 +24,7 @@ import re
 import shutil
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import owned_process
@@ -110,6 +110,7 @@ class Install:
     reason: str = ""
     env: dict | None = None    # the environment the executable was resolved in, passed on to every command run for it
     configured: str = ""       # the provider's configured command[0], when set
+    node_scripts: tuple[Path, ...] = ()  # adapter (if present), then the package entry
 
 
 @dataclass
@@ -118,6 +119,7 @@ class Target:
     name: str
     install: Install
     providers: list
+    provider_installs: dict[str, Install] = field(default_factory=dict)
 
 
 def state_dir() -> Path:
@@ -247,7 +249,13 @@ def shim_entry(shim: Path) -> tuple[str, str] | None:
 
 def shim_package(shim: Path, package: str) -> Path | None:
     entry = shim_entry(shim)
-    return prefix_package(shim.parent, package) if entry and entry[0] == package else None
+    if not entry or entry[0] != package:
+        return None
+    directory = prefix_package(shim.parent, package)
+    script = Path(entry[1])
+    if directory and not script.anchor and ".." not in script.parts and (directory / script).is_file():
+        return directory
+    return None
 
 
 def package_bin(directory: Path, command: str) -> Path | None:
@@ -407,7 +415,7 @@ def dsh_node_install(spec: Spec, argv: list[str], env: dict) -> Install | None:
     """Paseo may pass DSH's npm bin directly to Node or through its ACP adapter."""
     if spec.id != "dsh" or Path(argv[0]).stem.lower() != "node":
         return None
-    for raw in argv[1:3]:
+    for index, raw in enumerate(argv[1:3], start=1):
         script = Path(raw)
         if not script.is_absolute() or not script.is_file():
             continue
@@ -417,7 +425,8 @@ def dsh_node_install(spec: Spec, argv: list[str], env: dict) -> Install | None:
             directory = prefix_package(root.parent, spec.package)
             if directory and package_bin(directory, spec.command) == script:
                 install = npm_install(spec, script, directory, root.parent, env)
-                install.configured = str(script)
+                install.configured = argv[0]
+                install.node_scripts = tuple(Path(arg) for arg in argv[1:index + 1])
                 install.env = env
                 return install
             break
@@ -447,12 +456,14 @@ def resolve_command(install: Install, *, fresh: bool = False) -> Path | None:
     if resolved is None or not resolved.is_file():
         return None
     if install.source == "npm":
-        if resolved.suffix.lower() in (".cmd", ".bat"):
+        if install.node_scripts:
+            if install.node_scripts[-1] != package_bin(install.package_dir, install.spec.command):
+                return None
+            if not all(script.is_absolute() and script.is_file() for script in install.node_scripts):
+                return None
+        elif resolved.suffix.lower() in (".cmd", ".bat"):
             package_dir = shim_package(resolved, install.spec.package)
             if not package_dir or (install.package_dir is not None and not same(package_dir, install.package_dir)):
-                return None
-        elif install.spec.id == "dsh" and resolved.suffix.lower() in (".js", ".cjs", ".mjs"):
-            if resolved != package_bin(install.package_dir, install.spec.command):
                 return None
         elif install.prefix is not None and not (
             same(resolved.parent, install.prefix) or same(resolved.parent, install.prefix / "bin")
@@ -461,10 +472,23 @@ def resolve_command(install: Install, *, fresh: bool = False) -> Path | None:
     return resolved
 
 
+def unresolved_launchers(target: Target, *, fresh: bool = False) -> list[str]:
+    """Each provider keeps the command and environment it uses to launch the shared install."""
+    if fresh:
+        _clear_which_cache()
+    installs = list(target.provider_installs.values())
+    if all(install is not target.install for install in installs):
+        installs.insert(0, target.install)
+    return list(dict.fromkeys(
+        install.configured or install.spec.command
+        for install in installs if resolve_command(install) is None
+    ))
+
+
 def registered_npm_targets(providers: dict, environ) -> list[Target]:
     """Discover npm-managed launchers outside the built-in catalog from their actual shim."""
     known = {family for spec in SPECS for family in spec.families}
-    by_path = {}
+    result = []
     for name, provider in providers.items():
         if not provider["enabled"] or family_of(name, providers) in known:
             continue
@@ -475,10 +499,6 @@ def registered_npm_targets(providers: dict, environ) -> list[Target]:
             continue
         path = Path(resolved)
         if path.suffix.lower() != ".cmd" or path.stem.lower() in {"npm", "npx", "pnpm", "pnpx", "yarn", "corepack"}:
-            continue
-        key = os.path.normcase(str(path))
-        if key in by_path:
-            by_path[key].providers.append(name)
             continue
         entry = shim_entry(path)
         if not entry:
@@ -492,8 +512,8 @@ def registered_npm_targets(providers: dict, environ) -> list[Target]:
         install = npm_install(spec, path, directory, path.parent, env)
         install.env = env
         install.configured = command
-        by_path[key] = Target(ident, spec.name, install, [name])
-    return list(by_path.values())
+        result.append(Target(ident, spec.name, install, [name], {name: install}))
+    return result
 
 
 def targets(home: Path, environ) -> list[Target]:
@@ -503,7 +523,7 @@ def targets(home: Path, environ) -> list[Target]:
     for spec in SPECS:
         names = [name for name in (*spec.families, *(n for n in providers if family_of(n, providers) in spec.families))
                  if providers.get(name, {}).get("enabled", True)]
-        groups: dict = {}    # resolved executable -> [install, provider names]
+        groups: dict = {}    # package or executable -> (install to update, each provider install)
         for name in dict.fromkeys(names):
             argv = configured_argv(name, providers)
             if argv:
@@ -517,31 +537,33 @@ def targets(home: Path, environ) -> list[Target]:
                 install.env = launch
             anchor = install.package_dir or install.path or install.prefix
             key = os.path.normcase(str(anchor)) if anchor else ""
-            groups.setdefault(key, [install, []])[1].append(name)
+            groups.setdefault(key, (install, {}))[1][name] = install
         if not names:    # every provider of this CLI is disabled: still show the process-PATH install
             default = locate_default(spec, home, environ)
             if default.source != "missing" or spec.id in DEFAULT_PROVIDERS:
                 default.env = dict(environ)
                 anchor = default.package_dir or default.path or default.prefix
                 key = os.path.normcase(str(anchor)) if anchor else ""
-                groups[key] = [default, []]
+                groups[key] = (default, {})
         for key, (install, provider_names) in list(groups.items()):
             if (install.source == "missing" and spec.id not in DEFAULT_PROVIDERS
                     and not any(name in providers for name in provider_names)):
                 del groups[key]
         ordered = sorted(groups.items(), key=lambda item: (
             0 if any(name in spec.families for name in item[1][1]) else 1, item[0] != "", item[0]))
-        for index, (_, (install, provider_names)) in enumerate(ordered):
+        for index, (_, (install, provider_installs)) in enumerate(ordered):
+            provider_names = list(provider_installs)
             if install.env is None:    # a configured provider already carries its replacing env
                 install.env = dict(environ)
             ident = spec.id if index == 0 else f"{spec.id}#{provider_names[0]}"
             result.append(Target(ident, spec.name if index == 0 else f"{spec.name} ({provider_names[0]})",
-                                 install, provider_names))
+                                 install, provider_names, provider_installs))
     by_package = {target.install.package_dir: target for target in result if target.install.package_dir}
     for target in registered_npm_targets(providers, environ):
         existing = by_package.get(target.install.package_dir)
         if existing:
             existing.providers.extend(target.providers)
+            existing.provider_installs.update(target.provider_installs)
         else:
             by_package[target.install.package_dir] = target
             result.append(target)
@@ -607,7 +629,7 @@ def describe(target: Target, probe: bool = True) -> dict:
         status = "missing"
     elif install.source == "unknown" or install.reason:
         status = "manual"
-    elif not resolve_command(install):
+    elif unresolved_launchers(target):
         status = "outdated"
     elif cached.get("kind") == "unverified":
         status = "unverified"
@@ -725,10 +747,10 @@ def update(cli_id: str, home=None, environ=None, *, outcome: dict | None = None)
             status = "unsupported"
         elif target.install.source == "npm":
             before = package_version(target.install.package_dir)
-            had_command = resolve_command(target.install, fresh=True) is not None
+            had_commands = not unresolved_launchers(target, fresh=True)
             kind, message = update_npm(target)
             after = package_version(target.install.package_dir)
-            status = ("updated" if (before != after or not had_command) else "current") if kind == "ok" else "failed"
+            status = ("updated" if (before != after or not had_commands) else "current") if kind == "ok" else "failed"
         else:
             status, message = update_native(target)
             kind = "ok" if status in ("updated", "current") else ("unverified" if status == "unverified" else "warn")
@@ -745,11 +767,11 @@ def update(cli_id: str, home=None, environ=None, *, outcome: dict | None = None)
 def update_npm(target: Target) -> tuple[str, str]:
     install, name = target.install, target.name
     before = package_version(install.package_dir)
-    resolved_before = resolve_command(install, fresh=True)
+    broken_before = unresolved_launchers(target, fresh=True)
     latest = npm_latest(install)
     with _lock:
         _latest[target.id] = latest
-    if resolved_before is not None and before and version_key(before) >= version_key(latest):
+    if not broken_before and before and version_key(before) >= version_key(latest):
         return "ok", _tr("{0} 已是最新（{1}）").format(name, before)
     cli_update_files.prepare_npm(install.package_dir, install.prefix, remember_retired)
     result = run_tool([*install.npm, "install", "-g", f"{install.spec.package}@latest", "--prefix", str(install.prefix),
@@ -759,12 +781,11 @@ def update_npm(target: Target) -> tuple[str, str]:
     after = package_version(install.package_dir)
     if not after or version_key(after) < version_key(latest):
         return "warn", _tr("{0} 更新命令已结束，但安装的版本仍是 {1}（目标 {2}），详见日志").format(name, after or "?", latest)
-    resolved_after = resolve_command(install, fresh=True)
-    if resolved_after is None:
+    broken_after = unresolved_launchers(target, fresh=True)
+    if broken_after:
         return "warn", _tr("{0} 更新命令已结束，但命令 {1} 仍无法解析，详见日志").format(
-            name, install.configured or install.spec.command)
-    install.path = resolved_after
-    if resolved_before is None and before == after:
+            name, ", ".join(broken_after))
+    if broken_before and before == after:
         return "ok", _tr("{0} 已重新安装（{1}）；命令已恢复，未重启任何会话").format(name, after)
     return "ok", _tr("{0} 已更新：{1} → {2}；新版本在下次启动该 CLI 时生效，未重启任何会话").format(name, before or "?", after)
 
@@ -773,20 +794,20 @@ def update_native(target: Target) -> tuple[str, str]:
     """Return a verified outcome, keeping successful command exit separate from version proof."""
     install, name = target.install, target.name
     before = local_version(install)
-    resolved_before = resolve_command(install, fresh=True)
+    broken_before = unresolved_launchers(target, fresh=True)
     if install.spec.check:
         latest, available = native_latest(install)
         with _lock:
             _latest[target.id] = latest
-        if resolved_before is not None and not available:
+        if not broken_before and not available:
             return "current", _tr("{0} 已是最新（{1}）").format(name, before or latest)
     result = run_tool([str(install.path), *install.spec.update], UPDATE_TIMEOUT, install)
     if result.returncode != 0:
         return "failed", fail_text(name, result)
-    resolved_after = resolve_command(install, fresh=True)
-    if resolved_after is None:
+    broken_after = unresolved_launchers(target, fresh=True)
+    if broken_after:
         return "failed", _tr("{0} 更新命令已结束，但命令 {1} 仍无法解析，详见日志").format(
-            name, install.configured or install.spec.command)
+            name, ", ".join(broken_after))
     after = local_version(install)
     if after and before and after != before:
         if not install.spec.check:

@@ -64,6 +64,7 @@ def npm_package(prefix: Path, package: str, command: str, version: str, shim_pac
     directory = prefix.joinpath("node_modules", *package.split("/"))
     (directory / "bin").mkdir(parents=True, exist_ok=True)
     (directory / "package.json").write_text(json.dumps({"name": package, "version": version, "bin": {command: f"bin/{command}.js"}}))
+    (directory / "bin" / f"{command}.js").touch()
     target = "\\".join((shim_package or package).split("/"))
     (prefix / f"{command}.cmd").write_text(f'@ECHO off\r\n"%dp0%\\node_modules\\{target}\\bin\\{command}.js" %*\r\n')
     return directory
@@ -184,6 +185,29 @@ class DiscoveryTests(CliUpdateCase):
         rows = [t for t in cli_updates.targets(self.home, self.environ) if t.install.spec.id == "opencode"]
         self.assertEqual([t.providers for t in rows], [["opencode", "work"]])
 
+    def test_opencode_checks_every_provider_entry_after_shared_package_update(self):
+        package = npm_package(self.prefix, "@opencode/cli", "opencode", "0.1.0")
+        npm_package(self.prefix, "@opencode/cli", "opencode2", "0.1.0")
+        manifest = package / "package.json"
+        metadata = json.loads(manifest.read_text())
+        metadata["bin"]["opencode"] = "bin/opencode.js"
+        manifest.write_text(json.dumps(metadata))
+        self.paseo({"work": {"extends": "opencode", "command": [str(self.prefix / "opencode2.cmd")]}})
+        run_tool = cli_updates.run_tool
+
+        def replace_package(argv, timeout, install):
+            result = run_tool(argv, timeout, install)
+            if "install" in argv:
+                (package / "bin" / "opencode2.js").unlink()
+            return result
+
+        outcome = {}
+        with mock.patch.object(cli_updates, "run_tool", side_effect=replace_package):
+            cli_updates.update("opencode", self.home, self.environ, outcome=outcome)
+        self.assertEqual(len(self.installs()), 1)
+        self.assertEqual(outcome["status"], "failed")
+        self.assertIn("opencode2.cmd", outcome["message"])
+
     def test_registered_npm_harness_updates_its_own_package(self):
         npm_package(self.other_prefix, "@vendor/harness", "custom", "0.1.0")
         self.paseo({"custom": {"extends": "acp", "command": [str(self.other_prefix / "custom.cmd")]}})
@@ -204,11 +228,32 @@ class DiscoveryTests(CliUpdateCase):
         rows = [r for r in cli_updates.snapshot(self.home, self.environ) if r["source"] == "npm"]
         self.assertEqual([(r["id"], r["providers"]) for r in rows], [("codex", ["codex", "alias"])])
 
+    def test_opencode_never_reports_current_when_shim_entry_is_missing(self):
+        package = npm_package(self.prefix, "@opencode/cli", "opencode", "0.2.0")
+        (package / "bin" / "opencode.js").unlink()
+        self.mode("noop")
+        outcome = {}
+        cli_updates.update("opencode", self.home, self.environ, outcome=outcome)
+        self.assertEqual(outcome["status"], "failed")
+        self.assertIn("仍无法解析", outcome["message"])
+
+    def test_dsh_verifies_the_configured_node_command_after_update(self):
+        package = npm_package(self.other_prefix, "@deepseek-ai/dsh", "dsh", "0.1.0")
+        node = self.root / "missing" / "node.exe"
+        script = package / "bin" / "dsh.js"
+        self.paseo({"dsh": {"extends": "acp", "command": [str(node), str(script)]}})
+        outcome = {}
+        cli_updates.update("dsh", self.home, self.environ, outcome=outcome)
+        self.assertEqual(outcome["status"], "failed")
+        self.assertIn(str(node), outcome["message"])
+
     def test_dsh_node_adapter_updates_the_package_of_its_declared_bin(self):
         directory = npm_package(self.other_prefix, "@deepseek-ai/dsh", "dsh", "0.1.0")
         script = directory / "bin" / "dsh.js"
-        script.touch()
-        self.paseo({"dsh": {"extends": "acp", "command": ["node.exe", "adapter.cjs", str(script), "--profile", "acp"]}})
+        (self.bin / "node.exe").touch()
+        adapter = self.root / "adapter.cjs"
+        adapter.touch()
+        self.paseo({"dsh": {"extends": "acp", "command": ["node.exe", str(adapter), str(script), "--profile", "acp"]}})
         result = {}
         cli_updates.update("dsh", self.home, self.environ, outcome=result)
         self.assertEqual(result["status"], "updated")
