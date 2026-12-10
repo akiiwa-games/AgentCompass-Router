@@ -138,7 +138,11 @@ def _write_shim(prefix: Path, package: str, command: str) -> Path:
 def _write_npm_package(prefix: Path, package: str, command: str, version: str, *, with_shim: bool = True) -> Path:
     base = prefix / ('node_modules' if os.name == 'nt' else 'lib/node_modules')
     pkg_dir = base.joinpath(*package.split('/'))
-    _write_text(pkg_dir / 'package.json', json.dumps({'name': package, 'version': version}))
+    entry = f'bin/{command}.js'
+    _write_text(pkg_dir / 'package.json', json.dumps({
+        'name': package, 'version': version, 'bin': {command: entry},
+    }))
+    _write_text(pkg_dir / entry, '#!/usr/bin/env node\n')
     if with_shim:
         _write_shim(prefix, package, command)
     return pkg_dir
