@@ -88,7 +88,16 @@
   "gemini-3.1-pro-low": "gemini-3.1-pro-preview",
   "claude-opus-4-6-thinking": "claude-opus-4-6",
   "gpt-oss-120b-medium": "gpt-oss-120b",
-  "deepseek-ai/deepseek-v4.1-flash-maas": "deepseek-v4.1-flash"
+  "deepseek-ai/deepseek-v4.1-flash-maas": "deepseek-v4.1-flash",
+  "opencode/big-pickle": "big-pickle",
+  "opencode/flint-v1.1-free": "flint-v1.1",
+  "opencode/hy4-flash-free": "hy4-flash",
+  "opencode/iceman-free": "iceman-free",
+  "opencode/muse-ember-1.1-free": "muse-ember-1.1",
+  "opencode/seaglass-alpha-free": "seaglass-alpha-free",
+  "opencode/subq-savant-1.4-free": "subq-savant-1.4",
+  "opencode/tidepool-alpha-free": "tidepool-alpha-free",
+  "opencode/tinsel-alpha-free": "tinsel-alpha-free"
  },
  "alias_sources": {
   "statement": "the public statement behind each alias (scripts/reference_provenance.py): an identity alias (two names, one model at one operating point) carries the maker's statement, models.dev's canonical_model_id or Magpie's source with its date, or the dated maintainer declaration that added it; a shorthand (`shorthand: true`) is the maintainer's short name for a row, dated by the commit that first shipped it, and may not be a name a saved gateway catalog offers or a shipped row",
@@ -402,8 +411,8 @@
    "opencode/deepseek-v4.1-flash-free": {
     "kind": "community",
     "url": "https://models.dev/api.json",
-    "as_of": "2026-11-10",
-    "statement": "models.dev lists opencode/deepseek-v4.1-flash-free (\"DeepSeek V4.1 Flash Free\") with canonical_model_id deepseek/deepseek-v4.1-flash (the snapshot Magpie v0.1.4470 bundles, bundledAt 2026-11-10)"
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists deepseek-v4.1-flash-free as DeepSeek V4.1 Flash Free with canonical_model_id deepseek/deepseek-v4.1-flash-1017."
    },
    "opencode/flint-40b-free": {
     "kind": "community",
@@ -420,8 +429,8 @@
    "opencode/mimo-v2.6-flash-free": {
     "kind": "community",
     "url": "https://models.dev/api.json",
-    "as_of": "2026-11-10",
-    "statement": "models.dev lists opencode/mimo-v2.6-flash-free (\"MiMo-V2.6-Flash Free\") with canonical_model_id xiaomi/mimo-v2.6-flash (the snapshot Magpie v0.1.4470 bundles, bundledAt 2026-11-10)"
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists mimo-v2.6-flash-free as MiMo-V2.6-Flash Free with canonical_model_id xiaomi/mimo-v2.6-flash."
    },
    "opencode/nemotron-3-ultra-free": {
     "kind": "community",
@@ -432,14 +441,14 @@
    "opencode/nemotron-3.5-lightning-free": {
     "kind": "community",
     "url": "https://models.dev/api.json",
-    "as_of": "2026-11-10",
-    "statement": "models.dev lists opencode/nemotron-3.5-lightning-free (\"Nemotron 3.5 Lightning Free\") with canonical_model_id nvidia/nemotron-3.5-lightning (the snapshot Magpie v0.1.4470 bundles, bundledAt 2026-11-10)"
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists nemotron-3.5-lightning-free as Nemotron 3.5 Lightning Free with canonical_model_id nvidia/nemotron-3.5-lightning."
    },
    "opencode/nemotron-3.5-super-vl-free": {
     "kind": "community",
     "url": "https://models.dev/api.json",
-    "as_of": "2026-11-10",
-    "statement": "models.dev lists opencode/nemotron-3.5-super-vl-free (\"Nemotron 3.5 Super VL Free\") with canonical_model_id nvidia/nemotron-3.5-super-vl-120b-a12b (the snapshot Magpie v0.1.4470 bundles, bundledAt 2026-11-10)"
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists nemotron-3.5-super-vl-free as Nemotron 3.5 Super VL Free with canonical_model_id nvidia/nemotron-3.5-super-vl-120b-a12b."
    },
    "qwen-flash": {
     "kind": "vendor",
@@ -494,6 +503,60 @@
     "url": "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/maas/deepseek",
     "as_of": "2026-11-19",
     "statement": "Google Vertex AI: \"For DeepSeek-V4.1-Flash, use `deepseek-v4.1-flash-maas`\""
+   },
+   "opencode/big-pickle": {
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists big-pickle as Big Pickle."
+   },
+   "opencode/flint-v1.1-free": {
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists flint-v1.1-free as Flint 1.1 Free with canonical_model_id recursive/flint-v1.1."
+   },
+   "opencode/hy4-flash-free": {
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists hy4-flash-free as Hy4 flash Free with canonical_model_id tencent/hy4-flash."
+   },
+   "opencode/iceman-free": {
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists iceman-free as Iceman Free."
+   },
+   "opencode/muse-ember-1.1-free": {
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists muse-ember-1.1-free as Muse Ember 1.1 Free with canonical_model_id meta/muse-ember-1.1."
+   },
+   "opencode/seaglass-alpha-free": {
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists seaglass-alpha-free as Seaglass Alpha Free."
+   },
+   "opencode/subq-savant-1.4-free": {
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists subq-savant-1.4-free as SubQ Savant 1.4 Free with canonical_model_id subquadratic/subq-savant-1.4."
+   },
+   "opencode/tidepool-alpha-free": {
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists tidepool-alpha-free as Tidepool Alpha Free."
+   },
+   "opencode/tinsel-alpha-free": {
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "as_of": "2026-12-10",
+    "statement": "OpenCode lists tinsel-alpha-free as Tinsel Alpha Free."
    }
   }
  },
@@ -2618,7 +2681,18 @@
    }
   },
   "hy4-flash": {
-   "label": "Hy4 Flash"
+   "label": "Hy4 Flash",
+   "listed_as": {
+    "aa": "Tencent Hy4 Flash"
+   },
+   "listed_as_source": {
+    "aa": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/models/tencent-hy4-flash",
+     "as_of": "2026-12-10",
+     "statement": "Artificial Analysis lists the Tencent model under its maker-prefixed name Tencent Hy4 Flash."
+    }
+   }
   },
   "hy4-preview": {
    "label": "Hy4 Preview"
@@ -3545,6 +3619,78 @@
     "as_of": "2026-11-19",
     "statement": "Xiaomi MiMo model page for MiMo-V2.6-Pro-UltraSpeed, API id mimo-v2.6-pro-ultraspeed: \"Delivers up to 20x faster output speed than V2.6-Pro\"; a speed variant, so a row of its own"
    }
+  },
+  "big-pickle": {
+   "label": "Big Pickle",
+   "model_source": {
+    "as_of": "2026-12-10",
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "statement": "OpenCode Zen lists big-pickle (Big Pickle)."
+   }
+  },
+  "flint-v1.1": {
+   "label": "Flint 1.1 Free",
+   "model_source": {
+    "as_of": "2026-12-10",
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "statement": "OpenCode Zen lists flint-v1.1-free (Flint 1.1 Free)."
+   }
+  },
+  "iceman-free": {
+   "label": "Iceman Free",
+   "model_source": {
+    "as_of": "2026-12-10",
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "statement": "OpenCode Zen lists iceman-free (Iceman Free)."
+   }
+  },
+  "muse-ember-1.1": {
+   "label": "Muse Ember 1.1 Free",
+   "model_source": {
+    "as_of": "2026-12-10",
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "statement": "OpenCode Zen lists muse-ember-1.1-free (Muse Ember 1.1 Free)."
+   }
+  },
+  "seaglass-alpha-free": {
+   "label": "Seaglass Alpha Free",
+   "model_source": {
+    "as_of": "2026-12-10",
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "statement": "OpenCode Zen lists seaglass-alpha-free (Seaglass Alpha Free)."
+   }
+  },
+  "subq-savant-1.4": {
+   "label": "SubQ Savant 1.4 Free",
+   "model_source": {
+    "as_of": "2026-12-10",
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "statement": "OpenCode Zen lists subq-savant-1.4-free (SubQ Savant 1.4 Free)."
+   }
+  },
+  "tidepool-alpha-free": {
+   "label": "Tidepool Alpha Free",
+   "model_source": {
+    "as_of": "2026-12-10",
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "statement": "OpenCode Zen lists tidepool-alpha-free (Tidepool Alpha Free)."
+   }
+  },
+  "tinsel-alpha-free": {
+   "label": "Tinsel Alpha Free",
+   "model_source": {
+    "as_of": "2026-12-10",
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "statement": "OpenCode Zen lists tinsel-alpha-free (Tinsel Alpha Free)."
+   }
   }
  },
  "dispatch_efforts": {
@@ -4239,7 +4385,13 @@
     }
    },
    "capacity_status": "unknown",
-   "free_allowance": true
+   "free_allowance": true,
+   "catalog_source": {
+    "kind": "community",
+    "url": "https://models.dev/api.json",
+    "as_of": "2026-12-10",
+    "statement": "Free text-generation models listed by the OpenCode CLI and models.dev for provider opencode."
+   }
   },
   "pi": {
    "plan": "Pi",
