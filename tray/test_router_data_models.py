@@ -87,6 +87,27 @@ def test_unavailable_account_stays_visible_with_reason(tmp_path, monkeypatch):
     assert 'expired login' in row['badge']
     assert 'CLI' in row['badge']
 
+def test_account_whose_bundles_all_show_under_another_account_gets_no_empty_row(tmp_path, monkeypatch):
+    # A discovered Pi Google account's bundles prefer the `pi` account row (same family, provider `pi`):
+    # the models show there, so the account itself must not also appear as an empty placeholder row.
+    settings(tmp_path, monkeypatch)
+    doc = {'scoring': {'safety_margin_pct': 5}, 'families': {'rows': []}, 'provider_names': {'defaults': {}, 'rows': {}},
+           'accounts': {
+               'pi': {'verified': True, 'bundles': {}},
+               'pi-google-ai-ultra': {'verified': True, 'family': 'pi', 'bundles': {
+                   'g_neon': {'model': 'gemini-4-neon', 'provider': 'pi', 'harness': 'pi'}}}}}
+    (account_fleet.REFERENCES / 'accounts.json').write_text(json.dumps(doc))
+    def discover(data):
+        data['_discovery'] = {'accounts': {
+            'pi': {'family': 'pi', 'provider': 'pi', 'status': 'ready'},
+            'pi-google-ai-ultra': {'family': 'pi', 'provider': 'pi', 'status': 'ready'}}}
+    monkeypatch.setattr(provider_inventory, 'apply', discover)
+    rows = router_data.harness_model_rows()
+    assert not any(row['account'] == 'pi-google-ai-ultra' for row in rows)
+    pi_row = next(row for row in rows if row['account'] == 'pi')
+    assert any(model['model'] == 'gemini-4-neon' for model in pi_row['models'])
+
+
 def test_an_override_of_an_old_shape_without_an_upgrade_step_is_refused(tmp_path, monkeypatch):
     target = settings(tmp_path, monkeypatch)
     for bad in (

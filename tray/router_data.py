@@ -1854,6 +1854,9 @@ def harness_model_rows() -> list[dict]:
         inv = inventory.get(account) or {}
         if account in present or inv.get('status') not in provider_inventory.account_state.LISTED_STATES:
             continue
+        owns = [b for b in (spec.get('bundles') or {}).values() if isinstance(b, dict)]
+        if owns and all(accounts_override.preference_account(b, account, accounts) != account for b in owns):
+            continue  # every bundle already shows under its preference account's row; an empty row would only duplicate it
         family = inv.get('family') or account
         host_enabled = bool(host_policy.account_allowed(policy, account))
         badge, kind = account_badge(account, inv, {}, policy)
