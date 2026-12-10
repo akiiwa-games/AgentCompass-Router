@@ -250,6 +250,17 @@ class PriceTests(unittest.TestCase):
         week_left = quota_economy.five_axis_spend_cost(rec_of(1704.5, 0.6, 0.5), ladder, spend, hours)['cost']
         self.assertGreater(week_left, got['cost'])
 
+    def test_a_task_prices_each_five_hour_renewal_separately(self):
+        ladder, spend = ladder_for(), 120.0
+        current = rec_of(100.0, used_frac=0.6, reset_hours=2.0, elapsed=0.6, period=5.0, lump=0.2)
+        fresh = rec_of(100.0, used_frac=0.0, elapsed=0.0, period=5.0, lump=0.5)
+        got = quota_economy.five_axis_spend_cost(current, ladder, spend, 12.0, fresh_lump=fresh['lump_usd'])
+
+        first = quota_economy.five_axis_spend_cost(current, ladder, 20.0, 2.0, spend_max=spend)
+        renewal = quota_economy.five_axis_spend_cost(fresh, ladder, 50.0, 5.0, spend_max=spend)
+        self.assertAlmostEqual(got['cost'], first['cost'] + 2 * renewal['cost'])
+        self.assertAlmostEqual(got['need_end'], renewal['need_end'])
+
     def test_different_clocks_give_different_prices_for_the_same_use(self):
         """Advisor test 10 (desync)."""
         ladder = ladder_for()
@@ -291,6 +302,20 @@ class FleetEconomyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.fleet = Fleet()
+
+    def test_a_wait_on_weekly_quota_shifts_the_five_hour_spend_split(self):
+        def short_reset(usage):
+            reading = next(w for w in usage['accounts']['claude']['windows'] if w['id'] == 'five_hour')
+            reading['seconds_until_reset'] = 4 * 3600
+
+        decision = self.fleet.plan(1.0, 0.0, ec=1 - 2 / WEEK, hours=4.0, allowed=('claude',), usage_hook=short_reset)
+        candidate = row(decision, 'opus55_high')
+        self.assertEqual(candidate['waiting_on'], 'seven_day')
+        self.assertAlmostEqual(candidate['available_in_hours'], 2.0)
+        priced = next(w for w in candidate['economy']['windows'] if w['window'] == 'five_hour')
+        before = priced['spend_usd'] * (priced['reset_in_hours'] - candidate['available_in_hours']) / candidate['duration_hours']
+        self.assertAlmostEqual(priced['spend_before_reset'], before, places=2)
+        self.assertAlmostEqual(priced['spend_after_reset'], priced['spend_usd'] - before, places=2)
 
     def test_two_tight_windows_do_not_discount_each_other_to_zero(self):
         """Advisor test 1 (collapse): Claude 60% / Codex 90% at half time, then both 90%. Both windows price, the over-line

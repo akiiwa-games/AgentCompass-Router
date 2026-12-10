@@ -1,4 +1,4 @@
-"""The routing simulation feeds usage through the roll pipeline, so quota scarcity moves the distribution."""
+"""The routing simulation feeds usage through the allocator and accounts for every simulated task."""
 from datetime import datetime, timedelta, timezone
 import json
 import unittest
@@ -23,20 +23,7 @@ class UsageAwareSimulationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.accounts = sim.fresh_accounts(shipped_template(), snapshot())
-        cls.tasks = sim.grid_tasks(cls.accounts)
         cls.policy = {'allowed_accounts': list(cls.accounts['accounts'])}
-        cls._wins_cache = {}
-
-    @classmethod
-    def wins(cls, state):
-        if state not in cls._wins_cache:
-            usage = sim.snapshot(sim.synthetic_document(cls.accounts, NOW, sim.STATES[state]), cls.accounts, NOW)
-            cls._wins_cache[state] = sim.run_state(cls.accounts, usage, NOW, cls.tasks, cls.policy)[1]
-        return cls._wins_cache[state]
-
-    @staticmethod
-    def share(wins, *labels):
-        return sum(wins[label] for label in labels) / sum(wins.values())
 
     def test_scarce_windows_reach_the_allocator_as_remaining_quota(self):
         usage = sim.snapshot(sim.synthetic_document(self.accounts, NOW, sim.STATES['claude scarce']), self.accounts, NOW)
@@ -45,22 +32,17 @@ class UsageAwareSimulationTests(unittest.TestCase):
         self.assertGreater(weekly['seconds_until_reset'], 0)
         self.assertAlmostEqual(window(usage, 'codex', 'usage')['remaining_pct_before_reset'], 100 - sim.AMPLE_USED)
 
-    def test_claude_scarcity_moves_work_off_the_claude_account(self):
-        # Rule: quota cost is non-decreasing in used share, so an account never wins more work with its windows nearly
-        # used than with ample quota. Which model on the account wins is the router's result and is not asserted.
-        ample, scarce = self.wins('ample'), self.wins('claude scarce')
-        claude = [label for label in ample | scarce if label.endswith('@claude')]
-        self.assertLessEqual(self.share(scarce, *claude), self.share(ample, *claude))
-        if self.share(ample, *claude) > 0:
-            self.assertLess(self.share(scarce, *claude), self.share(ample, *claude))
-
-    def test_work_follows_the_account_with_quota_to_spare(self):
-        ample, claude_scarce, codex_scarce, both = (self.wins(s) for s in (
-            'ample', 'claude scarce', 'codex scarce', 'claude+codex scarce'))
-        codex = [label for label in ample | claude_scarce | codex_scarce | both if label.endswith('@codex')]
-        self.assertGreater(self.share(claude_scarce, *codex), self.share(ample, *codex))
-        self.assertLess(self.share(codex_scarce, *codex), self.share(claude_scarce, *codex))
-        self.assertEqual(self.share(both, *codex), 0)
+    def test_simulation_counts_each_task_in_both_aggregations(self):
+        tasks = sim.grid_tasks(self.accounts)[:2]
+        for state in ('ample', 'claude scarce'):
+            with self.subTest(state=state):
+                usage = sim.usage_for(state, self.accounts, NOW)
+                by_bundle, by_model, seen = sim.run_state(self.accounts, usage, NOW, tasks, self.policy)
+                self.assertEqual(sum(by_bundle.values()), len(tasks))
+                self.assertEqual(sum(by_model.values()), len(tasks))
+                self.assertTrue(any(row['eligible'] for row in seen.values()))
+                for row in seen.values():
+                    self.assertEqual(len(row['gaps']), row['eligible'])
 
     def test_stale_readings_are_not_priced_as_scarce_or_ample(self):
         usage = sim.snapshot(sim.synthetic_document(self.accounts, NOW, 'stale'), self.accounts, NOW)

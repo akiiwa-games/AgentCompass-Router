@@ -949,14 +949,14 @@ class TemplateTests(Machine):
         self.assertTrue(any('capacity_unknown — plan unknown' in w and 'Gemini Code Assist Standard' in w for w in warn_lines),
                         warn_lines)
 
-    def test_the_plus_five_hour_window_is_a_feasibility_limit(self):
+    def test_the_plus_five_hour_window_prices_available_work_and_limits_feasibility(self):
         self.codex_login('plus')
         spec = self.spec()
         cap_5h = self.community('codex', 'plus', 'five_hour')
         margin_pct = account_fleet.load_accounts()['scoring']['small_short_safety_margin_pct']
         self.assertEqual(spec['capacity_usd'], {w: self.community('codex', 'plus', w) for w in ('usage', 'five_hour')})
-        # The 5-hour window is feasibility only: it excludes bundles whose task spend exceeds full 5h capacity, prices
-        # nothing while room remains, and holds fitting bundles for its observed reset when the current period is empty.
+        # A short window prices available work on its own reading, excludes work beyond its full
+        # capacity, and holds fitting work for its reset when the current period lacks room.
         by_used = {}
         for used in (0.0, 40.0, 99.0):
             self.cache(codex={'plan_label': 'plus', 'windows': self.windows(40.0) + [
@@ -973,12 +973,15 @@ class TemplateTests(Machine):
         self.assertTrue(startable_40)
         for bid, row_40 in startable_40.items():
             row_0 = next(c for c in within_full if c['id'] == bid)
-            self.assertEqual(row_40['components']['opportunity_cost'], row_0['components']['opportunity_cost'])
-            self.assertEqual(row_40['score'], row_0['score'])
+            prices_0, prices_40 = (
+                {w['window']: w['cost'] for w in row['economy']['windows']} for row in (row_0, row_40)
+            )
+            self.assertGreater(prices_40['five_hour'], prices_0['five_hour'])
+            self.assertEqual(prices_40['usage'], prices_0['usage'])
         over_full_99 = [c for c in by_used[99.0] if 100.0 * c['expected_usd'] / cap_5h > 100.0 - margin_pct]
         eligible_99 = [c for c in by_used[99.0] if not c['excluded']]
         self.assertTrue(all(any('five_hour full capacity' in r for r in c['excluded']) for c in over_full_99), over_full_99)
-        self.assertEqual([c['id'] for c in eligible_99], [c['id'] for c in within_full])
+        self.assertCountEqual([c['id'] for c in eligible_99], [c['id'] for c in within_full])
         self.assertFalse([c for c in eligible_99 if not c['available_in_hours']])
         for c in eligible_99:
             self.assertEqual(c['waiting_on'], 'five_hour')

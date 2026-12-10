@@ -1002,14 +1002,15 @@ def evaluate_bundle(bundle, task, ctx):
                     h_bef = quota_pools.hours_before(st, lambda s: min(econ_hours, w_l) if s.get('unstarted')
                                                      else min(econ_hours, max(0.0, s['reset_hours'] - available_at)),
                                                      None if unit is None else econ_hours * unit * context_burn)
-                    exclude_if_renewal_short(wid, wspec, st, unit, work_hours=econ_hours - h_bef)
+                    if exclude_if_renewal_short(wid, wspec, st, unit, work_hours=econ_hours - h_bef):
+                        continue
                 elif unit is not None:
                     req_hours = econ_chain_hours if task['coupling'] == 'high' else econ_hours
                     h_bef = quota_pools.hours_before(st, lambda s: min(req_hours, max(0.0, s['reset_hours'] - available_at)),
                                                      req_hours * unit * context_burn)
                     if exclude_if_renewal_short(wid, wspec, st, unit, work_hours=req_hours - h_bef):
                         continue
-                    five_window_states[wid] = (wspec, {**st, 'start_offset_hours': available_at}, cap_usd_w, unit)
+                five_window_states[wid] = (wspec, {**st, 'start_offset_hours': available_at}, cap_usd_w, unit)
     if full_short:
         result['full_capacity_short'] = full_short
     if past_full:

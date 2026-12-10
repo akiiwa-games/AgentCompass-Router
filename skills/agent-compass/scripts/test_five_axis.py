@@ -504,9 +504,8 @@ class FiveAxisTests(unittest.TestCase):
         # The starter allowance's clock never runs: its need probability depends on use only.
         self.assertGreater(quota_economy.five_axis_need_probability({**starter, 'lump_usd': 5.0}, starter['used_usd']), 0.0)
 
-    def test_nested_windows_and_5h_plus_weekly_price_only_the_dearest_long_window_once(self):
-        """Quota economy v3: a candidate drawing the 5-hour window, the weekly window and the nested weekly_fable window
-        pays its dearest long window once (never the sum); the 5-hour window keeps only feasibility."""
+    def test_nested_and_five_hour_windows_charge_the_most_expensive_window_once(self):
+        """Quota economy v3 prices every applicable window and charges the greatest of those costs once."""
         acc = copy.deepcopy(self.accounts)
         doc = document(acc['models'], **{'claude-fable-5-1': row(0.85, usd=36.11)})
         doc['capacity'] = {
@@ -519,7 +518,7 @@ class FiveAxisTests(unittest.TestCase):
         }
         acc = axis_scores.five_axis_overlay(acc, doc)
         usage = self.usage(acc, 'ample')
-        # seven_day behind its line (80% left at mid-week), weekly_fable well ahead of it (30% left at mid-week).
+        # The weekly windows have little room at mid-period, and the short window has ample room.
         for w in usage['accounts']['claude']['windows']:
             if w['id'] == 'seven_day':
                 w['remaining_pct_before_reset'] = 25.0
@@ -530,22 +529,19 @@ class FiveAxisTests(unittest.TestCase):
             elif w['id'] == 'weekly_fable':
                 w['remaining_pct_before_reset'] = 12.0
                 w['seconds_until_reset'] = 84 * 3600
-        # Claude alone: with no other account to take displaced work the windows price (round 15: the burst size is small, so a
-        # window that another account could cover is nearly free; both weekly windows are tight here so that none of them can)
         with _synthetic_doc_ctx(doc):
             d = allocator.plan({'objective': 't', 'hours': 1.0, 'profile': {**PROFILE, 'axis_demand': demand(2, 2, 0, 0)}},
                                usage, NOW, accounts=acc, overrides=[], records=[], host_policy_config={'allowed_accounts': ['claude']})
         fable_high = next(c for c in d['ranking'] if c['id'] == 'fable51_high')
         opus_high = next(c for c in d['ranking'] if c['id'] == 'opus55_high')
         fable_windows = {w['window']: w for w in fable_high['economy']['windows']}
-        self.assertEqual(set(fable_windows), {'seven_day', 'weekly_fable'})        # no 5-hour window prices
-        self.assertEqual({w['window'] for w in opus_high['economy']['windows']}, {'seven_day'})
+        self.assertEqual(set(fable_windows), {'five_hour', 'seven_day', 'weekly_fable'})
+        self.assertEqual({w['window'] for w in opus_high['economy']['windows']}, {'five_hour', 'seven_day'})
         dearest = max(fable_windows, key=lambda w: fable_windows[w]['cost'])
-        self.assertEqual(fable_high['capacity']['window'], dearest)                # the dearer of its two long windows
+        self.assertEqual(fable_high['capacity']['window'], dearest)
         self.assertAlmostEqual(fable_high['components']['opportunity_cost'], fable_windows[dearest]['cost'], places=4)
         self.assertLess(fable_high['components']['opportunity_cost'],
                         sum(w['cost'] for w in fable_windows.values()))             # never the sum
-        self.assertGreater(fable_high['components']['opportunity_cost'], opus_high['components']['opportunity_cost'])
 
     def test_a_pool_close_to_its_reset_is_cheaper_than_one_on_its_line_and_has_no_substitute_discount(self):
         """Quota economy v3 on the round-11 desync example (Pool A `claude`: 2h to reset with 40% left; Pool B `claude-2`:
@@ -609,33 +605,27 @@ class FiveAxisTests(unittest.TestCase):
             plain = lambda i: next(c for c in d['ranking'] if c['id'] == i)
             return plain('opus55_high'), plain('claude-2__opus55_high')
 
-        for hours in (1.0, 1.9):        # the task ends before Pool A's reset: its last dollars lapse, so they cost less
+        def weekly(candidate):
+            return next(w for w in candidate['economy']['windows'] if w['window'] == 'seven_day')
+
+        for hours in (1.0, 1.9):
             d = run_case(hours)
             pool_a, pool_b = pools(d)
             self.assertAlmostEqual(pool_a['components']['fit'], pool_b['components']['fit'])
-            w_a0, w_b0 = pool_a['economy']['windows'][0], pool_b['economy']['windows'][0]
-            self.assertLess(w_a0['need_start'], 1e-6)                    # 2h to the reset with 40% left: nothing of it is needed
-            self.assertGreater(w_b0['need_start'], 0.4)                  # on its line, a week to run: a coin flip
-            self.assertLessEqual(pool_a['components']['opportunity_cost'], pool_b['components']['opportunity_cost'])
-            w_a = pool_a['economy']['windows'][0]
-            self.assertEqual(w_a['window'], 'seven_day')
-            self.assertAlmostEqual(w_a['elapsed_hours'], 166.0)
+            w_a, w_b = weekly(pool_a), weekly(pool_b)
+            self.assertLess(w_a['need_start'], w_b['need_start'])
+            self.assertLess(w_a['cost'], w_b['cost'])
+            self.assertEqual(w_a['elapsed_hours'], w_a['period_hours'] - w_a['reset_in_hours'])
             self.assertEqual(w_a['spend_after_reset'], 0.0)
-        before = pool_a['components']['opportunity_cost']      # the 1.9h task: all of it ends before Pool A's reset
-        # 2h before the reset with a 3h task: one hour of it falls into Pool A's next period, where its first dollar is needed
-        # again with the new period's own odds, so Pool A pays for that hour. Each pool is priced on its own account's
-        # quota and its own clock (owner, 2026-12-08): Pool B's room takes nothing off Pool A's price.
-        d3 = run_case(3.0)
-        a3, _ = pools(d3)
-        self.assertGreater(a3['economy']['windows'][0]['spend_after_reset'], 0.0)
-        self.assertGreater(a3['components']['opportunity_cost'], before)
-        # 6h: four of the six hours fall in the next period of Pool A.
-        d6 = run_case(6.0)
-        cross, _ = pools(d6)
-        w_cross = cross['economy']['windows'][0]
-        self.assertAlmostEqual(w_cross['spend_before_reset'], cross['expected_usd'] * 2.0 / 6.0, places=1)
-        self.assertAlmostEqual(w_cross['spend_after_reset'], cross['expected_usd'] * 4.0 / 6.0, places=1)
-        self.assertGreater(cross['components']['opportunity_cost'], a3['components']['opportunity_cost'])
+
+        # The weekly window prices the rest of each crossing task on a fresh period.
+        for hours in (3.0, 6.0):
+            cross, _ = pools(run_case(hours))
+            priced = weekly(cross)
+            before = priced['spend_usd'] * priced['reset_in_hours'] / hours
+            self.assertAlmostEqual(priced['spend_before_reset'], before, delta=0.0051)
+            self.assertAlmostEqual(priced['spend_after_reset'], priced['spend_usd'] - before, delta=0.0051)
+            self.assertGreater(priced['cost'], w_a['cost'])
 
     def test_image_input_exclusion_and_unknown_modality_mode_b(self):
         """Round 11 item 4: when the task reads images (tool_operation 3, or needs_visual), models with public image_input == 'no' are

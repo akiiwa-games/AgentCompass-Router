@@ -319,9 +319,8 @@ def five_axis_spend_cost(rec, ladder, spend_usd, task_hours, spend_max=None, tab
                          start_offset_hours=0.0):
     """cost_i = integral over [U, U + S] of lambda_w(y) dy: the fit the rest of the period loses because this candidate
     takes `spend_usd` of window `rec` (same unit as the fit, so N = F - cost needs no weight). A task that crosses the
-    reset is split by time: the part before it is priced on the current period, the part after it on a fresh period
-    (n = 0, e = 0). When another window defers the start by `start_offset_hours` inside this window's current period,
-    the pre-reset horizon at start is `reset_hours - start_offset_hours` while `(U, e)` stay at the observed reading.
+    reset is split by time. Each later period starts fresh (n = 0, e = 0). A deferral before the first reset shortens
+    the observed period's time left by the wait. A window that starts on first use starts its clock with the task.
     `spend_max` (default `spend_usd`) is the largest spend any candidate takes of this window; `tables` caches the price
     tables built for it ('now', 'fresh'). `fresh_lump` is the new period's untruncated burst size (the record's own
     `lump_usd` when not given). Returns {'cost', 'lambda_start', 'need_start', 'need_end',
@@ -332,8 +331,8 @@ def five_axis_spend_cost(rec, ladder, spend_usd, task_hours, spend_max=None, tab
     raw_hours = float(task_hours or 0.0)
     hours = max(1e-9, raw_hours)
     tau = rec.get('reset_hours')
-    tau_at_start = (None if tau is None or tau == float('inf')
-                    else max(0.0, float(tau) - max(0.0, float(start_offset_hours or 0.0))))
+    delay = 0.0 if rec.get('unstarted') else max(0.0, float(start_offset_hours or 0.0))
+    tau_at_start = None if tau is None or tau == float('inf') else max(0.0, float(tau) - delay)
     crossing = raw_hours > 0 and tau_at_start is not None and tau_at_start < hours - 1e-12
     before = spend * (tau_at_start / hours) if crossing else spend
     after = spend - before
@@ -350,8 +349,15 @@ def five_axis_spend_cost(rec, ladder, spend_usd, task_hours, spend_max=None, tab
                  'lump_usd': rec['lump_usd'] if fresh_lump is None else fresh_lump}
         if 'fresh' not in tables:
             tables['fresh'] = five_axis_price_table(fresh, ladder, spend_max)
-        cost += five_axis_table_integral(tables['fresh'], after)
-        need_end = five_axis_need_probability(fresh, min(after, cap))
+        period = rec['period_hours']
+        full_periods, tail_hours = divmod(hours - tau_at_start, period)
+        full_spend = spend * (period / hours)
+        tail_spend = spend * (tail_hours / hours)
+        # Full renewals have identical costs, so price one and multiply.
+        cost += full_periods * five_axis_table_integral(tables['fresh'], full_spend)
+        cost += five_axis_table_integral(tables['fresh'], tail_spend)
+        last_spend = full_spend if full_periods and tail_hours <= 1e-12 else tail_spend
+        need_end = five_axis_need_probability(fresh, min(last_spend, cap))
     return {'cost': cost, 'lambda_start': lam0, 'need_start': need_start, 'need_end': need_end,
             'spend_before': before, 'spend_after': after}
 
