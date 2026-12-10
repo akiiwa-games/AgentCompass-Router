@@ -88,6 +88,9 @@ SPECS = (
     Spec("codex", "Codex CLI", "codex", ("codex",), "@openai/codex"),
     Spec("pi", "Pi", "pi", ("pi",), "@earendil-works/pi-coding-agent"),
     Spec("opencode", "OpenCode", "opencode", ("opencode",), "opencode-ai", ((".opencode", "bin"),), ("upgrade",)),
+    Spec("dsh", "DeepSeek Harness", "dsh", ("dsh",), "@deepseek-ai/dsh"),
+    Spec("omp", "Oh My Pi", "omp", ("omp",), "@oh-my-pi/pi-coding-agent",
+         ((".local", "bin"), ("%LOCALAPPDATA%", "omp"), (".bun", "bin")), ("update",)),
     Spec("agy", "Antigravity (agy)", "agy", ("antigravity-resilient",), "", (("%LOCALAPPDATA%", "agy", "bin"),), ("update",)),
     Spec("grok", "Grok Build", "grok", ("grok",), "", ((".grok", "bin"),), ("update",), ("update", "--check", "--json"), ("agent",)),
 )
@@ -194,16 +197,16 @@ def merged_env(name: str, providers: dict) -> dict:
     return env
 
 
-def configured_command(name: str, providers: dict) -> tuple[str, str]:
-    """The executable a provider's own definition, or the one it extends, names, and the PATH its env sets."""
+def configured_argv(name: str, providers: dict) -> list[str]:
+    """The argument vector set by the nearest provider in the inheritance chain."""
     seen, current = set(), name
     while current and current not in seen and isinstance(providers.get(current), dict):
         seen.add(current)
         row = providers[current]
         if row["command"]:
-            return row["command"][0], row["path"]
+            return row["command"]
         current = row["extends"]
-    return "", ""
+    return []
 
 
 def prefix_package(prefix: Path, package: str) -> Path | None:
@@ -223,17 +226,40 @@ def prefix_package(prefix: Path, package: str) -> Path | None:
     return None
 
 
-def shim_package(shim: Path, package: str) -> Path | None:
-    """The npm package directory a `.cmd` shim launches, only if it is the expected package in the shim's own prefix."""
+def shim_entry(shim: Path) -> tuple[str, str] | None:
+    """Read the final npm launcher invocation, including npm's generated cmd preamble."""
     try:
-        text = shim.read_text(encoding="utf-8", errors="replace")[:65536]
+        with shim.open(encoding="utf-8-sig", errors="replace") as stream:
+            text = stream.read(65537)
     except OSError:
         return None
-    parts = package.split("/")
-    pattern = r"dp0%?[\\/]+node_modules[\\/]+" + r"[\\/]+".join(re.escape(part) for part in parts) + r"[\\/]"
-    if not re.search(pattern, text, re.IGNORECASE):
+    if len(text) > 65536 or not text.strip():
         return None
-    return prefix_package(shim.parent, package)
+    last = text.rstrip().splitlines()[-1].strip().replace("\\", "/")
+    match = re.fullmatch(
+        r'(?:endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & )?'
+        r'(?:"%_prog%"\s+)?"%(?:~dp0|dp0%)/?node_modules/'
+        r'((?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*)/([^"]+)"\s+%\*', last, re.I)
+    return match.groups() if match else None
+
+
+def shim_package(shim: Path, package: str) -> Path | None:
+    entry = shim_entry(shim)
+    return prefix_package(shim.parent, package) if entry and entry[0] == package else None
+
+
+def package_bin(directory: Path, command: str) -> Path | None:
+    try:
+        manifest = json.loads((directory / "package.json").read_text(encoding="utf-8-sig"))
+        bins = manifest.get("bin")
+        if isinstance(bins, str):
+            bins = {manifest["name"].split("/")[-1]: bins}
+        entry = bins.get(command) if isinstance(bins, dict) else None
+        if isinstance(entry, str) and entry and not Path(entry).is_absolute() and ".." not in Path(entry).parts:
+            return directory / entry
+    except (OSError, ValueError, KeyError, AttributeError):
+        pass
+    return None
 
 
 def package_version(directory: Path) -> str:
@@ -305,9 +331,10 @@ def locate_default(spec: Spec, home: Path, environ) -> Install:
     orphaned = orphaned_npm_on_path(spec, environ, Path(found).parent if found else None)
     if orphaned is not None:
         return orphaned
-    if not found and spec.id == "grok":
-        installed = home / ".grok" / "bin" / ("grok.exe" if os.name == "nt" else "grok")
-        found = str(installed) if installed.is_file() else None
+    if not found and spec.id in ("grok", "omp"):
+        filename = spec.command + (".exe" if os.name == "nt" else "")
+        found = next((str(folder / filename) for folder in native_directories(spec, home, environ)
+                      if (folder / filename).is_file()), None)
     return classify(spec, Path(found), home, environ) if found else Install(spec, None, "missing")
 
 
@@ -361,6 +388,27 @@ def locate_configured(spec: Spec, command: str, home: Path, environ, provider_en
     return install
 
 
+def dsh_node_install(spec: Spec, argv: list[str], env: dict) -> Install | None:
+    """Paseo may pass DSH's npm bin directly to Node or through its ACP adapter."""
+    if spec.id != "dsh" or Path(argv[0]).stem.lower() != "node":
+        return None
+    for raw in argv[1:3]:
+        script = Path(raw)
+        if not script.is_absolute() or not script.is_file():
+            continue
+        for root in script.parents:
+            if root.name != "node_modules":
+                continue
+            directory = prefix_package(root.parent, spec.package)
+            if directory and package_bin(directory, spec.command) == script:
+                install = npm_install(spec, script, directory, root.parent, env)
+                install.configured = str(script)
+                install.env = env
+                return install
+            break
+    return None
+
+
 def resolve_command(install: Install, *, fresh: bool = False) -> Path | None:
     """Resolve the CLI executable the same way the launcher resolves it; None when missing or mismatched."""
     if install.source == "missing":
@@ -378,7 +426,7 @@ def resolve_command(install: Install, *, fresh: bool = False) -> Path | None:
         resolved = grok_sibling(install.spec, resolved)
     else:
         found = _which(install.spec.command, environ.get("PATH"))
-        if not found and install.spec.id == "grok" and install.path and install.path.is_file():
+        if not found and install.spec.id in ("grok", "omp") and install.path and install.path.is_file():
             found = str(install.path)
         resolved = Path(found) if found else None
     if resolved is None or not resolved.is_file():
@@ -388,11 +436,49 @@ def resolve_command(install: Install, *, fresh: bool = False) -> Path | None:
             package_dir = shim_package(resolved, install.spec.package)
             if not package_dir or (install.package_dir is not None and not same(package_dir, install.package_dir)):
                 return None
+        elif install.spec.id == "dsh" and resolved.suffix.lower() in (".js", ".cjs", ".mjs"):
+            if resolved != package_bin(install.package_dir, install.spec.command):
+                return None
         elif install.prefix is not None and not (
             same(resolved.parent, install.prefix) or same(resolved.parent, install.prefix / "bin")
         ):
             return None
     return resolved
+
+
+def registered_npm_targets(providers: dict, environ) -> list[Target]:
+    """Discover npm-managed launchers outside the built-in catalog from their actual shim."""
+    known = {family for spec in SPECS for family in spec.families}
+    by_path = {}
+    for name, provider in providers.items():
+        if not provider["enabled"] or family_of(name, providers) in known:
+            continue
+        command = (configured_argv(name, providers) or [family_of(name, providers)])[0]
+        env = {**environ, **merged_env(name, providers)}
+        resolved = _which(command, env.get("PATH")) if Path(command).name == command else command
+        if not resolved:
+            continue
+        path = Path(resolved)
+        if path.suffix.lower() != ".cmd" or path.stem.lower() in {"npm", "npx", "pnpm", "pnpx", "yarn", "corepack"}:
+            continue
+        key = os.path.normcase(str(path))
+        if key in by_path:
+            by_path[key].providers.append(name)
+            continue
+        entry = shim_entry(path)
+        if not entry:
+            continue
+        package, script = entry
+        directory = prefix_package(path.parent, package)
+        if directory is None or package_bin(directory, path.stem) != directory / script:
+            continue
+        ident = f"acp:{name}"
+        spec = Spec(ident, provider["label"], path.stem, (name,), package)
+        install = npm_install(spec, path, directory, path.parent, env)
+        install.env = env
+        install.configured = command
+        by_path[key] = Target(ident, spec.name, install, [name])
+    return list(by_path.values())
 
 
 def targets(home: Path, environ) -> list[Target]:
@@ -404,9 +490,11 @@ def targets(home: Path, environ) -> list[Target]:
                  if providers.get(name, {}).get("enabled", True)]
         groups: dict = {}    # resolved executable -> [install, provider names]
         for name in dict.fromkeys(names):
-            command, _env_path = configured_command(name, providers)
-            if command:
-                install = locate_configured(spec, command, home, environ, merged_env(name, providers))
+            argv = configured_argv(name, providers)
+            if argv:
+                overlay = merged_env(name, providers)
+                install = dsh_node_install(spec, argv, {**environ, **overlay}) or locate_configured(
+                    spec, argv[0], home, environ, overlay)
             else:
                 # No configured command still launches with this provider's env. PATH replaces the process PATH.
                 launch = {**environ, **merged_env(name, providers)}
@@ -434,6 +522,14 @@ def targets(home: Path, environ) -> list[Target]:
             ident = spec.id if index == 0 else f"{spec.id}#{provider_names[0]}"
             result.append(Target(ident, spec.name if index == 0 else f"{spec.name} ({provider_names[0]})",
                                  install, provider_names))
+    by_package = {target.install.package_dir: target for target in result if target.install.package_dir}
+    for target in registered_npm_targets(providers, environ):
+        existing = by_package.get(target.install.package_dir)
+        if existing:
+            existing.providers.extend(target.providers)
+        else:
+            by_package[target.install.package_dir] = target
+            result.append(target)
     return result
 
 

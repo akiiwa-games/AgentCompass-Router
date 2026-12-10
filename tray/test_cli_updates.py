@@ -63,7 +63,7 @@ def npm_package(prefix: Path, package: str, command: str, version: str, shim_pac
     """A global npm package plus the .cmd shim npm writes next to it."""
     directory = prefix.joinpath("node_modules", *package.split("/"))
     (directory / "bin").mkdir(parents=True, exist_ok=True)
-    (directory / "package.json").write_text(json.dumps({"name": package, "version": version}))
+    (directory / "package.json").write_text(json.dumps({"name": package, "version": version, "bin": {command: f"bin/{command}.js"}}))
     target = "\\".join((shim_package or package).split("/"))
     (prefix / f"{command}.cmd").write_text(f'@ECHO off\r\n"%dp0%\\node_modules\\{target}\\bin\\{command}.js" %*\r\n')
     return directory
@@ -155,6 +155,36 @@ class DiscoveryTests(CliUpdateCase):
         self.assertEqual(by_id["pi"]["status"], "missing")
         self.assertFalse(by_id["pi"]["can_update"])
         self.assertEqual(self.calls(), [])    # no npm view, no install: nothing touched the network or the disk
+
+    def test_registered_npm_harness_updates_its_own_package(self):
+        npm_package(self.other_prefix, "@vendor/harness", "custom", "0.1.0")
+        self.paseo({"custom": {"extends": "acp", "command": [str(self.other_prefix / "custom.cmd")]}})
+        message = cli_updates.update("acp:custom", self.home, self.environ)
+        self.assertIn("0.1.0", message)
+        self.assertEqual(self.calls()[-1][:5], ["install", "-g", "@vendor/harness@latest", "--prefix", str(self.other_prefix)])
+
+    def test_comment_mentioning_a_package_bin_is_not_a_launcher(self):
+        npm_package(self.prefix, "custom", "custom", "0.1.0")
+        shim = self.prefix / "custom.cmd"
+        shim.write_text('@echo off\nother.exe %*\nREM "%dp0%/node_modules/custom/bin/custom.js" %*\n')
+        self.paseo({"alias": {"extends": "acp", "command": [str(shim)]}})
+        self.assertIsNone(cli_updates.find("acp:alias", self.home, self.environ))
+
+    def test_registered_alias_shares_the_builtin_update(self):
+        npm_package(self.prefix, "@openai/codex", "codex", "0.1.0")
+        self.paseo({"alias": {"extends": "acp", "command": [str(self.prefix / "codex.cmd")]}})
+        rows = [r for r in cli_updates.snapshot(self.home, self.environ) if r["source"] == "npm"]
+        self.assertEqual([(r["id"], r["providers"]) for r in rows], [("codex", ["codex", "alias"])])
+
+    def test_dsh_node_adapter_updates_the_package_of_its_declared_bin(self):
+        directory = npm_package(self.other_prefix, "@deepseek-ai/dsh", "dsh", "0.1.0")
+        script = directory / "bin" / "dsh.js"
+        script.touch()
+        self.paseo({"dsh": {"extends": "acp", "command": ["node.exe", "adapter.cjs", str(script), "--profile", "acp"]}})
+        result = {}
+        cli_updates.update("dsh", self.home, self.environ, outcome=result)
+        self.assertEqual(result["status"], "updated")
+        self.assertEqual(self.calls()[-1][:5], ["install", "-g", "@deepseek-ai/dsh@latest", "--prefix", str(self.other_prefix)])
 
     def test_a_registered_custom_acp_launcher_gets_no_guessed_command(self):
         self.paseo({"dsh": {"extends": "acp", "label": "DeepSeek Harness", "enabled": True,
@@ -319,6 +349,22 @@ class NativeUpdateFixture(CliUpdateCase):
         raise AssertionError(argv)
 
 class NativeUpdateTests(NativeUpdateFixture):
+    def test_omp_outside_path_uses_its_own_updater(self):
+        folder = self.home / ".bun" / "bin"
+        folder.mkdir(parents=True)
+        exe = folder / "omp.exe"
+        exe.write_bytes(b"MZ")
+        self.assertIn("1.0.60 → 1.0.70", cli_updates.update("omp", self.home, self.environ))
+        self.assertIn(["update"], self.commands)
+        self.assertEqual(set(self.executables), {str(exe)})
+
+    def test_omp_windows_installer_outside_path_is_discovered(self):
+        exe = Path(self.environ["LOCALAPPDATA"]) / "omp" / "omp.exe"
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        target = cli_updates.find("omp", self.home, self.environ)
+        self.assertEqual(cli_updates.resolve_command(target.install), exe)
+
     def test_the_vendor_updater_runs_without_channel_or_version_flags(self):
         message = cli_updates.update("grok", self.home, self.environ)
         self.assertIn("1.0.60 → 1.0.70", message)
