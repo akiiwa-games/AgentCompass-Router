@@ -12,6 +12,7 @@ import accounts_override
 import allocator
 import account_fleet
 import axis_scores
+import demo_plan
 import provider_inventory as inventory
 
 from router_test_support import isolated_router_state, temporary_root
@@ -211,6 +212,24 @@ class CleanInstallParityTests(unittest.TestCase):
         self.assertEqual({m for (_, m), off in auto.items() if off},
                          {'claude-opus-4-8', 'claude-haiku-4-5', 'gpt-6-sol', 'gpt-5.6-terra', 'grok-4.6'})
         self.assertFalse(auto['claude', 'claude-opus-9-1'])  # newer than the data: checked
+
+    def test_astra_63_is_only_available_by_name_on_pi(self):
+        fleet = demo_plan.priced_fleet(shipped_template())
+        model = 'gpt-6.3-astra'
+
+        def candidates(**constraints):
+            doc = demo_plan.sample_document()
+            doc['task']['constraints'] = constraints
+            return [r for r in demo_plan.plan(doc, fleet)['ranking'] if r['bundle']['model'] == model]
+
+        automatic = candidates()
+        self.assertTrue(automatic)
+        for row in automatic:
+            self.assertTrue(any('out of automatic routing' in reason for reason in row['excluded']))
+        named = candidates(model='astra6.3', effort='medium')
+        self.assertTrue(any(not r['excluded'] and r['bundle']['provider'] == 'pi'
+                            and r['bundle']['launch_model'] == 'openai-codex/' + model
+                            and r['bundle']['effort'] == 'medium' for r in named), named)
 
     def test_template_stays_free_of_personal_choices(self):
         document = shipped_template()

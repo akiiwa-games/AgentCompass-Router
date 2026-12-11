@@ -29,6 +29,7 @@
   "gemini-4-argon": "gemini-4-argon-high",
   "gemini-4-hydrogen": "gemini-4-hydrogen-high",
   "argon": "gemini-4-argon-high",
+  "astra6.3": "gpt-6.3-astra",
   "ChatGPT Pro via chatgpt-pro-consult": "gpt-6-pro",
   "grok-4.7-latest": "grok-4.7",
   "opencode/deepseek-v4.1-flash-free": "deepseek-v4.1-flash-free",
@@ -102,6 +103,12 @@
  "alias_sources": {
   "statement": "the public statement behind each alias (scripts/reference_provenance.py): an identity alias (two names, one model at one operating point) carries the maker's statement, models.dev's canonical_model_id or Magpie's source with its date, or the dated maintainer declaration that added it; a shorthand (`shorthand: true`) is the maintainer's short name for a row, dated by the commit that first shipped it, and may not be a name a saved gateway catalog offers or a shipped row",
   "rows": {
+   "astra6.3": {
+    "kind": "maintainer",
+    "shorthand": true,
+    "as_of": "2026-12-12",
+    "statement": "maintainer: short name for gpt-6.3-astra"
+   },
    "ChatGPT Pro via chatgpt-pro-consult": {
     "kind": "maintainer",
     "shorthand": true,
@@ -1372,6 +1379,7 @@
     "pattern": "^gpt-6",
     "models": [
      "gpt-6.2-astra",
+     "gpt-6.3-astra",
      "gpt-6-astra"
     ],
     "maker": "openai",
@@ -1915,6 +1923,7 @@
    "gpt-6.1-sol": 6.1,
    "gpt-6.1-terra": 6.1,
    "gpt-6.2-astra": 6.2,
+   "gpt-6.3-astra": 6.3,
    "gpt-6.2-sol": 6.2,
    "grok-4.20-0309-non-reasoning": 4.2,
    "grok-4.20-0309-reasoning": 4.2,
@@ -2156,6 +2165,16 @@
     "url": "https://developers.openai.com/api/docs/pricing",
     "as_of": "2026-11-18",
     "statement": "API list price, standard tier, short context, USD per million tokens"
+   }
+  },
+  "gpt-6.3-astra": {
+   "label": "Astra 6.3",
+   "api_family": "codex",
+   "context_window": 272000,
+   "model_source": {
+    "kind": "maintainer",
+    "as_of": "2026-12-12",
+    "statement": "Pi --list-models lists openai-codex/gpt-6.3-astra with a 272K context. Named dispatch only: no calibrated scores, duration or hourly spend for this model."
    }
   },
   "gemini-4-argon-high": {
@@ -3908,6 +3927,14 @@
     "xhigh",
     "max"
    ],
+   "gpt-6.3-astra": [
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ],
    "gpt-6.2-sol": [
     "low",
     "medium",
@@ -3978,6 +4005,11 @@
     }
    },
    "pi": {
+    "gpt-6.3-astra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Paseo provider models pi lists minimal, low, medium, high, xhigh and max for openai-codex/gpt-6.3-astra."
+    },
     "gpt-5.6-luna": {
      "kind": "vendor",
      "url": "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
@@ -4230,6 +4262,18 @@
      "effort": "xhigh",
      "provider": "pi",
      "launch_model": "openai-codex/gpt-6.2-astra"
+    },
+    "pi_astra63_high": {
+     "model": "gpt-6.3-astra",
+     "effort": "high",
+     "provider": "pi",
+     "launch_model": "openai-codex/gpt-6.3-astra"
+    },
+    "pi_astra63_xhigh": {
+     "model": "gpt-6.3-astra",
+     "effort": "xhigh",
+     "provider": "pi",
+     "launch_model": "openai-codex/gpt-6.3-astra"
     }
    },
    "capacity_status": "unknown"
