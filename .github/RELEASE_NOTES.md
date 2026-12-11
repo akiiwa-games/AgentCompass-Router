@@ -1,6 +1,5 @@
-AgentCompass v0.7.17 improves tray responsiveness and model availability reporting.
+AgentCompass v0.7.18 adds OpenCode Go subscription support and Magpie vendor metering.
 
-- The model settings page removes delisted models after a successful catalog refresh, groups launch aliases, and shows dispatch exclusions once.
-- The decision panel reads models and recent decisions in the background. The model settings page reuses unchanged rows and open menus.
-- CLI updates recognize Pi and OpenCode installations by their launchers. The OpenCode catalog includes current dispatch IDs and updated benchmark evidence.
-- Pi Google AI Ultra uses its own account. Five-hour quota windows are priced against their own reset period.
+- A Paseo custom provider extending OpenCode advertises its Go models through `additionalModels`; discovery reads them, and the collector settles the Go account from the Console meters (5h / 7d / 30d dollar windows), so Go models dispatch on their subscription instead of the free allowance. Usage Float shows each Go window separately with its remaining dollars.
+- Magpie gateways can meter extra vendors each publish: every vendor the gateway reading names becomes its own account with the gateway's published windows, priced by a locally declared credit rate when given.
+- In the tray model panel, Pi's Codex models stay visible under their own account even while the native Codex account is off.
