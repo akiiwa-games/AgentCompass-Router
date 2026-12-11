@@ -541,6 +541,45 @@ class DiscoveryTests(unittest.TestCase):
         # A model with no public data has no row and no score; it stays out of automatic routing until the data has it.
         self.assertEqual(account_fleet.model_spec(accounts, 'some-new-model'), {})
 
+    def test_opencode_go_custom_provider_additional_models_get_bundles(self):
+        # A Paseo custom provider extending `opencode` advertises its Go models through
+        # `additionalModels` (objects), not `models` (strings): discovery must read both.
+        self.paseo({'opencode-go': {'extends': 'opencode', 'enabled': True, 'additionalModels': [
+            {'id': 'opencode-go/mimo-v2.6-flash', 'label': 'MiMo-V2.6-Flash'},
+            {'id': 'opencode-go/glm-5.3', 'label': 'GLM-5.3'}]}})
+        snapshot = self.discover()
+        self.assertEqual(snapshot['accounts']['opencode-go']['models'],
+                         ['opencode-go/mimo-v2.6-flash', 'opencode-go/glm-5.3'])
+        accounts = self.apply(snapshot)
+        bundles = accounts['accounts']['opencode-go']['bundles']
+        by_launch = {b['launch_model']: b for b in bundles.values()}
+        self.assertEqual(set(by_launch), {'opencode-go/mimo-v2.6-flash', 'opencode-go/glm-5.3'})
+        self.assertEqual(by_launch['opencode-go/mimo-v2.6-flash']['harness'], 'opencode')
+        self.assertEqual(by_launch['opencode-go/mimo-v2.6-flash']['provider'], 'opencode-go')
+
+    def test_opencode_go_reading_settles_subscription_windows_and_capacities(self):
+        # The collector's Go reading (Console meters with dollar limits) settles the custom
+        # provider as a subscription account with the three meter windows priced at their limits,
+        # instead of the generic unknown-billing discovered spec.
+        self.paseo({'opencode-go': {'extends': 'opencode', 'enabled': True, 'additionalModels': [
+            {'id': 'opencode-go/mimo-v2.6-flash', 'label': 'MiMo-V2.6-Flash'}]}})
+        self.write('.agent-compass/usage-cache.json', {'providers': {'opencode-go': {
+            'available': True, 'plan_label': 'Go', 'fetched_at': self.now.isoformat(),
+            'windows': [{'id': wid, 'used_pct': 10.0, 'resets_at': '2026-12-14T00:00:00+00:00'}
+                        for wid in ('rolling', 'weekly', 'monthly')],
+            'usage_details': {'limits_usd': {'rolling': 12.0, 'weekly': 60.0, 'monthly': 100.0}}}}})
+        snapshot = self.discover()
+        self.assertIn('usage-cache', snapshot['accounts']['opencode-go']['sources'])
+        accounts = self.apply(snapshot)
+        spec = accounts['accounts']['opencode-go']
+        self.assertTrue(spec['verified'])
+        self.assertEqual(spec['billing'], 'subscription')
+        self.assertEqual(set(spec['windows']), {'rolling', 'weekly', 'monthly'})
+        self.assertEqual(spec['capacity_usd'], {'rolling': 12.0, 'weekly': 60.0, 'monthly': 100.0})
+        bundle = next(iter(spec['bundles'].values()))
+        self.assertEqual((bundle['launch_model'], bundle['provider'], bundle['harness']),
+                         ('opencode-go/mimo-v2.6-flash', 'opencode-go', 'opencode'))
+
     def test_bound_cc_switch_api_models_get_native_bundles_without_changing_signin(self):
         config = {'env': {'ANTHROPIC_BASE_URL': 'https://example.invalid',
                          'ANTHROPIC_AUTH_TOKEN': 'SECRET-gateway',

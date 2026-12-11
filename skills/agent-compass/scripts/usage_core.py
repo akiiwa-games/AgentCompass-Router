@@ -619,6 +619,9 @@ def claude_magpie_source(provider_id: str):
 
 
 def provider_credential_key(provider_id: str) -> str | None:
+    vendor = vendor_credential_key(provider_id)
+    if vendor is not None:
+        return vendor
     metered = discover_metered_usd_accounts().get(provider_id)
     if metered is not None:
         # The request and this check share one digest, including a handwritten claude or codex id.
@@ -640,6 +643,8 @@ def provider_credential_key(provider_id: str) -> str | None:
     elif provider_id == "grok":
         home = GROK_HOME
         token = _grok_credential_material()
+    elif provider_id == "opencode-go":
+        return _opencode_go_credential_key()
     else:
         codex_accounts = discover_codex_accounts()
         if provider_id in codex_accounts:
@@ -1218,7 +1223,115 @@ def fetch_magpie_claude_usage(source, provider_id: str, *, probe_only: bool = Fa
         usage_details=quota.get("usage_details"),
     )
     cache_put_provider(result)
+    if not probe_only:
+        # The gateway's other subscription vendors are accounts of their own (magpie_vendors).
+        cache_put_vendor_readings(gateway_vendor_records(payload, source, provider_id), source, provider_id)
     return result
+
+
+# --- A gateway's other subscription vendors, one account each --------------------------------------------
+# A Magpie gateway serves several subscriptions side by side; each has its own quota and models. Their accounts are
+# named `<gateway account>/<vendor>` from the readings the gateway itself publishes (usage_magpie.vendor_accounts), so
+# a vendor plugged into the gateway later appears without a rule for it here.
+
+VENDOR_SEPARATOR = '/'
+
+
+def vendor_account_id(gateway_provider: str, vendor: str) -> str:
+    return f'{gateway_provider}{VENDOR_SEPARATOR}{vendor}'
+
+
+def vendor_of(provider_id: str) -> tuple[str, str] | None:
+    """(gateway account, vendor) for a vendor account id, else None."""
+    head, sep, tail = str(provider_id or '').partition(VENDOR_SEPARATOR)
+    return (head, tail) if sep and head and tail and is_claude_provider(head) else None
+
+
+def gateway_vendor_records(payload, source, gateway_provider: str) -> list[dict]:
+    """The vendor readings of one gateway payload, each with the account id it is published under."""
+    try:
+        records = magpie_usage.vendor_accounts(payload, source)
+    except ValueError:
+        return []
+    return [{**record, 'provider_id': vendor_account_id(gateway_provider, record['vendor'])} for record in records]
+
+
+def cache_put_vendor_readings(records, source, gateway_account: str = '') -> None:
+    """Store one gateway's vendor readings as accounts of their own, each bound to the gateway's credential.
+
+    Its credential key is the gateway's plus the vendor (`vendor_credential_key`), so an account whose vendor left the
+    gateway stops matching and keeps no reading. This gateway's reading is the authority on which vendors it serves: a
+    vendor row it no longer lists goes with it."""
+    for record in records:
+        windows = [UsageWindow(**{k: v for k, v in w.items() if k != 'credit'}) for w in record['windows']]
+        if not windows:
+            continue
+        age = time.time() - _iso_epoch(record['read_at'], 0)
+        cache_put_provider(ProviderUsage(
+            provider_id=record['provider_id'], display_name=record['vendor'],
+            plan_label=record.get('plan'), windows=windows,
+            available=True, fetched_at=record['read_at'],
+            stale=age > REFRESH_SECONDS * 2 or age < -60,
+            credential_key=None,   # cache_put_provider computes it: vendor_credential_key
+            backend_kind='gateway', billing='subscription',
+            usage_details={'kind': 'magpie_vendor', 'gateway': source.url, 'gateway_account': gateway_account,
+                           'vendor': record['vendor'], 'user': record['user'],
+                           **({'credits': record['credits']} if record.get('credits') else {})},
+        ))
+    if gateway_account:
+        served = {record['provider_id'] for record in records}
+        drop_vendor_readings(lambda provider_id, details: (
+            details.get('kind') == 'magpie_vendor' and details.get('gateway_account') == gateway_account
+            and provider_id not in served))
+
+
+def drop_vendor_readings(predicate) -> None:
+    """Remove the vendor rows `predicate(provider_id, usage_details)` names from both the readings and the display
+    history: a vendor the gateway no longer serves is not a stale reading, it is gone."""
+    def update(cache):
+        for table in ('providers', 'display_snapshots'):
+            rows = cache.get(table) if isinstance(cache.get(table), dict) else {}
+            for provider_id in [pid for pid, raw in rows.items()
+                                if isinstance(raw, dict) and isinstance(raw.get('usage_details'), dict)
+                                and predicate(pid, raw['usage_details'])]:
+                rows.pop(provider_id, None)
+    update_usage_cache(update)
+
+
+def discover_gateway_vendors() -> dict[str, dict]:
+    """{vendor account id: its cached reading} for the subscription vendors each gateway account's last reading published.
+
+    The gateway is the only authority on which vendors it serves (usage_magpie.vendor_accounts); an account leaves this
+    map as soon as a newer reading of its gateway no longer lists it."""
+    cache = load_usage_cache()
+    rows = cache.get('providers') if isinstance(cache.get('providers'), dict) else {}
+    found = {}
+    for provider_id, raw in rows.items():
+        details = (raw or {}).get('usage_details') if isinstance(raw, dict) else None
+        if not isinstance(details, dict) or details.get('kind') != 'magpie_vendor':
+            continue
+        gateway, vendor = details.get('gateway'), details.get('vendor')
+        if not isinstance(gateway, str) or not isinstance(vendor, str) or not gateway or not vendor:
+            continue
+        if provider_credential_key(provider_id) != raw.get('credential_key'):
+            continue
+        found[provider_id] = {'gateway': gateway, 'gateway_account': str(details.get('gateway_account') or ''),
+                              'vendor': vendor,
+                              **({'user': details['user']} if isinstance(details.get('user'), str) else {}),
+                              **({'credits': details['credits']} if isinstance(details.get('credits'), dict) else {})}
+    return found
+
+
+def vendor_credential_key(provider_id: str) -> str | None:
+    """The credential of a vendor account: its gateway's, plus the vendor it is read as."""
+    pair = vendor_of(provider_id)
+    if pair is None:
+        return None
+    gateway, vendor = pair
+    source = claude_magpie_source(gateway)
+    if source is None:
+        return None
+    return hashlib.sha256((source.credential_key + '|v|' + vendor).encode()).hexdigest()
 
 
 def claude_profile_plan(profile: Any) -> str | None:
@@ -3165,13 +3278,222 @@ def read_opencode_auth() -> dict[str, Any]:
     return {}
 
 
+# --- OpenCode Go subscription usage ---------------------------------------------------
+# The same two sources Paseo's opencode-go-usage-source plugin reads: the Console's Go status
+# meters (dollar limits per window) first, the Zen usage API (percents only) as the key fallback.
+_OPENCODE_GO_CONSOLE_URL = "https://opencode.ai/console/api/go/status"
+_OPENCODE_GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage"
+_OPENCODE_GO_PRODUCTS = {'go', 'go-plus', 'go-teams'}
+_OPENCODE_GO_METERS = (('fiveHour', 'rolling', '5h'), ('week', 'weekly', '7d'),
+                       ('month', 'monthly', '30d'))
+_OPENCODE_GO_ORG = re.compile(r'^(?:org|wrk)_[A-Za-z0-9]+$')
+_OPENCODE_GO_CRED_CACHE: tuple[float, dict[str, Any]] | None = None
+
+
+def _opencode_go_credential(integration_id: str, value: Any) -> dict[str, Any] | None:
+    """One exported OpenCode credential that can serve Go, or None. A credential for another
+    Console never goes to opencode.ai; a Console sign-in (oauth) belongs to the opencode
+    integration and must name its organization."""
+    if not isinstance(value, dict):
+        return None
+    meta = value.get('metadata') if isinstance(value.get('metadata'), dict) else {}
+    server = str(meta.get('server') or 'https://opencode.ai/console')
+    if server.startswith('https://console.opencode.ai'):
+        server = 'https://opencode.ai/console' + server[len('https://console.opencode.ai'):]
+    if server.rstrip('/') != 'https://opencode.ai/console':
+        return None
+    if value.get('type') == 'key' and isinstance(value.get('key'), str) and value['key']:
+        return {'type': 'key', 'key': value['key']}
+    org = meta.get('orgID')
+    expires = value.get('expires')
+    if (value.get('type') == 'oauth' and integration_id == 'opencode'
+            and isinstance(value.get('access'), str) and value['access']
+            and isinstance(org, str) and _OPENCODE_GO_ORG.match(org)):
+        return {'type': 'console', 'access': value['access'], 'orgID': org,
+                'expires': expires if isinstance(expires, (int, float)) and not isinstance(expires, bool) else 0}
+    return None
+
+
+def _opencode_go_file_key() -> str | None:
+    """The `opencode-go` API key in auth.json: the only Go login of OpenCode 1, and the fallback
+    for a key OpenCode 2 stored there after its one-time import."""
+    entry = read_opencode_auth().get('opencode-go')
+    if isinstance(entry, dict) and isinstance(entry.get('key'), str) and entry['key']:
+        return entry['key']
+    return None
+
+
+def _opencode_go_credentials() -> dict[str, Any]:
+    """The selected credential on each integration that can carry Go, cached briefly (the export
+    lists every login, so its output is never logged or cached on disk)."""
+    global _OPENCODE_GO_CRED_CACHE
+    now = time.monotonic()
+    if _OPENCODE_GO_CRED_CACHE is not None and now - _OPENCODE_GO_CRED_CACHE[0] < 120:
+        return _OPENCODE_GO_CRED_CACHE[1]
+    result: dict[str, Any] = {'opencode': None, 'go': None}
+    try:
+        import subscription_cli
+        argv = subscription_cli.cli_prefix('opencode') + ['auth', 'export', '--standalone']
+        code, stdout, _stderr = subscription_cli.run_process(argv, cwd=str(Path.home()), timeout=15)
+        start = (stdout or '').find('[')
+        entries = json.loads(stdout[start:]) if start >= 0 else None
+        if code == 0 and isinstance(entries, list):
+            for item in entries:
+                if not isinstance(item, dict) or not item.get('active'):
+                    continue
+                slot = {'opencode': 'opencode', 'opencode-go': 'go'}.get(str(item.get('integrationID') or ''))
+                if slot and result[slot] is None:
+                    result[slot] = _opencode_go_credential(str(item['integrationID']), item.get('value'))
+    except Exception:
+        pass
+    if result['go'] is None:
+        file_key = _opencode_go_file_key()
+        if file_key:
+            result['go'] = {'type': 'key', 'key': file_key}
+    _OPENCODE_GO_CRED_CACHE = (now, result)
+    return result
+
+
+def discover_opencode_go() -> bool:
+    """An OpenCode login is present that could serve Go (subscription or not is the reading's say)."""
+    creds = _opencode_go_credentials()
+    return creds['opencode'] is not None or creds['go'] is not None
+
+
+def _opencode_go_credential_key() -> str | None:
+    creds = _opencode_go_credentials()
+    primary = creds['opencode'] or creds['go']
+    if primary is None:
+        return None
+    material = primary.get('access') or primary.get('key') or ''
+    if not material:
+        return None
+    home = HOME / '.local' / 'share' / 'opencode'
+    return hashlib.sha256((str(home.resolve()) + '\0' + str(material)).encode()).hexdigest()
+
+
+def _opencode_go_number(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _opencode_go_console(token: str, org_id: str | None = None, timeout: float = 15.0):
+    """(kind, windows, limits_usd, product, http_status); kind = ok|rejected|no_quota|error."""
+    headers = {'Authorization': f'Bearer {token}'}
+    if org_id:
+        headers['x-org-id'] = org_id
+    status, payload, _headers = http_json_response(_OPENCODE_GO_CONSOLE_URL, headers=headers, timeout=timeout)
+    if status in (401, 403):
+        return 'rejected', [], {}, None, status
+    if status != 200 or not isinstance(payload, dict):
+        return 'error', [], {}, None, status
+    product = payload.get('product')
+    access = payload.get('access') if isinstance(payload.get('access'), dict) else {}
+    meters = access.get('meters') if isinstance(access.get('meters'), dict) else {}
+    if not isinstance(product, str) or product not in _OPENCODE_GO_PRODUCTS or not meters:
+        return 'no_quota', [], {}, product if isinstance(product, str) else None, status
+    windows, limits = [], {}
+    for meter, wid, label in _OPENCODE_GO_METERS:
+        meter_value = meters.get(meter)
+        if not isinstance(meter_value, dict):
+            continue
+        limit = _opencode_go_number(meter_value.get('limitMicroCents'))
+        used = _opencode_go_number(meter_value.get('usedMicroCents'))
+        if limit is None or used is None or limit <= 0 or used < 0:
+            continue
+        resets_at = meter_value.get('resetsAt')
+        windows.append(UsageWindow(id=wid, label=label, used_pct=min(100.0, used / limit * 100),
+                                   resets_at=resets_at if isinstance(resets_at, str) else None))
+        limits[wid] = limit / 100_000_000  # micro-cents to dollars
+    if not windows:
+        return 'error', [], {}, product, status
+    return 'ok', windows, limits, product, status
+
+
+def _opencode_go_usage_api(key: str, workspace_key: bool):
+    """The Zen usage fallback for a key: percents only, no dollar limits."""
+    status, payload, _headers = http_json_response(
+        _OPENCODE_GO_USAGE_URL, headers={'Authorization': f'Bearer {key}'}, timeout=15.0)
+    if status == 403 and workspace_key:
+        return 'no_quota', [], status
+    if status in (401, 403):
+        return 'rejected', [], status
+    usage = payload.get('usage') if isinstance(payload, dict) else None
+    if status != 200 or not isinstance(usage, dict):
+        return 'error', [], status
+    windows = []
+    for _meter, wid, label in _OPENCODE_GO_METERS:
+        value = usage.get(wid)
+        percent = _opencode_go_number(value.get('percent')) if isinstance(value, dict) else None
+        if percent is None:
+            continue
+        resets_at = value.get('resetsAt')
+        windows.append(UsageWindow(id=wid, label=label, used_pct=max(0.0, min(100.0, percent)),
+                                   resets_at=resets_at if isinstance(resets_at, str) else None))
+    return ('ok', windows, status) if windows else ('error', [], status)
+
+
+def fetch_opencode_go_usage() -> ProviderUsage:
+    """The Go subscription's three meters. OpenCode serves Go with the `opencode` credential
+    whenever that Console workspace has Go, so it is read first and the `opencode-go` key only
+    takes over when the first credential cannot answer."""
+    base = {'provider_id': 'opencode-go', 'display_name': 'OC Go', 'plan_label': 'Go',
+            'billing': 'subscription', 'fetched_at': datetime.now(timezone.utc).isoformat()}
+    creds = _opencode_go_credentials()
+    outcomes: list[tuple[str, int | None]] = []
+    for slot in ('opencode', 'go'):
+        cred = creds[slot]
+        if cred is None:
+            continue
+        if cred['type'] == 'console':
+            # OpenCode refreshes the sign-in itself; reading never competes with it.
+            if cred['expires'] and cred['expires'] <= time.time() * 1000:
+                outcomes.append(('expired', None))
+                continue
+            kind, windows, limits, product, status = _opencode_go_console(cred['access'], cred['orgID'])
+        else:
+            kind, windows, limits, product, status = _opencode_go_console(cred['key'], timeout=3.0)
+            if kind != 'ok' and kind != 'no_quota':
+                kind, windows, status = _opencode_go_usage_api(cred['key'], slot == 'opencode')
+                limits, product = {}, None
+        if kind == 'ok':
+            details: dict[str, Any] = {}
+            if limits:
+                details['limits_usd'] = limits
+            if product:
+                details['product'] = product
+            return ProviderUsage(**base, windows=windows,
+                                 usage_details=details or None, plan_source='usage_api')
+        outcomes.append((kind, status))
+        if kind == 'no_quota':
+            break  # the workspace's subscription state is decided; a fallback key cannot add one
+    if any(kind == 'no_quota' for kind, _status in outcomes):
+        return ProviderUsage(**base, available=False, error_code='no_quota',
+                             error=_tr('无有效的 OpenCode Go 订阅', 'No active OpenCode Go subscription'))
+    rejected = next((status for kind, status in outcomes if kind == 'rejected'), None)
+    if rejected is not None:
+        return ProviderUsage(**base, available=False, error_code='rejected', error_status=rejected,
+                             error=_tr('登录凭据需由 OpenCode 更新', 'Login credentials must be updated by OpenCode'))
+    if outcomes and all(kind == 'expired' for kind, _status in outcomes):
+        return ProviderUsage(**base, available=False, waiting=True, error_code='expired',
+                             error=_tr('OpenCode 登录已过期，等待 OpenCode 刷新',
+                                       'OpenCode sign-in expired; waiting for OpenCode to refresh'))
+    return ProviderUsage(**base, available=False, error=_tr('更新失败', 'Update failed'))
+
+
 def provider_available(provider_id: str) -> bool:
     """True when local credentials (or the Antigravity-managed CLI) are present.
 
     Providers without local credentials are hidden. Antigravity manages its
     secure login internally, so its installed CLI is checked by /usage instead.
     A dollar account, including a self-built API-key harness, is available without OAuth.
+    A gateway's subscription vendor is available while the gateway's reading of it is cached.
     """
+    if vendor_of(provider_id) is not None:
+        return cache_get_provider(provider_id) is not None
     provider_id = provider_fetch_id(provider_id)
     if provider_id in discover_metered_usd_accounts():
         return True
@@ -3192,6 +3514,8 @@ def provider_available(provider_id: str) -> bool:
         return read_pi_codex_auth()[0] is not None
     if provider_id == "opencode":
         return bool(read_opencode_auth())
+    if provider_id == "opencode-go":
+        return discover_opencode_go()
     if provider_id == "antigravity":
         return find_antigravity_cli() is not None
     if _gemini_task().is_account(provider_id):
@@ -3216,7 +3540,12 @@ def discovered_default_providers() -> list[str]:
     if read_pi_codex_auth()[0] is not None and pi_linked_codex_provider() is None:
         if "pi" not in items:
             items.append("pi")
+    if discover_opencode_go() and "opencode-go" not in items:
+        items.append("opencode-go")
     for pid in discover_gemini_app_accounts():
+        if pid not in items:
+            items.append(pid)
+    for pid in discover_gateway_vendors():
         if pid not in items:
             items.append(pid)
     return items
@@ -3350,6 +3679,15 @@ def refresh_local_activity(output: Path | None = None, now: float | None = None)
         if oc_count > 0:
             active_workers["opencode"] = {"count": oc_count}
 
+    go_count = paseo_counts.get("opencode-go", 0)
+    accounts["opencode-go"] = {
+        "state": "active" if go_count > 0 else "idle",
+        "source": "collector",
+        "observed_at": iso_now,
+    }
+    if go_count > 0:
+        active_workers["opencode-go"] = {"count": go_count}
+
     for pid in discover_metered_usd_accounts():
         if pid in accounts:
             continue
@@ -3413,6 +3751,7 @@ def provider_poll_seconds(provider_id: str) -> int:
             *discover_metered_usd_accounts(),
             'pi',
             'opencode',
+            'opencode-go',
             'grok',
             'antigravity',
         }
@@ -3474,8 +3813,10 @@ def collect_local_usage(providers: list[str], *, force: bool = False) -> list[Pr
     claude_homes = discover_claude_homes()
     codex_accounts = discover_codex_accounts()
     metered_accounts = discover_metered_usd_accounts()
-    for pid in dict.fromkeys(provider_fetch_id(item) for item in providers):
-        if (pid not in {*PROVIDER_DISPLAY_ITEMS, *claude_homes, *codex_accounts, *metered_accounts, 'pi', 'grok'}
+    # A gateway's vendor account is published by its gateway's own request (cache_put_vendor_readings), never read alone.
+    wanted = [gateway if (pair := vendor_of(item)) and (gateway := pair[0]) else item for item in providers]
+    for pid in dict.fromkeys(provider_fetch_id(item) for item in wanted):
+        if (pid not in {*PROVIDER_DISPLAY_ITEMS, *claude_homes, *codex_accounts, *metered_accounts, 'pi', 'grok', 'opencode-go'}
                 and not _gemini_task().is_account(pid)):
             continue
         polled[pid] = poll = provider_poll_seconds(pid)
@@ -3544,6 +3885,8 @@ def collect_local_usage(providers: list[str], *, force: bool = False) -> list[Pr
                     item = fetch_pi_usage('pi')
                 elif pid == 'grok':
                     item = fetch_grok_usage()
+                elif pid == 'opencode-go':
+                    item = fetch_opencode_go_usage()
                 elif pid == 'antigravity':
                     item = fetch_antigravity_usage()
                 elif _gemini_task().is_account(pid):

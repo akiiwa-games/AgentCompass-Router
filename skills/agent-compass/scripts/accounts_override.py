@@ -238,6 +238,13 @@ def validate_document(doc, path):
                 ))
             if 'allowed_cwd' in spec:
                 raise state_upgrade.StateIssue(state_upgrade.format_issue(path, *_allowed_cwd_refusal(name, spec)))
+            rate = spec.get('credit_usd')
+            if rate is not None and (isinstance(rate, bool) or not isinstance(rate, (int, float)) or not rate > 0):
+                raise state_upgrade.StateIssue(state_upgrade.format_issue(
+                    path, f'accounts.{name}.credit_usd must be a positive number of dollars per credit, got {rate!r}',
+                    f"edit the file: write accounts.{name}.credit_usd as the dollar value of one of that account's own "
+                    'credit units (for 1 credit = $0.01, write 0.01), or remove it to leave the capacity unknown',
+                ))
 
 
 def load_override(path):

@@ -108,6 +108,22 @@ def test_account_whose_bundles_all_show_under_another_account_gets_no_empty_row(
     assert any(model['model'] == 'gemini-4-neon' for model in pi_row['models'])
 
 
+def test_pi_codex_models_stay_visible_when_the_codex_account_is_off(tmp_path, monkeypatch):
+    # Pi signed in to ChatGPT shares the Codex quota: its bundles live in the codex spec and its own
+    # spec is empty. Turning the native Codex account off must not hide them from the panel, because
+    # they launch through Pi, whose own account is ready.
+    settings(tmp_path, monkeypatch)
+    def discover(data):
+        data['_discovery'] = {'accounts': {
+            'codex': {'family': 'codex', 'provider': 'codex', 'status': 'disabled'},
+            'pi': {'family': 'pi', 'provider': 'pi', 'status': 'ready', 'quota_account': 'codex'}}}
+    monkeypatch.setattr(provider_inventory, 'apply', discover)
+    rows = router_data.harness_model_rows()
+    pi_row = next(row for row in rows if row['account'] == 'pi' and row['harness'] == 'pi')
+    sol = next(model for model in pi_row['models'] if model['model'] == 'gpt-6.1-sol')
+    assert sol['routed'] and sol['bundle_ids']
+
+
 def test_an_override_of_an_old_shape_without_an_upgrade_step_is_refused(tmp_path, monkeypatch):
     target = settings(tmp_path, monkeypatch)
     for bad in (
