@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import { actionExpression, findControl, settingsUrl } from "./dot_plugin.mjs";
+import { actionExpression, findControl, pluginEntries } from "./dot_plugin.mjs";
 
 const button = (text, attrs = {}) => ({
   innerText: text, getAttribute: (key) => attrs[key] ?? null,
@@ -38,6 +38,9 @@ test("ambiguous and disabled actions are refused", () => {
   assert.equal(findControl(null, [], ["Delete"]), null);
 });
 
-test("refresh, connect and delete are read from the plugin's settings page", () => {
-  assert.equal(settingsUrl("https://chatgpt.com/plugins/plugin_asdk_app_1"), "https://chatgpt.com/settings/plugins-settings/plugin_asdk_app_1");
+test("installed plugins are read from the settings list, not from the directory's textless links", () => {
+  const settings = {innerText: "Dot HOST 6ffce2\nTakes queued tasks", href: "https://chatgpt.com/settings/plugins-settings/plugin_asdk_app_1"};
+  const directory = {innerText: "", href: "https://chatgpt.com/plugins/plugin_asdk_app_2"};
+  const document = root([], {'a[href^="/settings/plugins-settings/plugin_"]': [settings], 'a[href^="/plugins/plugin_"]': [directory]});
+  assert.deepEqual(pluginEntries(document), [{name: "Dot HOST 6ffce2", href: settings.href}]);
 });

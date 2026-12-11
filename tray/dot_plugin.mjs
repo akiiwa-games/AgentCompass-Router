@@ -97,6 +97,7 @@ export function findControl(root, selectors, labels, role = "button, [role=butto
 
 const actions = {
   add: [["button[data-testid=add-plugin]", "button[data-action=add-plugin]"], ["Add", "添加"]],
+  browse: [[], ["Browse directory", "浏览目录"]],
   custom: [["[role=menuitem][data-testid=add-custom-mcp]", "[role=menuitem][data-action=add-custom-mcp]"],
     ["Add custom MCP server", "Add a custom MCP server", "添加自定义 MCP 服务器"], "[role=menuitem]"],
   refresh: [["button[data-testid=refresh-tools]", "button[data-action=refresh-tools]"], ["Refresh tools", "刷新工具"]],
@@ -124,22 +125,33 @@ async function go(page, url, readyExpression, seconds = 40) {
   await until(page, `open ${url}`, readyExpression, seconds);
 }
 
-async function listPlugins(page) {
-  await go(page, "https://chatgpt.com/plugins", hasAction("add"));
-  await sleep(1500);
-  return page.evaluate(`[...document.querySelectorAll('a[href^="/plugins/plugin_"]')].map((a) => (a.innerText || "").trim().split(String.fromCharCode(10))[0].trim())`);
+// The installed plugins, [{name, href}], as the settings list shows them. The directory (/plugins) is no source for this:
+// it shows only some of the installed plugins, and its links carry no text.
+export function pluginEntries(root) {
+  return [...root.querySelectorAll('a[href^="/settings/plugins-settings/plugin_"]')]
+    .map((a) => ({ name: (a.innerText || "").trim().split("\n")[0].trim(), href: a.href }));
 }
 
-// The detail page (/plugins/<id>) lists the plugin; refresh, connect and delete live on its settings page.
-export const settingsUrl = (href) => href.replace("/plugins/plugin_", "/settings/plugins-settings/plugin_");
+async function installedPlugins(page) {
+  const read = `(${pluginEntries.toString()})(document)`;
+  await go(page, "https://chatgpt.com/settings/plugins-settings", `${read}.length > 0 || ${hasAction("browse")}`);
+  // The links appear a moment after the page's own controls; an account without plugins never shows any.
+  for (let i = 0; i < 20 && !(await page.evaluate(`${read}.length`)); i++) await sleep(250);
+  await sleep(1500);
+  const entries = await page.evaluate(read);
+  if (entries.some((entry) => !entry.name)) throw new Step("list", "the plugin list has changed shape: a plugin has no name");
+  return entries;
+}
+
+const listPlugins = async (page) => (await installedPlugins(page)).map((entry) => entry.name);
 
 // A plugin is connected when its settings page offers 刷新工具 (refresh tools); until then it offers 关联 (connect).
 async function ensureConnected(page, name) {
-  const installed = await listPlugins(page);
+  const entries = await installedPlugins(page);
+  const installed = entries.map((entry) => entry.name);
   if (!installed.includes(name)) throw new Step("verify", "the new plugin is not in the installed list");
-  const href = await page.evaluate(`[...document.querySelectorAll('a[href^="/plugins/plugin_"]')].find((a) => (a.innerText || "").trim().split(String.fromCharCode(10))[0].trim() === ${JSON.stringify(name)})?.href ?? ""`);
-  if (!href) throw new Step("verify", `no manage link for ${name}`);
-  await go(page, settingsUrl(href), hasAction("remove"));
+  const href = entries.find((entry) => entry.name === name).href;
+  await go(page, href, hasAction("remove"));
   await sleep(1500);
   const state = `(${hasAction("refresh")} ? "connected" : ${hasAction("connect")} ? "unconnected" : "unknown")`;
   if ((await page.evaluate(state)) === "unconnected") {
@@ -156,6 +168,7 @@ async function ensureConnected(page, name) {
 async function register(page, name, description, url) {
   const before = await listPlugins(page);
   if (!before.includes(name)) {
+    await go(page, "https://chatgpt.com/plugins", hasAction("add"));
     await click(page, "open the add menu", actionSource("add"));
     await until(page, "add menu", hasAction("custom"));
     await click(page, "choose custom MCP server", actionSource("custom"));
@@ -202,11 +215,9 @@ async function register(page, name, description, url) {
 async function remove(page, names) {
   const removed = [];
   for (const name of names) {
-    const installed = await listPlugins(page);
-    if (!installed.includes(name)) continue;
-    const href = await page.evaluate(`[...document.querySelectorAll('a[href^="/plugins/plugin_"]')].find((a) => (a.innerText || "").trim().split(String.fromCharCode(10))[0].trim() === ${JSON.stringify(name)})?.href ?? ""`);
-    if (!href) throw new Step("find", `no manage link for ${name}`);
-    await go(page, settingsUrl(href), hasAction("remove"));
+    const href = (await installedPlugins(page)).find((entry) => entry.name === name)?.href;
+    if (!href) continue;
+    await go(page, href, hasAction("remove"));
     await click(page, "delete", actionSource("remove"));
     await until(page, "confirm", `!!document.querySelector("[role=dialog]")`, 10);
     const dialog = await page.evaluate(`document.querySelector("[role=dialog]").innerText`);
