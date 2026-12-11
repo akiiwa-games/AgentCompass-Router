@@ -2185,11 +2185,12 @@ class DecisionReads:
         one warning."""
         if getattr(args, 'dry_run', False) or not account:
             return None
-        if not decision_reading.reads_quota(account, account_fleet.load_accounts(read_only=True)):
+        accounts = account_fleet.load_accounts(read_only=True)
+        if not decision_reading.reads_quota(account, accounts):
             return None
         if not decision_reading.refreshable(self.explicit):
             return None
-        source = decision_reading.quota_source(account)
+        source = provider_inventory.quota_source(account, accounts)
         if source in self.attempted or decision_reading.held_is_recent(source, self.explicit):
             return None
         if self.waited >= decision_reading.ROLL_READ_SECONDS:

@@ -39,7 +39,6 @@ def _fake_reading(monkeypatch, calls, *, ok=True, reason=None):
 
 def _stale_source(monkeypatch):
     monkeypatch.setattr(decision_reading, 'held_is_recent', lambda *_, **__: False)
-    monkeypatch.setattr(decision_reading, 'quota_source', lambda account: account)
     monkeypatch.setattr(roll.account_fleet, 'load_accounts', lambda **_: {'accounts': {'claude': {}, 'codex': {}}})
 
 
@@ -124,7 +123,6 @@ def test_a_source_is_read_at_most_once_per_roll(monkeypatch):
 def test_a_recent_held_reading_is_decided_on_without_a_read(monkeypatch):
     # Rule: a reading taken at most FRESH_SECONDS ago counts for the decision and is not read again.
     monkeypatch.setattr(decision_reading, 'held_is_recent', lambda *_, **__: True)
-    monkeypatch.setattr(decision_reading, 'quota_source', lambda account: account)
     monkeypatch.setattr(roll.account_fleet, 'load_accounts', lambda **_: {'accounts': {'claude': {}}})
     calls = []
     _fake_reading(monkeypatch, calls)
@@ -145,7 +143,6 @@ def test_unmetered_and_dry_run_routes_get_no_reading(monkeypatch):
 def test_a_named_route_is_read_before_its_one_decision(monkeypatch):
     # Rule: a route the user names is read before the one decision on it, and is not re-decided (no other route).
     monkeypatch.setattr(decision_reading, 'held_is_recent', lambda *_, **__: False)
-    monkeypatch.setattr(decision_reading, 'quota_source', lambda account: account)
     monkeypatch.setattr(roll.account_fleet, 'load_accounts', lambda **_: {'accounts': {'codex': {}}})
     order = []
     _fake_reading(monkeypatch, order)
@@ -189,7 +186,6 @@ def test_a_roll_waits_at_most_its_reading_time_in_all(monkeypatch):
     # Rule (bound): however many sources a roll's decisions reach, its reads wait at most ROLL_READ_SECONDS in total.
     monkeypatch.setattr(decision_reading, 'ROLL_READ_SECONDS', 20)
     monkeypatch.setattr(roll.account_fleet, 'load_accounts', lambda **_: {'accounts': {'a': {}, 'b': {}, 'c': {}, 'd': {}}})
-    monkeypatch.setattr(decision_reading, 'quota_source', lambda account: account)
     monkeypatch.setattr(decision_reading, 'held_is_recent', lambda *_, **__: False)
     timeouts = []
 

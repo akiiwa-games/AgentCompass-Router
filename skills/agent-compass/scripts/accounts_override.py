@@ -289,6 +289,15 @@ def harness(bundle, account, bundle_id, resolver):
     return resolver(bundle, account, bundle_id)
 
 
+def bundle_account(bundle, owner, accounts):
+    """A Pi login sharing a subscription executes its own bundles, stored under the quota owner."""
+    provider = bundle.get('provider') or owner
+    profile = ((accounts.get('_discovery') or {}).get('accounts') or {}).get(provider) or {}
+    if profile.get('family') == 'pi' and profile.get('quota_account') == owner:
+        return provider
+    return owner
+
+
 def preference_account(bundle, owner, accounts):
     """Keep execution profiles visible even when discovery shares their billing quota."""
     provider = bundle.get('provider') or owner
@@ -299,7 +308,7 @@ def preference_account(bundle, owner, accounts):
     quota_family = quota.get('family') or (specs.get(owner) or {}).get('family')
     if provider in specs and profile_family and profile_family == quota_family:
         return provider
-    return owner
+    return bundle_account(bundle, owner, accounts)
 
 
 def manual_only_billing(account, accounts):

@@ -113,7 +113,9 @@ def apply_shared_quota(accounts):
             bot.pop('plan_unknown', None)
         source_row = obj(inv_accounts.get(source_name))
         unavail = account_state.unavailable_text(source_row)
-        if unavail:
+        own_login = obj(inv_accounts.get(name))
+        if unavail and not (own_login.get('family') == 'pi' and own_login.get('quota_account') == source_name
+                            and source_row.get('status') == 'disabled'):
             reason = f'provider discovery: {unavail}'
             bot['discovery_status'] = source_row['status']
             bot['verified'] = False
@@ -2834,6 +2836,8 @@ def _fold_into_quota_owners(accounts, inventory):
                     specs[owner]['bundles'][bid] = {**bundle, 'provider': bundle.get('provider', name)}
             specs[name]['bundles'] = {}
             specs[name]['quota_account'] = owner
+            if row.get('family') == 'pi':
+                specs[name]['quota_source'] = owner
 
 
 def merge_usage(usage, accounts, now, names=None):

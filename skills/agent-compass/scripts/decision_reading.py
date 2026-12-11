@@ -20,7 +20,6 @@ from pathlib import Path
 import threading
 import time
 
-import account_fleet
 import usage_cache
 import usage_core
 import usage_reading
@@ -30,11 +29,6 @@ FRESH_SECONDS = 120
 # antigravity 8.6 s. One source waits at most READ_TIMEOUT_SECONDS; a roll waits at most ROLL_READ_SECONDS in total.
 READ_TIMEOUT_SECONDS = 20
 ROLL_READ_SECONDS = 20
-
-
-def quota_source(account):
-    """The account whose cache row carries the quota the route draws on (a pooled account reads its source's row)."""
-    return account_fleet.configured_quota_sources().get(account, account)
 
 
 def reads_quota(account, accounts):

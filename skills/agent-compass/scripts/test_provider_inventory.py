@@ -1259,12 +1259,16 @@ class DiscoveryTests(unittest.TestCase):
         # The shipped template's bundle-less `pi` account, which derives its bundles per model.
         fleet['accounts']['pi'] = {'plan': 'Pi', 'billing': 'subscription', 'verified': False,
                                    'windows': {'usage': {'hours': 168}}}
+        snapshot['accounts']['codex']['status'] = 'disabled'
         accounts = inventory.apply(fleet, snapshot)
+        self.assertEqual(inventory.quota_source('pi', accounts), 'codex')
+        self.assertTrue(accounts['accounts']['pi']['verified'])
         self.assertNotIn('auto:pi:pi:gpt-6.1-sol@high', account_fleet.bundles(accounts))
         seen = {}
         for bid, b in account_fleet.bundles(accounts).items():
-            if b['account'] == 'codex':
-                key = (account_fleet.bundle_harness(b, 'codex', bid), account_fleet.canonical(b['model'], accounts), b.get('effort'))
+            if b['provider'] == 'pi':
+                self.assertEqual(b['account'], 'pi')
+                key = (account_fleet.bundle_harness(b, 'pi', bid), account_fleet.canonical(b['model'], accounts), b.get('effort'))
                 self.assertNotIn(key, seen, f'{bid} duplicates {seen.get(key)}')
                 seen[key] = bid
         self.assertTrue(any(k[0] == 'pi' for k in seen))
@@ -1292,7 +1296,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('auto:pi-google-ai-ultra:pi:gemini-4-neon@high', google)
 
     def test_pi_google_bundles_never_fold_into_the_matched_codex_account(self):
-        # Pi signed in as the Codex account and to Google at once: the Codex models keep folding into Codex,
+        # Pi signed in as the Codex account and to Google at once: the GPT models launch on Pi,
         # the Google models stay on their own account and are never derived under Codex (wrong quota window).
         self.native_codex('codex', 'shared-acct')
         self.write('.pi/agent/auth.json', {
@@ -1315,7 +1319,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(b['account'], 'pi-google-ai-ultra', bid)
             if b['account'] == 'pi-google-ai-ultra':
                 self.assertFalse(launch.startswith('openai-codex/'), bid)
-        self.assertTrue(any(b['account'] == 'codex' and str(b.get('launch_model') or '').startswith('openai-codex/')
+        self.assertTrue(any(b['account'] == 'pi' and str(b.get('launch_model') or '').startswith('openai-codex/')
                             for b in bundles.values()))
 
     def test_pi_prefix_does_not_claim_an_independent_gateway_catalog(self):

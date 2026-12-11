@@ -511,7 +511,9 @@ def bundles(accounts):
                    or ((accounts.get('accounts') or {}).get(provider) or {}))
             # `model:effort` is a fixed effort: the name is the model, the suffix the only level this row runs at.
             model_name, fixed = split_model_effort(bundle.get('model') or bundle.get('launch_model'))
-            out[bundle_id] = {'id': bundle_id, 'account': account, 'provider': provider,
+            # The shared subscription keeps one curated bundle id, but Pi runs with its own login and switches.
+            execution = accounts_override.bundle_account(bundle, account, accounts)
+            out[bundle_id] = {'id': bundle_id, 'account': execution, 'provider': provider,
                               'harness': bundle_harness(bundle, account, bundle_id, family=row.get('family')),
                               'model': model_name, 'effort': bundle.get('effort') or fixed,
                               **({'effort_fixed': True} if fixed else {}),
