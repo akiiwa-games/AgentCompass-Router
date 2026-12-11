@@ -127,6 +127,105 @@ def window_name(name):
     return None
 
 
+def _number(value):
+    return (not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value))
+
+
+def credit_window(window):
+    """A window metered in the vendor's own unit (a subscription selling credits), as {'kind', 'unit', 'limit',
+    'balance', 'spent', 'display'}, or None for a window that is not one.
+
+    Such a window names its allowance as a count, never as a share: `limit` (with `amount` spent) for an allowance that
+    recurs, `balance` for what is left of a prepaid one (`aside`: a balance beside the windows, not a window of its own
+    in the vendor's sense). The counts are not dollars; `capacity_usd` prices them from the account's declared rate
+    (provider_inventory), never here."""
+    if not isinstance(window, dict):
+        return None
+    unit = window.get("unit")
+    balance, limit = window.get("balance"), window.get("limit")
+    if not isinstance(unit, str) or not unit.strip():
+        return None
+    if _number(balance) and not _number(limit):
+        return {"kind": "balance", "unit": unit.strip(), "balance": float(balance),
+                "spent": float(window["spent"]) if _number(window.get("spent")) else None,
+                "display": str(window.get("display") or "").strip() or None}
+    if _number(limit) and limit > 0:
+        return {"kind": "credits", "unit": unit.strip(), "limit": float(limit),
+                "amount": float(window["amount"]) if _number(window.get("amount")) else None,
+                "display": str(window.get("display") or "").strip() or None}
+    return None
+
+
+def vendor_windows(quota):
+    """(windows, credits) of one vendor's subscription reading.
+
+    A window metered in the vendor's own unit (`credit_window`) is not a share of a time window: it becomes
+    `credits[{'credits'|'balance'}]`, and its own window only when it recurs (`used_pct` the share of its limit).
+    A balance beside the windows (`aside`) travels in `credits` alone."""
+    windows, credits = [], {}
+    for window in quota.get("windows") or []:
+        if not isinstance(window, dict):
+            continue
+        credit = credit_window(window)
+        if credit is not None:
+            credits[credit["kind"]] = credit
+            if credit["kind"] == "credits" and credit["amount"] is not None:
+                windows.append(dict(id="credits", label=credit["unit"],
+                                    used_pct=credit["amount"] / credit["limit"] * 100,
+                                    resets_at=window.get("resetsAt"), credit=credit))
+            # A prepaid balance (`balance`, `aside`) beside recurring windows is a cushion, not a window of its own: it
+            # travels in `credits` for the card's text. With no recurring window it is the whole allowance (below).
+            continue
+        named = window_name(window.get("name"))
+        if named is None:
+            continue
+        value = window.get("used")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError("Magpie 用量窗口无效")
+        window_id, label = named
+        windows.append(dict(id=window_id, label=label, used_pct=float(value),
+                            resets_at=window.get("resetsAt"),
+                            **({"models": [window["name"][len(SCOPED_WEEK_PREFIX):].strip()]}
+                               if window_id not in ("five_hour", "seven_day") else {})))
+    prepaid = credits.get("balance")
+    if not windows and prepaid:
+        # A vendor that sells only a prepaid balance: what is left of it is the allowance, so that is its window.
+        whole = (prepaid.get("balance") or 0.0) + (prepaid.get("spent") or 0.0)
+        windows.append(dict(id="balance", label=prepaid["unit"],
+                            used_pct=(prepaid.get("spent") or 0.0) / whole * 100 if whole > 0 else 0.0,
+                            resets_at=None))
+    windows.sort(key=lambda w: w["id"] != "seven_day")
+    return windows, credits
+
+
+def vendor_accounts(payload, source):
+    """One record per subscription vendor of the gateway other than the source's own, each its own account:
+    [{'vendor', 'user', 'plan', 'read_at', 'windows', 'credits'}].
+
+    A gateway serves several subscriptions side by side (a Claude plan, a credit-metered bridge, ...); each has its own
+    quota and its own models, so each is read as one account and never merged with another vendor's. The source's own
+    vendor is the pool (`parse_quota`) and stays where it was."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise ValueError("Magpie 用量响应无效")
+    records = []
+    for quota in payload["data"]:
+        if not isinstance(quota, dict) or quota.get("kind") != "subscription":
+            continue
+        vendor = str(quota.get("provider") or "").strip()
+        if not vendor or vendor == source.provider:
+            continue
+        if quota.get("error") or not quota.get("readAt"):
+            continue  # an unread vendor is not a reading; the next poll asks again
+        windows, credits = vendor_windows(quota)
+        if not windows and not credits:
+            continue
+        records.append({"vendor": vendor, "user": str(quota.get("user") or quota.get("id") or "").strip(),
+                        "plan": quota.get("plan"), "read_at": quota["readAt"],
+                        "windows": windows, "credits": credits})
+    records.sort(key=lambda r: (r["vendor"], r["user"]))
+    return records
+
+
 def parse_quota(payload, source: Source):
     """Read the configured account; with none (or '*'), every subscription account of the provider."""
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
@@ -140,22 +239,11 @@ def parse_quota(payload, source: Source):
     quota = matches[0]
     if quota.get("error") or not quota.get("readAt"):
         raise ValueError("VPS 暂未取得有效用量")
-    windows = []
-    for window in quota.get("windows") or []:
-        named = window_name(window.get("name")) if isinstance(window, dict) else None
-        if named is None:
-            continue
-        value = window.get("used")
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise ValueError("Magpie 用量窗口无效")
-        window_id, label = named
-        windows.append(dict(id=window_id, label=label, used_pct=float(value),
-                            resets_at=window.get("resetsAt"),
-                            **({"models": [window["name"][len(SCOPED_WEEK_PREFIX):].strip()]}
-                               if window_id not in ("five_hour", "seven_day") else {})))
+    windows, credits = vendor_windows(quota)
     if not windows:
         raise ValueError("Magpie 未返回订阅用量窗口")
-    windows.sort(key=lambda w: w["id"] != "seven_day")
+    if credits:
+        quota = {**quota, "credits": credits}
     return quota, windows
 
 

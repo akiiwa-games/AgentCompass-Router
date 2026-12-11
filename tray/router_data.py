@@ -55,11 +55,17 @@ def account_family(name: str, row: dict | None = None) -> str:
 
 
 def account_label(name: str | None, family: str | None = None) -> str:
-    """A configured label wins; otherwise the family name plus the account suffix (claude-work -> Claude Work)."""
+    """A configured label wins; otherwise the family name plus the account suffix (claude-work -> Claude Work).
+
+    A gateway's subscription vendor (`<gateway>/<vendor>`) is labelled by its vendor: it is an account of its own under a
+    gateway whose name it shares the first half of."""
     if not name:
         return "—"
     if name in FAMILY_LABELS:
         return FAMILY_LABELS[name]
+    if "/" in str(name):
+        vendor = str(name).rsplit("/", 1)[-1]
+        return FAMILY_LABELS.get(vendor) or vendor.replace("-", " ").title()
     family = family or account_family(name)
     if family in FAMILY_LABELS and name.startswith(family + "-"):
         return f"{FAMILY_LABELS[family]} {name[len(family) + 1:].replace('-', ' ').title()}"
@@ -1773,7 +1779,13 @@ def harness_model_rows() -> list[dict]:
         for bid, bundle in (spec.get("bundles") or {}).items():
             account = accounts_override.preference_account(bundle, owner, accounts)
             if inventory and not provider_inventory.account_state.dispatchable(inventory.get(account)):
-                continue
+                # A sibling harness launches through its own provider account (Pi on the Codex quota):
+                # when that account can take work, its bundles stay visible under it even while the
+                # quota account is off. Routing itself is unchanged.
+                sibling = bundle.get("provider") or owner
+                if sibling == account or not provider_inventory.account_state.dispatchable(inventory.get(sibling)):
+                    continue
+                account = sibling
             provider = bundle.get("provider") or owner
             launcher = ((accounts.get("_discovery") or {}).get("launchers") or {}).get(provider)
             if launcher and launcher.get("status") != "ready":

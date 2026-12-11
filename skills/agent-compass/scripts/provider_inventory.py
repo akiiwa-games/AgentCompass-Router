@@ -10,6 +10,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -1153,6 +1154,7 @@ def _discover(home=None, environ=None, now=None):
     _merge(result, bindings, **_discover_omp(home, environ, definitions, accounts))
     _merge(result, bindings, **_paseo_recognized_only(definitions, accounts))
     _merge(result, bindings, accounts=_paseo_advertised(definitions, accounts, launchers))
+    _merge(result, bindings, accounts=_opencode_go_row(accounts, cache.rows))
     _merge(result, bindings, **_discover_pi(home, environ, now, definitions, cache, accounts, launchers['pi']))
     override_doc = _load_accounts_override(environ, state_dir)
     _merge(result, bindings, **_override_meters(override_doc, cache.rows, accounts))
@@ -1162,6 +1164,7 @@ def _discover(home=None, environ=None, now=None):
     _merge(result, bindings, accounts=_web_bridges(home, environ, web_home))
     _merge(result, bindings, **_discover_grok_bot(state_dir, environ))
     _merge(result, bindings, **_discover_gemini_app(home, environ, cache.rows))
+    _merge(result, bindings, accounts=_discover_gateway_vendors(cache.rows, accounts))
     read_cc_switch(home, environ, definitions, result, bindings)
     read_magpie(home, environ, result, bindings)
     previous = previous_inventory(state_dir / 'provider-inventory.json')
@@ -1500,13 +1503,41 @@ def _paseo_advertised(definitions, accounts, launchers):
     for name, definition in definitions.items():
         if name in accounts:
             continue
-        models = [m for m in array(obj(definition).get('models')) if isinstance(m, str)]
+        # `models` advertises plain ids; `additionalModels` (Paseo custom providers such as an
+        # OpenCode Go provider extending `opencode`) advertises {id, label} objects.
+        advertised = []
+        for key in ('models', 'additionalModels'):
+            for entry in array(obj(definition).get(key)):
+                model_id = entry if isinstance(entry, str) else obj(entry).get('id')
+                if isinstance(model_id, str) and model_id and model_id not in advertised:
+                    advertised.append(model_id)
+        models = advertised
         if models:
             launcher = launchers[name]
             found[name] = {'family': launcher['family'], 'provider': name,
                 'sources': ['paseo'], 'status': launcher['status'], 'models': models,
                 'billing': 'unknown'}
     return found
+
+
+def _opencode_go_row(accounts, cache_rows):
+    """The OpenCode Go custom provider's subscription facts, from the collector's last reading:
+    an available reading with windows proves the subscription (its dollar limits, when the
+    Console meters reported them, ride along for the spec's capacities)."""
+    row = accounts.get('opencode-go')
+    if not isinstance(row, dict):
+        return {}
+    reading = obj(cache_rows.get('opencode-go'))
+    if not (reading.get('available') is True and array(reading.get('windows'))):
+        return {}
+    settled = {**row, 'billing': 'subscription', 'go_reading': True,
+               'sources': sorted({*(row.get('sources') or []), 'usage-cache'}),
+               'plan': reading.get('plan_label') or row.get('plan') or 'Go'}
+    limits = {str(k): float(v) for k, v in obj(obj(reading.get('usage_details')).get('limits_usd')).items()
+              if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0}
+    if limits:
+        settled['go_limits'] = limits
+    return {'opencode-go': settled}
 
 
 def _discover_pi(home, environ, now, definitions, cache, accounts, launcher):
@@ -1679,6 +1710,39 @@ def _discover_grok_bot(state_dir, environ):
     return {'accounts': {'grok-bot': row}, 'launchers': {'grok-bot': {'family': 'grok-bot', 'status': bot_status}}}
 
 
+def _discover_gateway_vendors(cache_rows, accounts):
+    """The subscription vendors a gateway account's last reading published, one account each
+    (`usage_core.discover_gateway_vendors`).
+
+    A gateway serves several subscriptions side by side (a Claude plan and a credit-metered bridge, say); each is its own
+    quota and its own models, so each is its own account here, named `<gateway>/<vendor>`, carrying the windows the
+    gateway itself published. Its vendor meter is kept as `gateway_vendor`, which `_settle_gateway_vendor` turns into the
+    account's windows and capacity; the models it serves belong to it by their launch names (`_vendor_of_launch`)."""
+    import usage_core
+    rows = {}
+    for name, reading in usage_core.discover_gateway_vendors().items():
+        gateway = reading.get('gateway_account') or str(name).partition('/')[0]
+        if gateway not in accounts:
+            continue  # the gateway account itself left; its vendors go with it
+        cached = cache_rows.get(name) if isinstance(cache_rows, dict) else None
+        cached = cached if isinstance(cached, dict) else {}
+        rows[name] = {
+            'family': accounts[gateway].get('family') or 'claude',
+            'provider': accounts[gateway].get('provider') or gateway,
+            'quota_account': name,          # its own subscription: never pooled onto the gateway's windows
+            'sources': ['gateway-vendor'],
+            'status': 'ready',
+            'billing': 'subscription',
+            'plan': cached.get('plan_label'),
+            **({'plan_source': 'usage_api'} if cached.get('plan_label') else {}),
+            'display_name': reading.get('vendor'),
+            'gateway_vendor': {'vendor': reading['vendor'], 'gateway': gateway,
+                               'credits': obj(reading.get('credits')),
+                               'read_at': cached.get('fetched_at')},
+        }
+    return rows
+
+
 def _discover_gemini_app(home, environ, cache_rows):
     """The Gemini app's Task mode through the gemini-web tool (gemini_task): one account per bridge account the usage
     collector has read. Where the tool is and which accounts it has are read at run time; whether an account is signed
@@ -1845,6 +1909,8 @@ def _share_online_plan(rows):
 
 def _reads_usage(name, row, override_doc=None):
     """Subscription accounts the collector reads. An installed agy with no proven sign-in is not an account yet."""
+    if name == 'opencode-go':
+        return True  # the collector reads the Go login itself; the reading settles the billing
     if row.get('billing') != 'subscription':
         return False
     family = row.get('family')
@@ -2380,6 +2446,17 @@ def apply(accounts, inventory=None, *, live=None, environ=None):
         live = inventory is None
     inventory = current() if inventory is None else inventory
     accounts['_discovery'] = inventory
+    # The user's sparse account preferences (a vendor's own credit rate) settle an account here; they are a local
+    # declaration of that account, never part of the reference set.
+    carried = environ if isinstance(environ, dict) else os.environ
+    carried_home = Path(carried.get('ROUTER_PROVIDER_HOME') or Path.home())
+    try:
+        accounts['_accounts_override'] = obj(_load_accounts_override(
+            carried, Path(carried.get('ROUTER_STATE_DIR') or carried_home / '.agent-compass')))
+    except ValueError:
+        # A file of a shape this version cannot read names its own fix where it is loaded for the fleet
+        # (accounts_override.load_override); an account still settles, with no local declaration.
+        accounts['_accounts_override'] = {}
     specs = accounts['accounts']
     templates = copy.deepcopy(specs)
     if inventory.get('accounts'):
@@ -2402,11 +2479,16 @@ def apply(accounts, inventory=None, *, live=None, environ=None):
         if row.get('backend_kind') == 'metered_usd':
             _settle_metered_usd_spec(spec, row)
             continue
+        if row.get('gateway_vendor'):
+            _settle_gateway_vendor(spec, row, name, accounts)
+            continue
         template, plan, quota_family = _settle_plan(spec, row, accounts, shipped_templates)
         _settle_unknown_tier(spec, row, template, plan, quota_family)
         _settle_bundles(spec, name, row, inventory, accounts)
+    accounts.pop('_accounts_override', None)
     _apply_auto_bundles(accounts, inventory, live, environ)
     _fold_into_quota_owners(accounts, inventory)
+    _claim_vendor_launches(accounts, inventory)
     apply_shared_quota(accounts)
     return accounts
 
@@ -2429,6 +2511,10 @@ def _drop_undiscovered_templates(accounts, inventory):
 def _discovered_spec(name, row, templates, accounts):
     """The account document entry for a discovered account the document does not name, or None when it gets none."""
     family = row['family']
+    if row.get('gateway_vendor'):
+        # A subscription vendor of a gateway: its own windows, and its capacity priced from its credit rate.
+        return {'plan': row.get('plan') or 'subscription', 'billing': 'subscription', 'verified': True,
+                'expires_at': None, 'windows': {}, 'bundles': {}}
     if row.get('backend_kind') == 'metered_usd':
         spec = {
             'plan': row.get('plan') or 'metered USD',
@@ -2507,11 +2593,75 @@ def _discovered_spec(name, row, templates, accounts):
         if isinstance(efforts, dict) and family in efforts and name not in efforts:
             efforts[name] = copy.deepcopy(efforts[family])
         return spec
+    if name == 'opencode-go':
+        # The Go subscription's windows are the Console meters the collector reads (rolling five
+        # hours, weekly, monthly); their dollar limits, when a reading reported them, are the
+        # windows' capacities. The free OpenCode allowance is the `opencode` account's own pool:
+        # Go draws on the subscription, never on that allowance.
+        limits = {str(k): float(v) for k, v in obj(row.get('go_limits')).items()
+                  if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0}
+        return {'family': 'opencode', 'provider': 'opencode-go',
+            'plan': row.get('plan') or 'Go', 'billing': 'subscription',
+            'verified': bool(row.get('go_reading')), 'expires_at': None,
+            'windows': {'rolling': {'hours': 5}, 'weekly': {'hours': 168}, 'monthly': {'hours': 720}},
+            **({'capacity_usd': limits} if limits else {}),
+            'bundles': {}}  # auto_bundles derives these below
     if row.get('models'):
         return {'plan': row.get('plan') or 'discovered',
             'billing': row.get('billing') or 'unknown', 'windows': {},
             'bundles': {}}  # auto_bundles derives these below
     return None
+
+
+def _settle_gateway_vendor(spec, row, name, accounts):
+    """A gateway's subscription vendor: the windows its gateway published, and the capacity they are priced from.
+
+    A vendor metered in its own unit (credits) states a `credit_usd` rate in the account document (`accounts-override.json`
+    `credit_usd`: what one unit is worth in dollars, the owner's own figure); its windows are then priced from it. Without a
+    rate the vendor's windows keep unknown capacity, so it is usable by name and out of automatic routing, never priced as
+    free."""
+    meter = obj(row.get('gateway_vendor'))
+    credits = obj(meter.get('credits'))
+    read_at = meter.get('read_at')
+    recurring, balance = obj(credits.get('credits')), obj(credits.get('balance'))
+    # The owner's rate is a local declaration of this account (accounts-override.json `credit_usd`).
+    declared = obj(obj(obj(accounts).get('_accounts_override')).get('accounts'))
+    rate = meter.get('credit_usd')
+    if not _positive(rate):
+        rate = obj(declared.get(name)).get('credit_usd')
+    windows, capacity = {}, {}
+    if recurring:
+        # The gateway states when the allowance resets, not how long it lasts: its own period is what the account's
+        # resets come apart by, which a later reading confirms. Until then it is a starter window (no length), read
+        # from the capacity and the reading (quota_pools.window_state), never given an invented period.
+        windows['credits'] = {'hours': None}
+        limit = _credit_count(recurring.get('limit'))
+        if _positive(rate) and limit:
+            capacity['credits'] = limit * float(rate)
+    if balance and not recurring:
+        windows['balance'] = {}
+        whole = (_credit_count(balance.get('balance')) or 0.0) + (_credit_count(balance.get('spent')) or 0.0)
+        if _positive(rate) and whole:
+            capacity['balance'] = whole * float(rate)
+    spec['windows'] = windows
+    if capacity:
+        spec['capacity_usd'] = {**obj(spec.get('capacity_usd')), **capacity}
+    else:
+        spec.pop('capacity_usd', None)
+    spec['verified'] = True
+    spec['execution'] = 'remote'
+    spec['vendor_meter'] = {'vendor': meter.get('vendor'), 'gateway': meter.get('gateway'),
+                            'read_at': read_at,
+                            **({'credit_usd': float(rate)} if _positive(rate) else {}),
+                            **({'credits': credits} if credits else {})}
+
+
+def _positive(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
+def _credit_count(value):
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
 
 
 def _settle_metered_usd_spec(spec, row):
@@ -2628,6 +2778,41 @@ def _settle_bundles(spec, name, row, inventory, accounts):
                 bundle['launch_model'] = match
             else:
                 bundle['discovery_unavailable'] = 'model not advertised by the configured provider'
+
+
+def _claim_vendor_launches(accounts, inventory):
+    """Give a gateway vendor's models to the vendor's own account.
+
+    A gateway's subscriptions share one launcher (`magpie/<vendor>/<model>` names on a Paseo provider, `<vendor>/<model>`
+    on the gateway itself), so the bundles of those models are derived or curated under whichever account reached that
+    launcher first. The vendor account the gateway publishes owns them: they are moved to it, with the efforts that read
+    them, and no other account keeps a copy. A launch names its vendor as a path segment of the vendor the gateway
+    reported (`gateway_vendor.vendor`), never by a rule about the model's name."""
+    specs = accounts.get('accounts') or {}
+    vendors = {name: obj(row.get('gateway_vendor')).get('vendor') for name, row in (inventory.get('accounts') or {}).items()
+               if obj(row.get('gateway_vendor')).get('vendor') and name in specs}
+    if not vendors:
+        return
+    efforts = accounts.get('dispatch_efforts') or {}
+    for vendor_account, vendor in vendors.items():
+        for account, spec in specs.items():
+            if account == vendor_account or not isinstance(spec.get('bundles'), dict):
+                continue
+            moved = {bid: bundle for bid, bundle in spec['bundles'].items() if _launches_vendor(bundle, vendor)}
+            if not moved:
+                continue
+            for bid, bundle in moved.items():
+                spec['bundles'].pop(bid, None)
+                specs[vendor_account].setdefault('bundles', {}).setdefault(bid, bundle)
+                model = bundle.get('model')
+                if isinstance(model, str) and isinstance(efforts.get(account), dict) and model in efforts[account]:
+                    efforts.setdefault(vendor_account, {}).setdefault(model, efforts[account][model])
+
+
+def _launches_vendor(bundle, vendor):
+    """Does this bundle launch a name of `vendor`'s namespace (`.../<vendor>/<model>`)? None for a bundle with no name."""
+    launch = str(obj(bundle).get('launch_model') or obj(bundle).get('model') or '')
+    return bool(vendor) and f'/{vendor}/' in f'/{launch.strip("/")}/'
 
 
 def _fold_into_quota_owners(accounts, inventory):
