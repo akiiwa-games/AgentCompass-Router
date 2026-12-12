@@ -39,24 +39,30 @@ def bundle_windows(bundle, accounts=None):
         return None
 
 
-def quota_latch(bundle, accounts=None):
-    """(latch?, windows) for a used-up quota the bundle's provider reported: the windows the bundle draws; the whole
-    account (None) when its account declares no quota window at all, so no narrower window exists to latch; nothing
-    (False) when the account declares windows and the bundle draws none of them (a model launched under another prefix
+class QuotaLatch(NamedTuple):
+    subscription: str | None
+    windows: list[str] | None
+
+
+def quota_latch(bundle, accounts=None) -> QuotaLatch | None:
+    """Resolve the subscription and windows together. No windows means the whole account if it declares none.
+    Return None when the account declares windows and the bundle draws none of them (a model launched under another prefix
     of the account, such as OpenCode Go beside the free allowance: its quota is none of those windows, and the
     classifier's hold of its own pool is the smallest true scope), or when the accounts cannot be read: an unreadable
     configuration says nothing of which windows the quota is, so the classifier's hold stands instead of a guessed
     account-wide latch."""
     try:
         import quota_pools
+        import quota_exhaustion
         fleet = _overlaid(accounts)
+        account = bundle['account']
         drawn = quota_pools.bundle_pools(bundle, fleet)
-        if drawn:
-            return True, list(drawn)
-        spec = (fleet.get('accounts') or {}).get((bundle or {}).get('account')) or {}
-        return (False, None) if spec.get('windows') else (True, None)
+        if not drawn and ((fleet.get('accounts') or {}).get(account) or {}).get('windows'):
+            return None
+        rows = (fleet.get('_discovery') or {}).get('accounts') or {}
+        return QuotaLatch(quota_exhaustion.subscription(account, rows), list(drawn) or None)
     except Exception:
-        return False, None
+        return None
 
 ACTIVE = ('prepared', 'launching', 'launched', 'started')
 TERMINAL = ('completed', 'failed', 'create_failed', 'canceled', 'expired')

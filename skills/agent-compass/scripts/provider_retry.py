@@ -396,14 +396,14 @@ def latch_quota(bundle, message, drawn, *, at, source):
     (quota_exhaustion.record). False when there is no window to latch. The one path of a failed turn and a create
     failure."""
     import quota_exhaustion
-    latched, windows = drawn
-    if latched:
+    if drawn is not None:
         # The reset the vendor gave as data beats the sentence: OpenCode's retry-after, which Paseo's turn failure
         # drops, read back from OpenCode's own store (axis_scores.opencode_failure_reset).
         import axis_scores
-        quota_exhaustion.record(bundle['account'], message, windows=windows, at=at.isoformat(), source=source,
+        quota_exhaustion.record(drawn.subscription or bundle['account'], message, windows=drawn.windows,
+                                at=at.isoformat(), source=source,
                                 resets_at=axis_scores.opencode_failure_reset(message, at, cut_at=MESSAGE_LIMIT))
-    return latched
+    return drawn is not None
 
 
 def creation_failure_class(scope, meta, quota_drawn=False):
@@ -430,9 +430,9 @@ def classify_creation(bundle, message, accounts=None):
                                  CREATE_FAILED_CODE)
     drawn = (dispatch_registry.quota_latch(bundle, accounts)
              if not flagged(scope, meta, 'subscription_inactive') and flagged(scope, meta, 'quota_exhausted')
-             else (False, None))
-    return (creation_failure_class(scope, meta, drawn[0]),
-            dict(meta, scope=scope, **({'quota_drawn': drawn} if drawn[0] else {})))
+             else None)
+    return (creation_failure_class(scope, meta, drawn is not None),
+            dict(meta, scope=scope, **({'quota_drawn': drawn} if drawn is not None else {})))
 
 
 def retry_seconds(streak, account_scoped=False):
@@ -906,7 +906,9 @@ def clear_latches(account):
     """The account's confirmed quota latch (quota_exhaustion) and plan-inactive latch (account_state), cleared by hand;
     True when either held. Each also ends by itself at its own time."""
     import quota_exhaustion
-    quota = quota_exhaustion.ends(account) is not None and quota_exhaustion.clear(account)
+    import provider_inventory
+    key = quota_exhaustion.subscription(account, provider_inventory.current()['accounts']) or account
+    quota = quota_exhaustion.ends(key) is not None and quota_exhaustion.clear(key)
     plan = account_state.clear_latch(account)
     return bool(quota or plan)
 

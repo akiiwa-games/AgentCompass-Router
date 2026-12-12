@@ -1603,14 +1603,16 @@ def check_account_quota_exhausted(
         "turn_refusal", "latched_windows", "without_own", "window_refusal")
     # Confirmed upstream exhaustion is durable even with no/stale usage cache.
     # This applies to new launches and resumed turns, never to read-only investigation.
-    held = latched_windows(account, windows, usage_cache_path, HOME)
-    if held:
+    if accounts is None:
+        accounts = load_dispatch_accounts()
+    if latch := latched_windows(account, windows, usage_cache_path, HOME, accounts):
+        key, held = latch
         every, end_text = router_owner("quota_exhaustion", "ALL", "end_text")
         drawn = f"every window of {account}" if every in held else f"window {', '.join(sorted(held))} of {account}"
         clear = f'{router_owner("provider_retry", "CLEAR_COMMAND")} {account}'
         return (
             f'[Router Gate] A confirmed quota failure is recorded for {drawn}, which this launch draws: '
-            f'{end_text(account) or "0 left until it is re-probed"}, or until a newer successful usage reading shows the '
+            f'{end_text(key) or "0 left until it is re-probed"}, or until a newer successful usage reading shows the '
             f'window under 100% used. `{clear}` ends it early. While the owned worker is running, send a control message with completion '
             f'notifications enabled; otherwise collect existing output, cancel_agent if needed, and run {ROUTER_CMD} roll --brief <task.md>.'
         )
@@ -1626,8 +1628,8 @@ def check_account_quota_exhausted(
     # The reference read (accounts, the window verdict on them) falls back to the shipped set as a whole; the
     # end notices above are an effect and stay outside it.
     found = attempt("quota window verdict", lambda: read_reference(lambda: window_refusal(
-        account, accounts if accounts is not None else router_module("account_fleet").load_accounts(), now,
-        usage_cache_path, without_own(records, exclude_dispatch_id, exclude_agent_id), bundles, model)), None)
+        account, accounts, now, usage_cache_path, without_own(records, exclude_dispatch_id, exclude_agent_id),
+        bundles, model)), None) if accounts is not None else None
     if not found:
         return None
     what, wid, why = found

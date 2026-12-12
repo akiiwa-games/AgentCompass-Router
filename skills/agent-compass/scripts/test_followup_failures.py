@@ -44,7 +44,7 @@ def test_later_turn_uses_provider_scope_and_latches_the_window_from_durable_hand
     with patch.object(registry, 'record_followup_failure', side_effect=OSError('busy')):
         assert registry.ingest_followup_failures() == 0
         assert handoff.exists()
-    with patch.object(registry, 'quota_latch', return_value=(True, ['five_hour'])), \
+    with patch.object(registry, 'quota_latch', return_value=registry.QuotaLatch(None, ['five_hour'])), \
             patch.object(provider_retry, 'classify_scope', return_value=('account', {'quota_exhausted': True})) as judge:
         assert registry.ingest_followup_failures() == 1
         assert not handoff.exists()

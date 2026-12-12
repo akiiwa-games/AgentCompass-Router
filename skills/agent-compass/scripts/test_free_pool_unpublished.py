@@ -464,20 +464,20 @@ class UnpublishedFreePoolTests(unittest.TestCase):
         import dispatch_registry
         acc = self.with_go()
         with tf._synthetic_doc_ctx(self.doc):
-            self.assertEqual(dispatch_registry.quota_latch(self.bundle_of(acc, self.ZEN), acc), (True, ['allowance']))
-            self.assertEqual(dispatch_registry.quota_latch(self.bundle_of(acc, self.GO), acc), (False, None))
+            self.assertEqual(dispatch_registry.quota_latch(self.bundle_of(acc, self.ZEN), acc).windows, ['allowance'])
+            self.assertIsNone(dispatch_registry.quota_latch(self.bundle_of(acc, self.GO), acc))
             bare = copy.deepcopy(acc)
             bare['accounts']['meter'] = {'plan': 'API', 'billing': 'metered', 'verified': True, 'windows': {},
                                          'bundles': {'m': {'provider': 'claude', 'harness': 'claude', 'model': 'claude-sonnet-5-5'}}}
-            self.assertEqual(dispatch_registry.quota_latch({**bare['accounts']['meter']['bundles']['m'], 'account': 'meter'},
-                                                           bare), (True, None))
+            meter = {**bare['accounts']['meter']['bundles']['m'], 'account': 'meter'}
+            self.assertIsNone(dispatch_registry.quota_latch(meter, bare).windows)
 
     def test_accounts_that_cannot_be_read_latch_no_window(self):
         """Rule (dispatch_registry.quota_latch, audit F5): an unreadable configuration names no window, so no quota
         latch is guessed for the whole account; the classifier's hold stands instead."""
         import dispatch_registry
         with patch.object(dispatch_registry, '_overlaid', side_effect=OSError('accounts unreadable')):
-            self.assertEqual(dispatch_registry.quota_latch({'account': POOL, 'model': FREE_MODEL}), (False, None))
+            self.assertIsNone(dispatch_registry.quota_latch({'account': POOL, 'model': FREE_MODEL}))
 
     def test_only_an_account_answer_with_the_quota_flag_latches_the_quota(self):
         """Rule (provider_retry.record, audit F2): the classifier's `quota_exhausted` flag on an `account` answer is the
