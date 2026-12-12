@@ -88,7 +88,7 @@ SPECS = (
     Spec("claude", "Claude Code", "claude", ("claude",), "@anthropic-ai/claude-code", ((".local", "bin"),), ("update",)),
     Spec("codex", "Codex CLI", "codex", ("codex",), "@openai/codex"),
     Spec("pi", "Pi", "pi", ("pi",), "@earendil-works/pi-coding-agent"),
-    Spec("opencode", "OpenCode", "opencode", ("opencode",), "opencode-ai", ((".opencode", "bin"),), ("upgrade",),
+    Spec("opencode", "OC", "opencode", ("opencode",), "opencode-ai", ((".opencode", "bin"),), ("upgrade",),
          aliases=("opencode2",), alternate_packages=("@opencode/cli",)),
     Spec("dsh", "DeepSeek Harness", "dsh", ("dsh",), "@deepseek-ai/dsh"),
     Spec("omp", "Oh My Pi", "omp", ("omp",), "@oh-my-pi/pi-coding-agent",

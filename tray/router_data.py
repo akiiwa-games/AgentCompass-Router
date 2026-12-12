@@ -40,7 +40,7 @@ def strategy_preset_key(name: str) -> str:
 
 # Cards are ordered and named by product family; account names come only from config and discovery.
 FAMILY_ORDER = ("claude", "codex", "antigravity", "gemini-app", "opencode", "dot", "chatgpt-web", "pi", "grok", "grok-bot", "omp", "dsh")
-FAMILY_LABELS = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity", "gemini-app": "Gemini App", "opencode": "OpenCode",
+FAMILY_LABELS = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity", "gemini-app": "Gemini App", "opencode": "OC",
                  "dot": "Dot", "chatgpt-web": "ChatGPT Web", "pi": "Pi", "grok": "Grok", "grok-bot": "Grok Bot",
                  "llmproxy": "LLM Proxy", "omp": "Oh My Pi", "dsh": "DeepSeek Harness"}
 # Families whose quota the usage collector reads.
@@ -1752,7 +1752,7 @@ def _edit_preferences(change) -> None:
 
 HARNESS_ORDER = ("claude", "codex", "pi", "antigravity-resilient", "opencode", "grok", "dot", "chatgpt-web", "grok-bot")
 HARNESS_LABELS = {"claude": "Claude Code", "codex": "Codex CLI", "pi": "Pi", "antigravity-resilient": "Antigravity",
-                  "opencode": "OpenCode", "grok": "Grok CLI", "dot": "Dot", "chatgpt-web": "ChatGPT Web",
+                  "opencode": "OC", "grok": "Grok CLI", "dot": "Dot", "chatgpt-web": "ChatGPT Web",
                   "grok-bot": "Grok Bot CLI"}
 
 
