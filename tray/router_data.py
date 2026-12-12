@@ -616,8 +616,7 @@ def score_overview() -> dict:
             "models": overview.model_rows(models, targets, model_label)}
 
 
-def set_manual_score(model: str, target: str, level: float) -> str:
-    """A local manual score, through the same writer as `agentcompass score set` (never the public file)."""
+def _writable_score_row(model):
     modules()
     import user_scores
     accounts = _cached_accounts()
@@ -626,16 +625,30 @@ def set_manual_score(model: str, target: str, level: float) -> str:
         # The row's own id is a name its maker moved and no declared name reaches the row.
         raise ValueError(_tr("{0} 没有可写评分的名字：这个名字现在指 {1}").format(
             model, user_scores.resolve_model_key(model, accounts)))
+    return key, accounts
+
+
+def save_model_scores(model: str, levels: dict) -> str:
+    if len(levels) == 1:
+        target, level = next(iter(levels.items()))
+        return set_manual_score(model, target, level)
+    key, accounts = _writable_score_row(model)
+    import user_scores
+    user_scores.set_local_scores(key, levels, accounts=accounts)
+    return _tr("已为 {0} 保存 {1} 项本机评分").format(model_label(model), len(levels))
+
+
+def set_manual_score(model: str, target: str, level: float) -> str:
+    key, accounts = _writable_score_row(model)
+    import user_scores
     result = user_scores.set_score(key, target, level, accounts=accounts)
     return _tr("已为 {0} 的 {1} 写入本机评分 {2}").format(result["model"], result["target"], result["entry"]["level"])
 
 
 def clear_manual_score(model: str, target: str) -> str:
     """Clear a local manual score, through the same writer as `agentcompass score clear` (never the public file)."""
-    modules()
+    model, accounts = _writable_score_row(model)
     import user_scores
-    accounts = _cached_accounts()
-    model = user_scores.score_key_for_row(model, accounts) or model   # a key landing on the row (set_manual_score's)
     result = user_scores.clear_score(model, target, accounts=accounts)
     if "." not in target and result["removed"] == 0:
         local = user_scores.list_scores(model, scope="local").get("local") or {}
@@ -1929,7 +1942,7 @@ def harness_model_rows() -> list[dict]:
         if host_enabled and spec.get('verified') is False and kind != 'warn':
             badge, kind = _tr("无法确认账号可启动，已排除派发；请登录 CLI 并刷新额度，或重新运行 setup 确认登录"), 'warn'
         elif kind == 'ok':
-            badge, kind = _tr('没有可派发的模型；请刷新模型列表并检查模型设置'), 'warn'
+            badge, kind = _tr('没有可派发的模型；请在“模型管理”中刷新并检查选择'), 'warn'
         recovery = account_exclusion_recovery(inv)
         if host_enabled and kind == 'warn' and recovery:
             badge = f'{badge}；{recovery}'

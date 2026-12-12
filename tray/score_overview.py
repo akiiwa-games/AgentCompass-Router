@@ -268,7 +268,10 @@ def evidence_lines(cell: dict) -> list[str]:
 def model_rows(models: dict, targets: dict, label=lambda name: name) -> list[dict]:
     """Per model: every category's level, deciding facet and source, with its facets; `coding` uses its category z scale,
     while per-facet categories (`aesthetics`, `tool_operation`) take the weakest of their existing facets."""
+    import radar_chart
     rows = []
+    ceiling = max((info["usd_per_hour"] for info in (models or {}).values()
+                   if isinstance(info, dict) and _number(info.get("usd_per_hour"))), default=None)
     for name, info in sorted((models or {}).items(), key=lambda kv: str(label(kv[0])).lower()):
         five = (info or {}).get("five_axis") if isinstance(info, dict) else None
         if not isinstance(five, dict):
@@ -305,7 +308,11 @@ def model_rows(models: dict, targets: dict, label=lambda name: name) -> list[dic
             cells[key] = {"level": level, "status": status, "deciding_facet": deciding_facet,
                           "deciding_level": deciding_level, "missing_facets": missing_facets,
                           "manual": manual, "facets": facets, "evidence": evidence_lines(cat_cell)}
-        rows.append({"model": name, "label": label(name), "cells": cells})
+        price = info.get("usd_per_hour")
+        economy = radar_chart.dna_dimensions(info, ceiling)["economy"] if _number(price) and ceiling else None
+        rows.append({"model": name, "label": label(name), "cells": cells, "usd_per_hour": price,
+                     "economy": economy, "local": {key: rec["level"] for key, rec in
+                                                   (five.get("user_scores") or {}).items()}})
     return rows
 
 

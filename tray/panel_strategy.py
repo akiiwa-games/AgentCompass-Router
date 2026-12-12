@@ -1,13 +1,10 @@
-"""Model settings tab "strategy" (评分与能力): the user's settings, the four categories with the quota economy, and the
-models' category scores with local manual scores.
-
-A mixin of router_window.Panel; methods run on the panel instance.
-"""
+"""Routing preferences and reference information for the settings sidebar."""
 from __future__ import annotations
 
 from i18n import translate as _tr
 
 import ui_theme as theme
+from panel_scores import ScoreEditor
 from panel_widgets import ScrollFrame, TITLE
 
 
@@ -28,13 +25,31 @@ def matching_preset(tuning: dict, presets: dict) -> str | None:
     return None
 
 
-class StrategyTab:
+class StrategyTab(ScoreEditor):
     def build_setting_strategy(self, frame):
         scroll = ScrollFrame(frame)
         self.strategy_scroll = scroll
         self.build_setting_tuning(scroll.body)
-        self.build_categories(scroll.body)
-        self.build_model_scores(scroll.body)
+        self.reference_button = self.ttk.Button(scroll.body, style="Small.TButton",
+                                                text=_tr("展开评分依据与额度说明"), command=self.toggle_reference)
+        self.reference_button.pack(anchor="w", pady=(12, 0))
+        self.reference_box = self.ttk.Frame(scroll.body)
+
+    def toggle_reference(self):
+        box = self.reference_box
+        if box.winfo_manager():
+            box.pack_forget()
+            self.reference_button.configure(text=_tr("展开评分依据与额度说明"))
+            return
+        if not box.winfo_children():
+            self.build_categories(box)
+        box.pack(fill="x")
+        self.reference_button.configure(text=_tr("收起评分依据与额度说明"))
+        self.load_reference()
+
+    def load_reference(self):
+        import score_overview
+        self.run(lambda: self.data_module().score_overview(), lambda data: self.fill_categories(score_overview, data))
 
     def build_setting_tuning(self, frame):
         tk, ttk = self.tk, self.ttk
@@ -76,7 +91,8 @@ class StrategyTab:
 
     def load_strategy(self):
         self.run(lambda: self.data_module().read_tuning(), self.tuning_loaded)
-        self.load_scores()
+        if self.reference_box.winfo_manager():
+            self.load_reference()
 
     def tuning_loaded(self, tuning):
         from router_data import STRATEGY_PRESETS
@@ -135,77 +151,12 @@ class StrategyTab:
         if hasattr(self, "show_list"):
             self.show_list("quota")
 
-    def build_model_scores(self, frame):
-        tk, ttk = self.tk, self.ttk
-        import score_overview as so
-
-        box = theme.card(frame, padding=STRATEGY_PAD, fill="x", pady=(12, 0))
-        ttk.Label(box, text=_tr("模型评分"), style="CardH2.TLabel").pack(anchor="w")
-        ttk.Label(box, text=_tr("等级 1 = 面板最弱，2 = 面板中位数，3 = 面板最强；High 档。悬停看来源与证据。"),
-                  style="CardTiny.TLabel", wraplength=theme.px(640), justify="left").pack(anchor="w", pady=(2, 8))
-        columns = [("model", _tr("模型"), 200, "w")] + [(key, label, 84, "center") for key, label in so.CATEGORIES]
-        table_frame, self.scores_table = self.tree(box, columns, 10)
-        table_frame.pack(fill="x")
-        self.scores_table.bind("<<TreeviewSelect>>", lambda e: self.score_row_selected())
-        self.attach_cell_tooltip(self.scores_table)
-
-        editor = ttk.Frame(box, style="Card.TFrame")
-        editor.pack(fill="x", pady=(10, 0))
-        ttk.Label(editor, text=_tr("手动评分"), style="CardH3.TLabel").grid(row=0, column=0, columnspan=6, sticky="w",
-                                                                         pady=(0, 6))
-        self.manual_model = ttk.Combobox(editor, state="readonly", width=18)
-        self.manual_model.grid(row=1, column=0, sticky="w")
-        self.attach_tooltip(self.manual_model)
-        self.manual_target = ttk.Combobox(editor, state="readonly", width=24)
-        self.manual_target.grid(row=1, column=1, sticky="w", padx=(8, 0))
-        self.manual_level = tk.StringVar(value="")
-        ttk.Spinbox(editor, from_=0, to=6, increment=0.1, textvariable=self.manual_level, width=5,
-                    font=(self.mono, STRATEGY_FIELD)).grid(row=1, column=2, sticky="w", padx=(8, 0))
-        ttk.Button(editor, text=_tr("保存"), style="SmallAccent.TButton",
-                   command=self.save_manual_score).grid(row=1, column=3, padx=(8, 0))
-        ttk.Button(editor, text=_tr("清除"), style="Small.TButton",
-                   command=self.clear_manual_score).grid(row=1, column=4, padx=(6, 0))
-        self.manual_current = ttk.Label(editor, style="CardSub.TLabel", wraplength=theme.px(640), justify="left")
-        self.manual_current.grid(row=2, column=0, columnspan=6, sticky="w", pady=(6, 0))
-        self.manual_current._tooltip_text = _tr(
-            "本机覆盖只写入你本机的 user-scores.json（与 agentcompass score set 相同的写入路径），不改公开数据。"
-            "等级 3 = 面板最强；高于 3 的等级按 t3 − t2 外推，照实显示。")
-        self.attach_tooltip(self.manual_current)
-        self.manual_model.bind("<<ComboboxSelected>>", lambda e: self.manual_model_changed())
-        self.manual_target.bind("<<ComboboxSelected>>", lambda e: self.show_manual_current())
-        self.score_data = {}
-        self.prefill(lambda: self.data_module().score_overview(), self.scores_loaded)
-
-    def load_scores(self):
-        if hasattr(self, "scores_table"):
-            self.run(lambda: self.data_module().score_overview(), self.scores_loaded)
-
-    def scores_loaded(self, data):
-        import score_overview as so
-
-        self.score_data = data or {}
-        self.fill_categories(so)
-        if not hasattr(self, "scores_table"):
-            return
-        table = self.scores_table
-        table.delete(*table.get_children())
-        self.score_rows = list(self.score_data.get("models") or [])
-        for index, row in enumerate(self.score_rows):
-            table.insert("", "end", iid=str(index),
-                         values=[row["label"]] + [so.cell_text(row["cells"][key]) for key, _ in so.CATEGORIES])
-        labels = [row["label"] for row in self.score_rows]
-        self.manual_model.configure(values=labels)
-        if self.manual_model.get() not in labels:
-            self.manual_model.set(labels[0] if labels else "")
-        self.manual_model_changed(keep_target=True)
-
-    def fill_categories(self, so):
+    def fill_categories(self, so, data):
         grid = getattr(self, "categories_grid", None)
         if grid is None:
             return
         for child in grid.winfo_children():
             child.destroy()
-        data = self.score_data
         raw_anchor = str(data.get("anchor") or "")
         anchor_name = self.data_module().model_label(raw_anchor) if raw_anchor else "—"
         self.categories_meta.configure(text=_tr("数据截至 {0} · 锚点 {1} · 面板 {2} 个模型").format(
@@ -249,105 +200,3 @@ class StrategyTab:
             grid_n = data.get("demand_grid_n") or so.demand_grid_n()
             self.economy_label.configure(text=so.economy_text(windows, grid_n))
             self.economy_label._tooltip_text = so.economy_tip(windows, grid_n)
-
-    def attach_cell_tooltip(self, table):
-        """Hover text per cell: the model's real key, category level, source and evidence."""
-        import score_overview as so
-
-        current = {"cell": None}
-        show, hide = self.attach_tooltip(table, bind=False)
-
-        def move(event):
-            iid, column = table.identify_row(event.y), table.identify_column(event.x)
-            if (iid, column) == current["cell"]:
-                return
-            hide()
-            current["cell"] = (iid, column)
-            rows, col_num = getattr(self, "score_rows", []), int(column.lstrip("#") or 0)
-            if not iid or not iid.isdigit() or int(iid) >= len(rows):
-                return
-            row = rows[int(iid)]
-            if col_num == 1:
-                table._tooltip_text = so.model_tip(row)
-                show(event)
-                return
-            index = col_num - 2
-            if not 0 <= index < len(so.CATEGORIES):
-                return
-            key = so.CATEGORIES[index][0]
-            table._tooltip_text = so.cell_tip(row["label"], key, row["cells"][key], model_key=row["model"])
-            show(event)
-
-        def leave(_event=None):
-            current["cell"] = None
-            hide()
-        table.bind("<Motion>", move, add="+")
-        table.bind("<Leave>", leave, add="+")
-        table.bind("<Button-1>", leave, add="+")
-
-    def picked_score_row(self):
-        label = self.manual_model.get()
-        return next((row for row in getattr(self, "score_rows", []) if row["label"] == label), None)
-
-    def score_row_selected(self):
-        selected = self.scores_table.selection()
-        if selected and selected[0].isdigit() and int(selected[0]) < len(self.score_rows):
-            self.manual_model.set(self.score_rows[int(selected[0])]["label"])
-            self.manual_model_changed(keep_target=True)
-
-    def manual_model_changed(self, keep_target=False):
-        import score_overview as so
-
-        self.manual_targets = {}
-        for key, label in so.CATEGORIES:
-            for target, facet in so.targets_choices(key):
-                self.manual_targets[f"{label} · {facet}"] = target
-        values = list(self.manual_targets)
-        self.manual_target.configure(values=values)
-        if not (keep_target and self.manual_target.get() in values):
-            self.manual_target.set(values[0] if values else "")
-        self.show_manual_current()
-
-    def manual_selection(self):
-        row = self.picked_score_row()
-        target = getattr(self, "manual_targets", {}).get(self.manual_target.get())
-        return row, target
-
-    def show_manual_current(self):
-        import score_overview as so
-
-        row, target = self.manual_selection()
-        if row is None or target is None:
-            self.manual_model._tooltip_text = ""
-            self.manual_current.configure(text="")
-            return
-        self.manual_model._tooltip_text = so.model_tip(row)
-        self.manual_current.configure(text=so.editor_current_text(row, target))
-        prefill = so.prefill_level(row, target)
-        if prefill is None:
-            self.manual_level.set("")
-        elif abs(prefill - round(prefill, 1)) < 1e-6:
-            self.manual_level.set(f"{prefill:.1f}")
-        else:
-            self.manual_level.set(f"{prefill:g}")
-
-    def save_manual_score(self):
-        row, target = self.manual_selection()
-        if row is None or target is None:
-            return
-        try:
-            level = float(self.manual_level.get())
-        except ValueError:
-            self.status.set(_tr("评分需为数字"))
-            return
-        model = row["model"]
-        self.run(lambda: self.data_module().set_manual_score(model, target, level), self.say(self.load_scores))
-
-    def clear_manual_score(self):
-        row, target = self.manual_selection()
-        if row is None or target is None:
-            return
-        model = row["model"]
-        self.run(lambda: self.data_module().clear_manual_score(model, target), self.say(self.load_scores))
-
-    # system

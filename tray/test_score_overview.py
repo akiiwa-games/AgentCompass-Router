@@ -339,6 +339,14 @@ def test_the_cli_and_the_tray_write_one_key_per_row_and_clear_every_spelling(tmp
     assert [k for k in left if user_scores.resolve_model_key(k, accounts) == row] == []
 
 
+def test_multi_axis_save_validates_every_level_before_writing(tmp_path, monkeypatch):
+    local = tmp_path / 'user-scores.json'
+    monkeypatch.setenv(user_scores.ENV_VAR, str(local))
+    with pytest.raises(ValueError):
+        router_data.save_model_scores('gpt-6.3-astra', {'coding': 1.5, 'creativity': float('nan')})
+    assert not local.exists()
+
+
 def test_manual_score_goes_through_the_cli_writer_to_the_local_file_only(tmp_path, monkeypatch):
     local = tmp_path / 'user-scores.json'
     public = tmp_path / 'public.json'

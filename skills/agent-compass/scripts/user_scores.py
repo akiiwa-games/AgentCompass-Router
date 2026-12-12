@@ -564,13 +564,29 @@ def set_score(model: str, target: str, level: float, *, public: bool = False, no
             doc['scores'] = dict(sorted((m, dict(sorted(ts.items()))) for m, ts in doc['scores'].items() if ts))
             _write_public(p_path, doc)
         return {'model': model_key, 'target': target, 'entry': entry, 'scope': 'public', 'path': str(p_path)}
-    l_path = local_scores_path(local_path)
-    with override_store.locked(l_path):
-        doc = load_local(l_path)
-        doc['scores'].setdefault(model_key, {})[target] = entry
+    path = _write_local_entries(model_key, {target: entry}, local_path)
+    return {'model': model_key, 'target': target, 'entry': entry, 'scope': 'local', 'path': str(path)}
+
+
+def set_local_scores(model, levels, *, accounts):
+    """Commit the editor's changes for one model together. Do not re-save untouched targets."""
+    stamp = normalize_date()
+    entries = {}
+    for target, value in levels.items():
+        parse_target(target)
+        entries[target] = {'level': normalize_level(value), 'as_of': stamp, 'kind': 'user'}
+    if entries:
+        _write_local_entries(write_key(model, accounts), entries)
+
+
+def _write_local_entries(model_key, entries, local_path=None):
+    path = local_scores_path(local_path)
+    with override_store.locked(path):
+        doc = load_local(path)
+        doc['scores'].setdefault(model_key, {}).update(entries)
         doc['scores'] = dict(sorted((m, dict(sorted(ts.items()))) for m, ts in doc['scores'].items() if ts))
-        override_store.write(l_path, doc)
-    return {'model': model_key, 'target': target, 'entry': entry, 'scope': 'local', 'path': str(l_path)}
+        override_store.write(path, doc)
+    return path
 
 
 def clear_score(model: str | None = None, target: str | None = None, *, clear_all: bool = False,
