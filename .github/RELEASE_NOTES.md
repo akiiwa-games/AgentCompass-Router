@@ -1,5 +1,6 @@
-AgentCompass v0.7.18 adds OpenCode Go subscription support and Magpie vendor metering.
+AgentCompass v0.7.19 adds GPT-6.3 Astra to automatic routing on Pi and keeps model scores from rolling back during refresh.
 
-- A Paseo custom provider extending OpenCode advertises its Go models through `additionalModels`; discovery reads them, and the collector settles the Go account from the Console meters (5h / 7d / 30d dollar windows), so Go models dispatch on their subscription instead of the free allowance. Usage Float shows each Go window separately with its remaining dollars.
-- Magpie gateways can meter extra vendors each publish: every vendor the gateway reading names becomes its own account with the gateway's published windows, priced by a locally declared credit rate when given.
-- In the tray model panel, Pi's Codex models stay visible under their own account even while the native Codex account is off.
+- An older publication cannot replace newer accepted scores, even when you force a refresh or two checks finish out of order.
+- Pi uses its own sign-in and routing settings while drawing on the shared Codex quota. You can keep the native Codex launcher disabled.
+- GPT-6.3 Astra uses Artificial Analysis readings and estimates on the existing calibration scale. Its short name is `astra6.3`.
+- The tray uses OC for OpenCode in account, harness and CLI update labels.

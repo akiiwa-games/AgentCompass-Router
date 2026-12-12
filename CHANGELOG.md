@@ -2,6 +2,17 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.19 - 2026-12-12
+
+- Refresh keeps newer accepted model scores when a server sends an older publication or an earlier request completes late.
+- GPT-6.3 Astra has calibrated scores and duration estimates for routing on Pi. Pi can share Codex quota without enabling the native Codex launcher.
+- The tray shortens OpenCode to OC in account, harness and CLI update labels.
+
+## v0.7.18 - 2026-12-11
+
+- Added OpenCode Go subscription windows and separate Magpie vendor meters. The model panel keeps Pi models visible when native Codex is off.
+- Dot reconnect reads installed plugins from ChatGPT settings.
+
 ## v0.7.17 - 2026-12-10
 
 - The model settings page removes delisted models after a successful catalog refresh, groups launch aliases, and shows dispatch exclusions once.
