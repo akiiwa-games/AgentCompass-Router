@@ -1273,6 +1273,32 @@ class DiscoveryTests(unittest.TestCase):
                 seen[key] = bid
         self.assertTrue(any(k[0] == 'pi' for k in seen))
 
+    def test_pi_window_check_reads_the_shared_account_even_when_filtered(self):
+        import turn_refusal
+        self.write('.pi/agent/auth.json', {'openai-codex': {'type': 'oauth', 'access': 'fixture', 'accountId': 'account-A'}})
+        self.live_plan(codex='pro')
+        cache = self.home / '.agent-compass/usage-cache.json'
+        doc = json.loads(cache.read_text(encoding='utf-8'))
+        doc['providers']['codex']['windows'][0]['used_pct'] = 100
+        self.write('.agent-compass/usage-cache.json', doc)
+        accounts = inventory.apply(account_fleet.fleet_document(environ={}), self.discover())
+        self.assertEqual(inventory.quota_source('pi', accounts), 'codex')
+        self.assertIsNotNone(turn_refusal.window_refusal('pi', accounts, self.now, cache, []))
+
+    def test_pi_curated_and_discovered_routes_use_only_the_matched_subscription(self):
+        self.paseo({'codex': {'enabled': True}, 'codex-2': {'extends': 'codex', 'enabled': True}, 'pi': {'enabled': True}})
+        self.native_codex('codex-2', 'account-B')
+        self.write('.pi/agent/auth.json', {'openai-codex': {'type': 'oauth', 'access': 'fixture', 'accountId': 'account-B'}})
+        self.live_plan(**{'codex': 'pro', 'codex-2': 'pro'})
+        snapshot = self.discover()
+        snapshot['accounts']['pi']['models'] = ['openai-codex/gpt-6.3-astra']
+        accounts = inventory.apply(account_fleet.fleet_document(environ={}), snapshot)
+        self.assertEqual(inventory.quota_source('pi', accounts), 'codex-2')
+        routes = [b for b in account_fleet.bundles(accounts).values() if b['provider'] == 'pi']
+        self.assertTrue(routes)
+        self.assertEqual({inventory.quota_source(b['account'], accounts) for b in routes}, {'codex-2'})
+        self.assertEqual(len(routes), len({(b['model'], b['effort']) for b in routes}))
+
     def test_pi_google_login_is_its_own_account_and_derives_only_its_models(self):
         # Pi signed in only to Google AI Ultra: the subscription is not Codex's, so the models route on their
         # own account with unknown quota instead of drawing Codex's `usage` window or reading as unsigned-in.

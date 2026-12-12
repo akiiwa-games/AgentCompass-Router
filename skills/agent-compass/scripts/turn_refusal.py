@@ -78,8 +78,7 @@ def window_refusal(account, accounts, now, usage_cache_path, records, bundles=No
     own (`without_own`). `accounts` is the loaded fleet; usage is read as routing reads it
     (`usage_reading.usage_snapshot`, then `provider_inventory.merge_usage`).
     """
-    usage = usage_reading.usage_snapshot(usage_cache_path, [account], now, inventory=accounts.get('_discovery') or {})
-    usage = provider_inventory.merge_usage(usage, accounts, now, names={account})
+    usage = usage_reading.fleet_snapshot(accounts, usage_cache_path, [account], now)
     probes = [dict(b, id=b.get('bundle_id') or b.get('id')) for b in bundles or ()] or [
         {'account': account, 'model': model or ''}]
     priced = axis_scores.five_axis_overlay(accounts)      # once for every probe

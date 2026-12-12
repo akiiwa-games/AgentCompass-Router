@@ -253,6 +253,13 @@ def _metered_usd_details(details):
     return {'kind': 'metered_usd', 'spent_usd': float(spent), 'budget_usd': budget_usd}
 
 
+def fleet_snapshot(fleet, path, names, now):
+    """Include discovered quota owners before filtering the cache by execution account."""
+    usage = usage_snapshot(path, names, now, quota_sources=provider_inventory.quota_sources(fleet),
+                           inventory=fleet.get('_discovery') or {})
+    return provider_inventory.merge_usage(usage, fleet, now, names)
+
+
 def usage_snapshot(path=None, accounts=None, now=None, max_age_seconds=MAX_AGE_SECONDS, quota_sources=None, inventory=None):
     """Read the real collector cache; project an allowlist, never credentials or reset grants."""
     now = now or datetime.now(timezone.utc)

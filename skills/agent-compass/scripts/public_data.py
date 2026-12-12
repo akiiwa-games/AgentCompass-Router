@@ -909,7 +909,7 @@ def refresh(force=False, environ=None, fetch=None, now=None, bundled=None, timeo
     try:
         result = _update_state(environ, change)
     except TimeoutError:
-        result = {**result, 'state': 'busy: recorded by the next check'}
+        result = {'status': 'busy', 'detail': 'another process is updating the reference data state'}
     except OSError as error:
         result = {'status': 'state_not_saved', 'error': str(error)}
     finally:
@@ -960,16 +960,16 @@ def _refresh(cfg, cache, state, fetch, now, bundled, timeout, staging):
     if state.get('rejected_version') == version and state.get('rejected_by') == reader_id():
         return {'status': 'rejected', 'version': version, 'detail': state.get('note')}, checked, ()
     target = cache / 'sets' / version
-    if check_set(target, _read_json(target / MANIFEST))[0] == 'ok':
-        if (state.get('version') == version and state.get('accepted_by') == reader_id()
-                and state.get('published_at') == manifest['published_at']):
-            return {'status': 'unchanged', 'version': version}, checked, ('remote_schema_version',)
-        verdict = _accepted(target, version)
-        if verdict:
-            return verdict
-        return _accepted_result(manifest, cfg, now, version, [], 'accepted')
+    cached = check_set(target, _read_json(target / MANIFEST))[0] == 'ok'
+    if (cached and state.get('version') == version and state.get('accepted_by') == reader_id()
+            and state.get('published_at') == manifest['published_at']):
+        return {'status': 'unchanged', 'version': version}, checked, ('remote_schema_version',)
+    # A concurrent refresh may prune even a complete cached set. Validate a private copy;
+    # a file removed before copying is fetched again, not counted as a reader rejection.
     staging.mkdir(parents=True)
-    local = [bundled] + ([cache / 'sets' / state['version']] if isinstance(state.get('version'), str) else [])
+    local = [target, bundled]
+    if isinstance(state.get('version'), str) and state['version'] != version:
+        local.append(cache / 'sets' / state['version'])
     downloaded = []
     for name in FILES:
         want = (manifest['files'].get(name) or {}).get('sha256')
@@ -987,7 +987,8 @@ def _refresh(cfg, cache, state, fetch, now, bundled, timeout, staging):
     verdict = _accepted(staging, version)
     if verdict:
         return verdict
-    return _accepted_result(manifest, cfg, now, version, downloaded, 'updated')
+    status = 'accepted' if cached and not downloaded else 'updated'
+    return _accepted_result(manifest, cfg, now, version, downloaded, status)
 
 
 def _accepted(directory, version):
