@@ -336,10 +336,11 @@ class PanelTests(unittest.TestCase):
 
         path = self.directory / 'user-scores.json'
         with mock.patch.dict('os.environ', {user_scores.ENV_VAR: str(path)}), \
-                mock.patch.object(router_data, 'live_economy_windows', return_value=[]):
+                mock.patch.object(router_data, 'live_economy_windows', side_effect=AssertionError('unexpected quota read')):
             panel = self.open()
             panel.show_setting('scores')
-            panel.scores_loaded(router_data.score_overview())
+            work, done = panel.run.call_args.args[:2]
+            done(work())
             panel.score_filter.set('gpt-6.3-astra')
             radar = panel.score_radar
             # Ordinary test windows are withdrawn. Supply the canvas geometry, not synthetic scores.
@@ -364,7 +365,9 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(set(saved), {'gpt-6.3-astra'})
             self.assertEqual({k: v['level'] for k, v in saved['gpt-6.3-astra'].items()},
                              {'creativity': 1.4, 'coding': 2.5})
-            panel.scores_loaded(router_data.score_overview())
+            self.assertTrue(panel.score_input.instate(['disabled']))
+            work, done = panel.run.call_args.args[:2]
+            done(work())
             self.assertEqual(radar.levels['creativity'], 1.4)
             panel.manual_level.set('3.75')
             panel.score_cancel.invoke()

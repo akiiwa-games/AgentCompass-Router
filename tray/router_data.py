@@ -598,7 +598,7 @@ def live_economy_windows() -> list[dict]:
         return []
 
 
-def score_overview() -> dict:
+def score_overview(*, include_reference: bool = True) -> dict:
     """The scoring page's data: the four categories (facets, boards, data dates, panel targets, coverage, continuity) and
     every model's category scores, read the way the router reads them (local manual scores included)."""
     modules()
@@ -606,14 +606,18 @@ def score_overview() -> dict:
     import axis_scores
     import score_overview as overview
     accounts = axis_scores.five_axis_overlay(account_fleet.load_accounts(document=_public_accounts()))
-    data = axis_scores.load_five_axis(axis_scores.five_axis_config(accounts.get("scoring")).get("path"))
     models = account_fleet.models_table(accounts)
     meta = accounts.get("_five_axis") or {}
     targets = meta.get("targets") or {}
+    rows = overview.model_rows(models, targets, model_label)
+    if not include_reference:
+        # Dragging and saving scores need no live quota or dispatch history.
+        return {"models": rows}
+    data = axis_scores.load_five_axis(axis_scores.five_axis_config(accounts.get("scoring")).get("path"))
     return {"generated_at": meta.get("generated_at"), "anchor": meta.get("anchor"), "panel_n": meta.get("panel_n"),
             "demand_grid_n": overview.demand_grid_n(), "economy_windows": live_economy_windows(),
             "targets": targets, "categories": overview.category_overview(data, models),
-            "models": overview.model_rows(models, targets, model_label)}
+            "models": rows}
 
 
 def _writable_score_row(model):

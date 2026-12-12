@@ -125,12 +125,25 @@ class ScoreEditor:
     def load_scores(self):
         self.score_request += 1
         request = self.score_request
+        def read():
+            try:
+                return self.data_module().score_overview(include_reference=False)
+            except Exception as error:
+                return error
+
         def apply(data):
-            if request == self.score_request:
+            if request != self.score_request:
+                return
+            if isinstance(data, Exception):
+                self.score_saving = False
+                self.status.set(_tr('读取失败：{0}').format(data))
+                self.show_manual_current()
+            else:
                 self.scores_loaded(data)
-        self.run(lambda: self.data_module().score_overview(), apply)
+        self.run(read, apply)
 
     def scores_loaded(self, data):
+        self.score_saving = False
         self.all_score_rows = (data or {}).get('models') or []
         self.filter_scores()
 
@@ -244,7 +257,8 @@ class ScoreEditor:
             return
         text = self.manual_level.get().strip()
         draft = self.score_drafts.setdefault(row['model'], {})
-        if not text or _level(text) == row.get('local', {}).get(target, object()):
+        local = row.get('local', {})
+        if not text or (target in local and _level(text) == local[target]):
             draft.pop(target, None)
         else:
             draft[target] = text
@@ -306,12 +320,13 @@ class ScoreEditor:
             except Exception as error:
                 return error
         def done(result):
-            self.score_saving = False
             if isinstance(result, Exception):
+                self.score_saving = False
                 self.status.set(_tr('操作失败：{0}').format(result))
             else:
                 self.score_drafts.pop(model, None)
                 self.status.set(result)
+                # Keep the editor locked until it holds the newly committed levels.
                 self.load_scores()
                 if self.models:
                     self.load_scoring_models()
