@@ -1,4 +1,4 @@
-"""Model settings tab "models": account and harness rows, model menus, priority boosts and CLI versions.
+"""Manage Models: account and harness rows, model menus, priority boosts and CLI versions.
 
 A mixin of router_window.Panel; methods run on the panel instance.
 """
@@ -584,19 +584,34 @@ class ModelsTab:
         tk.Frame(bar, bg=theme.ACCENT, width=4).pack(side="left", fill="y")
         inner = ttk.Frame(bar, style="Card.TFrame", padding=(12, 8))
         inner.pack(side="left", fill="both", expand=True)
-        self.cli_pill = theme.pill(inner, _tr("检测中"), "idle")
+        inner.columnconfigure(0, weight=1)
+        summary = ttk.Frame(inner, style="Card.TFrame")
+        summary.grid(row=0, column=0, sticky="ew")
+        self.cli_pill = theme.pill(summary, _tr("检测中"), "idle")
         self.cli_pill.pack(side="left", padx=(0, 8))
         self.cli_status = tk.StringVar(value=_tr("正在读取 CLI 版本…"))
-        self.cli_status_label = ttk.Label(inner, textvariable=self.cli_status, style="Card.TLabel", width=1)
+        self.cli_status_label = ttk.Label(summary, textvariable=self.cli_status, style="Card.TLabel", width=1)
         self.cli_status_label.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        self.cli_update_button = ttk.Button(inner, text=_tr("检查更新"), style="SmallAccent.TButton", command=self.update_all_cli)
+        self.cli_status_label.bind("<Enter>", lambda e: setattr(e.widget, "_tooltip_text", self.cli_status.get()))
+        self.attach_tooltip(self.cli_status_label)
+        actions = ttk.Frame(inner, style="Card.TFrame")
+        actions.grid(row=0, column=1, sticky="e")
+
+        def fit_toolbar(event):
+            compact = event.width < actions.winfo_reqwidth() + theme.px(290)
+            summary.grid_configure(columnspan=2 if compact else 1)
+            actions.grid_configure(row=1 if compact else 0, column=0 if compact else 1,
+                                   columnspan=2 if compact else 1, pady=(5 if compact else 0, 0))
+
+        inner.bind("<Configure>", fit_toolbar)
+        self.cli_update_button = ttk.Button(actions, text=_tr("检查更新"), style="SmallAccent.TButton", command=self.update_all_cli)
         self.cli_update_button.pack(side="right", padx=(6, 0))
-        self.cli_progress_button = ttk.Button(inner, text=_tr("更新进度"), style="Small.TButton", command=self.open_updates)
+        self.cli_progress_button = ttk.Button(actions, text=_tr("更新进度"), style="Small.TButton", command=self.open_updates)
         self.cli_progress_button.pack(side="right", padx=(6, 0))
-        self.cli_log_button = ttk.Button(inner, text=_tr("更新日志"), style="Small.TButton", command=self.open_cli_log)
+        self.cli_log_button = ttk.Button(actions, text=_tr("更新日志"), style="Small.TButton", command=self.open_cli_log)
         self.cli_log_button.pack(side="right", padx=(6, 0))
         self.cli_auto = tk.BooleanVar(value=cli_updates.get_auto_update())
-        self.cli_auto_check = ttk.Checkbutton(inner, text=_tr("自动更新（每天）"), variable=self.cli_auto,
+        self.cli_auto_check = ttk.Checkbutton(actions, text=_tr("自动更新（每天）"), variable=self.cli_auto,
                                               command=self.set_cli_auto_update)
         self.cli_auto_check.pack(side="right", padx=(0, 6))
         self.cli_updating = False

@@ -69,16 +69,18 @@ class SystemTab:
         self.ac_version_label.pack(side="left")
         self.ac_version_pill = theme.pill(top, _tr("检测中"), "idle")
         self.ac_version_pill.pack(side="left", padx=(8, 0))
+        actions = ttk.Frame(inner, style="Card.TFrame")
+        actions.pack(side="bottom", anchor="e", pady=(6, 0))
         self.ac_update_button = ttk.Button(
-            top, text=_tr("更新 AgentCompass"), style="SmallAccent.TButton", command=self.update_agentcompass_now
+            actions, text=_tr("更新 AgentCompass"), style="SmallAccent.TButton", command=self.update_agentcompass_now
         )
         self.ac_update_button.pack(side="right", padx=(6, 0))
         self.ac_check_update_button = ttk.Button(
-            top, text=_tr("检查更新"), style="Small.TButton", command=lambda: self.check_agentcompass_update(force=True)
+            actions, text=_tr("检查更新"), style="Small.TButton", command=lambda: self.check_agentcompass_update(force=True)
         )
         self.ac_check_update_button.pack(side="right", padx=(6, 0))
         self.ac_update_progress_button = ttk.Button(
-            top, text=_tr("更新进度"), style="Small.TButton", command=self.open_updates
+            actions, text=_tr("更新进度"), style="Small.TButton", command=self.open_updates
         )
         self.ac_update_progress_button.pack(side="right", padx=(6, 0))
         self.ac_version_detail_var = tk.StringVar(value=_tr("正在读取安装状态…"))
@@ -86,7 +88,7 @@ class SystemTab:
             inner,
             textvariable=self.ac_version_detail_var,
             style="CardTiny.TLabel",
-            wraplength=theme.px(680),
+            wraplength=theme.px(560),
             justify="left",
         )
         self.ac_version_detail_label.pack(anchor="w", pady=(4, 0))
@@ -212,7 +214,7 @@ class SystemTab:
         head.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
         ttk.Label(head, text=_tr("路由分类小模型（System-One Scorer）"), style="CardH3.TLabel").pack(anchor="w")
         ttk.Label(head, text=_tr("路由用它给任务分类打分；失败时依次改用其余小模型，都不可用时不猜测"),
-                  style="CardTiny.TLabel", wraplength=theme.px(630), justify="left").pack(anchor="w")
+                  style="CardTiny.TLabel", wraplength=theme.px(560), justify="left").pack(anchor="w")
         self.scorer_types = data.SCORER_TYPES
         self.scorer_config = {}
         self.scorer_type_box = ttk.Combobox(box, state="readonly", width=38, values=[row[1] for row in self.scorer_types])
@@ -230,7 +232,7 @@ class SystemTab:
         self.scorer_type_box.bind("<<ComboboxSelected>>", lambda e: self.scorer_type_changed())
         bottom = ttk.Frame(box, style="Card.TFrame")
         bottom.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(8, 0))
-        self.scorer_hint = ttk.Label(bottom, text="", style="CardTiny.TLabel", wraplength=theme.px(420), justify="left")
+        self.scorer_hint = ttk.Label(bottom, text="", style="CardTiny.TLabel", wraplength=theme.px(320), justify="left")
         self.scorer_hint.pack(side="left", fill="x", expand=True)
         ttk.Button(bottom, text=_tr("保存小模型配置"), style="SmallAccent.TButton", command=self.save_scorer).pack(side="right")
         self.scorer_test_button = ttk.Button(bottom, text=_tr("测试打分"), style="Small.TButton", command=self.test_scorer)

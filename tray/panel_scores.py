@@ -66,8 +66,9 @@ class ScoreEditor:
 
         def resize(event):
             # At the minimum window width switch to a name list. The plot still shows all values.
-            wide = event.width >= theme.px(900 if i18n.is_en() else 795)
-            browser.outer.configure(width=min(theme.px(490), int(event.width * .45)) if wide else theme.px(223))
+            wide = event.width >= theme.px(870 if i18n.is_en() else 795)
+            width = min(theme.px(490), int(event.width * (.48 if i18n.is_en() else .45)))
+            browser.outer.configure(width=width if wide else theme.px(223))
             self.scores_table.configure(displaycolumns='#all' if wide else ('model',))
         frame.bind('<Configure>', resize)
 
