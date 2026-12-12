@@ -92,10 +92,11 @@
     },
     {
       "id": "F08",
-      "name": "Tray account cards & hover + usage-float standalone and hosted rows",
+      "name": "Tray settings, account cards & hover + usage-float standalone and hosted rows",
       "harness": "packaging/foreign_machine_check.py::verify_f08_tray_cards_and_usage_float",
       "behaviors": [
         "agentcompass setup --usage-float clones usage-float into ~/.agent-compass/plugins/usage-float",
+        "The four settings pages have direct sidebar entries; the Local Scores writer saves two capabilities together, reads them back through the installed router and clears one without losing the other",
         "Tray account_cards() shows remaining_pct, 'pro ×2', '7d×2'/'5h×2' tags, no window tag on week-only accounts, and masked member hover tooltip",
         "Hosted usage-float shares ~/.agent-compass/usage-cache.json, displays left_pct=150%/100% on ×2 pools, titles week-only accounts without a '7d' suffix, and renders masked member hover detail",
         "usage_float.parse_claude_usage sets models=['sonnet'] on weekly_sonnet and window_scope.binds scopes it to Sonnet only"

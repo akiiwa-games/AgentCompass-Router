@@ -2,6 +2,12 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.20 - 2026-12-13
+
+- Open Manage Models, Local Scores, Routing Policy and System Settings directly from the tray sidebar.
+- Drag four capability points on the five-axis chart or enter precise category and facet ratings. Save edits together per model. Quota economy stays read-only.
+- Reopening the panel picks up external changes without discarding drafts. Saving a routing policy writes only edited fields.
+
 ## v0.7.19 - 2026-12-12
 
 - Refresh keeps newer accepted model scores when a server sends an older publication or an earlier request completes late.

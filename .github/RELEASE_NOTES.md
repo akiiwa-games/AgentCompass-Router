@@ -1,6 +1,6 @@
-AgentCompass v0.7.19 adds GPT-6.3 Astra to automatic routing on Pi and keeps model scores from rolling back during refresh.
+AgentCompass v0.7.20 puts settings in the sidebar and lets you edit local model ratings directly on the chart.
 
-- An older publication cannot replace newer accepted scores, even when you force a refresh or two checks finish out of order.
-- Pi uses its own sign-in and routing settings while drawing on the shared Codex quota. You can keep the native Codex launcher disabled.
-- GPT-6.3 Astra uses Artificial Analysis readings and estimates on the existing calibration scale. Its short name is `astra6.3`.
-- The tray uses OC for OpenCode in account, harness and CLI update labels.
+- Open **Manage Models**, **Local Scores**, **Routing Policy** or **System Settings** without going through nested tabs.
+- In **Local Scores**, search for a model and drag its creativity, coding, aesthetics or tool operation point. Enter precise levels for categories or individual facets. Quota economy reflects hourly cost and stays read-only.
+- Switch between models without losing drafts. **Save ratings** applies the selected model's changes together on this computer only. Discard a draft or clear one saved override without changing the others.
+- Reopening the resident panel refreshes external settings while protecting unsaved edits. Saving a routing policy updates only the fields you changed.

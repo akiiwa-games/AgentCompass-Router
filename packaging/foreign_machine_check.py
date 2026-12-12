@@ -1834,7 +1834,7 @@ def verify_f07_stranger_topologies(ctx: dict):
 def verify_f08_tray_cards_and_usage_float(ctx: dict, magpie_box: sc.Sandbox):
     run: sc.Run = ctx["run"]
     op = run.operation(
-        "F08 tray account cards & usage-float rows and hover",
+        "F08 tray settings, account cards & usage-float rows and hover",
         "Clone usage-float as another user would, verify tray account cards (remaining %, ×N pool, no window tag on week-only accounts, slim masked hover) and usage-float rows (left_pct 150%/100% on ×2 pool, week-only titles, masked pool_detail_text hover, shared cache)",
     )
     env = base_cli_env(magpie_box, ctx, include_clis=("claude", "codex"))
@@ -1874,7 +1874,20 @@ grok_card = cards.get('grok') or {{}}
 claude_tags = {{w['id']: panel_quota.card_window_name(claude_card, w) for w in claude_card.get('windows', [])}}
 grok_tags = [panel_quota.card_window_name(grok_card, w) for w in grok_card.get('windows', [])]
 hover = panel_quota.quota_tooltip_text(claude_card)
+import router_window
+model = 'gpt-6.3-astra'
+def ratings():
+    rows = router_data.score_overview(include_reference=False)['models']
+    return next(row['local'] for row in rows if row['model'] == model)
+
+router_data.save_model_scores(model, {{'coding': 1.7, 'creativity': 2.8}})
+saved = ratings()
+router_data.clear_manual_score(model, 'coding')
+remaining = ratings()
+router_data.clear_manual_score(model, 'creativity')
 print(json.dumps({{
+    'pages': [key for key, _, _ in router_window.PAGES],
+    'ratings': [saved, remaining, ratings()],
     'claude': claude_card,
     'grok': grok_card,
     'claude_tags': claude_tags,
@@ -1890,6 +1903,10 @@ print(json.dumps({{
     grok_tags = doc_tray.get("grok_tags") or []
     hover_text = doc_tray.get("hover") or ""
     op.check("tray router_data.account_cards() succeeds", res_tray.returncode == 0 and bool(claude_card), res_tray.stderr[-300:])
+    op.check("four settings pages are direct sidebar destinations",
+             {"models", "scores", "strategy", "system"} <= set(doc_tray.get("pages", [])))
+    op.check("local scores round-trip through the installed router and clear independently",
+             doc_tray.get("ratings") == [{"coding": 1.7, "creativity": 2.8}, {"creativity": 2.8}, {}])
     claude_wins = {w["id"]: w for w in (claude_card.get("windows") or [])}
     op.check("tray card shows remaining_pct (150% on 7d×2, 100% on 5h×2) and pool_members for 'pro ×2'",
              claude_card.get("plan") == "pro"
