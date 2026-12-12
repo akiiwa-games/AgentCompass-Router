@@ -297,8 +297,7 @@ class UserPinTests(RouterCase):
         self.assertTrue(any('usage' in w for w in plan['decision']['warnings']), plan['decision']['warnings'])
         self.assertIn('do not substitute', plan['next'])
 
-        with patch.object(launch_failures, 'active', return_value={'x': 1}), \
-                patch.object(launch_failures, 'reason', side_effect=lambda b, e, now=None: 'cooling down' if b.get('account') == 'codex' else None):
+        with patch.object(launch_failures, 'active', return_value={'codex': {'failure_class': 'provider_unavailable'}}):
             cooled = self.plan(self.task(constraints={'model': 'gpt-6-astra'}))
         self.assertEqual(cooled['choice'], 'none')
         self.assertTrue(any('cooling down' in w for w in cooled['decision']['warnings']))
@@ -380,8 +379,8 @@ class RecordConstraintTests(RouterCase):
                 self.record(usage=spent, effort=effort)
 
     def test_a_cooling_route_is_refused(self):
-        with patch.object(launch_failures, 'active', return_value={'x': 1}), \
-                patch.object(launch_failures, 'reason', side_effect=lambda b, e, now=None: 'cooling down' if b.get('model') == 'claude-opus-5-5' else None), \
+        entries = {'claude/claude-opus-5-5': {'failure_class': 'model'}}
+        with patch.object(launch_failures, 'active', return_value=entries), \
                 self.assertRaisesRegex(ValueError, 'cooling down'):
             self.record(effort='high')
 
