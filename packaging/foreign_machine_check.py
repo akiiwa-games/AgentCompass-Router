@@ -251,6 +251,8 @@ class ForeignFixtureServer:
             return handler._reply(404, {"error": f"not a published reference path: {path}"})
         name = path[len(SET_PATH):]
         if name == "public-data.json":
+            if self.public_data_mode == "older":
+                return handler._reply(200, None, raw_bytes=(self.shipped_references / name).read_bytes())
             if self.public_data_mode == "future_schema":
                 manifest = json.loads(self.updated_manifest_bytes.decode("utf-8"))
                 manifest["schema_version"] = SHIPPED_SCHEMA + 1
@@ -549,6 +551,15 @@ def verify_f01_published_reference_data(ctx: dict):
     op.check(f"doctor reports Reference data: fetched <version> (..., schema {SHIPPED_SCHEMA}, ...)",
              f"Reference data: fetched {fx.updated_version}" in results[-1].stdout
              and f"schema {SHIPPED_SCHEMA}" in results[-1].stdout, results[-1].stdout[-1500:])
+
+    fx.public_data_mode = "older"
+    before = len(fx.requests)
+    older = run_in_box(box, op, [box.agentcompass, "data", "--refresh"], env)
+    kept = parse_json(older.stdout)
+    op.check("an older publication cannot replace the accepted set, even on forced refresh",
+             older.returncode == 0 and (kept.get("refresh") or {}).get("status") == "unchanged"
+             and kept.get("source") == "fetched" and kept.get("version") == fx.updated_version
+             and [r["path"] for r in reference_requests(before)] == [SET_PATH + "public-data.json"], kept)
 
     # 4. A tampered sha256, corrupt JSON and a set no reader can route with are refused; the accepted set stays. A file
     # that does not match its sha256 is a failed fetch; one that matches and does not parse is a defect of the published

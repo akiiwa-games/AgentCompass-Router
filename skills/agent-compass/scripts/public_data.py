@@ -875,23 +875,56 @@ def refresh(force=False, environ=None, fetch=None, now=None, bundled=None, timeo
         return {'status': 'state_not_saved', 'error': str(error)}
     if early:
         return early
+    staging = cache / 'sets' / f'.staging-{uuid.uuid4().hex}'
     try:
-        result, changes, drop = _refresh(cfg, cache, read_state(environ), fetch, now, bundled, timeout)
+        result, changes, drop = _refresh(cfg, cache, read_state(environ), fetch, now, bundled, timeout, staging)
     except Exception as error:
         message = f'{type(error).__name__}: {str(error)[:300]}'
         result, changes, drop = {'status': 'failed', 'error': message}, {'last_error': message}, ()
 
     def change(state):
+        if 'version' in changes:
+            # Another refresh can finish while the network or the readers are busy. Decide and
+            # prune against the state under this lock, never the snapshot taken before the fetch.
+            version = changes['version']
+            if _superseded(state, changes, version):
+                state.update(checked_at=changes['checked_at'], last_error=None)
+                return {'status': 'unchanged', 'version': state['version']}
+            target = cache / 'sets' / version
+            if staging.exists() and not target.exists():
+                os.replace(staging, target)
+            else:
+                cached = _read_json(target / MANIFEST)
+                if check_set(target, cached)[0] != 'ok' or set_version(cached) != version:
+                    raise OSError('the accepted reference set is no longer in the cache')
+                # Content ids do not include time. A later publication can reuse a previous set.
+                if cached['published_at'] != changes['published_at']:
+                    _write_bytes(target / MANIFEST, _manifest_bytes({**cached, 'published_at': changes['published_at']}))
+            result['previous'] = state.get('version')
+            _prune(cache / 'sets', {version, result['previous']})
         state.update(changes)
         for key in drop:
             state.pop(key, None)
+        return result
     try:
-        _update_state(environ, change)
+        result = _update_state(environ, change)
     except TimeoutError:
         result = {**result, 'state': 'busy: recorded by the next check'}
     except OSError as error:
         result = {'status': 'state_not_saved', 'error': str(error)}
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
     return result
+
+
+def _superseded(state, manifest, version):
+    """Only a strictly later publication can replace other content of this schema."""
+    current = _parse(state.get('published_at'))
+    if state.get('schema_version') != SCHEMA_VERSION or not state.get('version') or current is None:
+        return False
+    incoming = _parse(manifest['published_at'])
+    return incoming < current or (incoming == current and version != state['version'])
 
 
 def _schema_note(schema):
@@ -900,7 +933,7 @@ def _schema_note(schema):
     return f'the published set of schema {SCHEMA_VERSION} declares schema {schema}; it is not read'
 
 
-def _refresh(cfg, cache, state, fetch, now, bundled, timeout):
+def _refresh(cfg, cache, state, fetch, now, bundled, timeout, staging):
     """(result, state changes, state keys to drop) of one check; the caller writes the state under the lock."""
     checked = {'checked_at': _stamp(now), 'last_error': None}
     try:
@@ -922,45 +955,39 @@ def _refresh(cfg, cache, state, fetch, now, bundled, timeout):
     if not isinstance(schema, int) or _parse(manifest.get('published_at')) is None:
         raise ValueError('published manifest has no usable schema_version or published_at')
     version = set_version(manifest)
+    if _superseded(state, manifest, version):
+        return {'status': 'unchanged', 'version': state['version']}, checked, ()
     if state.get('rejected_version') == version and state.get('rejected_by') == reader_id():
         return {'status': 'rejected', 'version': version, 'detail': state.get('note')}, checked, ()
     target = cache / 'sets' / version
     if check_set(target, _read_json(target / MANIFEST))[0] == 'ok':
-        if state.get('version') == version and state.get('accepted_by') == reader_id():
+        if (state.get('version') == version and state.get('accepted_by') == reader_id()
+                and state.get('published_at') == manifest['published_at']):
             return {'status': 'unchanged', 'version': version}, checked, ('remote_schema_version',)
         verdict = _accepted(target, version)
         if verdict:
             return verdict
-        return _accepted_result(manifest, cfg, now, state, version, [], 'accepted', cache)
-    staging = cache / 'sets' / f'.staging-{uuid.uuid4().hex[:8]}'
-    staging.mkdir(parents=True, exist_ok=True)
-    try:
-        local = [bundled] + ([cache / 'sets' / state['version']] if isinstance(state.get('version'), str) else [])
-        downloaded = []
-        for name in FILES:
-            want = (manifest['files'].get(name) or {}).get('sha256')
-            if not isinstance(want, str):
-                raise ValueError(f'published manifest does not list {name}')
-            data = next((d for d in (_read_bytes(folder / name) for folder in local) if d is not None
-                         and sha256_bytes(d) == want), None)
-            if data is None:
-                data = fetch(cfg['url'] + name, timeout)
-                downloaded.append(name)
-                if sha256_bytes(data) != want:
-                    raise ValueError(f'{name} does not match the published sha256; nothing was applied')
-            (staging / name).write_bytes(data)   # parsed strictly by the acceptance: a defect of this version rejects it
-        (staging / MANIFEST).write_bytes(raw)
-        verdict = _accepted(staging, version)
-        if verdict:
-            return verdict
-        try:
-            os.replace(staging, target)
-        except OSError:
-            if check_set(target, _read_json(target / MANIFEST))[0] != 'ok':
-                raise
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-    return _accepted_result(manifest, cfg, now, state, version, downloaded, 'updated', cache)
+        return _accepted_result(manifest, cfg, now, version, [], 'accepted')
+    staging.mkdir(parents=True)
+    local = [bundled] + ([cache / 'sets' / state['version']] if isinstance(state.get('version'), str) else [])
+    downloaded = []
+    for name in FILES:
+        want = (manifest['files'].get(name) or {}).get('sha256')
+        if not isinstance(want, str):
+            raise ValueError(f'published manifest does not list {name}')
+        data = next((d for d in (_read_bytes(folder / name) for folder in local) if d is not None
+                     and sha256_bytes(d) == want), None)
+        if data is None:
+            data = fetch(cfg['url'] + name, timeout)
+            downloaded.append(name)
+            if sha256_bytes(data) != want:
+                raise ValueError(f'{name} does not match the published sha256; nothing was applied')
+        (staging / name).write_bytes(data)   # parsed strictly by the acceptance: a defect of this version rejects it
+    (staging / MANIFEST).write_bytes(raw)
+    verdict = _accepted(staging, version)
+    if verdict:
+        return verdict
+    return _accepted_result(manifest, cfg, now, version, downloaded, 'updated')
 
 
 def _accepted(directory, version):
@@ -976,14 +1003,12 @@ def _accepted(directory, version):
     return None
 
 
-def _accepted_result(manifest, cfg, now, state, version, downloaded, status, cache):
-    previous = state.get('version')
+def _accepted_result(manifest, cfg, now, version, downloaded, status):
     changes = {'version': version, 'published_at': manifest['published_at'], 'schema_version': manifest['schema_version'],
                'checked_at': _stamp(now), 'last_error': None, 'note': None, 'url': cfg['url'], 'accepted_by': reader_id()}
     if status == 'updated':
         changes['fetched_at'] = _stamp(now)
-    _prune(cache / 'sets', {version, previous})
-    return ({'status': status, 'version': version, 'previous': previous, 'downloaded': downloaded}, changes,
+    return ({'status': status, 'version': version, 'downloaded': downloaded}, changes,
             ('remote_schema_version', 'rejected_version', 'rejected_by', *SET_ASIDE_KEYS))
 
 

@@ -546,6 +546,39 @@ class FetchTests(ChannelCase):
         self.assertEqual(self.held()['source'], 'bundled')
         self.assertEqual(self.held_accounts()['scoring']['safety_margin_pct'], 0.7)
 
+    def test_refresh_does_not_replace_a_newer_accepted_publication(self):
+        first = self.refresh()['version']
+        newer = self.publish(0.6, T0 + timedelta(days=2))
+        self.refresh(force=True)
+        # Even a cached previous version cannot replace the current one, or win a time tie.
+        for day in (1, 2):
+            self.assertEqual(self.publish(0.5, T0 + timedelta(days=day))['version'], first)
+            self.assertEqual(self.refresh(force=True)['status'], 'unchanged')
+            self.assertEqual(self.held()['version'], newer['version'])
+
+    def test_republishing_previous_content_uses_the_new_publication_time(self):
+        first = self.refresh()['version']
+        self.publish(0.6, T0 + timedelta(days=2))
+        self.refresh(force=True)
+        later = self.publish(0.5, T0 + timedelta(days=3))
+        self.assertEqual(self.refresh(force=True)['version'], first)
+        self.assertEqual(self.held()['published_at'], later['published_at'])
+
+    def test_slow_refresh_cannot_prune_or_replace_a_newer_concurrent_publication(self):
+        # Finish a newer refresh while the older one is accepting its downloaded files.
+        accept = public_data.accept
+
+        def finish_newer(directory):
+            with patch.object(public_data, 'accept', accept):
+                newer = self.publish(0.6, T0 + timedelta(days=2))
+                self.assertEqual(self.refresh(force=True)['version'], newer['version'])
+            accept(directory)
+
+        with patch.object(public_data, 'accept', finish_newer):
+            self.assertEqual(self.refresh()['status'], 'unchanged')
+        self.assertEqual(self.held()['source'], 'fetched')
+        self.assertEqual(self.held_accounts()['scoring']['safety_margin_pct'], 0.6)
+
     def test_the_current_and_the_previous_set_are_kept_and_older_ones_removed(self):
         versions = []
         for day, margin in ((1, 0.5), (2, 0.6), (3, 0.7)):
