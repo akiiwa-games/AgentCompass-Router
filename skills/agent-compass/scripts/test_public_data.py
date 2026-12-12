@@ -564,6 +564,27 @@ class FetchTests(ChannelCase):
         self.assertEqual(self.refresh(force=True)['version'], first)
         self.assertEqual(self.held()['published_at'], later['published_at'])
 
+    def test_a_busy_commit_does_not_report_an_update(self):
+        with patch.object(public_data, '_update_state', side_effect=TimeoutError):
+            self.assertEqual(self.refresh(claimed=True)['status'], 'busy')
+
+    def test_pruning_during_reacceptance_cannot_blacklist_valid_republished_content(self):
+        first = self.refresh()['version']
+        self.publish(0.6, T0 + timedelta(days=2))
+        self.refresh(force=True)
+        self.publish(0.5, T0 + timedelta(days=4))
+        accept = public_data.accept
+
+        def prune_then_accept(directory):
+            with patch.object(public_data, 'accept', accept):
+                self.publish(0.7, T0 + timedelta(days=3))
+                self.refresh(force=True)
+            accept(directory)
+
+        with patch.object(public_data, 'accept', prune_then_accept):
+            self.refresh(force=True)
+        self.assertEqual(self.held()['version'], first)
+
     def test_slow_refresh_cannot_prune_or_replace_a_newer_concurrent_publication(self):
         # Finish a newer refresh while the older one is accepting its downloaded files.
         accept = public_data.accept
