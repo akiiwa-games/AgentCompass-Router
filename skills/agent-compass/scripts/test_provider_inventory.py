@@ -1,7 +1,7 @@
 """Provider-discovery contract: actual bindings, isolated sources and no secrets/writes."""
 import base64
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -1244,6 +1244,138 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(scarce_row['bundle']['account'], 'codex')
         self.assertEqual(scarce_row['waiting_on'], 'usage')
         self.assertAlmostEqual(scarce_row['available_in_hours'], 100.0, places=2)
+
+    def pi_quota_fixture(self):
+        import quota_exhaustion
+        self.paseo({'codex': {'enabled': True}, 'pi': {'enabled': True}})
+        self.write('.pi/agent/auth.json', {'openai-codex': {
+            'type': 'oauth', 'access': 'fixture', 'accountId': 'account-A'}})
+        self.now = datetime.now(timezone.utc) - timedelta(minutes=1)
+        self.live_plan(codex='pro')
+        cache = self.home / '.agent-compass/usage-cache.json'
+        self.enterContext(patch.object(quota_exhaustion, 'store_path', return_value=cache.with_name('quota-exhaustion.json')))
+
+        def fleet():
+            snapshot = self.discover()
+            snapshot['accounts']['pi']['models'] = ['openai-codex/gpt-6.2-astra']
+            with patch.dict(os.environ), patch.object(inventory, 'current', return_value=snapshot):
+                os.environ.pop('ROUTER_ACCOUNTS_FILE', None)
+                return account_fleet.load_accounts(read_only=True)
+
+        return cache, fleet
+
+    def shared_quota_failure(self, name):
+        import provider_retry
+        import quota_pools
+        import usage_reading
+        cache, fleet = self.pi_quota_fixture()
+
+        def blocked():
+            accounts = fleet()
+            usage = usage_reading.usage_snapshot(cache, None, self.now, inventory=accounts['_discovery'])
+            usage = inventory.merge_usage(usage, accounts, self.now)
+            return {slot for slot, bundle in launchers.items() if 'usage' in dict(
+                quota_pools.launch_blockers(bundle, accounts, usage, self.now, records=[]))}
+
+        accounts = fleet()
+        launchers = {b['account']: b for b in account_fleet.bundles(accounts).values()
+                     if b['provider'] in ('pi', 'codex') and b['model'] == 'gpt-6.2-astra' and b['effort'] == 'high'}
+        self.assertEqual(blocked(), set())
+        bundle = launchers[name]
+        provider_retry.latch_quota(bundle, 'quota exhausted', dispatch_registry.quota_latch(bundle, accounts),
+                                   at=datetime.now(timezone.utc), source='fixture')
+        self.assertEqual(blocked(), {'pi', 'codex'})
+        return blocked
+
+    def pi_launch_before_login_change(self):
+        import demo_plan
+        import dispatch_flow
+        import usage_reading
+        cache, fleet = self.pi_quota_fixture()
+        reading = json.loads(cache.read_text(encoding='utf-8'))
+        reading['providers']['codex']['windows'][0]['resets_at'] = (self.now + timedelta(hours=48)).isoformat()
+        self.write('.agent-compass/usage-cache.json', reading)
+        accounts = fleet()
+        bundle = account_fleet.bundles(accounts)['pi_astra62_high']
+        usage = usage_reading.usage_snapshot(cache, None, self.now, inventory=accounts['_discovery'])
+        task = dict(demo_plan.sample_document()['task'], task_id='work', parent_agent_id='parent-a')
+        db = self.home / 'dispatch.sqlite3'
+        with patch.object(account_fleet, 'load_accounts', return_value=accounts), \
+                patch.object(usage_reading, 'usage_snapshot', return_value=usage):
+            decision = dispatch_registry.issue({'stage': 'plan', 'choice': bundle['id'], 'selected_bundle': bundle},
+                                               task, self.now, path=db)
+            row = dispatch_registry.prepare(decision['decision_id'], task, {'title': 'work', 'initialPrompt': 'work'},
+                                            usage, accounts, self.now, path=db)
+            dispatch_registry.claim(row['request'], now=self.now, path=db)
+        login = accounts['_discovery']['accounts']['pi']
+        for private in ('identity', 'credential_key'):
+            self.assertNotIn(login[private], json.dumps([row['request'], row['bundle'], dispatch_flow.public(row)]))
+
+        self.write('.pi/agent/auth.json', {'openai-codex': {
+            'type': 'oauth', 'access': 'other', 'accountId': 'account-B'}})
+        self.native_codex('codex-2', 'account-B')
+        self.paseo({'codex': {'enabled': True}, 'pi': {'enabled': True}, 'codex-2': {
+            'extends': 'codex', 'enabled': True, 'env': {'CODEX_HOME': str(self.home / '.codex-2')}}})
+        self.live_plan(**{'codex': 'pro', 'codex-2': 'pro'})
+        current = fleet()
+        self.assertEqual(current['_discovery']['accounts']['pi']['quota_account'], 'codex-2')
+        return db, dispatch_registry.inspect(row['dispatch_id'], db), current
+
+    def test_delayed_pi_quota_receipt_belongs_to_the_dispatched_login(self):
+        import provider_retry
+        db, row, current = self.pi_launch_before_login_change()
+        receipt = self.write('notifications/quota.json', {'dispatch_id': row['dispatch_id'], 'terminal': {
+            'failure_code': 'provider_turn_failed', 'at': datetime.now(timezone.utc).isoformat()}})
+        with patch.dict(os.environ, {'ROUTER_PROVIDER_RETRY': str(self.home / 'retry.json')}):
+            provider_retry.ingest(registry_path=db, notifications=receipt.parent, accounts=current,
+                                  classify=lambda *_: ('account', {'quota_exhausted': True}))
+            self.assertEqual(provider_retry.dispatch_scope(row['dispatch_id']), 'account')
+            self.assertEqual(provider_retry.active(), {})
+        held = {slot for slot, profile in self.discover()['accounts'].items()
+                if 'usage' in profile.get('exhausted_windows', []) or profile['status'] == 'quota_exhausted'}
+        self.assertEqual(held, {'codex'})
+
+    def test_late_quota_on_create_does_not_cool_the_replacement_login(self):
+        import dispatch_flow
+        import launch_failures
+        import provider_retry
+        db, row, current = self.pi_launch_before_login_change()
+        with patch.dict(os.environ, {'ROUTER_LAUNCH_FAILURES': str(self.home / 'cooldowns.json')}), \
+                patch.object(account_fleet, 'load_accounts', return_value=current), \
+                patch.object(provider_retry, 'classify_scope', return_value=('account', {'quota_exhausted': True})):
+            dispatch_flow.settle_create(row, {'phase': 'failed', 'provider_message': 'limit'}, None, db)
+            self.assertFalse(launch_failures.active())
+        self.assertEqual(self.discover()['accounts']['codex'].get('exhausted_windows'), ['usage'])
+
+    def test_a_structured_quota_cooldown_stays_on_the_dispatched_login(self):
+        import dispatch_flow
+        import launch_failures
+        db, row, current = self.pi_launch_before_login_change()
+        with patch.dict(os.environ, {'ROUTER_LAUNCH_FAILURES': str(self.home / 'cooldowns.json')}):
+            dispatch_flow.settle_create(row, {'phase': 'failed', 'failure_class': 'quota'}, None, db)
+            entries = launch_failures.active()
+        self.assertIsNone(candidate_eval.cooling_reason(row['bundle'], entries, current))
+        self.write('.pi/agent/auth.json', {'openai-codex': {
+            'type': 'oauth', 'access': 'refreshed', 'accountId': 'account-A'}})
+        self.assertIsNotNone(candidate_eval.cooling_reason(row['bundle'], entries, self.apply(self.discover())))
+
+    def test_codex_quota_stops_pi_until_cleared_from_pi(self):
+        import provider_retry
+        blocked = self.shared_quota_failure('codex')
+        with patch.object(inventory, 'current', return_value=self.discover()):
+            self.assertTrue(provider_retry.clear_command('pi'))
+        self.assertEqual(blocked(), set())
+
+    def test_pi_quota_stops_codex_until_a_new_reading_of_that_subscription(self):
+        blocked = self.shared_quota_failure('pi')
+        self.native_codex('codex', 'account-B')
+        self.now = datetime.now(timezone.utc)
+        self.live_plan(codex='pro')
+        self.assertEqual(blocked(), {'pi'})
+        self.native_codex('codex', 'account-A')
+        self.assertEqual(blocked(), {'pi', 'codex'})  # Newer reading, but of the other login.
+        self.live_plan(codex='pro')
+        self.assertEqual(blocked(), set())
 
     def test_pi_on_the_codex_subscription_adds_no_twin_of_a_codex_pi_bundle(self):
         # LITTLESPRING 2026-11-03: Pi signed in as the Codex account re-derived every pi-harness model under `pi`,

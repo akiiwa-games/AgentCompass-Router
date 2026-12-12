@@ -67,18 +67,26 @@ def _time(value):
         return None
 
 
-def key(account, model=None):
-    return f'{account}' if model is None else f'{account}/{model}'
+def key(account, model=None, subscription=None):
+    slot = f'{account}#{subscription}' if subscription else str(account)
+    return slot if model is None else f'{slot}/{model}'
 
 
-def record(bundle, failure_class, *, failure_code=None, now=None, path=None):
+def model_prefixes(account, subscription):
+    """Ordinary failures follow the execution account. A quota cooldown also requires the same login."""
+    plain = key(account, '')
+    return (plain, key(account, '', subscription)) if subscription else (plain,)
+
+
+def record(bundle, failure_class, *, failure_code=None, now=None, path=None, subscription=None):
     account = (bundle or {}).get('account')
     effective = candidate_failure_class(failure_class, failure_code)
     if not enabled() or effective is None or not isinstance(account, str) or not account:
         return None
     now = now or datetime.now(timezone.utc)
     path = path or store_path()
-    k = key(account) if effective in ACCOUNT_WIDE else key(account, bundle.get('model'))
+    k = key(account) if effective in ACCOUNT_WIDE else key(
+        account, bundle.get('model'), subscription if effective == 'quota' else None)
     with override_store.locked(path):
         doc = _read(path)
         previous = doc['entries'].get(k) or {}
@@ -96,7 +104,7 @@ def record(bundle, failure_class, *, failure_code=None, now=None, path=None):
 
 
 def active(*, now=None, path=None):
-    """Entries still cooling down, keyed by `account` or `account/model`."""
+    """Active cooldowns by account or model, including login-bound quota cooldowns."""
     now = now or datetime.now(timezone.utc)
     path = path or store_path()
     if not path.exists():
@@ -108,15 +116,17 @@ def active(*, now=None, path=None):
     return {k: v for k, v in entries.items() if isinstance(v, dict) and (_time(v.get('until')) or now) > now}
 
 
-def reason(bundle, entries, now=None):
+def reason(bundle, entries, now=None, *, subscription=None):
     """Exclusion text for a bundle under an active cooldown, else None."""
     if not entries:
         return None
     now = now or datetime.now(timezone.utc)
     account = bundle.get('account')
-    for k in (key(account), key(account, bundle.get('model'))):
+    model = bundle.get('model')
+    scoped = key(account, model, subscription)
+    for k in dict.fromkeys((key(account), key(account, model), scoped)):
         entry = entries.get(k)
-        if entry:
+        if entry and (entry.get('failure_class') != 'quota' or k == scoped):
             until = _time(entry.get('until'))
             left = max(1, round((until - now).total_seconds() / 60)) if until else COOLDOWN_MINUTES
             scope = 'account' if k == key(account) else 'model'
@@ -125,14 +135,15 @@ def reason(bundle, entries, now=None):
     return None
 
 
-def clear(account, *, path=None):
-    """A worker started on this account: drop its cooldowns. No write when there is nothing to drop."""
+def clear(account, *, path=None, subscription=None):
+    """A start clears this account's cooldowns, not another login's quota cooldown."""
     path = path or store_path()
     if not enabled() or not isinstance(account, str) or not path.exists():
         return False
     with override_store.locked(path):
         doc = _read(path)
-        keys = [k for k in doc['entries'] if k == account or k.startswith(account + '/')]
+        prefixes = model_prefixes(account, subscription)
+        keys = [k for k in doc['entries'] if k == account or k.startswith(prefixes)]
         if not keys:
             return False
         for k in keys:

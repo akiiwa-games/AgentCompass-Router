@@ -3308,8 +3308,8 @@ class CreateLifecycleTests(unittest.TestCase):
             drawn = registry.quota_latch(row['bundle'], self.accounts)
             latch = quota_exhaustion._read(quota_exhaustion.store_path())['accounts'].get(row['bundle']['account'])
         self.assertEqual((result['state'], row['state'], row['failure_class']), ('create_failed', 'create_failed', 'quota'))
-        self.assertTrue(drawn[0])
-        self.assertEqual((latch or {}).get('windows'), sorted(drawn[1]) if drawn[1] else None)
+        self.assertIsNotNone(drawn)
+        self.assertEqual((latch or {}).get('windows'), sorted(drawn.windows) if drawn.windows else None)
 
     def test_a_quota_latch_that_cannot_be_written_never_stops_the_settlement(self):
         """Degrade (dispatch_flow.settle_create): a quota store that refuses the write loses the latch, not the
@@ -3362,9 +3362,9 @@ class CreateLifecycleTests(unittest.TestCase):
             _, row, store, _ = self.settle_text_failure("You've hit your usage limit.",
                                                         ('account', {'source': 'system_one', 'quota_exhausted': True}))
             drawn = registry.quota_latch(row['bundle'], self.accounts)
-            self.assertEqual(drawn[0], True)
+            self.assertIsNotNone(drawn)
             latch = quota_exhaustion._read(quota_exhaustion.store_path())['accounts'][account]
-            self.assertEqual(latch.get('windows'), sorted(drawn[1]) if drawn[1] else None)
+            self.assertEqual(latch.get('windows'), sorted(drawn.windows) if drawn.windows else None)
             self.assertEqual(account_state.latched(), {})
             quota_exhaustion.clear(account)
             store.unlink(missing_ok=True)

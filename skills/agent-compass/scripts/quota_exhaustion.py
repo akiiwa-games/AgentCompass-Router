@@ -203,6 +203,33 @@ def _bounded(moment, at):
     return moment
 
 
+def subscription(account, rows):
+    """The same ChatGPT login can move between slots or use Pi and Codex at once. Only its quota follows it."""
+    row = rows.get(account) or {}
+    if (row.get('billing') == 'subscription' and row.get('identity')
+            and (row.get('family') == 'codex' or row.get('family') == 'pi' and row.get('quota_family') == 'codex')):
+        return 'codex:' + row['identity']
+    return None
+
+
+def recovery_reading(account, rows, providers):
+    """Only the newest successful reading bound to this subscription can overturn its provider failure."""
+    key = subscription(account, rows)
+    if not key:
+        return providers.get(account)
+    latest = reading = None
+    for slot, row in rows.items():
+        cached = providers.get(slot)
+        if (not isinstance(cached, dict) or not cached.get('credential_key')
+                or cached['credential_key'] != row.get('credential_key') or subscription(slot, rows) != key
+                or cached.get('available') is not True or cached.get('stale')):
+            continue
+        fetched = _time(cached.get('fetched_at'))
+        if fetched and (latest is None or fetched > latest):
+            latest, reading = fetched, cached
+    return reading
+
+
 def record(account, error, *, windows=None, at=None, source=None, path=None, resets_at=None):
     """Latch the quota windows `windows` (the whole account when None) for an error the caller's classifier read as a
     used-up quota (provider_retry.record), with its reset: `resets_at`, a time the vendor gave as data (a retry-after

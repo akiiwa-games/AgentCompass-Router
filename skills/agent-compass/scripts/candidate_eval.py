@@ -17,6 +17,7 @@ import auto_bundles
 import account_fleet
 import axis_scores
 import quota_economy
+import quota_exhaustion
 import quota_overrides
 import quota_pools
 import task_intake
@@ -287,14 +288,20 @@ def named_effort_bundles(task, ctx):
 def cooling_reason(bundle, entries, accounts, now=None):
     """launch_failures.reason for this row or any entry recorded under another spelling of its model: one model has one
     cooldown, and a family guess is its own model."""
-    found = launch_failures.reason(bundle, entries, now=now)
-    if found or not entries:
+    if not entries:
+        return None
+    account = bundle.get('account')
+    subscription = quota_exhaustion.subscription(account, (accounts.get('_discovery') or {}).get('accounts') or {})
+    found = launch_failures.reason(bundle, entries, now=now, subscription=subscription)
+    if found:
         return found
     own = account_fleet.row_key(bundle.get('model') or '', accounts)
-    prefix = launch_failures.key(bundle.get('account'), '')
-    for entry in entries:
-        if entry.startswith(prefix) and account_fleet.row_key(entry[len(prefix):], accounts) == own:
-            return launch_failures.reason({**bundle, 'model': entry[len(prefix):]}, entries, now=now)
+    for prefix in launch_failures.model_prefixes(account, subscription):
+        for entry in entries:
+            if entry.startswith(prefix) and account_fleet.row_key(entry[len(prefix):], accounts) == own:
+                alias = {**bundle, 'model': entry[len(prefix):]}
+                if reason := launch_failures.reason(alias, entries, now=now, subscription=subscription):
+                    return reason
     return None
 
 

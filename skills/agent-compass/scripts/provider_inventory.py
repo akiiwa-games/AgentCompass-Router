@@ -1846,12 +1846,18 @@ def _latch_exhausted_quota(accounts, state_dir, cache_rows):
     import quota_exhaustion
     exhaustion_path = state_dir / 'quota-exhaustion.json'
     exhausted_accounts = obj(read_json(exhaustion_path)[0].get('accounts')) if exhaustion_path.is_file() else {}
+    remaining = {}
     for name, row in accounts.items():
-        if not obj(exhausted_accounts.get(name)).get('blocked'):
+        key = quota_exhaustion.subscription(name, accounts) or name
+        failure = obj(exhausted_accounts.get(key))
+        if not failure.get('blocked'):
             continue
-        latched = quota_exhaustion.exhausted_windows(name, cache_rows.get(name), path=exhaustion_path)
-        due = quota_exhaustion.due_at(exhausted_accounts.get(name))
-        stated = quota_exhaustion.stated_reset_of(exhausted_accounts.get(name))
+        if key not in remaining:
+            usage = quota_exhaustion.recovery_reading(name, accounts, cache_rows)
+            remaining[key] = quota_exhaustion.exhausted_windows(key, usage, path=exhaustion_path)
+        latched = remaining[key]
+        due = quota_exhaustion.due_at(failure)
+        stated = quota_exhaustion.stated_reset_of(failure)
         if quota_exhaustion.ALL in latched:
             row.update(status='quota_exhausted',
                        reason=(f'confirmed quota exhausted; resets at {stated.isoformat()} (stated by the provider)' if stated

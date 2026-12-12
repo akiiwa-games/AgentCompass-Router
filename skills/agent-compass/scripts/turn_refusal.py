@@ -3,7 +3,7 @@
 Two readers, two contracts:
 
 - The spawn gate (`setup/router_gate_hook.py`) enforces on a parent's new turn to its own worker, and only there:
-  the inference authentication hold, the confirmed-exhaustion latch (`latched`) and a quota window the bundle draws that refuses a launch
+  the inference authentication hold, the confirmed-exhaustion latch (`latched_windows`) and a quota window the bundle draws that refuses a launch
   (`window_refusal`), with the worker's own reservation left out (`without_own`). A message to an agent the caller does
   not own is communication, not dispatch, and is not checked.
 - The continuation verdict (`worker_sessions.continuation_verdict`, via `worker_refusal`) says `roll` for those same
@@ -41,22 +41,20 @@ import usage_cache
 import usage_reading
 
 
-def usage_row(account, usage_cache_path, home):
-    """The account's usage reading from the collector's cache (or ROUTER_USAGE_CACHE), else None."""
-    providers = (usage_cache.read(usage_cache_path, home)[0] or {}).get('providers')
-    row = providers.get(account) if isinstance(providers, dict) else None
+def usage_row(account, usage_cache_path, home, rows=None):
+    """The account's recovery reading from the collector's cache (or ROUTER_USAGE_CACHE), else None."""
+    providers = (usage_cache.read(usage_cache_path, home)[0] or {}).get('providers') or {}
+    row = quota_exhaustion.recovery_reading(account, rows or {}, providers)
     return row if isinstance(row, dict) else None
 
 
-def latched_windows(account, windows, usage_cache_path, home, read_only=False):
-    """The recorded confirmed failures that stop a launch drawing `windows` (`quota_exhaustion.stopping`)."""
-    return quota_exhaustion.stopping(account, usage_row(account, usage_cache_path, home), windows=windows,
+def latched_windows(account, windows, usage_cache_path, home, accounts, read_only=False):
+    """The latch key and windows that stop this launch, or None. Check even failures newer than discovery."""
+    rows = ((accounts or {}).get('_discovery') or {}).get('accounts') or {}
+    key = quota_exhaustion.subscription(account, rows) or account
+    held = quota_exhaustion.stopping(key, usage_row(account, usage_cache_path, home, rows), windows=windows,
                                      read_only=read_only)
-
-
-def latched(account, windows, usage_cache_path, home, read_only=False):
-    """True when a confirmed quota failure latches the whole account or any of `windows` (the ids a launch draws)."""
-    return bool(latched_windows(account, windows, usage_cache_path, home, read_only))
+    return (key, held) if held else None
 
 
 def without_own(records, dispatch_id=None, agent_id=None):
@@ -153,7 +151,7 @@ def own_failure(row):
 
 def _quota_gate_refusal(agent_id, account, bundle, dispatch_id, stored, accounts, now, home, usage_cache_path=None):
     windows = sorted(quota_pools.bundle_pools(dict(bundle, id=bundle.get('bundle_id') or bundle.get('id')), accounts))
-    if latched(account, windows, usage_cache_path, home, read_only=True):
+    if latched_windows(account, windows, usage_cache_path, home, accounts, read_only=True):
         return f'quota of account {account} was confirmed exhausted'
     records = without_own(registry.held_records(stored, now), dispatch_id, agent_id)
     found = window_refusal(account, accounts, now, usage_cache_path, records, bundles=[bundle])

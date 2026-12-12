@@ -44,7 +44,7 @@ def test_later_turn_uses_provider_scope_and_latches_the_window_from_durable_hand
     with patch.object(registry, 'record_followup_failure', side_effect=OSError('busy')):
         assert registry.ingest_followup_failures() == 0
         assert handoff.exists()
-    with patch.object(registry, 'quota_latch', return_value=(True, ['five_hour'])), \
+    with patch.object(registry, 'quota_latch', return_value=registry.QuotaLatch(None, ['five_hour'])), \
             patch.object(provider_retry, 'classify_scope', return_value=('account', {'quota_exhausted': True})) as judge:
         assert registry.ingest_followup_failures() == 1
         assert not handoff.exists()
@@ -57,6 +57,15 @@ def test_later_turn_uses_provider_scope_and_latches_the_window_from_durable_hand
     latch = json.loads(quota_exhaustion.store_path().read_text())['accounts'][ACCOUNT]
     assert latch['windows'] == ['five_hour']
     assert latch['resets_at'] == '2026-12-08T16:50:00+00:00'
+
+
+def test_a_receipt_without_a_dispatch_binding_cannot_deplete_the_current_login(monkeypatch, tmp_path):
+    setup_dispatch(monkeypatch, tmp_path)
+    with patch.object(registry, 'quota_latch', return_value=registry.QuotaLatch('current-login', ['usage'])), \
+            patch.object(provider_retry, 'classify_scope', return_value=('account', {'quota_exhausted': True})):
+        assert registry.record_followup_failure(DISPATCH, failure())
+    assert quota_exhaustion.ends('current-login') is None
+    assert not provider_retry.active(now=NOW + timedelta(seconds=2))
 
 
 def test_success_stale_or_unbound_turns_have_no_provider_effect(monkeypatch, tmp_path):
