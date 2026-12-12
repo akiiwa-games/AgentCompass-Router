@@ -1,10 +1,10 @@
-"""Model settings tab "system": AgentCompass version, scorer and system options.
+"""System settings: AgentCompass version, scorer and system options.
 
 A mixin of router_window.Panel; methods run on the panel instance.
 """
 from __future__ import annotations
 
-from i18n import translate as _tr, tr
+from i18n import translate as _tr
 
 import ui_theme as theme
 import i18n
@@ -18,36 +18,36 @@ class SystemTab:
         scroll = ScrollFrame(frame)
         frame = scroll.body
         self.build_version_card(frame)
-        box = theme.card(frame, padding=14, fill="x")
-        box.columnconfigure(1, weight=1)
-        rows = ((_tr("开机自启"), _tr("AgentCompass 随 Windows 启动")), (_tr("宿主 Skill"), _tr("Claude / Codex 的 agent-compass 链接")),
-                (_tr("私有中转仓库"), _tr("GitHub 私有仓库 owner/name")))
-        for row, (title, hint) in enumerate(rows):
-            if row:
-                self.divider(box, row=row * 2 - 1, column=0, columnspan=3, pady=8)
-            names = ttk.Frame(box, style="Card.TFrame")
-            names.grid(row=row * 2, column=0, sticky="w")
+        general = theme.card(frame, padding=14, fill="x")
+        general.columnconfigure(1, weight=1)
+        ttk.Label(general, text=_tr("界面语言"), style="CardH3.TLabel").grid(row=0, column=0, sticky="w")
+        self.language_box = ttk.Combobox(general, state="readonly", values=("简体中文", "English"), width=16)
+        self.language_box.set("English" if i18n.is_en() else "简体中文")
+        self.language_box.grid(row=0, column=1, sticky="e")
+        self.language_box.bind("<<ComboboxSelected>>",
+                               lambda event: self.change_language("en" if self.language_box.get() == "English" else "zh"))
+        self.divider(general, row=1, column=0, columnspan=2, pady=9)
+        self.autostart_var = tk.BooleanVar(value=False)
+        ttk.Label(general, text=_tr("AgentCompass 随 Windows 启动"), style="CardH3.TLabel").grid(row=2, column=0, sticky="w")
+        ttk.Checkbutton(general, text=_tr("开启"), variable=self.autostart_var,
+                        command=self.toggle_tray_autostart).grid(row=2, column=1, sticky="e")
+
+        connections = theme.card(frame, padding=14, fill="x", pady=(12, 0))
+        connections.columnconfigure(1, weight=1)
+        for row, title, hint in ((0, _tr("宿主 Skill"), _tr("Claude / Codex 的 agent-compass 链接")),
+                                 (2, _tr("私有中转仓库"), _tr("GitHub 私有仓库 owner/name"))):
+            names = ttk.Frame(connections, style="Card.TFrame")
+            names.grid(row=row, column=0, sticky="w")
             ttk.Label(names, text=title, style="CardH3.TLabel").pack(anchor="w")
             ttk.Label(names, text=hint, style="CardTiny.TLabel").pack(anchor="w")
-        self.autostart_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(box, text=_tr("开启"), variable=self.autostart_var,
-                        command=self.toggle_tray_autostart).grid(row=0, column=2, sticky="e")
-        ttk.Button(box, text=_tr("同步链接"), style="Small.TButton", command=self.sync_host_skills).grid(row=2, column=2, sticky="e")
-        repo = ttk.Frame(box, style="Card.TFrame")
-        repo.grid(row=4, column=1, columnspan=2, sticky="e")
+        self.divider(connections, row=1, column=0, columnspan=2, pady=9)
+        ttk.Button(connections, text=_tr("同步链接"), style="Small.TButton",
+                   command=self.sync_host_skills).grid(row=0, column=1, sticky="e")
+        repo = ttk.Frame(connections, style="Card.TFrame")
+        repo.grid(row=2, column=1, sticky="e")
         self.dot_repo_var = tk.StringVar()
         ttk.Entry(repo, textvariable=self.dot_repo_var, width=28, font=(self.mono, 9)).pack(side="left")
         ttk.Button(repo, text=_tr("保存"), style="Small.TButton", command=self.save_dot_repo).pack(side="left", padx=(6, 0))
-        self.divider(box, row=5, column=0, columnspan=3, pady=8)
-        ttk.Label(box, text=tr("界面语言", "Language"), style="CardH3.TLabel").grid(row=6, column=0, sticky="w")
-        self.language_box = ttk.Combobox(box, state="readonly", values=("简体中文", "English"), width=18)
-        self.language_box.set("English" if i18n.is_en() else "简体中文")
-        self.language_box.grid(row=6, column=2, sticky="e")
-        self.language_box.bind("<<ComboboxSelected>>",
-                               lambda event: self.change_language("en" if self.language_box.get() == "English" else "zh"))
-        import cli_updates
-        ttk.Button(box, text=_tr("查看 CLI 日志"), style="Small.TButton",
-                   command=lambda: self.run(cli_updates.open_log, self.say())).grid(row=6, column=1, sticky="e", padx=8)
         self.build_scorer_card(frame)
         self._system_prefilled = False
         self.prefill(self._read_system_fast, self._system_fast_loaded)

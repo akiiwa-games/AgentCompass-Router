@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 
+import i18n
 from i18n import translate as _tr
 import score_overview as so
 from score_radar import ScoreRadar
@@ -50,8 +51,10 @@ class ScoreEditor:
         self.score_search.bind('<Escape>', lambda e: self.score_filter.set(''))
         self.score_search.bind('<Down>', lambda e: self.scores_table.focus_set())
         self.score_filter.trace_add('write', lambda *_: self.filter_scores())
-        columns = [('model', _tr('模型'), 110, 'w')] + [(key, label, 44, 'center') for (key, _), label in
-                   zip(so.CATEGORIES, (_tr('创意'), _tr('编码'), _tr('审美'), _tr('工具')))]
+        widths = (82, 54, 66, 56) if i18n.is_en() else (44,) * 4
+        headings = (_tr('创意'), _tr('编码'), _tr('审美'), _tr('工具'))
+        columns = [('model', _tr('模型'), 110, 'w')] + [
+            (key, label, width, 'center') for (key, _), label, width in zip(so.CATEGORIES, headings, widths)]
         table_box, self.scores_table = self.tree(browser, columns, 10)
         table_box.pack(fill='both', expand=True)
         self.scores_table.column('model', stretch=True)
@@ -63,7 +66,7 @@ class ScoreEditor:
 
         def resize(event):
             # At the minimum window width switch to a name list. The plot still shows all values.
-            wide = event.width >= theme.px(795)
+            wide = event.width >= theme.px(900 if i18n.is_en() else 795)
             browser.outer.configure(width=min(theme.px(490), int(event.width * .45)) if wide else theme.px(223))
             self.scores_table.configure(displaycolumns='#all' if wide else ('model',))
         frame.bind('<Configure>', resize)
@@ -216,7 +219,7 @@ class ScoreEditor:
     def show_manual_current(self):
         row, target = self.manual_selection()
         draft = self.score_drafts.get(self.score_model, {})
-        base = so.prefill_level(row, target) if row and target else None
+        base = row.get('local', {}).get(target, so.prefill_level(row, target)) if row and target else None
         self._filling_level = True
         self.manual_level.set(draft.get(target, '' if base is None else str(base)) if row else '')
         self._filling_level = False
@@ -240,7 +243,7 @@ class ScoreEditor:
             return
         text = self.manual_level.get().strip()
         draft = self.score_drafts.setdefault(row['model'], {})
-        if not text or _level(text) is not None and _level(text) == so.prefill_level(row, target):
+        if not text or _level(text) == row.get('local', {}).get(target, object()):
             draft.pop(target, None)
         else:
             draft[target] = text

@@ -54,6 +54,9 @@ class ModelsTab:
         titles.pack(fill="x", pady=(0, 4))
         ttk.Label(titles, text="Harness", style="CardTiny.TLabel", width=19).pack(side="left")
         ttk.Label(titles, text=_tr("账号 / 状态"), style="CardTiny.TLabel", width=20).pack(side="left")
+        self.model_refresh_button = ttk.Button(titles, text=_tr("刷新模型"), style="Small.TButton",
+                                               command=lambda: self.refresh_model_availability(force=True))
+        self.model_refresh_button.pack(side="right", padx=(6, 0))
         ttk.Label(titles, text=_tr("已选模型 · 推理档位自动选择"), style="CardTiny.TLabel", width=1).pack(side="left", fill="x", expand=True)
         self.model_scroll = ScrollFrame(box, bg=theme.CARD)
         self.model_rows = self.model_scroll.body
@@ -588,9 +591,6 @@ class ModelsTab:
         self.cli_status_label.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.cli_update_button = ttk.Button(inner, text=_tr("检查更新"), style="SmallAccent.TButton", command=self.update_all_cli)
         self.cli_update_button.pack(side="right", padx=(6, 0))
-        self.model_refresh_button = ttk.Button(inner, text=_tr("刷新模型"), style="Small.TButton",
-                                               command=lambda: self.refresh_model_availability(force=True))
-        self.model_refresh_button.pack(side="right", padx=(6, 0))
         self.cli_progress_button = ttk.Button(inner, text=_tr("更新进度"), style="Small.TButton", command=self.open_updates)
         self.cli_progress_button.pack(side="right", padx=(6, 0))
         self.cli_log_button = ttk.Button(inner, text=_tr("更新日志"), style="Small.TButton", command=self.open_cli_log)

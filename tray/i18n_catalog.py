@@ -153,7 +153,7 @@ EN = {
     '快捷菜单没有变化': 'The quick menu did not change',
     '自动更新（每天）': 'Auto-update daily',
     '恢复默认参数': 'Reset parameters',
-    '查看 CLI 日志': 'CLI update log',
+    '界面语言': 'Language',
     '已载入预设「{0}」，保存后生效': 'Preset “{0}” loaded; save to apply',
     'CLI：{0} 已安装 · {1} 可更新': 'CLIs: {0} installed · {1} updates',
     'CLI：{0} 已安装 · 尚未检查更新': 'CLIs: {0} installed · updates not checked',
