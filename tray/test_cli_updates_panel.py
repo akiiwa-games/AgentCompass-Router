@@ -348,6 +348,15 @@ class PanelTests(unittest.TestCase):
                     mock.patch.object(radar, 'winfo_height', return_value=340):
                 radar.draw()
                 self.assertNotIn('economy', radar.handles)
+                # Returning to the handle must cancel even a non-rounded initial rating.
+                original = radar.levels['coding']
+                x, y = radar.handles['coding']
+                start = SimpleNamespace(x=round(x), y=round(y))
+                radar.press(start)
+                radar.motion(SimpleNamespace(x=radar.cx, y=radar.cy))
+                radar.release(start)
+                self.assertEqual(radar.levels['coding'], original)
+                self.assertFalse(panel.score_drafts)
                 for key, value in [('creativity', 1.4), ('coding', 2.5)]:
                     x, y = radar.handles[key]
                     radar.press(SimpleNamespace(x=x, y=y))

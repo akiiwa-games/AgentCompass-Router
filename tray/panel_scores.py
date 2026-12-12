@@ -117,12 +117,19 @@ class ScoreEditor:
         self.score_cancel.pack(side='right', padx=6)
         self.score_note = ttk.Label(actions, style='CardTiny.TLabel', width=1)
         self.score_note.pack(side='left', fill='x', expand=True)
-        self.score_radar = ScoreRadar(card, self.select_score_axis, lambda value: self.manual_level.set(f'{value:.1f}'))
+        self.score_radar = ScoreRadar(card, self.select_score_axis, self.drag_score)
         self.score_radar.pack(fill='both', expand=True)
         self.show_manual_current()
         self.load_scores()
 
-    def load_scores(self):
+    def drag_score(self, text):
+        self.manual_level.set(text)
+        if not text:  # Back at the starting point without a prior draft.
+            self.show_manual_current()
+
+    def load_scores(self, *, after_write=False):
+        if self.score_saving and not after_write:
+            return
         self.score_request += 1
         request = self.score_request
         def read():
@@ -327,7 +334,7 @@ class ScoreEditor:
                 self.score_drafts.pop(model, None)
                 self.status.set(result)
                 # Keep the editor locked until it holds the newly committed levels.
-                self.load_scores()
+                self.load_scores(after_write=True)
                 if self.models:
                     self.load_scoring_models()
             self.preview_scores()

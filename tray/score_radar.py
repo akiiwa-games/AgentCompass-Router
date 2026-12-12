@@ -91,16 +91,23 @@ class ScoreRadar(tk.Canvas):
         if key:
             self.select_axis(key)
             self.drag = (key, event.x, event.y)
+            self.previous = self.pending.get(key, '')
+            self.moved = False
 
     def motion(self, event):
         if not self.drag or not self.enabled:
             return
         key, x, y = self.drag
         if math.hypot(event.x-x, event.y-y) < theme.px(3):
+            if self.moved:
+                # Restore the exact draft, not a rounded point or the last value on the way back.
+                self.edit(self.previous)
+                self.moved = False
             return
+        self.moved = True
         angle = radar.axis_angle(self.axes.index(key), len(self.axes))
         distance = (event.x-self.cx)*math.cos(angle) + (event.y-self.cy)*math.sin(angle)
-        self.edit(round(4 * radar.clamp(distance / self.radius), 1))
+        self.edit(f'{4 * radar.clamp(distance / self.radius):.1f}')
 
     def release(self, event):
         self.motion(event)
