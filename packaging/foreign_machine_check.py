@@ -850,10 +850,12 @@ def verify_f04_quota_gate_scope_and_twins(ctx: dict):
     doc_plan = parse_json(res_plan.stdout)
     ranking = doc_plan.get("ranking") or []
     eligible = [c for c in ranking if not c.get("excluded") and c.get("score") is not None]
-    eligible_accounts = {(c.get("bundle") or {}).get("account") for c in eligible}
-    op.check("codex is in eligible candidates while quota-alias twin pi is excluded",
-             "codex" in eligible_accounts and "pi" not in eligible_accounts,
-             sorted(a for a in eligible_accounts if a))
+    shared = [c for c in eligible if c["bundle"]["account"] in {"codex", "pi"}]
+    owners = {(c["bundle"]["harness"], c["bundle"]["account"], c["capacity"]["quota_source"]) for c in shared}
+    routes = [(c["bundle"]["harness"], c["bundle"]["model"], c["bundle"]["effort"]) for c in shared]
+    op.check("Pi and Codex each launch their own bundles once and draw the same Codex quota",
+             owners == {("codex", "codex", "codex"), ("pi", "pi", "codex")} and len(routes) == len(set(routes)),
+             {"owners": list(owners), "routes": len(routes), "unique": len(set(routes))})
     agy_3p = [
         c for c in eligible
         if (c.get("bundle") or {}).get("account") == "antigravity"

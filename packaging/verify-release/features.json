@@ -47,7 +47,7 @@
       "name": "Quota, window scope, gate parity, control messages, model management & twin suppression",
       "harness": "packaging/foreign_machine_check.py::verify_f04_quota_gate_scope_and_twins",
       "behaviors": [
-        "Pi signed into the same Codex subscription account_id produces no twin bundles alongside codex",
+        "Pi and native Codex on the same subscription keep distinct launch accounts, a common Codex quota source and no duplicate (harness, model, effort)",
         "Antigravity 3p windows on a template-only host have positive capacity priced from the pool prior",
         "On Antigravity with 3p-weekly used up, a Gemini launch is allowed and a Claude-model launch is blocked by both routing and router_gate_hook",
         "A 5h window at its floor blocks a new launch for claude, codex, and claude-2 (100% blocks all; 75% blocks claude/claude-2 Pro 25% floor)",
