@@ -171,6 +171,11 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
 
     def change_language(self, lang):
         """Rebuild display widgets; preserve worker ownership and discard stale UI callbacks."""
+        if getattr(self, "score_saving", False) or getattr(self, "tuning_saving", False):
+            if "system" in self.built:
+                self.language_box.set("English" if i18n.is_en() else "简体中文")
+            self.status.set(_tr("正在保存，请完成后再切换语言"))
+            return
         lang = self.data_module().save_ui_language(lang)
         self.close_model_menu()
         cwd_dialog = getattr(self, "cwd_dialog", None)
@@ -705,7 +710,7 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
                            wraplength=theme.px(480), style="CardTiny.TLabel").pack()
         if not bind:
             return show, hide
-        widget.bind("<Enter>", show)
+        widget.bind("<Enter>", show, add="+")
         widget.bind("<Leave>", hide)
         widget.bind("<Button-1>", hide, add="+")
 

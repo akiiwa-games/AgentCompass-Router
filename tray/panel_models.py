@@ -67,6 +67,9 @@ class ModelsTab:
         self.load_models(initial=True)
 
     def load_models(self, initial=False):
+        if not initial and self.cli_auto_check.instate(["!disabled"]):
+            import cli_updates
+            self.cli_auto.set(cli_updates.get_auto_update())
         self.read_model_rows()
         self.load_cli(prefill=initial)
         self.load_boost()
@@ -598,7 +601,7 @@ class ModelsTab:
         actions.grid(row=0, column=1, sticky="e")
 
         def fit_toolbar(event):
-            compact = event.width < actions.winfo_reqwidth() + theme.px(290)
+            compact = event.width < actions.winfo_reqwidth() + self.cli_pill.winfo_reqwidth() + theme.px(330)
             summary.grid_configure(columnspan=2 if compact else 1)
             actions.grid_configure(row=1 if compact else 0, column=0 if compact else 1,
                                    columnspan=2 if compact else 1, pady=(5 if compact else 0, 0))
@@ -671,8 +674,24 @@ class ModelsTab:
     def set_cli_auto_update(self):
         import cli_updates
         enabled = bool(self.cli_auto.get())
-        self.run(lambda: cli_updates.set_auto_update(enabled), lambda value: self.status.set(
-            _tr("已开启每日 CLI 自动更新") if value else _tr("已关闭 CLI 自动更新")))
+        self.cli_auto_check.state(["disabled"])
+
+        def work():
+            try:
+                return cli_updates.set_auto_update(enabled)
+            except Exception as exc:
+                return exc
+
+        def done(value):
+            self.cli_auto_check.state(["!disabled"])
+            if isinstance(value, Exception):
+                self.cli_auto.set(not enabled)
+                self.status.set(_tr("操作失败：{0}").format(value))
+                return
+            self.cli_auto.set(value)
+            self.status.set(_tr("已开启每日 CLI 自动更新") if value else _tr("已关闭 CLI 自动更新"))
+
+        self.run(work, done)
 
     def set_cli_result_pill(self, result):
         if hasattr(self, "cli_pill"):

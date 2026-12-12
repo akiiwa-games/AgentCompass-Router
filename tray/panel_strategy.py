@@ -34,7 +34,8 @@ class StrategyTab(ScoreEditor):
                                                 text=_tr("展开评分依据与额度说明"), command=self.toggle_reference)
         self.reference_button.pack(anchor="w", pady=(12, 0))
         self.reference_box = self.ttk.Frame(scroll.body)
-        self._saved_tuning = {}
+        self._saved_tuning = getattr(self, "_saved_tuning", {})
+        self.tuning_saving = False
         self._tuning_request = 0
         self.load_strategy(initial=True)
 
@@ -74,18 +75,19 @@ class StrategyTab(ScoreEditor):
         numbers.pack(fill="x")
         ttk.Label(numbers, text=_tr("额度与轮换参数"), style="CardH3.TLabel").grid(row=0, column=0, columnspan=2, sticky="w",
                                                                           pady=(0, 8))
-        self.tuning_vars = {}
+        self.tuning_vars = getattr(self, "tuning_vars", {})
         for row, (key, label) in enumerate((("safety_margin_pct", _tr("周安全余量 %")), ("short_window_floor_pct", _tr("短窗底线 %")),
                                             ("rotate_after_carried_tokens", _tr("上下文轮换阈值"))), start=1):
             ttk.Label(numbers, text=label, style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=4)
-            var = tk.StringVar()
+            var = self.tuning_vars.get(key) or tk.StringVar()
             ttk.Entry(numbers, textvariable=var, width=11, font=(self.mono, STRATEGY_FIELD)).grid(
                 row=row, column=1, sticky="e", pady=4)
             self.tuning_vars[key] = var
         numbers.columnconfigure(0, weight=1)
         actions = ttk.Frame(box, style="Card.TFrame")
         actions.pack(fill="x", pady=(10, 0))
-        ttk.Button(actions, text=_tr("恢复默认参数"), style="Small.TButton", command=self.restore_tuning).pack(side="left")
+        self.strategy_reset = ttk.Button(actions, text=_tr("恢复默认参数"), style="Small.TButton", command=self.restore_tuning)
+        self.strategy_reset.pack(side="left")
         self.strategy_save = ttk.Button(actions, text=_tr("保存可调设置"), style="SmallAccent.TButton",
                                         command=self.save_tuning)
         self.strategy_save.pack(side="right")
@@ -134,19 +136,41 @@ class StrategyTab(ScoreEditor):
     def save_tuning(self):
         values = {key: value for key, var in self.tuning_vars.items()
                   if (value := var.get().strip()) and value != self._saved_tuning.get(key)}
-        self.run(lambda: self.data_module().save_tuning(values), self.say(lambda: self.tuning_saved(values)))
+        self.write_tuning(lambda: self.data_module().save_tuning(values), values)
 
-    def tuning_saved(self, submitted):
-        # Advance only the submitted fields. Later keystrokes must survive the readback.
-        self._saved_tuning.update(submitted)
-        self.load_strategy()
+    def write_tuning(self, write, submitted):
+        if self.tuning_saving:
+            return
+        self.tuning_saving = True
+        for button in (self.strategy_save, self.strategy_reset):
+            button.state(["disabled"])
+
+        def work():
+            try:
+                return write()
+            except Exception as exc:
+                return exc
+
+        def done(result):
+            self.tuning_saving = False
+            for button in (self.strategy_save, self.strategy_reset):
+                button.state(["!disabled"])
+            if isinstance(result, Exception):
+                self.status.set(_tr("操作失败：{0}").format(result))
+                return
+            # Advance the baseline before taking another save; keep subsequent keystrokes.
+            self._saved_tuning.update(submitted)
+            self.status.set(result)
+            self.load_strategy()
+
+        self.run(work, done)
 
     def restore_tuning(self):
         from tkinter import messagebox
 
         if messagebox.askyesno(TITLE, _tr("恢复默认路由参数？"), parent=self.root):
             replaced = {key: var.get().strip() for key, var in self.tuning_vars.items()}
-            self.run(lambda: self.data_module().restore_tuning(), self.say(lambda: self.tuning_saved(replaced)))
+            self.write_tuning(self.data_module().restore_tuning, replaced)
 
     # ---------- the four categories and the models' scores ----------
     def build_categories(self, frame):

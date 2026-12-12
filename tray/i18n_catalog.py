@@ -1,6 +1,10 @@
 """English display catalog; numbered placeholders are formatted after translation."""
 
 EN = {
+    "接口地址已在外部修改。密钥草稿仍使用原地址，请核对。": "Endpoint changed elsewhere. Check the original address kept with your key draft.",
+    "正在保存，请完成后再切换语言": "Wait for the save to finish before switching languages.",
+    "评分读取失败": "Could not read ratings",
+    "重新读取": "Reload",
     "已为 {0} 保存 {1} 项本机评分": "Saved {1} local ratings for {0}",
     "展开评分依据与额度说明": "Show scoring references and quota details",
     "收起评分依据与额度说明": "Hide scoring references and quota details",

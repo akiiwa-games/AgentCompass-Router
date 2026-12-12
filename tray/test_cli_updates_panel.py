@@ -311,6 +311,56 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(panel.scorer_model_var.get(), 'fourth')
         self.assertEqual(panel.scorer_url_var.get(), 'https://draft.example')
 
+    def test_key_draft_stays_with_its_endpoint_on_refresh(self):
+        panel = self.open()
+        panel.show('system')
+        def config(site):
+            return {'scorer_type': 'openai_compatible',
+                    'fields': {'openai_compatible': {'base_url': site, 'model': 'sample'}}}
+        panel.scorer_loaded(config('https://one.invalid'))
+        panel.scorer_key_var.set('unsaved')
+        panel.scorer_loaded(config('https://two.invalid'))
+        self.assertEqual(panel.scorer_form()[1:3], ('unsaved', 'https://one.invalid'))
+
+    def test_strategy_write_serializes_the_next_save_against_the_new_baseline(self):
+        panel = self.open()
+        panel.show('strategy')
+        key = 'safety_margin_pct'
+        panel.tuning_loaded({key: 5})
+        panel.tuning_vars[key].set('12')
+        panel.strategy_save.invoke()
+        done = panel.run.call_args.args[1]
+        panel.tuning_vars[key].set('5')
+        self.assertTrue(panel.strategy_save.instate(['disabled']))
+        done('saved')
+        panel.run.call_args.args[1]({key: 12})
+        with mock.patch.object(router_data, 'save_tuning') as save:
+            panel.strategy_save.invoke()
+            panel.run.call_args.args[0]()
+            save.assert_called_once_with({key: '5'})
+
+    def test_language_switch_waits_for_score_readback(self):
+        panel = self.open()
+        panel.show('scores')
+        panel.score_saving = True
+        panel.show('system')
+        panel.change_language('en')
+        self.assertEqual(i18n.get_language(), 'zh')
+        self.assertTrue(panel.score_saving)
+
+    def test_failed_score_readback_requires_reload_before_editing(self):
+        panel = self.open()
+        panel.show('scores')
+        panel.scores_loaded(router_data.score_overview(include_reference=False))
+        panel.score_saving = True
+        panel.load_scores(after_write=True)
+        panel.run.call_args.args[1](OSError('read failed'))
+        self.assertTrue(panel.score_input.instate(['disabled']))
+        panel.score_retry.invoke()
+        work, done = panel.run.call_args.args[:2]
+        done(work())
+        self.assertTrue(panel.score_input.instate(['!disabled']))
+
     def test_strategy_scores_headers_tooltips_and_manual_editor_round_trip(self):
         import user_scores
 

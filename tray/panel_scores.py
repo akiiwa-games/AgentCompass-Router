@@ -41,6 +41,7 @@ class ScoreEditor:
         head.pack(fill='x', pady=(0, 8))
         self.score_count = ttk.Label(head, style='CardH3.TLabel', text=_tr('模型'))
         self.score_count.pack(side='left')
+        self.score_retry = ttk.Button(head, text=_tr('重新读取'), style='Tiny.TButton', command=self.load_scores)
         ttk.Checkbutton(head, text=_tr('仅本机修改'), variable=self.score_local_only,
                         command=self.filter_scores).pack(side='right')
         search = ttk.Frame(browser, style='Card.TFrame')
@@ -142,15 +143,19 @@ class ScoreEditor:
             if request != self.score_request:
                 return
             if isinstance(data, Exception):
-                self.score_saving = False
+                # A successful write may have invalidated every value in the previous snapshot.
+                self.scores_loaded({})
+                self.score_retry.pack(side='left', padx=4)
+                self.score_empty.configure(text=_tr('评分读取失败'))
                 self.status.set(_tr('读取失败：{0}').format(data))
-                self.show_manual_current()
             else:
                 self.scores_loaded(data)
         self.run(read, apply)
 
     def scores_loaded(self, data):
         self.score_saving = False
+        self.score_retry.pack_forget()
+        self.score_empty.configure(text=_tr('未找到匹配的模型'))
         self.all_score_rows = (data or {}).get('models') or []
         self.filter_scores()
 
@@ -271,6 +276,11 @@ class ScoreEditor:
             draft[target] = text
         if not draft:
             self.score_drafts.pop(row['model'])
+            if self.score_local_only.get() and not local:
+                # Do not redirect continued typing to a different model.
+                self.scores_table.focus_set()
+                self.filter_scores()
+                return
         self.scores_table.set(self.scores_table.selection()[0], 'model', self.score_label(row))
         self.preview_scores()
 

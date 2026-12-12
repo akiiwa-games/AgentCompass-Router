@@ -45,11 +45,12 @@ class SystemTab:
                    command=self.sync_host_skills).grid(row=0, column=1, sticky="e")
         repo = ttk.Frame(connections, style="Card.TFrame")
         repo.grid(row=2, column=1, sticky="e")
-        self.dot_repo_var = tk.StringVar()
+        self.dot_repo_var = getattr(self, "dot_repo_var", None) or tk.StringVar()
         ttk.Entry(repo, textvariable=self.dot_repo_var, width=28, font=(self.mono, 9)).pack(side="left")
         ttk.Button(repo, text=_tr("保存"), style="Small.TButton", command=self.save_dot_repo).pack(side="left", padx=(6, 0))
         self.build_scorer_card(frame)
-        self._saved_repo = ""
+        self._saved_repo = getattr(self, "_saved_repo", "")
+        self._startup_request = 0
         self._repo_request = self._scorer_request = 0
         self.load_system(initial=True)
 
@@ -272,7 +273,11 @@ class SystemTab:
         previous = submitted[0] if submitted else self.scorer_config.get("scorer_type")
         saved = submitted[1:] if submitted and selected == previous else self.saved_scorer_values(selected)
         keep = [var for var, value in zip(self.scorer_vars, saved) if var.get() != (value or "")]
+        # A typed key and its intended recipient are one edit, even within a provider.
         self.scorer_config = config or {}
+        if self.scorer_key_var in keep and self.scorer_url_var.get() != self.saved_scorer_values(selected)[1]:
+            keep.append(self.scorer_url_var)
+            self.scorer_result.configure(text=_tr("接口地址已在外部修改。密钥草稿仍使用原地址，请核对。"))
         if not keep and (not self.scorer_type_box.get() or selected == previous):
             type_id = self.scorer_config.get("scorer_type")
             label = next((row[1] for row in self.scorer_types if row[0] == type_id), self.scorer_types[0][1])
@@ -367,14 +372,20 @@ class SystemTab:
         read(lambda: (self.data_module().dot_details(), self._read_scorer_safe()), apply)
         if initial and not self.prebuilding:
             self.prefill(self._read_version_safe, self.ac_version_loaded)
-        self.run(
-            lambda: (deploy.startup_enabled(), self._read_version_safe(network=True)),
-            lambda pair: (self.autostart_var.set(bool(pair[0])), self.ac_version_loaded(pair[1])),
-        )
+        self._startup_request += 1
+        request = self._startup_request
+
+        def version_loaded(pair):
+            if request == self._startup_request:
+                self.autostart_var.set(bool(pair[0]))
+            self.ac_version_loaded(pair[1])
+
+        self.run(lambda: (deploy.startup_enabled(), self._read_version_safe(network=True)), version_loaded)
 
     def toggle_tray_autostart(self):
         import deploy
 
+        self._startup_request += 1
         on = bool(self.autostart_var.get())
 
         def work():

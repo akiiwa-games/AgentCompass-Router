@@ -5,6 +5,7 @@ import math
 import tkinter as tk
 
 import radar_chart as radar
+import score_overview
 import ui_theme as theme
 
 
@@ -57,7 +58,7 @@ class ScoreRadar(tk.Canvas):
                 self.handles[key] = (x, y)
             self.create_line(self.cx, self.cy, x, y, fill='#A5B4FC' if active else '#C7D2FE')
             value = self.economy if locked else self.levels.get(key)
-            label = '—' if value is None else f'{value:.0%}' if locked else f'{value:.1f}'
+            label = f'{value:.0%}' if locked and value is not None else score_overview.level_text(value)
             if active:
                 r = k(10)
                 self.create_oval(x-r, y-r, x+r, y+r, fill=theme.SELECTED, outline='')
