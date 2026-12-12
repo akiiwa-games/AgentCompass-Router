@@ -34,7 +34,7 @@ python -X utf8 packaging/verify_release.py
 This runs:
 - `packaging/foreign_machine_check.py`: builds the wheel, installs into a clean venv, and executes `F01`–`F11` across foreign profiles (`--only F10` runs one feature; F09 always runs).
 - `packaging/zero_dispatch_check.py`: verifies every dispatch surface (`D01`–`D13`) from the installed wheel.
-- Pytest behavior & regression suites across `agentcompass/`, `setup/`, `skills/agent-compass/`, `tray/`, and `audit/`.
+- One `pytest -n auto` regression from the repository root, then the separate Usage Float tests when installed.
 
 ### 2. Installer check before a tag (GitHub Windows runner)
 

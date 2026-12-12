@@ -10,7 +10,7 @@ Runs the full pre-release verification suite:
      (audit/gateway_coverage.py)
   4. The release ships the published reference set of its data schema, and every released reader of that schema
      accepts it (`agentcompass data publish --check --release` and `--check-released`, as the release workflow runs them)
-  5. Unit/regression suites across setup/, skills/agent-compass/scripts/, tray/, and usage-float/
+  5. One repository-wide pytest regression, then usage-float/ when installed
   6. The installer's install -> use -> uninstall check is not run here: it runs on a GitHub Windows runner (the
      `installer-check` job of release.yml; before a tag: `gh workflow run release.yml --ref <pushed branch>`).
      Optional by hand: real Windows Sandbox installer + tray verification (W01, --with-windows-sandbox)
@@ -30,7 +30,7 @@ ROOT = HERE.parent
 USAGE_FLOAT_DIR = ROOT / "usage-float"
 
 
-REQUIRED_MODULES = ("pystray", "PIL", "psutil", "pytest")
+REQUIRED_MODULES = ("pystray", "PIL", "psutil", "pytest", "xdist")
 
 
 def _check_interpreter() -> str:
@@ -95,9 +95,7 @@ def main(argv=None) -> int:
                            [py, "-X", "utf8", str(public_data), "publish", "--check", "--release"]))
     steps.append(_run_step("released readers accept it (data publish --check-released)",
                            [py, "-X", "utf8", str(public_data), "publish", "--check-released"]))
-    steps.append(_run_step("pytest setup/", [py, "-X", "utf8", "-m", "pytest", "setup", "-q"]))
-    steps.append(_run_step("pytest skills/agent-compass/scripts/", [py, "-X", "utf8", "-m", "pytest", "skills/agent-compass/scripts", "-q"]))
-    steps.append(_run_step("pytest tray/", [py, "-X", "utf8", "-m", "pytest", "tray", "-q"]))
+    steps.append(_run_step("pytest -n auto", [py, "-X", "utf8", "-m", "pytest", "-n", "auto"]))
     if USAGE_FLOAT_DIR.is_dir():
         steps.append(_run_step("pytest usage-float/", [py, "-X", "utf8", "-m", "pytest", "-q"], cwd=USAGE_FLOAT_DIR))
 
