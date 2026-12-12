@@ -839,7 +839,8 @@ class LanguageTests(unittest.TestCase):
 
         i18n.set_language("en")
         self.assertEqual([p[1] for p in router_window.PAGES],
-                         ["Decision Compass", "Quota Monitor", "Model Settings", "Hosted Services"])
+                         ["Decision Compass", "Quota Monitor", "Hosted Services", "Manage Models",
+                          "Local Scores", "Routing Policy", "System Settings"])
         self.assertEqual(radar_chart.DNA_AXES[0][1], "Creativity")
         self.assertEqual([a[1] for a in radar_chart.DNA_AXES[:4]],
                          ["Creativity", "Coding", "Aesthetics", "Tool Operation"])
@@ -890,13 +891,21 @@ class LanguageTests(unittest.TestCase):
             root.update_idletasks()
             self.assertEqual(json.loads((self.directory / "ui-settings.json").read_text()), {"language": "en"})
             self.assertEqual([panel.nav[key][2].cget("text") for key, _, _ in router_window.PAGES],
-                             ["Decision Compass", "Quota Monitor", "Model Settings", "Hosted Services"])
-            self.assertEqual((panel.current, panel.current_setting), ("policy", "system"))
+                             [label for _, label, _ in router_window.PAGES])
+            self.assertEqual(panel.current, "system")
+            side = panel.nav["system"][0].master
+            self.assertEqual([w.cget("text") for w in side.winfo_children() if isinstance(w, panel.tk.Label)],
+                             ["Overview", "Settings"])
+            # Ask Tk for the natural size (including group gaps) without mapping a desktop window.
+            side.pack_propagate(True)
+            root.update_idletasks()
+            self.assertLessEqual(side.winfo_reqheight(), root.minsize()[1])
+            self.assertLessEqual(side.winfo_reqwidth(), int(side.cget("width")))
             self.assertEqual(panel.status.get(), "Language switched to English")
             self.assertIn("Custom OpenAI-compatible endpoint", panel.scorer_type_box.cget("values"))
             panel.change_language("zh")
             root.update_idletasks()
-            self.assertEqual(panel.nav["policy"][2].cget("text"), "模型设置")
+            self.assertEqual(panel.nav["models"][2].cget("text"), "模型管理")
             self.assertEqual(panel.language_box.get(), "简体中文")
             self.assertEqual(panel.status.get(), "已切换界面语言为简体中文")
             # A result from the previous widget generation must not touch destroyed controls.
@@ -945,9 +954,9 @@ class LanguageTests(unittest.TestCase):
             self.assertEqual(panel.radar.axes[0][1], "Creativity")
             self.assertEqual(panel.radar_title.cget("text"), "Capabilities & Quota")
             self.assertFalse(hasattr(panel, "mode_switch"))
-            for page in ("quota", "plugins", "policy"):
+            for page in ("quota", "plugins"):
                 panel.show(page)
-            for setting, _ in panel_widgets.SETTINGS:
+            for setting in router_window.SETTINGS:
                 panel.show_setting(setting)
                 if setting == "strategy":
                     self.assertEqual(set(panel.tuning_vars),
@@ -977,21 +986,37 @@ class LanguageTests(unittest.TestCase):
             with mock.patch.object(panel, "schedule_prebuild") as again:
                 for _ in range(10):
                     panel.prebuild_next()
-            # One page or setting per idle slot, each laid out under the page on screen; then it stops.
+            # One page per idle slot, each laid out under the page on screen; then it stops.
             self.assertEqual(panel.built, {key for key, _, _ in router_window.PAGES})
-            self.assertEqual(panel.settings_built, {key for key, _ in panel_widgets.SETTINGS})
-            self.assertEqual(again.call_count, 5)
+            self.assertEqual(again.call_count, len(panel.pages) - 1)
+            self.assertTrue(panel.prebuild_finished)
             self.assertEqual(panel.current, "scoring")
-            self.assertTrue(all(panel.pages[key]._page_hidden for key in ("quota", "policy", "plugins")))
+            self.assertTrue(all(panel.pages[key]._page_hidden for key in panel.built - {"scoring"}))
             panel.show("quota")
             panel.show("scoring")
             # Covered, not unmapped: coming back never re-places and re-shows every native window of the page.
             self.assertEqual(panel.pages["quota"].winfo_manager(), "place")
             self.assertTrue(panel.pages["quota"]._page_hidden)
-            panel.show("policy")
-            panel.show_setting("strategy")
-            self.assertEqual(panel.setting_frames["models"].winfo_manager(), "place")
-            self.assertTrue(panel.setting_frames["models"]._page_hidden)
+            with mock.patch.object(panel, "load_scores") as scores, mock.patch.object(panel, "load_strategy") as strategy:
+                panel.show_setting("scores")
+                self.assertIs(panel.page_stack.current, panel.pages["scores"])
+                scores.assert_called_once_with()
+                strategy.assert_not_called()
+                with mock.patch.object(panel.nav["strategy"][0], "focus_set") as focus:
+                    panel.step_nav("scores", 1)
+                focus.assert_called_once_with()
+                self.assertEqual(panel.current, "strategy")
+                self.assertEqual([key for key, (row, _, _) in panel.nav.items() if int(row.cget("takefocus"))],
+                                 ["strategy"])
+                self.assertTrue(panel.pages["scores"]._page_hidden)
+                strategy.assert_called_once_with()
+                with mock.patch.object(root, "deiconify"), mock.patch.object(root, "lift"), mock.patch.object(root, "focus_force"):
+                    panel.hide()
+                    panel.reveal()
+                panel.show_setting("scores")
+                # Neither a resident reopen nor a revisit should reset an already open editor.
+                scores.assert_called_once_with()
+                strategy.assert_called_once_with()
             errors.assert_not_called()
 
     def test_a_page_built_underneath_reads_its_data_off_the_ui_thread(self):
@@ -1025,12 +1050,11 @@ class LanguageTests(unittest.TestCase):
 
 @pytest.mark.slow
 class WindowHelperTests(unittest.TestCase):
-    def test_layout_keeps_the_tray_page_keys(self):
+    def test_settings_have_direct_page_keys(self):
         import router_window
-        import panel_widgets
 
-        self.assertEqual([p[0] for p in router_window.PAGES], ["scoring", "quota", "policy", "plugins"])
-        self.assertEqual([s[0] for s in panel_widgets.SETTINGS], ["models", "strategy", "system"])
+        self.assertEqual([p[0] for p in router_window.PAGES],
+                         ["scoring", "quota", "plugins", "models", "scores", "strategy", "system"])
 
     def test_matching_preset_marks_the_saved_strategy(self):
         import panel_strategy

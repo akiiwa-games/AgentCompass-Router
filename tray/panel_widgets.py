@@ -1,8 +1,6 @@
 """Helpers and widgets shared by the pages of the AgentCompass panel (router_window)."""
 from __future__ import annotations
 
-from i18n import LocalizedSequence
-
 import contextlib
 import ctypes
 import sys
@@ -14,9 +12,7 @@ import ui_theme as theme
 
 
 TITLE = "AgentCompass"
-SETTINGS = (("models", "模型与加权"), ("strategy", "评分与能力"), ("system", "系统选项"))
-SETTINGS = LocalizedSequence(SETTINGS)
-TRACK = "#E2E8F0"  # segmented switch track on the page background
+TRACK = "#E2E8F0"  # quota usage track
 
 
 def log_error(exc: BaseException) -> None:

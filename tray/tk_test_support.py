@@ -105,7 +105,7 @@ def reset_tk_root(root, case=None):
             root.after_cancel(after_id)
         except Exception:
             pass
-    for seq in ("<<PanelResult>>", "<Button-1>", "<Configure>", "<MouseWheel>"):
+    for seq in ("<<PanelResult>>", "<<PrevWindow>>", "<Button-1>", "<Configure>", "<MouseWheel>"):
         try:
             root.unbind(seq)
         except Exception:

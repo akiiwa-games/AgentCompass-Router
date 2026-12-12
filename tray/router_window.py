@@ -3,8 +3,7 @@
 Runs as its own pythonw process, like the network and update windows, so the tray thread never waits on it.
 The tray starts that process hidden (prewarm) so its pages are built before the first open; closing the window
 only hides it, and open_window() shows it again. All reads and actions run on worker threads.
-The first two pages only watch; everything that changes how the router chooses lives on the settings page.
-This module holds the process plumbing and the window shell; each page and settings tab is a panel_* mixin.
+This module holds the process plumbing and the window shell; the panel_* mixins build its pages.
 """
 from __future__ import annotations
 
@@ -27,18 +26,22 @@ import ui_theme as theme
 import i18n
 from panel_scoring import ScoringPage
 from panel_quota import QuotaPage
-from panel_policy import PolicyPage
+from panel_policy import PolicyPage, SETTINGS, SETTING_ALIASES
 from panel_models import ModelsTab
 from panel_strategy import StrategyTab
 from panel_system import SystemTab
 from panel_plugins import PluginsPage
-from panel_widgets import SETTINGS, TITLE, freeze_redraw
+from panel_widgets import TITLE, freeze_redraw
 import panel_widgets
 
 _process = None
 SHOW_EVENT = "Local\\AgentCompassWindowShow"  # created by the window process; open_window() sets it to show it
-PAGES = (("scoring", "决策罗盘", "◎"), ("quota", "额度监控", "▤"), ("policy", "模型设置", "⚙"), ("plugins", "托盘托管", "▦"))
-PAGES = LocalizedSequence(PAGES)
+PAGE_GROUPS = (
+    ("运行概览", {"scoring": ("决策罗盘", "◎"), "quota": ("额度监控", "▤"), "plugins": ("托盘托管", "▦")}),
+    ("设置", SETTINGS),
+)
+PAGES = LocalizedSequence((key, label, glyph) for _, group in PAGE_GROUPS for key, (label, glyph) in group.items())
+EDITORS = {"scores", "strategy", "system"}  # Re-reading a visited editor replaces unsaved input.
 
 
 def _kernel32():
@@ -133,8 +136,8 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         self._version_checked_at = time.monotonic()
         self._version_superseded = False
         self._superseded_notified = False
-        self.stale = set()  # built pages to read again when next raised, after the window was hidden
         root.bind("<<PanelResult>>", lambda e: self.drain_results())
+        root.bind("<<PrevWindow>>", self.tab_back)
         root.bind("<Button-1>", lambda e: self.close_model_menu(), add="+")
         with freeze_redraw(self.root):
             self.build_shell(page)
@@ -163,7 +166,9 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         for key, _, _ in PAGES:
             self.pages[key] = ttk.Frame(self.content)  # stacked by page_stack on first show or by prebuild_next()
         self.built = set()
-        self.show(page if page in self.pages else "scoring")
+        self.stale = set()
+        self.prebuild_finished = False
+        self.show(page if page in self.pages or page in SETTING_ALIASES else "scoring")
 
     def change_language(self, lang):
         """Rebuild display widgets; preserve worker ownership and discard stale UI callbacks."""
@@ -172,7 +177,7 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         cwd_dialog = getattr(self, "cwd_dialog", None)
         if cwd_dialog is not None and cwd_dialog.winfo_exists():
             cwd_dialog.destroy()
-        page, setting = self.current, getattr(self, "current_setting", "system")
+        page = self.current
         dialog = getattr(self, "boost_dialog", None)
         if dialog is not None and dialog.winfo_exists():
             dialog.destroy()
@@ -183,7 +188,6 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             for name in ("quota_shape", "account_shape", "_cards_cache", "model_shape", "model_widgets", "model_inventory"):
                 self.__dict__.pop(name, None)
             self._dna_redraw_pending = False
-            self._initial_setting = setting
             self.build_shell(page)
         if self.prebuild:
             self.schedule_prebuild()
@@ -346,15 +350,18 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         page = self.pages[self.current]
         page._page_hidden = True  # Tk still counts a withdrawn window's widgets as mapped
         page_stack.notify(page, False)
-        self.stale = set(self.built)
+        self.stale.update(self.built - EDITORS)
         self.trim_due = True
 
     def reveal(self):
         """Show the window again: read the page on screen afresh, then bring the window to the front."""
         was_hidden = self.hidden()
-        self.stale.update(self.built - {self.current})
-        self.stale.discard(self.current)
-        self.refresh_page(self.current)
+        self.stale.update(self.built - EDITORS)
+        if self.current in self.stale:
+            self.stale.discard(self.current)
+            self.refresh_page(self.current)
+        elif self.current == "system":
+            self.load_system(skip_fast=True)  # version and autostart, not the editable fields
         if was_hidden:
             self.root.deiconify()
             page = self.pages[self.current]
@@ -366,8 +373,10 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
     def refresh_page(self, key):
         if key == "quota":
             self._cards_cache = None
-        {"scoring": self.load_ledger, "quota": self.load_quota, "policy": self.load_policy,
-         "plugins": self.load_plugins}[key]()
+        if key in SETTINGS:
+            getattr(self, f"load_{key}")()
+        else:
+            {"scoring": self.load_ledger, "quota": self.load_quota, "plugins": self.load_plugins}[key]()
 
     def trim_memory(self):
         """While hidden, hand the working set back to Windows; pages fault back in when the window shows."""
@@ -474,7 +483,7 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         brand = tk.Frame(side, bg=theme.INK)
-        brand.pack(fill="x", padx=14, pady=(16, 18))
+        brand.pack(fill="x", padx=(k(12), k(4)), pady=(k(16), k(6)))
         logo = tk.Canvas(brand, width=k(26), height=k(26), bg=theme.INK, highlightthickness=0)
         logo.pack(side="left")
         try:
@@ -486,12 +495,17 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         except Exception as exc:
             panel_widgets.log_error(exc)
         tk.Label(brand, text="AgentCompass", bg=theme.INK, fg="#FFFFFF",
-                 font=(theme.FONT, 11, "bold")).pack(side="left", padx=8)
+                 font=(theme.FONT, 11, "bold")).pack(side="left", padx=(k(7), 0))
         self.nav = {}
+        groups = {next(iter(group)): _tr(title) for title, group in PAGE_GROUPS}
         for key, label, glyph in PAGES:
+            if key in groups:
+                heading = tk.Label(side, text=groups[key], bg=theme.INK, fg=theme.FAINT, font=(theme.FONT, 9, "bold"))
+                heading.pack(anchor="w", padx=k(18), pady=(k(16), k(4)))
             # Glyphs differ in advance width, so each sits centred in a fixed cell and every label starts at one x.
-            row = tk.Frame(side, bg=theme.INK, cursor="hand2")
-            row.pack(fill="x", padx=8, pady=1)
+            row = tk.Frame(side, bg=theme.INK, cursor="hand2", highlightthickness=k(1),
+                           highlightbackground=theme.INK, highlightcolor=theme.ACCENT_SOFT)
+            row.pack(fill="x", padx=k(8), pady=k(1))
             row.columnconfigure(0, minsize=k(30))
             icon = tk.Label(row, text=glyph, anchor="center", bg=theme.INK, fg="#CBD5E1", font=(theme.FONT, 10),
                             pady=7, cursor="hand2")
@@ -499,16 +513,40 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             text = tk.Label(row, text=label, anchor="w", bg=theme.INK, fg="#CBD5E1", font=(theme.FONT, 10),
                             pady=7, cursor="hand2")
             text.grid(row=0, column=1, sticky="w", padx=(6, 0))
+            row.bind("<Up>", lambda e, k=key: self.step_nav(k, -1))
+            row.bind("<Down>", lambda e, k=key: self.step_nav(k, 1))
+            row.bind("<<NextWindow>>", self.tab_into_page)
+            for sequence in ("<Return>", "<space>"):
+                row.bind(sequence, lambda e, k=key: self.activate_nav(k))
             for widget in (row, icon, text):
-                widget.bind("<Button-1>", lambda e, k=key: self.show(k))
+                widget.bind("<Button-1>", lambda e, k=key: self.activate_nav(k))
                 widget.bind("<Enter>", lambda e, k=key: self.hover_nav(k, e))
                 widget.bind("<Leave>", lambda e, k=key: self.hover_nav(k, e))
             self.nav[key] = (row, icon, text)
         self.current = None
 
+    def activate_nav(self, key):
+        self.nav[key][0].focus_set()
+        self.show(key)
+
+    def step_nav(self, key, delta):
+        keys = list(self.nav)
+        self.activate_nav(keys[(keys.index(key) + delta) % len(keys)])
+
+    # Tk's focus traversal still sees covered pages. The raised page is last in stacking order.
+    def tab_into_page(self, event):
+        target = self.pages[self.current].tk_focusNext()
+        self.root.tk.call("tk::TabToWindow", target)
+        return "break"
+
+    def tab_back(self, event):
+        if not page_stack.shown(event.widget.tk_focusPrev()):
+            self.nav[self.current][0].focus_set()
+            return "break"
+
     def paint_nav(self, key, bg, fg, bold=False):
         row, icon, text = self.nav[key]
-        row.configure(bg=bg)
+        row.configure(bg=bg, highlightbackground=bg, takefocus=key == self.current)
         icon.configure(bg=bg, fg=fg)
         text.configure(bg=bg, fg=fg, font=(theme.FONT, 10, "bold" if bold else "normal"))
 
@@ -523,21 +561,30 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         inside = under is not None and under in self.nav[key]
         self.paint_nav(key, "#1E293B" if inside else theme.INK, "#CBD5E1")
 
+    def build_page(self, key):
+        page = self.pages[key]
+        self.built.add(key)
+        if key in SETTINGS:
+            self.build_setting(key, page)
+        else:
+            getattr(self, f"build_{key}")(page)
+
     def show(self, key):
         """Raise one page over the others; a page is built unmapped on its first show, so it appears complete."""
+        key = SETTING_ALIASES.get(key, key)
         if key == self.current:
             return
+        self.close_model_menu()
         already_built = key in self.built
         self.current = key
         for name in self.nav:
             active = name == key
             self.paint_nav(name, theme.ACCENT if active else theme.INK, "#FFFFFF" if active else "#CBD5E1", active)
         if not already_built:
-            self.built.add(key)
-            getattr(self, f"build_{key}")(self.pages[key])
-        elif (key in self.stale or key == "quota") and key != 'plugins':
+            self.build_page(key)
+        elif (key in self.stale or key == "quota") and key != "plugins":
             self.refresh_page(key)
-        elif key == "policy" and "models" in getattr(self, "settings_built", ()):
+        elif key == "models":
             if time.monotonic() - getattr(self, "_models_loaded_at", 0.0) >= 5.0:
                 self.read_model_rows()
                 self.load_boost()
@@ -565,23 +612,14 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         built on its first click froze the window for 0.5-1 s; built ahead, one page per idle slot, it doesn't."""
         self.prebuilding = True
         try:
-            for key, _, _ in PAGES:
-                if key not in self.built:
-                    self.built.add(key)
-                    self.stale.add(key)
-                    getattr(self, f"build_{key}")(self.pages[key])
-                    self.page_stack.prepare(self.pages[key])
-                    break
-            else:
-                key = next((key for key, _ in SETTINGS if key not in self.settings_built), None)
-                if key is None:
-                    self.prebuild_finished = True
-                    self.trim_due = True  # a warm window built everything before anyone opened it
-                    return
-                self.settings_built.add(key)
-                self.stale.add("policy")
-                getattr(self, f"build_setting_{key}")(self.setting_frames[key])
-                self.setting_stack.prepare(self.setting_frames[key])
+            key = next((key for key in self.pages if key not in self.built), None)
+            if key is None:
+                self.prebuild_finished = True
+                self.trim_due = True  # a warm window built everything before anyone opened it
+                return
+            self.build_page(key)
+            self.stale.add(key)  # read this page alone when it is first opened
+            self.page_stack.prepare(self.pages[key])
         except Exception as exc:
             panel_widgets.log_error(exc)
             return

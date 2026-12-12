@@ -1,4 +1,4 @@
-"""The three model-settings pages, through real Tk controls and mocked installers."""
+"""Settings pages, through real Tk controls and mocked installers."""
 import gc
 import sys
 import tempfile
@@ -85,17 +85,15 @@ class PanelTests(unittest.TestCase):
         self.panel = panel
         return panel
 
-    def test_three_tabs_and_legacy_links_redirect_to_the_new_pages(self):
+    def test_legacy_links_open_the_destination_from_another_page(self):
         panel = self.open()
-        self.assertEqual([key for key, _ in panel_widgets.SETTINGS], ['models', 'strategy', 'system'])
-        self.assertEqual(panel.current_setting, 'models')
-        for key in ('accounts', 'boost', 'cli'):
+        self.assertEqual(panel.current, 'models')  # --page policy
+        for key in ('accounts', 'boost', 'cli', 'tuning', 'dna'):
+            panel.show('quota')
             panel.show_setting(key)
-            self.assertEqual(panel.current_setting, 'models')
-        for key in ('tuning', 'dna'):
-            panel.show_setting(key)
-            self.assertEqual(panel.current_setting, 'strategy')
-        self.assertEqual(set(panel.setting_frames), {'models', 'strategy', 'system'})
+            self.assertEqual(panel.current, 'strategy' if key in ('tuning', 'dna') else 'models')
+        panel.show('policy')
+        self.assertEqual(panel.current, 'models')
 
     def test_home_shows_cli_summary_and_daily_toggle_without_installing_on_entry(self):
         with mock.patch.object(cli_updates, 'update_all') as installer:
@@ -107,16 +105,15 @@ class PanelTests(unittest.TestCase):
             panel.show_setting('models')
             installer.assert_not_called()
 
-    def test_english_home_and_language_switch_preserve_the_selected_new_tab(self):
+    def test_english_home_and_language_switch_preserve_the_selected_page(self):
         panel = self.open()
         panel.change_language('en')
-        self.assertEqual(panel.nav['policy'][2].cget('text'), 'Model Settings')
-        self.assertEqual(panel.setting_switch.buttons['models'].cget('text'), 'Models & Boost')
-        self.assertEqual(panel.setting_switch.buttons['strategy'].cget('text'), 'Scores & Capabilities')
+        self.assertEqual(panel.nav['models'][2].cget('text'), 'Manage Models')
+        self.assertEqual(panel.nav['models'][0].cget('bg'), router_window.theme.ACCENT)
         self.assertEqual(panel.cli_auto_check.cget('text'), 'Auto-update daily')
         panel.cli_loaded(CLI_ROWS)
         self.assertEqual(panel.cli_status.get(), 'CLIs: 1 installed · 1 updates')
-        self.assertEqual(panel.current_setting, 'models')
+        self.assertEqual(panel.current, 'models')
 
     def test_catalog_refresh_discards_late_snapshots_and_reads_concurrent_settings(self):
         panel = self.open()
