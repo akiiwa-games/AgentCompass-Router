@@ -41,7 +41,6 @@ PAGE_GROUPS = (
     ("设置", SETTINGS),
 )
 PAGES = LocalizedSequence((key, label, glyph) for _, group in PAGE_GROUPS for key, (label, glyph) in group.items())
-EDITORS = {"scores", "strategy", "system"}  # Re-reading a visited editor replaces unsaved input.
 
 
 def _kernel32():
@@ -350,18 +349,15 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         page = self.pages[self.current]
         page._page_hidden = True  # Tk still counts a withdrawn window's widgets as mapped
         page_stack.notify(page, False)
-        self.stale.update(self.built - EDITORS)
+        self.stale.update(self.built)
         self.trim_due = True
 
     def reveal(self):
         """Show the window again: read the page on screen afresh, then bring the window to the front."""
         was_hidden = self.hidden()
-        self.stale.update(self.built - EDITORS)
-        if self.current in self.stale:
-            self.stale.discard(self.current)
-            self.refresh_page(self.current)
-        elif self.current == "system":
-            self.load_system(skip_fast=True)  # version and autostart, not the editable fields
+        self.stale.update(self.built)
+        self.stale.discard(self.current)
+        self.refresh_page(self.current)
         if was_hidden:
             self.root.deiconify()
             page = self.pages[self.current]
@@ -371,6 +367,8 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         self.root.focus_force()
 
     def refresh_page(self, key):
+        if key == "scores" and self.score_saving:
+            return  # Only the pending write's readback may unlock the editor.
         if key == "quota":
             self._cards_cache = None
         if key in SETTINGS:

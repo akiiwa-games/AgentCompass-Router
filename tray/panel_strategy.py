@@ -34,6 +34,9 @@ class StrategyTab(ScoreEditor):
                                                 text=_tr("展开评分依据与额度说明"), command=self.toggle_reference)
         self.reference_button.pack(anchor="w", pady=(12, 0))
         self.reference_box = self.ttk.Frame(scroll.body)
+        self._saved_tuning = {}
+        self._tuning_request = 0
+        self.load_strategy(initial=True)
 
     def toggle_reference(self):
         box = self.reference_box
@@ -87,20 +90,32 @@ class StrategyTab(ScoreEditor):
                                         command=self.save_tuning)
         self.strategy_save.pack(side="right")
 
-        self.prefill(lambda: self.data_module().read_tuning(), self.tuning_loaded)
+    def load_strategy(self, initial=False):
+        self._tuning_request += 1
+        request = self._tuning_request
 
-    def load_strategy(self):
-        self.run(lambda: self.data_module().read_tuning(), self.tuning_loaded)
+        def apply(tuning):
+            if request == self._tuning_request:
+                self.tuning_loaded(tuning)
+
+        read = self.prefill if initial else self.run
+        read(lambda: self.data_module().read_tuning(), apply)
         if self.reference_box.winfo_manager():
             self.load_reference()
 
     def tuning_loaded(self, tuning):
+        # Merge at delivery, not request time: the user may have typed while a read was pending.
+        for key, var in self.tuning_vars.items():
+            value = "" if tuning.get(key) is None else str(tuning[key])
+            if var.get().strip() == self._saved_tuning.get(key, ""):
+                var.set(value)
+            self._saved_tuning[key] = value
+        self.highlight_preset()
+
+    def highlight_preset(self):
         from router_data import STRATEGY_PRESETS
 
-        for key, var in self.tuning_vars.items():
-            val = tuning.get(key)
-            var.set("" if val is None else str(val))
-        active = matching_preset(tuning, STRATEGY_PRESETS)
+        active = matching_preset({key: var.get() for key, var in self.tuning_vars.items()}, STRATEGY_PRESETS)
         for name, button in self.preset_buttons.items():
             button.configure(style="SmallAccent.TButton" if name == active else "Small.TButton")
 
@@ -111,18 +126,27 @@ class StrategyTab(ScoreEditor):
         preset = STRATEGY_PRESETS.get(name)
         if not preset:
             return
-        self.tuning_loaded(preset)
+        for key, var in self.tuning_vars.items():
+            var.set(str(preset[key]))
+        self.highlight_preset()
         self.status.set(_tr("已载入预设「{0}」，保存后生效").format(_tr(name)))
 
     def save_tuning(self):
-        values = {key: var.get().strip() for key, var in self.tuning_vars.items() if var.get().strip()}
-        self.run(lambda: self.data_module().save_tuning(values), self.say(self.load_strategy))
+        values = {key: value for key, var in self.tuning_vars.items()
+                  if (value := var.get().strip()) and value != self._saved_tuning.get(key)}
+        self.run(lambda: self.data_module().save_tuning(values), self.say(lambda: self.tuning_saved(values)))
+
+    def tuning_saved(self, submitted):
+        # Advance only the submitted fields. Later keystrokes must survive the readback.
+        self._saved_tuning.update(submitted)
+        self.load_strategy()
 
     def restore_tuning(self):
         from tkinter import messagebox
 
         if messagebox.askyesno(TITLE, _tr("恢复默认路由参数？"), parent=self.root):
-            self.run(lambda: self.data_module().restore_tuning(), self.say(self.load_strategy))
+            replaced = {key: var.get().strip() for key, var in self.tuning_vars.items()}
+            self.run(lambda: self.data_module().restore_tuning(), self.say(lambda: self.tuning_saved(replaced)))
 
     # ---------- the four categories and the models' scores ----------
     def build_categories(self, frame):
