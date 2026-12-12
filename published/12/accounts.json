@@ -2174,7 +2174,18 @@
    "model_source": {
     "kind": "maintainer",
     "as_of": "2026-12-12",
-    "statement": "Pi --list-models lists openai-codex/gpt-6.3-astra with a 272K context. Named dispatch only: no calibrated scores, duration or hourly spend for this model."
+    "statement": "Pi --list-models lists openai-codex/gpt-6.3-astra with a 272K context."
+   },
+   "listed_as": {
+    "aa": "GPT-6.3 Astra"
+   },
+   "listed_as_source": {
+    "aa": {
+     "kind": "benchmark",
+     "as_of": "2026-12-11",
+     "url": "https://artificialanalysis.ai/models/gpt-6-3-astra",
+     "statement": "Artificial Analysis lists GPT-6.3 Astra by reasoning effort."
+    }
    }
   },
   "gemini-4-argon-high": {

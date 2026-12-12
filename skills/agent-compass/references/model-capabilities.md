@@ -97,7 +97,7 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | `gpt-6.1-terra` | -0.04 | -2.27~ | -0.47u | -1.25 | -0.57 | 5.412 | yes |
 | `gpt-6.2-astra` | 0.16 | -1.42~ | 0.81~ | -0.10~ | -0.10 | 16.145 | yes |
 | `gpt-6.2-sol` | 0.06 | -1.85~ | 0.33~ | -0.09~ | 0.07~ | 7.546 | yes |
-| `gpt-6.3-astra` | - | missing | missing | missing | missing | - | unknown |
+| `gpt-6.3-astra` | 0.18 | -0.12~ | 0.79~ | -0.34~ | 0.37 | 16.145 | yes |
 | `gpt-oss-120b` | -1.27 | -6.67 | -5.73~ | -5.86 | -5.60~ | 8.211 | no |
 | `gpt-oss-20b` | -1.54 | -7.72 | -5.73~ | -5.86~ | -5.60~ | - | no |
 | `grok-4.20-0309-non-reasoning` | -0.53 | -3.67~ | -2.88~ | -4.94~ | -6.07~ | - | unknown |

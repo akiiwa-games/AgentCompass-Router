@@ -1,6 +1,6 @@
 {
  "schema": "agent-compass.five-axis-scores/12",
- "generated_at": "2026-12-10T15:07:01+00:00",
+ "generated_at": "2026-12-11T23:57:28+00:00",
  "measurements_sha256": "1b37e164ca2ef046301cadcd60115d58b0b233ea84ee9e8930bc7f833080fe18",
  "distrusted_sources": [],
  "method": "Fixed reference values, maintained by hand. Unchanged v0.7.15 values retain their recorded derivations and evidence.",
@@ -11843,6 +11843,1532 @@
     "duration_multiplier.by_effort.ultra": "1efeb7620177a64a35766b394ef8fd224e030011d656eb39c3af3484ca6c3a7a",
     "duration_multiplier.by_effort.none": "484421aa5a855f4a52006b28d6ab1e6f793e19fb3d9745c10bbc4d10a1c1bd49",
     "usd_per_hour.value": "6062b26dd539f82d6e955bed4a190aa9365d2769c24743f510e035e024529f34"
+   }
+  },
+  "gpt-6.3-astra": {
+   "axes": {
+    "creativity": {
+     "facets": {
+      "creative_writing": {
+       "value": -0.1223,
+       "by_effort": {
+        "none": -1.7548,
+        "minimal": -1.7548,
+        "low": -1.4628,
+        "medium": -0.4092,
+        "high": -0.1223,
+        "xhigh": -0.0386,
+        "max": 0.1019,
+        "ultra": 0.3745
+       },
+       "status": "estimated",
+       "sources": {},
+       "estimate": {
+        "method": "tier_fit",
+        "tier": 0.1843,
+        "tier_source": "other_overall",
+        "fit": "creativity.creative_writing~tier",
+        "r": 0.95,
+        "skill": 0.8991,
+        "loo_rmse": 0.5136,
+        "n": 72,
+        "slope": 4.3107,
+        "effort": "shifted from High along gpt-6.3-astra on aa.index",
+        "tier_clamped_to": 0.1583
+       },
+       "measured_efforts": [],
+       "filled_efforts": {
+        "minimal": {
+         "method": "other_facets_median",
+         "from_effort": "low",
+         "from_value": -1.4628,
+         "step": -0.292,
+         "n": 3
+        },
+        "ultra": {
+         "method": "other_facets_median",
+         "from_effort": "max",
+         "from_value": 0.1019,
+         "step": 0.2726,
+         "n": 3
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "high",
+         "from_value": -0.1223,
+         "step": 0.0,
+         "n": 4,
+         "bounded_from": -0.1223
+        }
+       }
+      }
+     },
+     "missing_facets": [],
+     "value": -0.1223,
+     "by_effort": {
+      "none": -1.7548,
+      "minimal": -1.7548,
+      "low": -1.4628,
+      "medium": -0.4092,
+      "high": -0.1223,
+      "xhigh": -0.0386,
+      "max": 0.1019,
+      "ultra": 0.3745
+     },
+     "status": "estimated"
+    },
+    "coding": {
+     "facets": {
+      "execution": {
+       "value": 1.1676,
+       "by_effort": {
+        "none": -2.1608,
+        "minimal": -2.1608,
+        "low": -1.6402,
+        "medium": 1.1447,
+        "high": 1.1676,
+        "xhigh": 1.1676,
+        "max": 1.6087,
+        "ultra": 1.8813
+       },
+       "status": "measured",
+       "sources": {
+        "aa.frontiercode_2": {
+         "by_effort": {
+          "low": -1.6402,
+          "medium": 1.1447,
+          "high": 1.1676,
+          "xhigh": 1.1676,
+          "max": 1.6087
+         },
+         "listed_as": "GPT-6.3 Astra (High)",
+         "effort_shift": "measured",
+         "link_scale": 1.0,
+         "link_offset": 0.0,
+         "effort_basis": {
+          "low": {
+           "method": "listed"
+          },
+          "max": {
+           "method": "listed"
+          },
+          "xhigh": {
+           "method": "listed"
+          },
+          "high": {
+           "method": "listed"
+          },
+          "medium": {
+           "method": "listed"
+          }
+         },
+         "bound_moved": [
+          "xhigh"
+         ]
+        }
+       },
+       "measured_efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+       ],
+       "bound_moved": [
+        "xhigh"
+       ],
+       "filled_efforts": {
+        "minimal": {
+         "method": "fleet_lowest_step",
+         "from_effort": "low",
+         "from_value": -1.6402,
+         "step": -0.5206,
+         "n": 38
+        },
+        "ultra": {
+         "method": "fleet_highest_step",
+         "from_effort": "max",
+         "from_value": 1.6087,
+         "step": 0.2726,
+         "n": 31
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "low",
+         "from_value": -1.6402,
+         "step": 0.0,
+         "n": 15,
+         "bounded_from": -1.6402
+        }
+       }
+      },
+      "faithfulness": {
+       "value": 0.7918,
+       "by_effort": {
+        "none": -1.4304,
+        "minimal": -1.4304,
+        "low": -1.1384,
+        "medium": 0.2984,
+        "high": 0.7918,
+        "xhigh": 0.9677,
+        "max": 1.1024,
+        "ultra": 1.375
+       },
+       "status": "estimated",
+       "sources": {},
+       "estimate": {
+        "method": "sibling_shift",
+        "base_model": "gpt-6-astra",
+        "base_value": 0.7918,
+        "base_tier": 0.0583,
+        "tier": 0.1843,
+        "tier_source": "other_overall",
+        "shift": 0.0,
+        "shift_basis": "shift 0: no fit, out-of-sample skill -0.056 (leave-one-out error not below the mean predictor's)",
+        "version_distance": 3
+       },
+       "measured_efforts": [],
+       "filled_efforts": {
+        "minimal": {
+         "method": "other_facets_median",
+         "from_effort": "low",
+         "from_value": -1.1384,
+         "step": -0.292,
+         "n": 3
+        },
+        "ultra": {
+         "method": "other_facets_median",
+         "from_effort": "max",
+         "from_value": 1.1024,
+         "step": 0.2726,
+         "n": 3
+        },
+        "none": {
+         "method": "other_facets_median",
+         "from_effort": "high",
+         "from_value": 0.7918,
+         "step": 0.0,
+         "n": 4,
+         "bounded_from": 0.7918
+        }
+       }
+      }
+     },
+     "missing_facets": [],
+     "value": 0.7918,
+     "by_effort": {
+      "none": -2.1608,
+      "minimal": -2.1608,
+      "low": -1.6402,
+      "medium": 0.2984,
+      "high": 0.7918,
+      "xhigh": 0.9677,
+      "max": 1.1024,
+      "ultra": 1.375
+     },
+     "status": "estimated"
+    },
+    "aesthetics": {
+     "facets": {
+      "design": {
+       "value": -0.3359,
+       "by_effort": {
+        "none": -1.8421,
+        "minimal": -1.8421,
+        "low": -1.6764,
+        "medium": -0.6228,
+        "high": -0.3359,
+        "xhigh": -0.2522,
+        "max": -0.1117,
+        "ultra": 0.2125
+       },
+       "status": "estimated",
+       "sources": {},
+       "estimate": {
+        "method": "tier_fit",
+        "tier": 0.1843,
+        "tier_source": "other_overall",
+        "fit": "aesthetics.design~tier",
+        "r": 0.8002,
+        "skill": 0.6287,
+        "loo_rmse": 0.8981,
+        "n": 76,
+        "slope": 3.8047,
+        "effort": "shifted from High along gpt-6.3-astra on aa.index"
+       },
+       "measured_efforts": [],
+       "filled_efforts": {
+        "minimal": {
+         "method": "fleet_lowest_step",
+         "from_effort": "low",
+         "from_value": -1.6764,
+         "step": -0.1657,
+         "n": 6
+        },
+        "ultra": {
+         "method": "fleet_highest_step",
+         "from_effort": "max",
+         "from_value": -0.1117,
+         "step": 0.3242,
+         "n": 6
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "high",
+         "from_value": -0.3359,
+         "step": 0.0,
+         "n": 8,
+         "bounded_from": -0.3359
+        }
+       }
+      }
+     },
+     "missing_facets": [],
+     "value": -0.3359,
+     "by_effort": {
+      "none": -1.8421,
+      "minimal": -1.8421,
+      "low": -1.6764,
+      "medium": -0.6228,
+      "high": -0.3359,
+      "xhigh": -0.2522,
+      "max": -0.1117,
+      "ultra": 0.2125
+     },
+     "status": "estimated"
+    },
+    "tool_operation": {
+     "facets": {
+      "responsiveness": {
+       "value": 1.0679,
+       "by_effort": {
+        "none": 3.5926,
+        "minimal": 3.5926,
+        "low": 2.8504,
+        "medium": 2.6031,
+        "high": 1.0679,
+        "xhigh": 0.1972,
+        "max": -1.2103,
+        "ultra": -2.7464
+       },
+       "status": "measured",
+       "sources": {
+        "aa.ttfa": {
+         "by_effort": {
+          "low": 2.8504,
+          "medium": 2.6031,
+          "high": 1.0679,
+          "xhigh": 0.1972
+         },
+         "listed_as": "GPT-6.3 Astra (High)",
+         "effort_shift": "measured",
+         "link_scale": 1.0,
+         "link_offset": 0.0,
+         "effort_basis": {
+          "low": {
+           "method": "listed"
+          },
+          "xhigh": {
+           "method": "listed"
+          },
+          "high": {
+           "method": "listed"
+          },
+          "medium": {
+           "method": "listed"
+          }
+         }
+        }
+       },
+       "measured_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+       ],
+       "filled_efforts": {
+        "max": {
+         "method": "panel_effort_step",
+         "from_effort": "xhigh",
+         "from_value": 0.1972,
+         "step": -1.4075,
+         "n": 8
+        },
+        "minimal": {
+         "method": "fleet_lowest_step",
+         "from_effort": "low",
+         "from_value": 2.8504,
+         "step": 0.7422,
+         "n": 25
+        },
+        "ultra": {
+         "method": "fleet_highest_step",
+         "from_effort": "max",
+         "from_value": -1.2103,
+         "step": -1.5361,
+         "n": 19
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "low",
+         "from_value": 2.8504,
+         "step": 0.0,
+         "n": 48,
+         "bounded_from": 2.8504
+        }
+       }
+      },
+      "image_recognition": {
+       "value": 0.3731,
+       "by_effort": {
+        "none": -1.5899,
+        "minimal": -0.3731,
+        "low": -0.0811,
+        "medium": -0.0325,
+        "high": 0.3731,
+        "xhigh": 0.5354,
+        "max": 0.7463,
+        "ultra": 0.9671
+       },
+       "status": "measured",
+       "sources": {
+        "aa.mmmu_pro": {
+         "by_effort": {
+          "low": -0.0811,
+          "medium": -0.0325,
+          "high": 0.3731,
+          "xhigh": 0.5354,
+          "max": 0.7463
+         },
+         "listed_as": "GPT-6.3 Astra (High)",
+         "effort_shift": "measured",
+         "link_scale": 1.0,
+         "link_offset": 0.0,
+         "effort_basis": {
+          "low": {
+           "method": "listed"
+          },
+          "max": {
+           "method": "listed"
+          },
+          "xhigh": {
+           "method": "listed"
+          },
+          "high": {
+           "method": "listed"
+          },
+          "medium": {
+           "method": "listed"
+          }
+         }
+        }
+       },
+       "measured_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ],
+       "filled_efforts": {
+        "minimal": {
+         "method": "fleet_lowest_step",
+         "from_effort": "low",
+         "from_value": -0.0811,
+         "step": -0.292,
+         "n": 19
+        },
+        "ultra": {
+         "method": "fleet_highest_step",
+         "from_effort": "max",
+         "from_value": 0.7463,
+         "step": 0.2208,
+         "n": 12
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "low",
+         "from_value": -0.0811,
+         "step": -1.5088,
+         "n": 43
+        }
+       }
+      }
+     },
+     "missing_facets": [],
+     "by_level": {
+      "2": {
+       "by_effort": {
+        "none": 3.5926,
+        "minimal": 3.5926,
+        "low": 2.8504,
+        "medium": 2.6031,
+        "high": 1.0679,
+        "xhigh": 0.1972,
+        "max": -1.2103,
+        "ultra": -2.7464
+       },
+       "facets": [
+        "responsiveness"
+       ]
+      },
+      "3": {
+       "by_effort": {
+        "none": -1.5899,
+        "minimal": -0.3731,
+        "low": -0.0811,
+        "medium": -0.0325,
+        "high": 0.3731,
+        "xhigh": 0.1972,
+        "max": -1.2103,
+        "ultra": -2.7464
+       },
+       "facets": [
+        "responsiveness",
+        "image_recognition"
+       ]
+      }
+     },
+     "value": 0.3731,
+     "by_effort": {
+      "none": -1.5899,
+      "minimal": -0.3731,
+      "low": -0.0811,
+      "medium": -0.0325,
+      "high": 0.3731,
+      "xhigh": 0.1972,
+      "max": -1.2103,
+      "ultra": -2.7464
+     },
+     "status": "measured"
+    }
+   },
+   "scores": {
+    "creativity": -0.1223,
+    "coding": 0.7918,
+    "aesthetics": -0.3359,
+    "tool_operation": 0.3731
+   },
+   "missing_axes": [],
+   "usd_per_hour": {
+    "value": 16.145,
+    "status": "ok",
+    "kind": "converted",
+    "fallback": false,
+    "relation": "series",
+    "merge": "series conversion: usd of gpt-6-astra x API list price ratio 0.6138 over the community token mix",
+    "used": [],
+    "sources": {
+     "base": {
+      "value": 26.304,
+      "status": "ok",
+      "merge": "arena.agent_sessions: median of the listed efforts ['max']",
+      "used": [
+       "arena.agent_sessions"
+      ],
+      "sources": {
+       "arena.agent_sessions": {
+        "value": 26.304,
+        "how": "median of the listed efforts ['max']",
+        "kind": "community",
+        "as_of": "2026-11-13",
+        "url": "https://arena.ai/leaderboard/agent",
+        "method": "arena.ai Agent / Overall: Cost/Task (P50) / Time/Task (P50) x 60",
+        "by_effort": {
+         "max": 26.304
+        },
+        "sessions": 15699
+       }
+      },
+      "kind": "community",
+      "fallback": false,
+      "model": "gpt-6-astra"
+     },
+     "ratio": 0.6138,
+     "prices": {
+      "gpt-6.3-astra": {
+       "value": {
+        "input": 8,
+        "output": 40,
+        "cache_read": 0.4
+       },
+       "source": "OpenAI API pricing",
+       "kind": "vendor",
+       "as_of": "2026-12-12",
+       "url": "https://developers.openai.com/api/docs/pricing",
+       "listed_as": "gpt-6.3-astra"
+      },
+      "gpt-6-astra": {
+       "value": {
+        "input": 10,
+        "output": 50,
+        "cache_read": 1
+       },
+       "source": "aa.price",
+       "kind": "vendor",
+       "as_of": "2026-11-18",
+       "url": "https://artificialanalysis.ai/models/gpt-6-astra",
+       "listed_as": "GPT-6 Astra (High)"
+      }
+     },
+     "token_mix": {
+      "cache_read": 0.92,
+      "input": 0.07359,
+      "output": 0.00641
+     }
+    }
+   },
+   "duration_multiplier": {
+    "status": "ok",
+    "anchor_minutes": 9.289,
+    "by_effort": {
+     "high": 0.4545,
+     "low": 0.1016,
+     "medium": 0.2497,
+     "xhigh": 0.619,
+     "max": 1.1672,
+     "minimal": 0.0673,
+     "ultra": 1.9634,
+     "none": 0.0673
+    },
+    "minutes_by_effort": {
+     "high": 4.222,
+     "low": 0.944,
+     "medium": 2.319,
+     "xhigh": 5.75,
+     "max": 10.842,
+     "minimal": 0.625,
+     "ultra": 18.238,
+     "none": 0.625
+    },
+    "basis_by_effort": {
+     "high": {
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "GPT-6.3 Astra (High)",
+      "as_of": "2026-12-11",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
+     },
+     "low": {
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "GPT-6.3 Astra (Low)",
+      "as_of": "2026-12-11",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
+     },
+     "medium": {
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "GPT-6.3 Astra (Medium)",
+      "as_of": "2026-12-11",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
+     },
+     "xhigh": {
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "GPT-6.3 Astra (Xhigh)",
+      "as_of": "2026-12-11",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
+     },
+     "max": {
+      "method": "series_effort",
+      "base_model": "gpt-6.2-astra",
+      "from_effort": "xhigh",
+      "ratio": 1.8856,
+      "source": "aa.cost_time"
+     },
+     "minimal": {
+      "method": "fleet_lowest_step",
+      "from_effort": "low",
+      "ratio": 0.4825,
+      "n": 14,
+      "source": "aa.cost_time",
+      "clipped_to_fleet_range": [
+       0.625,
+       55.319
+      ]
+     },
+     "ultra": {
+      "method": "fleet_highest_step",
+      "from_effort": "max",
+      "ratio": 1.6822,
+      "n": 12,
+      "source": "aa.cost_time"
+     },
+     "none": {
+      "method": "fleet_off_step",
+      "from_effort": "low",
+      "ratio": 1.0,
+      "n": 5,
+      "source": "aa.cost_time",
+      "bounded_by": "minimal"
+     }
+    },
+    "efforts_without_time": []
+   },
+   "image_input": {
+    "value": true,
+    "status": "yes",
+    "source": "aa.mmmu_pro",
+    "kind": "benchmark",
+    "as_of": "2026-12-11",
+    "url": "https://artificialanalysis.ai/leaderboards/models",
+    "method": "Artificial Analysis `mmmu-pro`, every listed effort; the score is the High row (else the only listing): measured on image input",
+    "sources": [
+     "aa.mmmu_pro"
+    ]
+   },
+   "fast_mode": {
+    "status": "unsupported",
+    "price_multiplier": null,
+    "speed_multiplier": null,
+    "source": null
+   },
+   "price": {
+    "value": {
+     "input": 8,
+     "output": 40,
+     "cache_read": 0.4
+    },
+    "source": "OpenAI API pricing",
+    "kind": "vendor",
+    "as_of": "2026-12-12",
+    "url": "https://developers.openai.com/api/docs/pricing",
+    "listed_as": "gpt-6.3-astra"
+   },
+   "intelligence_index": 61.05,
+   "tier": {
+    "value": 0.1843,
+    "method": "other_overall",
+    "sources": [
+     {
+      "source": "tier.aa_index",
+      "value": 0.1843,
+      "as_of": "2026-12-11",
+      "url": "https://artificialanalysis.ai/leaderboards/models",
+      "listed_as": "GPT-6.3 Astra",
+      "neighbours": {
+       "below": {
+        "x": 51.835996,
+        "tier": 0.0,
+        "models": [
+         "Claude Opus 5.5"
+        ]
+       },
+       "above": {
+        "x": 60.025739,
+        "tier": 0.1583,
+        "models": [
+         "Gemini 4 Carbon"
+        ]
+       }
+      },
+      "n": 22,
+      "fit": "monotone piecewise-linear map of the board onto arena.ai Overall tiers through the models both list at High",
+      "residual_sd": 0.3004,
+      "loo_rmse": 0.4361
+     }
+    ],
+    "status": "estimated"
+   },
+   "evidence": {
+    "independent_sources": {
+     "creativity": [],
+     "coding": [],
+     "aesthetics": [],
+     "tool_operation": []
+    },
+    "aa_only": true,
+    "calibration": {
+     "as_of": "2026-12-12",
+     "method": "AA effort readings on the frozen v0.7.15 panel scales and 22-point tier map (audit/calibration/public-measurements.v0715.json). Extrapolate above the final point using the end-to-end slope. Sibling shifts and effort estimates use release fits, excluding new entries.",
+     "readings": {
+      "tier": [
+       {
+        "source": "tier.aa_index",
+        "kind": "benchmark",
+        "value": 0.1843,
+        "as_of": "2026-12-11",
+        "fetched_at": "2026-12-11T23:57:28+00:00",
+        "url": "https://artificialanalysis.ai/leaderboards/models",
+        "method": "AA High Index on frozen arena.ai Overall High scale, extrapolated with the end-to-end slope.",
+        "listed_as": "GPT-6.3 Astra",
+        "board_value": 61.0519718589323,
+        "neighbours": {
+         "below": {
+          "x": 51.835996,
+          "tier": 0.0,
+          "models": [
+           "Claude Opus 5.5"
+          ]
+         },
+         "above": {
+          "x": 60.025739,
+          "tier": 0.1583,
+          "models": [
+           "Gemini 4 Carbon"
+          ]
+         }
+        },
+        "n": 22,
+        "fit": "monotone piecewise-linear map of the board onto arena.ai Overall tiers through the models both list at High",
+        "residual_sd": 0.3004,
+        "loo_rmse": 0.4361,
+        "status": "estimated"
+       }
+      ],
+      "coding": [
+       {
+        "source": "aa.frontiercode_2",
+        "kind": "benchmark",
+        "value": 1.1676,
+        "as_of": "2026-12-11",
+        "fetched_at": "2026-12-11T23:57:28+00:00",
+        "url": "https://artificialanalysis.ai/leaderboards/models",
+        "method": "Artificial Analysis `frontiercode-2-0`, every listed effort; the score is the High row (else the only listing); z = (x - x_anchor) / sd_panel; x_anchor 0.359279 (claude-opus-5-5), sd_panel 0.077293 over 12 panel models",
+        "facet": "execution",
+        "listed_as": "GPT-6.3 Astra (High)",
+        "raw": 0.44953,
+        "z_by_effort": {
+         "low": -1.6402,
+         "max": 1.6087,
+         "xhigh": 1.1279,
+         "high": 1.1676,
+         "medium": 1.1447
+        },
+        "raw_by_effort": {
+         "low": 0.232504,
+         "max": 0.48362,
+         "xhigh": 0.446461,
+         "high": 0.44953,
+         "medium": 0.447756
+        }
+       }
+      ],
+      "tool_operation": [
+       {
+        "source": "aa.mmmu_pro",
+        "kind": "benchmark",
+        "value": 0.3731,
+        "as_of": "2026-12-11",
+        "fetched_at": "2026-12-11T23:57:28+00:00",
+        "url": "https://artificialanalysis.ai/leaderboards/models",
+        "method": "Artificial Analysis `mmmu-pro`, every listed effort; the score is the High row (else the only listing); z = (x - x_anchor) / sd_panel; x_anchor 0.858382 (claude-opus-5-5), sd_panel 0.035629 over 9 panel models",
+        "facet": "image_recognition",
+        "listed_as": "GPT-6.3 Astra (High)",
+        "raw": 0.871676,
+        "z_by_effort": {
+         "low": -0.0811,
+         "max": 0.7463,
+         "xhigh": 0.5354,
+         "high": 0.3731,
+         "medium": -0.0325
+        },
+        "raw_by_effort": {
+         "low": 0.855491,
+         "max": 0.884971,
+         "xhigh": 0.877457,
+         "high": 0.871676,
+         "medium": 0.857225
+        }
+       },
+       {
+        "source": "aa.ttfa",
+        "kind": "benchmark",
+        "value": 1.0679,
+        "as_of": "2026-12-11",
+        "fetched_at": "2026-12-11T23:57:28+00:00",
+        "url": "https://artificialanalysis.ai/leaderboards/models",
+        "method": "Artificial Analysis time to first answer token, read as -ln(seconds), every listed effort; the score is the High row (else the only listing); z = (x - x_anchor) / sd_panel; x_anchor -3.016847 (claude-opus-5-5), sd_panel 0.763853 over 12 panel models",
+        "facet": "responsiveness",
+        "listed_as": "GPT-6.3 Astra (High)",
+        "raw": -2.201094,
+        "z_by_effort": {
+         "low": 2.8504,
+         "xhigh": 0.1972,
+         "high": 1.0679,
+         "medium": 2.6031
+        },
+        "raw_by_effort": {
+         "low": -0.839523,
+         "xhigh": -2.866228,
+         "high": -2.201094,
+         "medium": -1.028438
+        }
+       }
+      ],
+      "throughput": [
+       {
+        "source": "aa.cost_time",
+        "kind": "benchmark",
+        "value": 4.222,
+        "as_of": "2026-12-11",
+        "fetched_at": "2026-12-11T23:57:28+00:00",
+        "url": "https://artificialanalysis.ai/leaderboards/models",
+        "method": "AA Intelligence Index Time/Task (s) and outputSpeed (tok/s)",
+        "effort": "high",
+        "listed_as": "GPT-6.3 Astra (High)",
+        "time_per_task_s": 253.3,
+        "time_per_task_min": 4.222,
+        "output_tps": 55.24
+       },
+       {
+        "source": "aa.cost_time",
+        "kind": "benchmark",
+        "value": 0.944,
+        "as_of": "2026-12-11",
+        "fetched_at": "2026-12-11T23:57:28+00:00",
+        "url": "https://artificialanalysis.ai/leaderboards/models",
+        "method": "AA Intelligence Index Time/Task (s) and outputSpeed (tok/s)",
+        "effort": "low",
+        "listed_as": "GPT-6.3 Astra (Low)",
+        "time_per_task_s": 56.61,
+        "time_per_task_min": 0.944,
+        "output_tps": 55.24
+       },
+       {
+        "source": "aa.cost_time",
+        "kind": "benchmark",
+        "value": 2.319,
+        "as_of": "2026-12-11",
+        "fetched_at": "2026-12-11T23:57:28+00:00",
+        "url": "https://artificialanalysis.ai/leaderboards/models",
+        "method": "AA Intelligence Index Time/Task (s) and outputSpeed (tok/s)",
+        "effort": "medium",
+        "listed_as": "GPT-6.3 Astra (Medium)",
+        "time_per_task_s": 139.17,
+        "time_per_task_min": 2.319,
+        "output_tps": 57.05
+       },
+       {
+        "source": "aa.cost_time",
+        "kind": "benchmark",
+        "value": 5.75,
+        "as_of": "2026-12-11",
+        "fetched_at": "2026-12-11T23:57:28+00:00",
+        "url": "https://artificialanalysis.ai/leaderboards/models",
+        "method": "AA Intelligence Index Time/Task (s) and outputSpeed (tok/s)",
+        "effort": "xhigh",
+        "listed_as": "GPT-6.3 Astra (Xhigh)",
+        "time_per_task_s": 345.02,
+        "time_per_task_min": 5.75,
+        "output_tps": 58.44
+       }
+      ],
+      "intelligence_index": [
+       {
+        "source": "aa.index",
+        "kind": "benchmark",
+        "value": 61.05,
+        "as_of": "2026-12-11",
+        "fetched_at": "2026-12-11T23:57:28+00:00",
+        "url": "https://artificialanalysis.ai/leaderboards/models",
+        "method": "AA Intelligence Index, every listed effort; z = (x - x_anchor) / sd_panel; x_anchor 51.835996 (claude-opus-5-5), sd_panel 11.701913 over 12 panel models",
+        "listed_as": "GPT-6.3 Astra (High)",
+        "raw_by_effort": {
+         "low": 43.2449,
+         "max": 64.0301,
+         "xhigh": 62.1655,
+         "high": 61.052,
+         "medium": 57.2415
+        },
+        "z_by_effort": {
+         "low": -0.7342,
+         "max": 1.0421,
+         "xhigh": 0.8827,
+         "high": 0.7876,
+         "medium": 0.4619
+        },
+        "z": 0.7876
+       }
+      ]
+     }
+    }
+   },
+   "data_errors": [
+    {
+     "model": "gpt-6.3-astra",
+     "field": "axes",
+     "reason": "aa_only",
+     "level": "yellow",
+     "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
+    }
+   ],
+   "figure_sources": {
+    "axes.creativity.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.facets.creative_writing.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.execution.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.execution.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.execution.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.execution.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.execution.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.execution.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.execution.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.execution.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.execution.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.faithfulness.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.faithfulness.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.faithfulness.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.faithfulness.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.faithfulness.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.faithfulness.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.faithfulness.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.faithfulness.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.coding.facets.faithfulness.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.facets.design.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.facets.design.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.facets.design.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.facets.design.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.facets.design.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.facets.design.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.facets.design.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.facets.design.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.aesthetics.facets.design.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.2.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.2.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.2.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.2.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.2.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.2.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.2.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.2.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.3.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.3.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.3.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.3.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.3.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.3.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.3.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.by_level.3.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.responsiveness.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.image_recognition.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Panel calibration; see evidence.calibration and the facet method."
+    },
+    "duration_multiplier.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "AA time per task and effort conversions in duration_multiplier.basis_by_effort."
+    },
+    "duration_multiplier.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "AA time per task and effort conversions in duration_multiplier.basis_by_effort."
+    },
+    "duration_multiplier.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "AA time per task and effort conversions in duration_multiplier.basis_by_effort."
+    },
+    "duration_multiplier.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "AA time per task and effort conversions in duration_multiplier.basis_by_effort."
+    },
+    "duration_multiplier.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "AA time per task and effort conversions in duration_multiplier.basis_by_effort."
+    },
+    "duration_multiplier.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "AA time per task and effort conversions in duration_multiplier.basis_by_effort."
+    },
+    "duration_multiplier.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "AA time per task and effort conversions in duration_multiplier.basis_by_effort."
+    },
+    "duration_multiplier.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "AA time per task and effort conversions in duration_multiplier.basis_by_effort."
+    },
+    "usd_per_hour.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-12",
+     "statement": "Series cost conversion using the cited prices and token mix in usd_per_hour.sources."
+    }
    }
   },
   "gemini-4-argon-high": {
@@ -155291,6 +156817,13 @@
   },
   {
    "model": "gpt-6.2-astra",
+   "field": "axes",
+   "reason": "aa_only",
+   "level": "yellow",
+   "effect": "every axis value comes from Artificial Analysis (the Intelligence Index and AA boards collinear with it): one source, not independent evidence"
+  },
+  {
+   "model": "gpt-6.3-astra",
    "field": "axes",
    "reason": "aa_only",
    "level": "yellow",

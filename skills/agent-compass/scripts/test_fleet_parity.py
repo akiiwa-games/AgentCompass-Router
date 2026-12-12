@@ -213,7 +213,7 @@ class CleanInstallParityTests(unittest.TestCase):
                          {'claude-opus-4-8', 'claude-haiku-4-5', 'gpt-6-sol', 'gpt-5.6-terra', 'grok-4.6'})
         self.assertFalse(auto['claude', 'claude-opus-9-1'])  # newer than the data: checked
 
-    def test_astra_63_is_only_available_by_name_on_pi(self):
+    def test_astra_63_has_calibration_and_a_named_pi_route(self):
         fleet = demo_plan.priced_fleet(shipped_template())
         model = 'gpt-6.3-astra'
 
@@ -224,8 +224,9 @@ class CleanInstallParityTests(unittest.TestCase):
 
         automatic = candidates()
         self.assertTrue(automatic)
+        # Mode B: the published calibration must cover the task at each offered effort.
         for row in automatic:
-            self.assertTrue(any('out of automatic routing' in reason for reason in row['excluded']))
+            self.assertFalse([reason for reason in row['excluded'] if reason.startswith('data error:')])
         named = candidates(model='astra6.3', effort='medium')
         self.assertTrue(any(not r['excluded'] and r['bundle']['provider'] == 'pi'
                             and r['bundle']['launch_model'] == 'openai-codex/' + model
