@@ -1786,13 +1786,13 @@ def harness_model_rows() -> list[dict]:
     accounts = _cached_accounts()
     policy = host_policy.load_policy()
     preferences = accounts_override.load_override(_accounts_override_path()) or {}
-    disabled_harnesses = accounts_override.disabled_harnesses(preferences, accounts)
+    harnesses = accounts_override.HarnessPreferences(preferences, accounts)
     inventory = (accounts.get("_discovery") or {}).get("accounts") or {}
     table = accounts.get("accounts") or {}
     groups = {}
     for owner, spec in table.items():
         for bid, bundle in (spec.get("bundles") or {}).items():
-            account = accounts_override.preference_account(bundle, owner, accounts)
+            account = harnesses.account(bundle, owner)
             if inventory and not provider_inventory.account_state.dispatchable(inventory.get(account)):
                 # A sibling harness launches through its own provider account (Pi on the Codex quota):
                 # when that account can take work, its bundles stay visible under it even while the
@@ -1853,7 +1853,7 @@ def harness_model_rows() -> list[dict]:
         badge_hover = account_exclusion_hover(inventory.get(account)) if host_enabled and kind == "warn" else ""
         row = {"account": account, "account_label": account_label(account), "harness": harness,
                "harness_label": HARNESS_LABELS.get(harness, harness), "plan": spec.get("plan"),
-               "host_enabled": host_enabled, "enabled": host_enabled and (account, harness) not in disabled_harnesses,
+               "host_enabled": host_enabled, "enabled": host_enabled and (account, harness) not in harnesses.disabled,
                "verified": bool(spec.get("verified", False)), "badge": badge, "badge_hover": badge_hover, "kind": kind,
                "models": []}
         account_preferences = (preferences.get("accounts") or {}).get(account) or {}
@@ -1921,7 +1921,7 @@ def harness_model_rows() -> list[dict]:
         if account in present or inv.get('status') not in provider_inventory.account_state.LISTED_STATES:
             continue
         owns = [b for b in (spec.get('bundles') or {}).values() if isinstance(b, dict)]
-        if owns and all(accounts_override.preference_account(b, account, accounts) != account for b in owns):
+        if owns and all(harnesses.account(b, account) != account for b in owns):
             continue  # every bundle already shows under its preference account's row; an empty row would only duplicate it
         family = inv.get('family') or account
         host_enabled = bool(host_policy.account_allowed(policy, account))

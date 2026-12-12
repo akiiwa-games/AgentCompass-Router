@@ -317,21 +317,37 @@ def preference_account(bundle, owner, accounts):
     return bundle_account(bundle, owner, accounts)
 
 
-def disabled_harnesses(document, accounts):
-    """Upgrade schema 2 harness choices after discovery, when Pi's quota owner is known.
+class HarnessPreferences:
+    """Upgrade schema 2 Pi checkboxes once discovery identifies the shared login."""
 
-    Through v0.7.18 the tray stored a shared Pi row under that owner. Keep the original
-    for unshared rows; the next Pi toggle writes the execution account's own choice.
-    """
-    choices = {(account, harness): row['disabled']
-               for account, rows in (document.get('harness_overrides') or {}).items()
-               for harness, row in (rows or {}).items() if 'disabled' in (row or {})}
-    inventory = (accounts.get('_discovery') or {}).get('accounts') or {}
-    for account, profile in inventory.items():
-        owner = profile.get('quota_account')
-        if profile.get('family') == 'pi' and (owner, 'pi') in choices:
-            choices.setdefault((account, 'pi'), choices[owner, 'pi'])
-    return {pair for pair, disabled in choices.items() if disabled}
+    def __init__(self, document, accounts):
+        self._accounts = accounts
+        choices = {(account, harness): row['disabled']
+                   for account, rows in (document.get('harness_overrides') or {}).items()
+                   for harness, row in (rows or {}).items() if 'disabled' in (row or {})}
+        self.disabled = {pair for pair, disabled in choices.items() if disabled}
+        self._inherited_pi = set()
+        specs = accounts.get('accounts') or {}
+        inventory = (accounts.get('_discovery') or {}).get('accounts') or {}
+        for account, profile in inventory.items():
+            owner = profile.get('quota_account')
+            if (profile.get('family') != 'pi' or owner == account or owner not in specs
+                    or account not in specs or (account, 'pi') in choices):
+                continue
+            # Through v0.7.18 a curated Pi row could be stored under the family template
+            # even when discovered rows were on a different login. Either suspension stands.
+            if choices.get((owner, 'pi')) or any(
+                    bundle.get('provider') == account and bundle_account(bundle, stored, accounts) == account
+                    for stored, spec in specs.items() if choices.get((stored, 'pi'))
+                    for bundle in (spec.get('bundles') or {}).values()):
+                self._inherited_pi.add(account)
+                self.disabled.add((account, 'pi'))
+
+    def account(self, bundle, owner):
+        # An inherited suspension is for that subscription, not every login on the Pi launcher.
+        if bundle.get('provider') in self._inherited_pi:
+            return bundle_account(bundle, owner, self._accounts)
+        return preference_account(bundle, owner, self._accounts)
 
 
 def manual_only_billing(account, accounts):

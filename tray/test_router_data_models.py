@@ -160,18 +160,25 @@ def test_harness_suspension_keeps_model_memory_and_other_harness(tmp_path, monke
     assert 'bundles' not in json.loads(target.read_text()).get('accounts', {}).get('codex', {})
 
 
+def discover_pi_on_second_login(data):
+    data['accounts']['pi'] = {'bundles': {}}
+    data['accounts']['codex-2'] = {'bundles': {}}
+    data['accounts']['pi-google-ai-ultra'] = {'bundles': {'google': {'provider': 'pi', 'model': 'gemini-4-neon'}}}
+    data['_discovery'] = {'accounts': {
+        'codex': {'family': 'codex', 'status': 'ready'},
+        'codex-2': {'family': 'codex', 'status': 'ready'},
+        'pi': {'family': 'pi', 'status': 'ready', 'quota_family': 'codex', 'quota_account': 'codex-2'},
+        'pi-google-ai-ultra': {'family': 'pi', 'status': 'ready', 'quota_family': 'google-ai-ultra'}}}
+
+
 def test_shared_pi_keeps_the_v0718_harness_choice_until_pi_has_its_own(tmp_path, monkeypatch):
     target = settings(tmp_path, monkeypatch)
-    # v0.7.18 grouped Pi bundles under the quota owner, even for a shared login.
+    # v0.7.18 grouped Pi bundles under their stored owner, even for a shared login.
     router_data.toggle_harness('pi', 'codex', False)
     before = target.read_bytes()
     assert json.loads(before)['harness_overrides'] == {'codex': {'pi': {'disabled': True}}}
 
-    def discover(data):
-        data['_discovery'] = {'accounts': {
-            'codex': {'family': 'codex', 'status': 'ready'},
-            'pi': {'family': 'pi', 'status': 'ready', 'quota_account': 'codex'}}}
-    monkeypatch.setattr(provider_inventory, 'apply', discover)
+    monkeypatch.setattr(provider_inventory, 'apply', discover_pi_on_second_login)
 
     def pi_enabled():
         row = next(r for r in router_data.harness_model_rows() if (r['account'], r['harness']) == ('pi', 'pi'))
@@ -183,6 +190,18 @@ def test_shared_pi_keeps_the_v0718_harness_choice_until_pi_has_its_own(tmp_path,
     assert target.read_bytes() == before
     router_data.toggle_harness('pi', 'pi', True)
     assert pi_enabled() == (True, True)
+
+
+def test_pi_matched_login_suspension_does_not_suspend_another_subscription(tmp_path, monkeypatch):
+    target = settings(tmp_path, monkeypatch)
+    target.write_text(json.dumps({'schema_version': 2, 'harness_overrides': {'codex-2': {'pi': {'disabled': True}}}}))
+
+    monkeypatch.setattr(provider_inventory, 'apply', discover_pi_on_second_login)
+    bundles = account_fleet.bundles(account_fleet.load_accounts(read_only=True))
+    assert bundles['pi_sol_high']['disabled']
+    assert not bundles['google'].get('disabled')
+    rows = {r['account']: r['enabled'] for r in router_data.harness_model_rows() if r['harness'] == 'pi'}
+    assert rows == {'pi': False, 'pi-google-ai-ultra': True}
 
 
 def test_enabling_one_harness_on_a_denied_account_keeps_its_siblings_off(tmp_path, monkeypatch):

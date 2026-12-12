@@ -106,12 +106,12 @@ def load_accounts(path=None, document=None, *, read_only=False):
         provider_inventory.apply(accounts)
         if user_doc is not None:
             accounts_override.apply(accounts, user_doc)
-            disabled_harnesses = accounts_override.disabled_harnesses(user_doc, accounts)
+            harnesses = accounts_override.HarnessPreferences(user_doc, accounts)
             for owner, spec in accounts.get('accounts', {}).items():
                 for bid, bundle in (spec.get('bundles') or {}).items():
-                    account = accounts_override.preference_account(bundle, owner, accounts)
+                    account = harnesses.account(bundle, owner)
                     harness = accounts_override.harness(bundle, owner, bid, bundle_harness)
-                    if (account, harness) in disabled_harnesses:
+                    if (account, harness) in harnesses.disabled:
                         bundle['_harness_disabled'] = True
                         bundle['_model_disabled'] = bundle.get('disabled', False)
                         bundle['disabled'] = True
