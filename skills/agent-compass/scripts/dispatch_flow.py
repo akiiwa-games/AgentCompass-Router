@@ -683,7 +683,7 @@ def classified_creation(row, creation):
             and row['state'] in ('launching', 'expired') and not row.get('agent_id') and row.get('operation') == 'create'):
         return creation, None
     import provider_retry
-    failure_class, answer = provider_retry.classify_creation(row.get('bundle'), creation['provider_message'])
+    failure_class, answer = provider_retry.classify_creation(row, creation['provider_message'])
     return dict(creation, failure_class=failure_class), answer
 
 
@@ -700,9 +700,13 @@ def settle_create(row, creation, now, path):
         if effective_class:
             import account_state
             import model_latch
+            drawn = (answer or {}).get('quota_drawn') if effective_class == 'quota' else None
             try:
-                launch_failures.record(settled['bundle'], settled.get('failure_class'),
-                                       failure_code=settled.get('failure_code'), now=now)
+                # A subscription latch must not also cool the same model for whoever signs in next.
+                if not (drawn and drawn.subscription):
+                    launch_failures.record(settled['bundle'], settled.get('failure_class'),
+                                           failure_code=settled.get('failure_code'), now=now,
+                                           subscription=(settled.get('subscription_quota') or {}).get('subscription'))
                 account_state.record_launch_error(settled['bundle']['account'], code=effective_class,
                                                   source=settled['dispatch_id'])
             except OSError:
@@ -711,12 +715,11 @@ def settle_create(row, creation, now, path):
                 model_latch.record(settled['bundle'], settled.get('failure_code'), source=settled['dispatch_id'])
             except OSError:
                 pass
-            if settled.get('failure_class') == 'quota' and (answer or {}).get('quota_drawn'):
+            if drawn:
                 import provider_retry
                 try:
                     message = provider_retry.turn_error_text(creation['provider_message'])
-                    provider_retry.latch_quota(settled['bundle'], message, answer['quota_drawn'], at=now,
-                                               source=settled['dispatch_id'])
+                    provider_retry.latch_quota(settled['bundle'], message, drawn, at=now, source=settled['dispatch_id'])
                 except OSError:
                     pass
             if model_latch.means_unavailable(settled.get('failure_code')):

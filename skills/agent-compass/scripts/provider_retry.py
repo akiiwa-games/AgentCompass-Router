@@ -417,20 +417,34 @@ def creation_failure_class(scope, meta, quota_drawn=False):
     return CREATION_SCOPE_CLASSES.get(scope, 'unknown')
 
 
-def classify_creation(bundle, message, accounts=None):
+def _failure_quota(bundle, accounts, dispatch):
+    """(target, unattributable). A receipt without a binding cannot speak for today's subscription.
+    Consume that receipt without either a quota latch or an account hold on the replacement login."""
+    import dispatch_registry
+    if dispatch is not None and (saved := dispatch.get('subscription_quota')):
+        return dispatch_registry.QuotaLatch(**saved), False
+    drawn = dispatch_registry.quota_latch(bundle, accounts)
+    if dispatch is not None and drawn and drawn.subscription:
+        return None, True
+    return drawn, False
+
+
+def classify_creation(dispatch, message):
     """(failure class, metadata) of a create failure the bridge could not name from fields, from its text: the same
     classifier question as a failed turn's (`classify_scope`, failure `host_creation_failed`), with the same consequence
     of a flag. It reads and writes nothing: an `account` answer with `quota_exhausted` is the class `quota` when the
     bundle draws a window to latch, and the metadata carries those windows (`quota_drawn`) for the caller to latch
     (`latch_quota`) once the failure is settled; one with `subscription_inactive` is the class the caller latches the
     plan from. No text, or no answer, is `unknown`."""
-    import dispatch_registry
-    account, model = (bundle or {}).get('account'), launch_model(bundle)
-    scope, meta = classify_scope(account, (bundle or {}).get('provider') or account, model, turn_error_text(message),
+    bundle = dispatch['bundle']
+    account, model = bundle.get('account'), launch_model(bundle)
+    scope, meta = classify_scope(account, bundle.get('provider') or account, model, turn_error_text(message),
                                  CREATE_FAILED_CODE)
-    drawn = (dispatch_registry.quota_latch(bundle, accounts)
-             if not flagged(scope, meta, 'subscription_inactive') and flagged(scope, meta, 'quota_exhausted')
-             else None)
+    drawn = None
+    if not flagged(scope, meta, 'subscription_inactive') and flagged(scope, meta, 'quota_exhausted'):
+        drawn, unbound = _failure_quota(bundle, None, dispatch)
+        if unbound:
+            return 'unknown', dict(meta, scope=scope)
     return (creation_failure_class(scope, meta, drawn is not None),
             dict(meta, scope=scope, **({'quota_drawn': drawn} if drawn is not None else {})))
 
@@ -493,10 +507,11 @@ def _recent(entry, now):
     return retry is not None and retry > now - timedelta(hours=STREAK_HOURS)
 
 
-def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, accounts=None):
+def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, accounts=None, dispatch=None):
     """Hold the bundle's model, pool or account for a provider failure sighting. Once per dispatch; returns the entry
     written, or None when nothing was (disabled, recorded before, or not this failure). `accounts` places the model in
-    its pool (`resolve_pool`); without it the installed accounts are read."""
+    its pool (`resolve_pool`); without it the installed accounts are read. For a receipt, `dispatch` is the private
+    registry row that binds the failure to its launch, not the receipt supplied by the host."""
     failure = failure if isinstance(failure, dict) else {}
     account, model = (bundle or {}).get('account'), launch_model(bundle)
     code = failure.get('failure_code')
@@ -512,10 +527,10 @@ def record(bundle, failure, *, dispatch_id, at=None, classify=None, path=None, a
     with override_store.locked(f'{path}.observe-{stripe}', timeout=120):
         if dispatch_id in _read(path)['dispatches']:
             return None
-        return _record(bundle, failure, dispatch_id, at, classify, path, accounts, account, model, code)
+        return _record(bundle, failure, dispatch_id, at, classify, path, accounts, account, model, code, dispatch)
 
 
-def _record(bundle, failure, dispatch_id, at, classify, path, accounts, account, model, code):
+def _record(bundle, failure, dispatch_id, at, classify, path, accounts, account, model, code, dispatch):
     provider = bundle.get('provider') or account
     message = turn_error_text(failure.get('provider_message'))
     scope, meta = (classify or classify_scope)(account, provider, model, message, code)
@@ -531,8 +546,8 @@ def _record(bundle, failure, dispatch_id, at, classify, path, accounts, account,
     if lapsed:
         account_state.record_launch_error(account, code='subscription_inactive', at=at.isoformat(), source=dispatch_id)
     if not auth and not lapsed and flagged(scope, meta, 'quota_exhausted'):
-        import dispatch_registry
-        quota = latch_quota(bundle, message, dispatch_registry.quota_latch(bundle, accounts), at=at, source=dispatch_id)
+        drawn, unbound = _failure_quota(bundle, accounts, dispatch)
+        quota = unbound or latch_quota(bundle, message, drawn, at=at, source=dispatch_id)
     else:
         quota = False
     # Reading the accounts can take a moment too, and a scope that holds nothing needs no pool.
@@ -884,7 +899,7 @@ def ingest(*, classify=None, registry_path=None, notifications=None, path=None, 
             except Exception:
                 accounts = {}
         entry = record(row.get('bundle'), terminal, dispatch_id=dispatch_id, classify=classify, path=path,
-                       accounts=accounts)
+                       accounts=accounts, dispatch=row)
         if entry:
             written.append(entry)
     return written

@@ -64,6 +64,18 @@ def quota_latch(bundle, accounts=None) -> QuotaLatch | None:
     except Exception:
         return None
 
+
+def _subscription_quota(bundle, accounts=None):
+    """Keep the subscription and windows on the private dispatch, never on the bundle or host request."""
+    import quota_exhaustion
+    if accounts is not None:
+        rows = (accounts.get('_discovery') or {}).get('accounts') or {}
+        if not quota_exhaustion.subscription(bundle.get('account'), rows):
+            return {}
+    drawn = quota_latch(bundle, accounts)
+    return {'subscription_quota': drawn._asdict()} if drawn and drawn.subscription else {}
+
+
 ACTIVE = ('prepared', 'launching', 'launched', 'started')
 TERMINAL = ('completed', 'failed', 'create_failed', 'canceled', 'expired')
 DECISION_TTL = 900
@@ -1916,7 +1928,7 @@ def _finish_pending_side_effects(path, now):
                 # Owed when the transition to failed admitted it (admits_provider_failure, before the row settled);
                 # the settled row reads `failed` now, so only the receipt's failure of this same launch is checked.
                 if not row.get('not_sent') and provider_failed(terminal, row.get('launched_at') or ''):
-                    provider_retry.record(row.get('bundle'), terminal, dispatch_id=row['dispatch_id'])
+                    provider_retry.record(row.get('bundle'), terminal, dispatch_id=row['dispatch_id'], dispatch=row)
                 done.append('provider_failure_record')
             except Exception:
                 pass
@@ -1934,7 +1946,8 @@ def _finish_pending_side_effects(path, now):
                 import account_state
                 import launch_failures
                 import model_latch
-                launch_failures.clear(row['bundle'].get('account'))
+                launch_failures.clear(row['bundle'].get('account'),
+                                      subscription=(row.get('subscription_quota') or {}).get('subscription'))
                 account_state.clear_latch(row['bundle'].get('account'),
                                           launched_at=row.get('launched_at') or row.get('created_at'))
                 model_latch.clear(row['bundle'].get('account'), model_latch.launch_model(row['bundle']),
@@ -2506,6 +2519,7 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
         row = {'dispatch_id': dispatch_id, 'decision_id': decision_id,
                'parent_id': decision['parent_id'], 'task_id': decision['task_id'], 'task_hash': decision['task_hash'],
                'request_hash': request_hash, 'request': request, 'bundle': bundle,
+               **_subscription_quota(bundle, accounts),
                'expected_usd': candidate['expected_usd'], 'usage': usage.get('accounts', {}),
                'created_at': stamp(now), 'lease_until': stamp(now + timedelta(seconds=PREPARE_LEASE)),
                'hard_until': stamp(now + timedelta(seconds=MAX_LIFETIME)),
@@ -2868,7 +2882,7 @@ def record_followup_failure(dispatch_id, receipt, path=None):
         current = inspect(dispatch_id, path)
         if any(item.get('turn_at') == turn for item in current.get('followup_failures') or ()):
             return False
-        provider_retry.record(current['bundle'], terminal, dispatch_id=identity)
+        provider_retry.record(current['bundle'], terminal, dispatch_id=identity, dispatch=current)
         scope = provider_retry.dispatch_scope(identity)
         if scope is None:
             return False
@@ -2929,7 +2943,7 @@ def classify_provider_failure(dispatch_id, terminal, path=None, *, snapshot=None
     if not admits_provider_failure(row, terminal):
         return None
     try:
-        provider_retry.record(row['bundle'], terminal, dispatch_id=dispatch_id)
+        provider_retry.record(row['bundle'], terminal, dispatch_id=dispatch_id, dispatch=row)
     except OSError:
         pass  # Best effort: provider_retry.ingest records it from the watcher's receipt on the next roll.
     try:
@@ -3326,7 +3340,8 @@ def observe(dispatch_id, snapshot, now=None, path=None, terminal=None):
         import account_state
         import launch_failures
         try:
-            launch_failures.clear(row['bundle'].get('account'))
+            launch_failures.clear(row['bundle'].get('account'),
+                                  subscription=(row.get('subscription_quota') or {}).get('subscription'))
         except OSError:
             pass  # Best effort, and this observation is already saved.
         try:
@@ -3448,6 +3463,7 @@ def record_host_claim(surface, decision, task, bundle, *, label=None, usage=None
                else bundle_copy.get('expected_usd'))
     expected_usd = float(raw_usd) if isinstance(raw_usd, (int, float)) and not isinstance(raw_usd, bool) else None
     sids = own_session_ids()
+    quota = _subscription_quota(bundle_copy) if surface == 'cli' else {}
     with transaction(path) as connection:
         expire(connection, now)
         by_dec = connection.execute('SELECT data FROM dispatches WHERE decision_id=?', (decision_id,)).fetchone()
@@ -3471,6 +3487,7 @@ def record_host_claim(surface, decision, task, bundle, *, label=None, usage=None
             'task_id': task.get('task_id'),
             'request': {**({'title': label} if label else {}), **({'cwd': landing} if landing else {})},
             'bundle': bundle_copy,
+            **quota,
             'expected_usd': expected_usd,
             'usage': (usage or {}).get('accounts', {}),
             'created_at': stamp(now),
