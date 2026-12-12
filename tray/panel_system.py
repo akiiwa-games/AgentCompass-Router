@@ -49,9 +49,9 @@ class SystemTab:
         ttk.Entry(repo, textvariable=self.dot_repo_var, width=28, font=(self.mono, 9)).pack(side="left")
         ttk.Button(repo, text=_tr("保存"), style="Small.TButton", command=self.save_dot_repo).pack(side="left", padx=(6, 0))
         self.build_scorer_card(frame)
-        self._system_prefilled = False
-        self.prefill(self._read_system_fast, self._system_fast_loaded)
-        self.load_system(skip_fast=self._system_prefilled)
+        self._saved_repo = ""
+        self._repo_request = self._scorer_request = 0
+        self.load_system(initial=True)
 
     def build_version_card(self, frame):
         import updates
@@ -219,6 +219,7 @@ class SystemTab:
         self.scorer_config = {}
         self.scorer_type_box = ttk.Combobox(box, state="readonly", width=38, values=[row[1] for row in self.scorer_types])
         self.scorer_key_var, self.scorer_url_var, self.scorer_model_var = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        self.scorer_vars = (self.scorer_key_var, self.scorer_url_var, self.scorer_model_var)
         self.scorer_key_entry = ttk.Entry(box, textvariable=self.scorer_key_var, show="•", font=(self.mono, 9))
         self.scorer_key_toggle = ttk.Button(box, text=_tr("显示"), style="Small.TButton", width=5, command=self.toggle_scorer_key)
         self.scorer_url_entry = ttk.Entry(box, textvariable=self.scorer_url_var, font=(self.mono, 9))
@@ -244,12 +245,16 @@ class SystemTab:
         label = self.scorer_type_box.get()
         return next((row for row in self.scorer_types if row[1] == label), self.scorer_types[0])
 
-    def scorer_type_changed(self):
+    def saved_scorer_values(self, type_id):
+        field = (self.scorer_config.get("fields") or {}).get(type_id) or {}
+        return field.get("api_key_masked") or "", field.get("base_url") or "", field.get("model") or ""
+
+    def scorer_type_changed(self, keep=()):
         type_id, _, needs_key, takes_url, hint = self.selected_scorer()
         field = (self.scorer_config.get("fields") or {}).get(type_id) or {}
-        self.scorer_key_var.set(field.get("api_key_masked") or "")
-        self.scorer_url_var.set(field.get("base_url") or "")
-        self.scorer_model_var.set(field.get("model") or "")
+        for var, value in zip(self.scorer_vars, self.saved_scorer_values(type_id)):
+            if var not in keep:
+                var.set(value)
         self.scorer_key_entry.configure(state="normal" if needs_key else "disabled")
         self.scorer_key_toggle.configure(state="normal" if needs_key else "disabled")
         for entry in (self.scorer_url_entry, self.scorer_model_entry):
@@ -261,12 +266,18 @@ class SystemTab:
             notes.append(_tr('注意：环境变量 {0} 覆盖了此处的选择').format(f"{self.scorer_config['type_from_env']}"))
         self.scorer_hint.configure(text="；".join(notes))
 
-    def scorer_loaded(self, config):
+    def scorer_loaded(self, config, submitted=None):
+        # A draft belongs to its provider. Never move it to a newly selected external provider.
+        selected = self.selected_scorer()[0]
+        previous = submitted[0] if submitted else self.scorer_config.get("scorer_type")
+        saved = submitted[1:] if submitted and selected == previous else self.saved_scorer_values(selected)
+        keep = [var for var, value in zip(self.scorer_vars, saved) if var.get() != (value or "")]
         self.scorer_config = config or {}
-        type_id = self.scorer_config.get("scorer_type")
-        label = next((row[1] for row in self.scorer_types if row[0] == type_id), self.scorer_types[0][1])
-        self.scorer_type_box.set(label)
-        self.scorer_type_changed()
+        if not keep and (not self.scorer_type_box.get() or selected == previous):
+            type_id = self.scorer_config.get("scorer_type")
+            label = next((row[1] for row in self.scorer_types if row[0] == type_id), self.scorer_types[0][1])
+            self.scorer_type_box.set(label)
+        self.scorer_type_changed(keep)
         if self.scorer_config.get("config_error"):
             self.scorer_result.configure(text=_tr('配置有误：{0}').format(f"{self.scorer_config['config_error']}"))
 
@@ -281,7 +292,10 @@ class SystemTab:
                 self.scorer_url_var.get() if takes_url else "", self.scorer_model_var.get() if takes_url else "")
 
     def save_scorer(self):
-        type_id, key, url, model = self.scorer_form()
+        submitted = self.scorer_form()
+        type_id, key, url, model = submitted
+        if key == self.saved_scorer_values(type_id)[0]:
+            key = None  # keep the stored key even if its masked placeholder changed on disk
         data = self.data_module()
 
         def work():
@@ -290,7 +304,8 @@ class SystemTab:
 
         def done(value):
             message, config = value
-            self.scorer_loaded(config)
+            self._scorer_request += 1
+            self.scorer_loaded(config, submitted)
             self.scorer_result.configure(text=message)
             self.status.set(message)
         self.run(work, done, _tr("正在保存小模型配置…"))
@@ -329,35 +344,33 @@ class SystemTab:
             ver = updates.local_version()
             return {"ok": False, "tray_version": ver, "display_version": f"AgentCompass {ver}", "status_line": str(exc)}
 
-    def _read_system_fast(self):
-        return self.data_module().dot_details(), self._read_scorer_safe(), self._read_version_safe(network=False)
+    def repo_loaded(self, repo):
+        if self.dot_repo_var.get() == self._saved_repo:
+            self.dot_repo_var.set(repo)
+        self._saved_repo = repo
 
-    def _system_fast_loaded(self, value):
-        self._system_prefilled = True
-        dot, scorer = value[0], value[1]
-        self.dot_repo_var.set(dot.get("transfer_repo") or "")
-        self.scorer_loaded(scorer)
-        if len(value) > 2:
-            self.ac_version_loaded(value[2])
-
-    def load_system(self, skip_fast: bool = False):
+    def load_system(self, initial=False):
         import deploy
 
-        if skip_fast:
-            self.run(
-                lambda: (deploy.startup_enabled(), self._read_version_safe(network=True)),
-                lambda pair: (self.autostart_var.set(bool(pair[0])), self.ac_version_loaded(pair[1])),
-            )
-        else:
-            self.run(
-                lambda: (deploy.startup_enabled(), self.data_module().dot_details(), self._read_scorer_safe(), self._read_version_safe(network=True)),
-                self.system_loaded,
-            )
+        # A network version check must not delay the local read or return old fields after a save.
+        self._repo_request = repo_request = self._repo_request + 1
+        self._scorer_request = scorer_request = self._scorer_request + 1
 
-    def system_loaded(self, value):
-        startup_on = value[0]
-        self.autostart_var.set(bool(startup_on))
-        self._system_fast_loaded(value[1:])
+        def apply(value):
+            dot, scorer = value
+            if repo_request == self._repo_request:
+                self.repo_loaded(dot.get("transfer_repo") or "")
+            if scorer_request == self._scorer_request:
+                self.scorer_loaded(scorer)
+
+        read = self.prefill if initial else self.run
+        read(lambda: (self.data_module().dot_details(), self._read_scorer_safe()), apply)
+        if initial and not self.prebuilding:
+            self.prefill(self._read_version_safe, self.ac_version_loaded)
+        self.run(
+            lambda: (deploy.startup_enabled(), self._read_version_safe(network=True)),
+            lambda pair: (self.autostart_var.set(bool(pair[0])), self.ac_version_loaded(pair[1])),
+        )
 
     def toggle_tray_autostart(self):
         import deploy
@@ -379,6 +392,12 @@ class SystemTab:
 
     def save_dot_repo(self):
         repo = self.dot_repo_var.get()
-        self.run(lambda: self.data_module().save_dot_repo(repo), self.say())
+
+        def saved():
+            self._repo_request += 1
+            self._saved_repo = repo
+            self.repo_loaded(repo.strip())
+
+        self.run(lambda: self.data_module().save_dot_repo(repo), self.say(saved))
 
     # CLI updates on the model settings home

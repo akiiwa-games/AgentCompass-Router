@@ -1013,10 +1013,14 @@ class LanguageTests(unittest.TestCase):
                 with mock.patch.object(root, "deiconify"), mock.patch.object(root, "lift"), mock.patch.object(root, "focus_force"):
                     panel.hide()
                     panel.reveal()
-                panel.show_setting("scores")
-                # Neither a resident reopen nor a revisit should reset an already open editor.
+                # Refresh only the visible editor. A covered editor reads on its next visit.
+                self.assertEqual(strategy.call_count, 2)
                 scores.assert_called_once_with()
-                strategy.assert_called_once_with()
+                panel.show_setting("scores")
+                self.assertEqual(scores.call_count, 2)
+                panel.score_saving = True
+                panel.refresh_page("scores")
+                self.assertEqual(scores.call_count, 2)  # the write owns its readback and unlock
             errors.assert_not_called()
 
     def test_a_page_built_underneath_reads_its_data_off_the_ui_thread(self):

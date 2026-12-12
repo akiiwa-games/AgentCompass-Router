@@ -258,6 +258,59 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(save.call_args.args[0]['safety_margin_pct'], '12')
             self.assertEqual(panel.status.get(), 'saved')
 
+    def test_strategy_refresh_merges_drafts_and_saves_only_edited_fields(self):
+        panel = self.open()
+        panel.show_setting('strategy')
+        margin, floor = 'safety_margin_pct', 'short_window_floor_pct'
+        old = {**router_data.TUNING_DEFAULTS, margin: 5, floor: 8}
+        panel.tuning_loaded(old)
+        panel.load_strategy()
+        late = panel.run.call_args.args[1]
+        panel.load_strategy()
+        panel.tuning_vars[floor].set('16')
+        panel.run.call_args.args[1]({**old, margin: 12})
+        late(old)
+        self.assertEqual(panel.tuning_vars[margin].get(), '12')
+        self.assertEqual(panel.tuning_vars[floor].get(), '16')
+        with mock.patch.object(router_data, 'save_tuning', return_value='saved') as save:
+            panel.save_tuning()
+            work, done = panel.run.call_args.args[:2]
+            panel.tuning_vars[floor].set('17')
+            done(work())
+            save.assert_called_once_with({floor: '16'})
+            panel.run.call_args.args[1]({**old, margin: 13, floor: 16})
+            self.assertEqual(panel.tuning_vars[floor].get(), '17')
+            self.assertEqual(panel.tuning_vars[margin].get(), '13')
+
+    def test_system_refresh_preserves_only_edited_fields_and_their_provider(self):
+        panel = self.open()
+        panel.show_setting('system')
+
+        def refresh(repo, model, url, provider='jev'):
+            config = {'scorer_type': provider, 'fields': {'jev': {'model': model, 'base_url': url}}}
+            panel.load_system()
+            fields_done = panel.run.call_args_list[-2].args[1]
+            fields_done(({'transfer_repo': repo}, config))
+
+        refresh('org/one', 'first', 'https://one.example')
+        panel.dot_repo_var.set('org/draft')
+        panel.scorer_model_var.set('draft')
+        refresh('org/two', 'second', 'https://two.example', 'codex_terra_low')
+        self.assertEqual(panel.dot_repo_var.get(), 'org/draft')
+        self.assertEqual(panel.selected_scorer()[0], 'jev')
+        self.assertEqual(panel.scorer_model_var.get(), 'draft')
+        self.assertEqual(panel.scorer_url_var.get(), 'https://two.example')
+        panel.save_dot_repo()
+        panel.run.call_args.args[1]('saved')
+        refresh('org/three', 'third', 'https://three.example')
+        self.assertEqual(panel.dot_repo_var.get(), 'org/three')
+        panel.save_scorer()
+        panel.scorer_url_var.set('https://draft.example')
+        panel.run.call_args.args[1](('saved', {'scorer_type': 'jev', 'fields': {'jev': {'model': 'draft'}}}))
+        refresh('org/four', 'fourth', 'https://four.example')
+        self.assertEqual(panel.scorer_model_var.get(), 'fourth')
+        self.assertEqual(panel.scorer_url_var.get(), 'https://draft.example')
+
     def test_strategy_scores_headers_tooltips_and_manual_editor_round_trip(self):
         import user_scores
 
