@@ -1785,7 +1785,8 @@ def harness_model_rows() -> list[dict]:
     import provider_inventory
     accounts = _cached_accounts()
     policy = host_policy.load_policy()
-    preferences = accounts_override.load_override(_accounts_override_path()) or {"schema_version": accounts_override.SCHEMA_VERSION}
+    preferences = accounts_override.load_override(_accounts_override_path()) or {}
+    disabled_harnesses = accounts_override.disabled_harnesses(preferences, accounts)
     inventory = (accounts.get("_discovery") or {}).get("accounts") or {}
     table = accounts.get("accounts") or {}
     groups = {}
@@ -1843,7 +1844,6 @@ def harness_model_rows() -> list[dict]:
             continue
         spec = table.get(account) or {}
         host_enabled = bool(host_policy.account_allowed(policy, account))
-        harness_disabled = (((preferences.get("harness_overrides") or {}).get(account) or {}).get(harness) or {}).get("disabled", False)
         badge, kind = account_badge(account, inventory.get(account), {}, policy)
         if host_enabled and spec.get("verified") is False and kind != "warn":
             badge, kind = _tr("无法确认账号可启动，已排除派发；请登录 CLI 并刷新额度，或重新运行 setup 确认登录"), "warn"
@@ -1853,7 +1853,7 @@ def harness_model_rows() -> list[dict]:
         badge_hover = account_exclusion_hover(inventory.get(account)) if host_enabled and kind == "warn" else ""
         row = {"account": account, "account_label": account_label(account), "harness": harness,
                "harness_label": HARNESS_LABELS.get(harness, harness), "plan": spec.get("plan"),
-               "host_enabled": host_enabled, "enabled": host_enabled and not harness_disabled,
+               "host_enabled": host_enabled, "enabled": host_enabled and (account, harness) not in disabled_harnesses,
                "verified": bool(spec.get("verified", False)), "badge": badge, "badge_hover": badge_hover, "kind": kind,
                "models": []}
         account_preferences = (preferences.get("accounts") or {}).get(account) or {}

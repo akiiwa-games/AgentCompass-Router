@@ -311,6 +311,23 @@ def preference_account(bundle, owner, accounts):
     return bundle_account(bundle, owner, accounts)
 
 
+def disabled_harnesses(document, accounts):
+    """Upgrade schema 2 harness choices after discovery, when Pi's quota owner is known.
+
+    Through v0.7.18 the tray stored a shared Pi row under that owner. Keep the original
+    for unshared rows; the next Pi toggle writes the execution account's own choice.
+    """
+    choices = {(account, harness): row['disabled']
+               for account, rows in (document.get('harness_overrides') or {}).items()
+               for harness, row in (rows or {}).items() if 'disabled' in (row or {})}
+    inventory = (accounts.get('_discovery') or {}).get('accounts') or {}
+    for account, profile in inventory.items():
+        owner = profile.get('quota_account')
+        if profile.get('family') == 'pi' and (owner, 'pi') in choices:
+            choices.setdefault((account, 'pi'), choices[owner, 'pi'])
+    return {pair for pair, disabled in choices.items() if disabled}
+
+
 def manual_only_billing(account, accounts):
     """Billing that keeps an account out of automatic routing by default, else None.
 
