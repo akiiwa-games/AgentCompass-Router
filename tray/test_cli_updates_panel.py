@@ -268,7 +268,10 @@ class PanelTests(unittest.TestCase):
                      'recovery_line_usd': 150.0, 'need_probability': 0.35, 'quota_price': 0.0085}]):
             panel = self.open()
             panel.show_setting('strategy')
+            panel.toggle_reference()
             data = router_data.score_overview()
+            panel.run.call_args.args[1](data)
+            panel.show_setting('scores')
             panel.scores_loaded(data)
 
             # Column headers and z-target tooltip in categories_grid.
@@ -285,14 +288,13 @@ class PanelTests(unittest.TestCase):
                 for v in vals:
                     self.assertFalse(any(mark in v for mark in ('✎', '◆', '~')), v)
 
-            # Multi-facet whole category does not prefill an aggregated level; hover on model combobox has real key.
-            panel.manual_model.set('Sol 6.1')
-            panel.manual_model_changed()
-            self.assertIn('gpt-6.1-sol', panel.manual_model._tooltip_text)
+            # Multi-facet categories keep the aggregate separate from a personal entry.
+            panel.score_filter.set('gpt-6.1-sol')
+            self.assertIn('gpt-6.1-sol', panel.score_title._tooltip_text)
             panel.manual_target.set('编码能力 · 整个类别')
             panel.show_manual_current()
             self.assertEqual(panel.manual_level.get(), '')
-            self.assertIn('类别等级按路由器的类别目标换算', panel.manual_current.cget('text'))
+            self.assertIn('类别等级按路由器的类别目标换算', panel.manual_current._tooltip_text)
             self.assertIn('来源：', panel.manual_current.cget('text'))
 
             # Saving whole-category tool_operation = 3.0 round-trips and prefills 3.0 (not 2.0).
@@ -325,6 +327,48 @@ class PanelTests(unittest.TestCase):
             panel.open_quota_compass()
             self.assertEqual(panel.current, 'scoring')
             self.assertEqual(panel.list_switch.value, 'quota')
+
+    def test_radar_drags_are_per_model_drafts_until_one_local_save(self):
+        import json
+        from types import SimpleNamespace
+        import radar_chart
+        import user_scores
+
+        path = self.directory / 'user-scores.json'
+        with mock.patch.dict('os.environ', {user_scores.ENV_VAR: str(path)}), \
+                mock.patch.object(router_data, 'live_economy_windows', return_value=[]):
+            panel = self.open()
+            panel.show_setting('scores')
+            panel.scores_loaded(router_data.score_overview())
+            panel.score_filter.set('gpt-6.3-astra')
+            radar = panel.score_radar
+            # Ordinary test windows are withdrawn. Supply the canvas geometry, not synthetic scores.
+            with mock.patch.object(radar, 'winfo_width', return_value=410), \
+                    mock.patch.object(radar, 'winfo_height', return_value=340):
+                radar.draw()
+                self.assertNotIn('economy', radar.handles)
+                for key, value in [('creativity', 1.4), ('coding', 2.5)]:
+                    x, y = radar.handles[key]
+                    radar.press(SimpleNamespace(x=x, y=y))
+                    x, y = radar_chart.point(radar.cx, radar.cy, radar.radius * value / 4, radar.axes.index(key), 5)
+                    radar.release(SimpleNamespace(x=x, y=y))
+                    self.assertEqual(radar.levels[key], value)
+            self.assertFalse(path.exists())
+            panel.score_filter.set('gpt-6.1-sol')
+            self.assertTrue(panel.score_save.instate(['disabled']))
+            panel.score_filter.set('gpt-6.3-astra')
+            panel.score_save.invoke()
+            work, done = panel.run.call_args.args[:2]
+            done(work())
+            saved = json.loads(path.read_text(encoding='utf-8'))['scores']
+            self.assertEqual(set(saved), {'gpt-6.3-astra'})
+            self.assertEqual({k: v['level'] for k, v in saved['gpt-6.3-astra'].items()},
+                             {'creativity': 1.4, 'coding': 2.5})
+            panel.scores_loaded(router_data.score_overview())
+            self.assertEqual(radar.levels['creativity'], 1.4)
+            panel.manual_level.set('3.75')
+            panel.score_cancel.invoke()
+            self.assertEqual(radar.levels['coding'], 2.5)
 
     def test_latest_cli_read_wins_over_a_slower_read(self):
         panel = self.open()
