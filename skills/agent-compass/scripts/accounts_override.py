@@ -292,8 +292,14 @@ def harness(bundle, account, bundle_id, resolver):
 def bundle_account(bundle, owner, accounts):
     """A Pi login sharing a subscription executes its own bundles, stored under the quota owner."""
     provider = bundle.get('provider') or owner
-    profile = ((accounts.get('_discovery') or {}).get('accounts') or {}).get(provider) or {}
-    if profile.get('family') == 'pi' and profile.get('quota_account') == owner:
+    inventory = (accounts.get('_discovery') or {}).get('accounts') or {}
+    profile = inventory.get(provider) or {}
+    # A curated Pi row stays under the family template even when Pi signs into a second login.
+    # A fleet without a separate Pi account still runs those rows as their stored owner.
+    if (profile.get('family') == 'pi' and provider in accounts['accounts']
+            and profile.get('quota_account') in accounts['accounts']
+            and (owner == profile['quota_account'] or
+                 (inventory.get(owner) or {}).get('family') == profile.get('quota_family') == 'codex')):
         return provider
     return owner
 

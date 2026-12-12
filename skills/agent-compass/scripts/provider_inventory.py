@@ -2821,6 +2821,7 @@ def _fold_into_quota_owners(accounts, inventory):
     """A second account on the owner's subscription (Pi signed in as the Codex account) re-derives what the owner
     already launches through the same launcher; the owner's rows and its enable/disable curation stand."""
     from account_fleet import bundle_harness
+    from accounts_override import bundle_account
     specs = accounts['accounts']
 
     def launch_key(bid, bundle, account):
@@ -2831,6 +2832,9 @@ def _fold_into_quota_owners(accounts, inventory):
         owner = row.get('quota_account')
         if owner and owner != name and name in specs and owner in specs:
             offered = {launch_key(bid, b, owner) for bid, b in specs[owner].get('bundles', {}).items()}
+            if row.get('family') == 'pi':
+                offered.update(launch_key(bid, b, stored) for stored, spec in specs.items() if stored != name
+                               for bid, b in spec.get('bundles', {}).items() if bundle_account(b, stored, accounts) == name)
             for bid, bundle in specs[name].get('bundles', {}).items():
                 if launch_key(bid, bundle, name) not in offered:
                     specs[owner]['bundles'][bid] = {**bundle, 'provider': bundle.get('provider', name)}

@@ -215,8 +215,7 @@ def record_constraint(args, task=None, classified=None):
     no_task = classified is None and not (set(task) - {'parent_agent_id'})
     accounts = account_fleet.load_accounts(read_only=True) if getattr(args, 'dry_run', False) else account_fleet.load_accounts()
     now = datetime.now(timezone.utc)
-    usage = usage_reading.usage_snapshot(args.usage_cache, args.accounts, now)
-    usage = provider_inventory.merge_usage(usage, accounts, now, args.accounts)
+    usage = usage_reading.fleet_snapshot(accounts, args.usage_cache, args.accounts, now)
     user_named = args.constraint == 'user_override'
     if refusal := named_pair_refusal(accounts, args.account, args.provider):
         raise ValueError(refusal)
@@ -469,8 +468,7 @@ def record_resume(args, task, classified, bundle, agent_id):
     import account_fleet
     accounts = account_fleet.load_accounts(read_only=True) if getattr(args, 'dry_run', False) else account_fleet.load_accounts()
     now = datetime.now(timezone.utc)
-    usage = usage_reading.usage_snapshot(args.usage_cache, args.accounts, now)
-    usage = provider_inventory.merge_usage(usage, accounts, now, args.accounts)
+    usage = usage_reading.fleet_snapshot(accounts, args.usage_cache, args.accounts, now)
     plan_task = {**classified['task'],
                  **({'parent_agent_id': task['parent_agent_id']} if task.get('parent_agent_id') else {})}
     chosen = bundle.get('bundle_id') or bundle.get('id')
@@ -1476,8 +1474,8 @@ def _stage_result(args):
             result['inference_authentication_holds'] = holds
         code = 0
     elif args.stage == 'usage':
-        result = usage_reading.usage_snapshot(args.usage_cache, args.accounts)
-        result = provider_inventory.merge_usage(result, account_fleet.load_accounts(), datetime.now(timezone.utc), args.accounts)
+        result = usage_reading.fleet_snapshot(account_fleet.load_accounts(), args.usage_cache, args.accounts,
+                                             datetime.now(timezone.utc))
         code = 0 if result['read_ok'] else 1
     elif args.stage == 'override':
         result = quota_overrides.manage_overrides(args)
