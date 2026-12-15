@@ -48,7 +48,7 @@ GEMINI_DECISION_KEY_ENVS = ('GEMINI_API_KEY',)
 CUSTOM_KEY_ENV = 'ROUTER_SCORER_API_KEY'
 SCORER_TYPES = {
     'jev': {'provider': 'typesafe', 'model': JEV_DEFAULT_MODEL, 'label': 'TypeSafe · Jev (System One API)'},
-    'claude_haiku_low': {'provider': 'claude', 'model': 'claude-haiku-5-5', 'label': 'Claude · Haiku 5.5 Low'},
+    'claude_haiku_low': {'provider': 'claude', 'model': 'claude-haiku-5-5', 'label': 'Claude · Haiku 5.5'},
     'codex_terra_low': {'provider': 'codex', 'model': 'gpt-6.1-terra', 'label': 'Codex · GPT-6.1 Terra Low'},
     'agy_flash_low': SCORER,
     'opencode_go_flash': {'provider': 'opencode', 'model': 'opencode-go/deepseek-v4.1-flash',
@@ -714,11 +714,16 @@ def parse_openai_response(response):
     return answer
 
 
+# Omit both request fields even if the parent sets an effort. Haiku 5.5 always reasons adaptively;
+# these are Claude Code request controls, not a way to disable the model's internal reasoning.
+HAIKU_SCORER_ENV = {'CLAUDE_CODE_EFFORT_LEVEL': 'unset', 'CLAUDE_CODE_DISABLE_THINKING': '1'}
+
+
 def claude_scorer_command(prefix, model, schema):
     return prefix + ['--print', '--safe-mode', '--no-session-persistence', '--strict-mcp-config',
                      '--mcp-config', '{"mcpServers":{}}', '--tools', '', '--permission-mode', 'plan',
                      '--permission-prompts', 'none', '--disable-slash-commands',
-                     '--model', model, '--effort', 'low', '--output-format', 'json',
+                     '--model', model, '--output-format', 'json',
                      '--json-schema', json.dumps(schema)]
 
 
@@ -804,7 +809,8 @@ def _cli_answer(scorer_type, schema, prompt, timeout, account, *, profile):
         with tempfile.TemporaryDirectory(prefix='route-score-', ignore_cleanup_errors=True) as temporary:
             directory = Path(temporary)
             if provider == 'claude':
-                out = _cli_output(claude_scorer_command(prefix, model, schema), directory, prompt, timeout, account=account)
+                out = _cli_output(claude_scorer_command(prefix, model, schema), directory, prompt, timeout,
+                                  account=account, extra_env=HAIKU_SCORER_ENV)
                 envelope = json.loads(out)
                 if envelope.get('is_error'):
                     raise _cli_failure(out, 'Claude scorer returned an error.')
@@ -884,6 +890,8 @@ def score_cache_key(task, capabilities, order, config):
     for scorer_type in order:
         spec = SCORER_TYPES[scorer_type]
         identity = {'type': scorer_type, 'provider': spec['provider'], 'model': scorer_model(scorer_type)}
+        if spec['provider'] == 'claude':
+            identity['request_controls'] = HAIKU_SCORER_ENV
         if scorer_type in SCORER_API_FIELDS:
             key, _, base, model = scorer_api_settings(scorer_type, config)
             identity.update(base=base, model=model, key=hashlib.sha256((key or '').encode()).hexdigest()[:16])

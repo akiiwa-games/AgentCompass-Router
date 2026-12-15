@@ -2391,7 +2391,7 @@ def toggle_account_host(account: str) -> str:
 # (type id, display label, needs an API key, takes base_url/model, hint); ids match scorer_client.SCORER_TYPES.
 SCORER_TYPES = (
     ("jev", "TypeSafe · Jev (System One API)", True, True, "TypeSafe API Key；也可设环境变量 TYPESAFE_API_KEY / JEV_API_KEY"),
-    ("claude_haiku_low", "Claude · Haiku 5.5 Low（默认）", False, False, "本机 claude CLI 订阅，无需 Key"),
+    ("claude_haiku_low", "Claude · Haiku 5.5（默认）", False, False, "本机 claude CLI 订阅，无需 Key"),
     ("codex_terra_low", "Codex · GPT-6.1 Terra Low", False, False, "本机 codex CLI 订阅，无需 Key"),
     ("agy_flash_low", "Antigravity · Gemini Low", False, False, "本机 agy CLI，无需 Key"),
     ("opencode_go_flash", "OpenCode Go · DeepSeek V4.1 Flash", False, False, "本机 OpenCode Go 订阅，无需 Key"),

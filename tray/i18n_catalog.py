@@ -431,6 +431,7 @@ EN = {
     '本机 OpenCode Go 订阅，无需 Key': 'Local OpenCode Go subscription; no key required',
     'TypeSafe API Key；也可设环境变量 TYPESAFE_API_KEY / JEV_API_KEY': 'TypeSafe API Key; or set TYPESAFE_API_KEY / JEV_API_KEY',
     'Gemini API Key；也可设环境变量 GEMINI_API_KEY（按输入 token 计费）': 'Gemini API Key; or set GEMINI_API_KEY (billed per input token)',
+    'Claude · Haiku 5.5（默认）': 'Claude · Haiku 5.5 (default)',
     '本机 claude CLI 订阅，无需 Key': 'Local claude CLI subscription; no key required',
     '本机 codex CLI 订阅，无需 Key': 'Local codex CLI subscription; no key required',
     '自定义 OpenAI 兼容接口': 'Custom OpenAI-compatible endpoint',

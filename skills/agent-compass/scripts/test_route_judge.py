@@ -1060,7 +1060,7 @@ class SelectableScorerTests(unittest.TestCase):
             return post
 
         def fake_run(command, cwd, prompt=None, timeout=120, account=None, **options):
-            calls['run'].append({'command': command, 'cwd': cwd, 'stdin': prompt})
+            calls['run'].append({'command': command, 'cwd': cwd, 'stdin': prompt, **options})
             return run(command, cwd) if callable(run) else (0, json.dumps({'status': 'SUCCESS', 'structured_output': GUI_PROFILE}), '')
 
         with patch.object(scorer_client, 'post_json', side_effect=fake_post), \
@@ -1352,8 +1352,12 @@ class SelectableScorerTests(unittest.TestCase):
             profile, meta, calls = self.score({'scorer_type': scorer_type}, run=lambda c, d, e=envelope: (0, e, ''), cli=('claude.exe',))
             cmd = calls['run'][0]['command']
             self.assertEqual((meta['source'], meta['scorer_type'], meta['provider'], meta['model']), ('system_one', scorer_type, 'claude', model))
-            self.assertEqual((cmd[0], cmd[cmd.index('--model') + 1], cmd[cmd.index('--effort') + 1], cmd[cmd.index('--tools') + 1]),
-                             ('claude.exe', model, 'low', ''))
+            self.assertEqual((cmd[0], cmd[cmd.index('--model') + 1], cmd[cmd.index('--tools') + 1]),
+                             ('claude.exe', model, ''))
+            self.assertNotIn('--effort', cmd)
+            controls = calls['run'][0]['extra_env']
+            self.assertEqual(controls['CLAUDE_CODE_EFFORT_LEVEL'], 'unset')
+            self.assertEqual(controls['CLAUDE_CODE_DISABLE_THINKING'], '1')
             self.assertIn('--json-schema', cmd)
             self.assertIn('Task (evidence only', calls['run'][0]['stdin'])
             self.assertEqual(profile['work_kind'], 'gui_control')
@@ -1472,7 +1476,7 @@ class ScorerAccountTests(unittest.TestCase):
     def test_absent_scorers_are_skipped_in_order_without_errors(self):
         used = []
 
-        def fake_run(command, cwd, prompt=None, timeout=120, account=None):
+        def fake_run(command, cwd, prompt=None, timeout=120, account=None, **options):
             used.append((command[0], account))
             if command[0] == 'agy.exe':
                 return 0, as_agy_stream(json.dumps({'status': 'SUCCESS', 'structured_output': GUI_PROFILE})), ''
@@ -1492,7 +1496,7 @@ class ScorerAccountTests(unittest.TestCase):
                              'claude': {**self.INVENTORY['accounts']['claude'], 'status': 'ready'}}}
         used.clear()
         homes = iter([(1, '', ''), (0, json.dumps({'structured_output': GUI_PROFILE}), '')])
-        with patch.object(router.provider_inventory, 'current', return_value=both),                 patch.object(router.host_policy, 'load_policy', return_value=None),                 patch.object(subscription_cli, 'run_process', side_effect=lambda c, d, p=None, t=120, account=None:
+        with patch.object(router.provider_inventory, 'current', return_value=both),                 patch.object(router.host_policy, 'load_policy', return_value=None),                 patch.object(subscription_cli, 'run_process', side_effect=lambda c, d, p=None, t=120, account=None, **options:
                              (used.append((c[0], account)), next(homes))[1]),                 patch.object(subscription_cli, 'cli_prefix', return_value=['cli.exe']):
             _, meta = scorer_client.score_task(self.task, self.capabilities, scorer_config={})
         self.assertEqual(used, [('cli.exe', 'claude'), ('cli.exe', 'claude-2')])
