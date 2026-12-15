@@ -659,11 +659,16 @@ def five_axis_overlay(accounts, data=None, *, read_local_state=True, public_scor
             src_spec = out['accounts'][qsrc]
             cap_family = families_by_account.get(qsrc) or cap_family
             raw_plan = src_spec.get('plan')
-        # An account whose capacity its own meter already states (a gateway vendor priced from its credit rate) is not
-        # looked up in the community data by plan: that data measures subscription plans, and this is not one of them.
-        if spec.get('vendor_meter') and (spec.get('capacity_usd') or {}):
-            spec.setdefault('capacity_source', {wid: {'status': 'explicit', 'as_of': None, 'plan': spec.get('plan')}
-                                                for wid in spec.get('capacity_usd') or {}})
+        # A vendor meter (Go Console dollars or gateway credits priced at a declared rate) sizes its own
+        # windows. A partial reading leaves the missing windows unpriced, never filled from a plan.
+        if spec.get('vendor_meter') and spec.get('capacity_usd'):
+            caps = spec['capacity_usd']
+            spec['capacity_source'] = {wid: {'status': 'explicit' if wid in caps else 'missing',
+                                             'as_of': None, 'plan': raw_plan} for wid in spec['windows']}
+            if spec['windows'].keys() - caps.keys():
+                spec['capacity_unknown'] = True
+            else:
+                spec.pop('capacity_unknown', None)
             spec.pop('plan_unknown_reason', None)
             continue
         if not spec.get('windows') or spec.get('unmetered'):

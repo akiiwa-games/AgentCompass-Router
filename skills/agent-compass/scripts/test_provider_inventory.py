@@ -29,7 +29,7 @@ def setUpModule():
 
 
 def community_capacity(family, plan, window):
-    """The cited community capacity of one plan window: the only capacity a subscription account has."""
+    """The cited community capacity of one plan window."""
     return axis_scores.load_five_axis()['capacity'][family][plan][window]['capacity_usd']
 
 
@@ -557,12 +557,12 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(by_launch['opencode-go/mimo-v2.6-flash']['harness'], 'opencode')
         self.assertEqual(by_launch['opencode-go/mimo-v2.6-flash']['provider'], 'opencode-go')
 
-    def test_opencode_go_reading_settles_subscription_windows_and_capacities(self):
+    def test_opencode_go_console_limits_price_automatic_routes(self):
         # The collector's Go reading (Console meters with dollar limits) settles the custom
         # provider as a subscription account with the three meter windows priced at their limits,
         # instead of the generic unknown-billing discovered spec.
-        self.paseo({'opencode-go': {'extends': 'opencode', 'enabled': True, 'additionalModels': [
-            {'id': 'opencode-go/mimo-v2.6-flash', 'label': 'MiMo-V2.6-Flash'}]}})
+        launch = 'opencode-go/deepseek-v4.1-flash'
+        self.paseo({'opencode-go': {'extends': 'opencode', 'enabled': True, 'additionalModels': [{'id': launch}]}})
         self.write('.agent-compass/usage-cache.json', {'providers': {'opencode-go': {
             'available': True, 'plan_label': 'Go', 'fetched_at': self.now.isoformat(),
             'windows': [{'id': wid, 'used_pct': 10.0, 'resets_at': '2026-12-14T00:00:00+00:00'}
@@ -570,7 +570,8 @@ class DiscoveryTests(unittest.TestCase):
             'usage_details': {'limits_usd': {'rolling': 12.0, 'weekly': 60.0, 'monthly': 100.0}}}}})
         snapshot = self.discover()
         self.assertIn('usage-cache', snapshot['accounts']['opencode-go']['sources'])
-        accounts = self.apply(snapshot)
+        shipped = account_fleet.fleet_document({})
+        accounts = inventory.apply(account_fleet.load_accounts(document=shipped), snapshot)
         spec = accounts['accounts']['opencode-go']
         self.assertTrue(spec['verified'])
         self.assertEqual(spec['billing'], 'subscription')
@@ -578,7 +579,23 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(spec['capacity_usd'], {'rolling': 12.0, 'weekly': 60.0, 'monthly': 100.0})
         bundle = next(iter(spec['bundles'].values()))
         self.assertEqual((bundle['launch_model'], bundle['provider'], bundle['harness']),
-                         ('opencode-go/mimo-v2.6-flash', 'opencode-go', 'opencode'))
+                         (launch, 'opencode-go', 'opencode'))
+        self.assertEqual(bundle['model'], 'deepseek-v4.1-flash-1214')
+        usage = usage_windows(self.now, {'opencode-go': [(wid, 90, w['hours']) for wid, w in spec['windows'].items()]})
+        decision = allocator.plan({'work_kind': 'code_implementation', 'expected_hours': .1}, usage, self.now,
+                                  accounts=accounts, overrides=[], records=[], host_policy_config=None, read_local_state=False)
+        row = next(c for c in decision['ranking'] if c['bundle'].get('launch_model') == launch)
+        self.assertNotIn('capacity_unknown', ' '.join(row['excluded']))
+        over = axis_scores.five_axis_overlay(accounts, read_local_state=False)['accounts']['opencode-go']
+        self.assertEqual(over['capacity_usd'], spec['capacity_usd'])
+        self.assertFalse(over.get('capacity_unknown'))
+
+        # A reading missing one limit cannot price that window from either of the others.
+        del snapshot['accounts']['opencode-go']['go_limits']['monthly']
+        partial_accounts = inventory.apply(account_fleet.load_accounts(document=shipped), snapshot)
+        partial = axis_scores.five_axis_overlay(partial_accounts, read_local_state=False)['accounts']['opencode-go']
+        self.assertEqual(set(partial['capacity_usd']), {'rolling', 'weekly'})
+        self.assertTrue(partial['capacity_unknown'])
 
     def test_bound_cc_switch_api_models_get_native_bundles_without_changing_signin(self):
         config = {'env': {'ANTHROPIC_BASE_URL': 'https://example.invalid',

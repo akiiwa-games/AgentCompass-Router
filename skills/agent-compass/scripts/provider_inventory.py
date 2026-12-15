@@ -1536,9 +1536,10 @@ def _opencode_go_row(accounts, cache_rows):
                'sources': sorted({*(row.get('sources') or []), 'usage-cache'}),
                'plan': reading.get('plan_label') or row.get('plan') or 'Go'}
     limits = {str(k): float(v) for k, v in obj(obj(reading.get('usage_details')).get('limits_usd')).items()
-              if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0}
+              if _positive(v)}
     if limits:
         settled['go_limits'] = limits
+        settled['go_read_at'] = reading.get('fetched_at')
     return {'opencode-go': settled}
 
 
@@ -2606,13 +2607,15 @@ def _discovered_spec(name, row, templates, accounts):
         # hours, weekly, monthly); their dollar limits, when a reading reported them, are the
         # windows' capacities. The free OpenCode allowance is the `opencode` account's own pool:
         # Go draws on the subscription, never on that allowance.
-        limits = {str(k): float(v) for k, v in obj(row.get('go_limits')).items()
-                  if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0}
+        windows = {'rolling': {'hours': 5}, 'weekly': {'hours': 168}, 'monthly': {'hours': 720}}
+        limits = {k: float(v) for k, v in obj(row.get('go_limits')).items()
+                  if row.get('go_reading') and k in windows and _positive(v)}
         return {'family': 'opencode', 'provider': 'opencode-go',
             'plan': row.get('plan') or 'Go', 'billing': 'subscription',
             'verified': bool(row.get('go_reading')), 'expires_at': None,
-            'windows': {'rolling': {'hours': 5}, 'weekly': {'hours': 168}, 'monthly': {'hours': 720}},
-            **({'capacity_usd': limits} if limits else {}),
+            'windows': windows,
+            **({'capacity_usd': limits, 'vendor_meter': {'vendor': name, 'read_at': row.get('go_read_at')}}
+               if limits else {}),
             'bundles': {}}  # auto_bundles derives these below
     if row.get('models'):
         return {'plan': row.get('plan') or 'discovered',
