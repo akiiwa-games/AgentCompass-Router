@@ -43,7 +43,7 @@ class DemoTests(unittest.TestCase):
             result = json.loads(full.stdout)
             self.assertGreater(len([c for c in result['ranking'] if not c['excluded']]), 2)
             self.assertTrue(result['ranking'][0]['capacity'])
-            self.assertGreater(result['ranking'][0]['components']['opportunity_cost'], 0)
+            self.assertGreaterEqual(result['ranking'][0]['components']['opportunity_cost'], 0)
             self.assertTrue(result['demo'])
             self.assertNotIn('decision_id', result)
             self.assertEqual(list(Path(directory).iterdir()), [])

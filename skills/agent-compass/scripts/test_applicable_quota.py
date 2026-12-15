@@ -158,5 +158,27 @@ class ApplicableQuotaTests(unittest.TestCase):
             self.assertNotIn('models',usage_reading.window_state({**raw,'models':malformed},self.now))
 
 
+    def test_stale_unstarted_long_window_is_not_treated_as_full_cycle(self):
+        window = {'hours': 168, 'starts_on_first_use': True}
+        observed = {'id': 'week', 'used_pct': 0, 'observed_remaining_pct': 100, 'resets_at': None}
+        stale_row = {
+            'status': 'stale',
+            'available': False,
+            'fetched_at': (self.now - timedelta(days=30)).isoformat(),
+        }
+        fresh_row = {
+            'status': 'fresh',
+            'available': True,
+            'fetched_at': self.now.isoformat(),
+        }
+        self.assertIsNotNone(quota_pools.cycle_observation(window, observed, fresh_row, self.now, read_failed_ok=True))
+        self.assertIsNone(quota_pools.cycle_observation(window, observed, stale_row, self.now, read_failed_ok=True))
+
+        spec = {'provider': 'antigravity', 'starts_on_first_use': True, 'windows': {'week': window}}
+        stale_state = quota_pools.window_state('week', window, observed, spec, self.now, 24, account_stale=True)
+        self.assertFalse(stale_state.get('unstarted'))
+        self.assertIsNone(stale_state.get('reset_hours'))
+
+
 if __name__=='__main__':
     unittest.main()

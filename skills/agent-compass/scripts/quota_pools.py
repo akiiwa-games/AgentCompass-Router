@@ -335,6 +335,11 @@ def cycle_observation(window, observed, usage_row, now, read_failed_ok=False):
     reset, hours = parse_time(observed.get('resets_at')), window.get('hours')
     if reset is not None and isinstance(hours, (int, float)) and fetched < reset - timedelta(hours=hours):
         return None
+    if reset is None and isinstance(hours, (int, float)):
+        # A non-fresh reading with no reset (e.g. an unstarted window) cannot prove current-cycle capacity
+        # once the account is unavailable or the reading is older than the window's period.
+        if usage_row.get('available') is False or (now - fetched).total_seconds() > hours * 3600:
+            return None
     return observed
 
 
@@ -642,12 +647,12 @@ def window_state(wid, spec, observed, account_spec, now, short_hours, account_st
         or account_fleet.account_family(account_spec) == 'antigravity'
         or spec.get('starts_on_first_use')
     )
-    if starts_on_first_use and remaining == 100 and seconds is None and observed.get('resets_at') is None:
-        # An unstarted rolling window (used_pct == 0, resets_at == null) has full window capacity ready.
+    if starts_on_first_use and remaining == 100 and seconds is None and observed.get('resets_at') is None and not account_stale:
+        # A fresh unstarted rolling window (used_pct == 0, resets_at == null) has full window capacity ready.
         seconds = hours * 3600
-        row['stale'] = bool(account_stale)
+        row['stale'] = False
         row['unstarted'] = True
-    elif starts_on_first_use and remaining == 100:
+    elif starts_on_first_use and remaining == 100 and not account_stale:
         row['unstarted'] = True
     expected_hours = ((expected_reset_at - now).total_seconds() / 3600
                       if expected_reset_at is not None and expected_reset_at > now else None)

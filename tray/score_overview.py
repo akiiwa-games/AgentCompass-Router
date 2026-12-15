@@ -185,7 +185,7 @@ def targets_tip(facet: dict) -> str:
 def economy_text(windows: list[dict] | None, grid_n: int | None = None) -> str:
     rows = [w for w in (windows or ()) if isinstance(w, dict) and w.get("label")]
     if not rows:
-        return _tr("额度经济：暂无已计价的长周期窗口读数")
+        return _tr("额度经济：暂无已计价的窗口读数")
     shown = [_tr("{0} {1}/{2}（线 {3} · λ {4:.4f}）").format(
         w["label"], _usd(w.get("used_usd")), _usd(w.get("capacity_usd")),
         _usd(w.get("recovery_line_usd")), float(w.get("quota_price") or 0.0)) for w in rows[:4]]
@@ -194,14 +194,13 @@ def economy_text(windows: list[dict] | None, grid_n: int | None = None) -> str:
 
 
 def economy_tip(windows: list[dict] | None, grid_n: int | None = None) -> str:
-    n = grid_n if isinstance(grid_n, int) and grid_n > 0 else demand_grid_n()
-    lines = [_tr("{0}：已用 {1} / {2} · 恢复线 {3} · π {4:.3f} · λ {5:.5f}").format(
+    lines = [_tr("{0}：已用 {1} / {2} · 恢复线 {3} · λ {4:.5f}").format(
         w["label"], _usd(w.get("used_usd")), _usd(w.get("capacity_usd")),
-        _usd(w.get("recovery_line_usd")), float(w.get("need_probability") or 0.0), float(w.get("quota_price") or 0.0))
+        _usd(w.get("recovery_line_usd")), float(w.get("quota_price") or 0.0))
         for w in (windows or ()) if isinstance(w, dict) and w.get("label")]
     lines.append(_tr(
-        "候选成本 = 在约束长周期窗口上对本单花费 y 积分额度价格 λ(y)；λ 来自该账号价值阶梯（在 {0} 点需求网格上平均）"
-        "与本周期需求概率 π。5 小时窗口只判断能否放下，不计价。净分 N = 契合 + 连续性 + 临时加成 − 成本。").format(n))
+        "候选成本 = 在约束窗口上超出恢复线的比例 max(0, u_end − e_end) × 1 档位（step_sd）；"
+        "所有重置窗口均按进度计价，进度线以下成本为 0。净分 N = 契合 + 连续性 + 临时加成 − 成本。"))
     return "\n".join(lines)
 
 

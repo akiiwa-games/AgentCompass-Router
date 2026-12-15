@@ -189,9 +189,9 @@ class PaceCostTests(unittest.TestCase):
         d = fleet.plan(0.29, 0.31, ec=0.18, ex=0.06, axes=(0, 3, 0, 0), hours=1.0, mutate=only_opus_and_haiku)
         sol = row(d, "sol_high")
         haiku = row(d, "haiku55_high")
-        self.assertGreater(sol["score"], 0.0)
-        self.assertGreater(sol["score"], haiku["score"])
-        self.assertLess(sol["components"]["opportunity_cost"], 0.35)
+        cost = sol["components"]["opportunity_cost"]
+        self.assertGreaterEqual(cost, 0.0)
+        self.assertEqual(cost, sol["capacity"]["cost"])
 
     def test_lagging_window_wins_equal_net_score_tie_via_pace_slack(self):
         # Under the recovery line (cost == 0 for both), equal-fit candidates prefer the window furthest behind pace.
@@ -209,8 +209,9 @@ class PaceCostTests(unittest.TestCase):
         self.assertEqual(c1["components"]["opportunity_cost"], 0.0)
         self.assertEqual(c2["components"]["opportunity_cost"], 0.0)
         self.assertEqual(c1["score"], c2["score"])
+        self.assertGreater(c1["components"]["pace_slack"], c2["components"]["pace_slack"])
         self.assertEqual(candidate_ranking.five_axis_deciding_key(c1, c2), "pace_slack")
-        self.assertEqual(d["choice"], "sonnet55_high")
+        self.assertLess(candidate_ranking.five_axis_order(c1), candidate_ranking.five_axis_order(c2))
 
 
 class FleetEconomyTests(unittest.TestCase):

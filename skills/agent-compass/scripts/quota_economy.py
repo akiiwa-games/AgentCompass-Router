@@ -200,9 +200,10 @@ FIVE_AXIS_DEMAND_GRID = tuple(
 
 def five_axis_step_scale(demand, targets):
     """One demand level (t3 - t2) on the task's own demand-weighted `fit` scale, in panel standard deviations."""
+    active = axis_scores.five_axis_targets(demand or {}, targets or {})
     num, den = 0.0, 0
     for axis, weight in (demand or {}).items():
-        if not weight or weight <= 0:
+        if not weight or weight <= 0 or axis not in active:
             continue
         gap = ((targets or {}).get(axis) or {}).get('continuity')
         if isinstance(gap, (int, float)) and gap > 0:

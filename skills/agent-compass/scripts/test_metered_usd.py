@@ -141,7 +141,6 @@ class BalanceEconomy(unittest.TestCase):
             _accounts(100)['accounts']['usd'], NOW, 24)
         rec = quota_economy.five_axis_window_recovery(state, 100)
         self.assertIsNotNone(rec)
-        rec['lump_usd'] = 10
         return state, rec
 
     def test_a_balance_does_not_move_a_recovery_clock(self):
@@ -155,9 +154,10 @@ class BalanceEconomy(unittest.TestCase):
     def test_need_rises_as_remaining_room_shrinks(self):
         _state, tight = self._recovery(20)
         _state, open_ = self._recovery(80)
-        tight_p = quota_economy.five_axis_need_probability(tight, tight['used_usd'])
-        open_p = quota_economy.five_axis_need_probability(open_, open_['used_usd'])
-        self.assertGreaterEqual(tight_p, open_p)
+        tight_cost = quota_economy.five_axis_pace_cost(tight, 10.0, 1.0, 0.5)['cost']
+        open_cost = quota_economy.five_axis_pace_cost(open_, 10.0, 1.0, 0.5)['cost']
+        self.assertGreater(tight_cost, 0.0)
+        self.assertGreaterEqual(tight_cost, open_cost)
 
 
 class UncappedRouting(unittest.TestCase):
