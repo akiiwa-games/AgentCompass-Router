@@ -647,19 +647,20 @@ def window_state(wid, spec, observed, account_spec, now, short_hours, account_st
         or account_fleet.account_family(account_spec) == 'antigravity'
         or spec.get('starts_on_first_use')
     )
-    if starts_on_first_use and remaining == 100 and seconds is None and observed.get('resets_at') is None and not account_stale:
-        # A fresh unstarted rolling window (used_pct == 0, resets_at == null) has full window capacity ready.
+    if starts_on_first_use and remaining == 100 and seconds is None and observed.get('resets_at') is None:
+        # An unstarted rolling window (used_pct == 0, resets_at == null) has full window capacity ready
+        # once its observation passed cycle_observation.
         seconds = hours * 3600
         row['stale'] = False
         row['unstarted'] = True
-    elif starts_on_first_use and remaining == 100 and not account_stale:
+    elif starts_on_first_use and remaining == 100:
         row['unstarted'] = True
     expected_hours = ((expected_reset_at - now).total_seconds() / 3600
                       if expected_reset_at is not None and expected_reset_at > now else None)
-    if expected_hours is not None:
-        row.update(natural_reset_hours=seconds / 3600 if seconds is not None else hours,
+    if expected_hours is not None and seconds is not None:
+        row.update(natural_reset_hours=seconds / 3600,
                    expected_reset_at=expected_reset_at.isoformat())
-        seconds = min(seconds, expected_hours * 3600) if seconds is not None else expected_hours * 3600
+        seconds = min(seconds, expected_hours * 3600)
     if remaining is None or seconds is None:
         return row
     end_hours = seconds / 3600
