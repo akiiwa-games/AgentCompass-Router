@@ -945,6 +945,26 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(len(self.host.creates), 1)
         self.assertFalse(any('switched to' in line for line in watcher.get('lines') or ()))
 
+    def test_one_observation_per_failed_worker_at_each_resume_check(self):
+        root = self.worker_error_root()
+        second = self.handle(root['dispatch_id'])
+        self.host.end(second['dispatch_id'], 'error', terminal={'reason': 'error'})
+        flow.reconcile(second['dispatch_id'], host=self.host)
+        calls = []
+
+        def host(request):
+            if request['operation'] == 'observe':
+                calls.append(request['dispatch_id'])
+            return self.host(request)
+
+        chain = fallback.Chain.of(registry.inspect(root['dispatch_id']), judge=self.judge, host=host)
+        chain.claim(second['dispatch_id'])
+        self.assertIsNone(chain.resumed_attempt())
+        self.assertCountEqual(calls, [root['dispatch_id'], second['dispatch_id']])
+        # A new check after planning must still see a parent follow-up on any earlier attempt.
+        self.host.end(root['dispatch_id'], 'running', attentionReason='error')
+        self.assertEqual(chain.resumed_attempt(), root['dispatch_id'])
+
     def test_parent_followup_retires_pending_switch_and_restores_current_attempt(self):
         task = dict(self.task, can_wait_hours=1)
         root = self.first(task=task)

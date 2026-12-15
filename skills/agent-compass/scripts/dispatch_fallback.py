@@ -514,7 +514,7 @@ class Chain:
             due = resume
             if resume:
                 resume = False
-                resumed_id = self.resumed_attempt(row)
+                resumed_id = self.resumed_attempt()
                 if resumed_id:
                     return self.settle_resumed(resumed_id, attempt, failed_id)
             else:
@@ -522,7 +522,7 @@ class Chain:
                 if not failure['covered']:
                     self.ledger('declined', attempt)
                     return self.finish('declined', failure, failed_id)
-                resumed_id = self.resumed_attempt(row)
+                resumed_id = self.resumed_attempt()
                 if resumed_id:
                     return self.settle_resumed(resumed_id, attempt, failed_id)
             live = self.live_attempt(failed_id)
@@ -571,7 +571,7 @@ class Chain:
         if how == 'scheduled':
             return 'done', self.schedule(attempt, wait, failed_id)
         if how == 'switch':
-            resumed_id = self.resumed_attempt(row)
+            resumed_id = self.resumed_attempt()
             if resumed_id:
                 self.attempts[kept:] = []
                 return 'done', self.settle_resumed(resumed_id, attempt, failed_id)
@@ -751,28 +751,18 @@ class Chain:
             return None
         return current if registry.unresolved(row, registry.utcnow()) else None
 
-    def resumed_attempt(self, row=None):
-        """A failed attempt of this brief whose worker the parent resumed, observed on the host via reconcile."""
+    def resumed_attempt(self):
+        """One fresh check of the whole guarded chain, both before and after a replan."""
         if not self.root:
             return None
         import dispatch_flow
-        seen = []
-        for candidate in ([row['dispatch_id']] if row else []) + [
-                a['dispatch_id'] for a in reversed(self.attempts) if a.get('dispatch_id')]:
-            if candidate not in seen:
-                seen.append(candidate)
-        for dispatch_id in seen:
-            target = row if row and row['dispatch_id'] == dispatch_id else registry.inspect(dispatch_id)
-            if target.get('state') == 'failed' and target.get('launched_at') and target.get('agent_id'):
-                dispatch_flow.reconcile(dispatch_id, host=self.host, carry_fallback=False)
-                self.root = registry.inspect(self.root['dispatch_id'])
-                fb = self.root.get('fallback') or {}
-                if fb.get('state') == 'final' and (fb.get('outcome') or {}).get('result') == 'resumed':
-                    return fb.get('current') or self.root['dispatch_id']
-        self.root = registry.inspect(self.root['dispatch_id'])
+        # Reconcile expands the guarded root to every failed worker, including the attempt saved
+        # before its launch. Reconciling the children separately would ask about each one twice.
+        dispatch_flow.reconcile(self.root_id, host=self.host, carry_fallback=False)
+        self.root = registry.inspect(self.root_id)
         fb = self.root.get('fallback') or {}
         if fb.get('state') == 'final' and (fb.get('outcome') or {}).get('result') == 'resumed':
-            return fb.get('current') or self.root['dispatch_id']
+            return fb.get('current') or self.root_id
         return None
 
     def settle_resumed(self, resumed_id, attempt, failed_id):

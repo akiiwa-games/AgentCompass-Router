@@ -1942,6 +1942,18 @@ export async function execute(client, input, notify = ensureNotification) {
   }
   if (input.operation === 'notify_end') return notifyEnd(client, input);
   if (input.operation === 'send_notice') return sendNotice(client, input);
+  if (input.operation === 'observe_failed') {
+    const observations = {};
+    for (const {dispatch_id, agent_id} of input.targets) {
+      const request = {operation: 'observe', dispatch_id, agent_id};
+      try {
+        observations[dispatch_id] = await execute(client, request, notify);
+      } catch (error) {
+        observations[dispatch_id] = hostFailure(error, true, request);
+      }
+    }
+    return {ok: true, observations};
+  }
   if (input.operation !== 'observe') throw new BridgeError('unsupported_operation');
   let agent = input.agent_id ? (await client.fetchAgent(input.agent_id))?.agent : null;
   if (!agent) {

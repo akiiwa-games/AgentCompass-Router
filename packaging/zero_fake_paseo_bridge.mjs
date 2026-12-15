@@ -230,6 +230,8 @@ process.stdin.on('end', () => {
     result = input.operation === 'create' ? create(input)
       : input.operation === 'resume' ? resume(input)
       : input.operation === 'observe' ? observe(input)
+      : input.operation === 'observe_failed' ? {ok: true, observations: Object.fromEntries(
+          input.targets.map(target => [target.dispatch_id, observe(target)]))}
       : input.operation === 'workspace_agents' ? workspaceAgents(input)
       : { ok: false, sent: false, error: 'unsupported_operation' };
   } catch (error) {

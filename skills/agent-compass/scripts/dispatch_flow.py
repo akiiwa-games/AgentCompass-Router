@@ -749,6 +749,20 @@ def failed_attempts(row, path=None):
     return out
 
 
+def _observe_failed(targets, host, timeout):
+    """One bridge process and daemon connection for a pass over failed workers, never a cached answer."""
+    budget = {'timeout_seconds': timeout} if timeout else {}
+    requests = [{'dispatch_id': row['dispatch_id'], 'agent_id': row['agent_id']} for row in targets]
+    if len(requests) > 1 and host is _DEFAULT_HOST_CALL:
+        reply = host({'operation': 'observe_failed', 'targets': requests, **budget})
+        answers = reply.get('observations') or {}
+        for row in targets:
+            yield row, answers.get(row['dispatch_id']) or {'error': reply.get('error') or 'invalid_host_response'}
+    else:
+        for row, request in zip(targets, requests):
+            yield row, host({'operation': 'observe', **request, **budget})
+
+
 def reconcile(dispatch_id=None, host=None, now=None, path=None, timeout=None, not_observed=None, *, carry_fallback=False):
     """Observe `dispatch_id`, or every open Paseo dispatch, and return the observations. The returned list holds only
     what the host was asked and answered (launch reads `bool(observations)` as "the host was queried"). By default this
@@ -770,6 +784,7 @@ def reconcile(dispatch_id=None, host=None, now=None, path=None, timeout=None, no
         open_ids = {row['dispatch_id'] for row in targets}
         targets += [row for row in registry.awaiting_fallback(path, now) if row['dispatch_id'] not in open_ids]
     results = []
+    failed = {}
     skipped = not_observed if not_observed is not None else []
 
     def skip(row, why, **detail):
@@ -787,22 +802,9 @@ def reconcile(dispatch_id=None, host=None, now=None, path=None, timeout=None, no
                           else [])
             if not candidates:
                 skip(row, NOT_OBSERVED['terminal'].format(state=row['state']))
+            # A guarded root and awaiting_fallback can both name the same attempt.
             for target in candidates:
-                response = host({'operation': 'observe', 'dispatch_id': target['dispatch_id'],
-                                 'agent_id': target['agent_id'],
-                                 **({'timeout_seconds': timeout} if timeout else {})})
-                if response.get('ok') and response.get('agent'):
-                    try:
-                        updated = registry.observe(
-                            target['dispatch_id'], response['agent'], now=now, path=path,
-                            terminal=(response.get('completion_notification') or {}).get('terminal'))
-                        results.append(dict(public(updated),
-                                            completion_notification=response.get('completion_notification')))
-                    except (registry.NotBound, ValueError) as exc:
-                        # The row keeps its terminal; the answer says this observation was not applied.
-                        skip(target, NOT_OBSERVED['not_applied'], error=type(exc).__name__)
-                else:
-                    skip(target, NOT_OBSERVED['unanswered'], error=response.get('error') or 'agent_not_observed')
+                failed[target['dispatch_id']] = target
             continue
         if not row.get('launched_at'):
             skip(row, NOT_OBSERVED['never_launched'].format(state=row['state']))
@@ -839,6 +841,19 @@ def reconcile(dispatch_id=None, host=None, now=None, path=None, timeout=None, no
             results.append(dict(public(row, now), completion_notification=response.get('completion_notification')))
         else:
             results.append({'dispatch_id': row['dispatch_id'], 'error': response.get('error') or 'agent_not_observed'})
+    for target, response in _observe_failed(failed.values(), host, timeout):
+        if response.get('ok') and response.get('agent'):
+            try:
+                updated = registry.observe(
+                    target['dispatch_id'], response['agent'], now=now, path=path,
+                    terminal=(response.get('completion_notification') or {}).get('terminal'))
+                results.append(dict(public(updated),
+                                    completion_notification=response.get('completion_notification')))
+            except (registry.NotBound, ValueError) as exc:
+                # The row keeps its terminal; the answer says this observation was not applied.
+                skip(target, NOT_OBSERVED['not_applied'], error=type(exc).__name__)
+        else:
+            skip(target, NOT_OBSERVED['unanswered'], error=response.get('error') or 'agent_not_observed')
     registry.reservations(now, path)  # Expire unacknowledged prepared/launch leases as well.
     if carry_fallback and (path is None or Path(path) == Path(registry.db_path())):
         if dispatch_id is None:

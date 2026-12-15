@@ -162,6 +162,19 @@ test('observation resolves actual directory entries then fetches full state', as
   assert.equal((await execute(fake, {operation: 'observe', dispatch_id: 'dispatch'})).agent.attentionReason, 'finished');
 });
 
+test('observe_failed preserves each result even when one failed worker cannot be read', async () => {
+  const fake = {fetchAgent: async id => {
+    if (id === 'gone') throw new Error('unreadable');
+    return {agent: {id, status: 'running'}};
+  }};
+  const {observations} = await execute(fake, {operation: 'observe_failed', targets: [
+    {dispatch_id: 'd-first', agent_id: 'gone'}, {dispatch_id: 'd-second', agent_id: 'resumed'},
+  ]});
+  assert.equal(observations['d-first'].error, 'host_request_failed');
+  assert.equal(observations['d-second'].agent.id, 'resumed');
+  assert.equal(observations['d-second'].agent.status, 'running');
+});
+
 test('missing parent is a definite no-send failure; lost create reply is uncertain', async () => {
   const input = {operation: 'create', parent_id: 'parent', dispatch_id: 'dispatch',
     request: {provider: 'codex/gpt-6-astra', settings: {modeId: 'full-access'}}};
