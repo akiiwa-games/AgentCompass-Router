@@ -1816,7 +1816,7 @@ class PinIdentityMatchesBundle(unittest.TestCase):
 
 
 class OpenCodeGoDeepSeek1214Tests(unittest.TestCase):
-    def test_opencode_go_deepseek_v4_1_flash_resolves_to_1214_without_borrowing_scores(self):
+    def test_opencode_go_deepseek_v4_1_flash_resolves_to_1214_with_provisional_maintainer_scores(self):
         import axis_scores
         found_go = model_resolution.resolve_in('opencode-go/deepseek-v4.1-flash', SHIPPED)
         self.assertEqual((found_go['key'], found_go['source']), ('deepseek-v4.1-flash-1214', 'provider'))
@@ -1826,7 +1826,8 @@ class OpenCodeGoDeepSeek1214Tests(unittest.TestCase):
         self.assertEqual((found_other['key'], found_other['source']), ('deepseek-v4.1-flash-1017', 'default'))
         overlay = axis_scores.five_axis_overlay(SHIPPED, read_local_state=False)
         five_axis = overlay['models']['deepseek-v4.1-flash-1214']['five_axis']
-        self.assertEqual(set(five_axis['missing']), {'creativity', 'coding', 'aesthetics', 'tool_operation'})
+        self.assertEqual(five_axis['missing'], [])
+        self.assertEqual(set(five_axis['axis_status'].values()), {'maintainer'})
 
 
 if __name__ == '__main__':

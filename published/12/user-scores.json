@@ -41,6 +41,44 @@
         "note": "maintainer impression"
       }
     },
+    "deepseek-v4.1-flash-1214": {
+      "aesthetics": {
+        "level": 2.15,
+        "as_of": "2026-12-15",
+        "kind": "maintainer",
+        "note": "maintainer provisional rating slightly above deepseek-v4.1-flash-1017 until independent benchmarks publish"
+      },
+      "coding.execution": {
+        "level": 1.55,
+        "as_of": "2026-12-15",
+        "kind": "maintainer",
+        "note": "maintainer provisional rating slightly above deepseek-v4.1-flash-1017 until independent benchmarks publish"
+      },
+      "coding.faithfulness": {
+        "level": 1.6,
+        "as_of": "2026-12-15",
+        "kind": "maintainer",
+        "note": "maintainer provisional rating slightly above deepseek-v4.1-flash-1017 until independent benchmarks publish"
+      },
+      "creativity": {
+        "level": 1.75,
+        "as_of": "2026-12-15",
+        "kind": "maintainer",
+        "note": "maintainer provisional rating slightly above deepseek-v4.1-flash-1017 until independent benchmarks publish"
+      },
+      "tool_operation.image_recognition": {
+        "level": 1.8,
+        "as_of": "2026-12-15",
+        "kind": "maintainer",
+        "note": "maintainer provisional rating slightly above deepseek-v4.1-flash-1017 until independent benchmarks publish"
+      },
+      "tool_operation.responsiveness": {
+        "level": 2.25,
+        "as_of": "2026-12-15",
+        "kind": "maintainer",
+        "note": "maintainer provisional rating slightly above deepseek-v4.1-flash-1017 until independent benchmarks publish"
+      }
+    },
     "dot": {
       "aesthetics": {
         "level": 2.73,

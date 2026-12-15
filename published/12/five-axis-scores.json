@@ -156791,6 +156791,242 @@
      "effect": "no arena.ai Overall reading, no other overall board and no same-series sibling: its type scores that no board measures stay missing (mode B when demanded)"
     }
    ]
+  },
+  "deepseek-v4.1-flash-1214": {
+   "axes": {
+    "creativity": {
+     "value": null,
+     "by_effort": {},
+     "status": "missing",
+     "facets": {},
+     "missing_facets": [
+      "creative_writing"
+     ],
+     "flag": "missing",
+     "reason": "no trusted source, no sibling and no fit for any of its facets"
+    },
+    "coding": {
+     "value": null,
+     "by_effort": {},
+     "status": "missing",
+     "facets": {},
+     "missing_facets": [
+      "execution",
+      "faithfulness"
+     ],
+     "flag": "missing",
+     "reason": "no trusted source, no sibling and no fit for any of its facets"
+    },
+    "aesthetics": {
+     "value": null,
+     "by_effort": {},
+     "status": "missing",
+     "facets": {},
+     "missing_facets": [
+      "design"
+     ],
+     "flag": "missing",
+     "reason": "no trusted source, no sibling and no fit for any of its facets"
+    },
+    "tool_operation": {
+     "value": null,
+     "by_effort": {},
+     "status": "missing",
+     "facets": {},
+     "missing_facets": [
+      "responsiveness",
+      "image_recognition"
+     ],
+     "flag": "missing",
+     "reason": "no trusted source, no sibling and no fit for any of its facets"
+    }
+   },
+   "scores": {
+    "creativity": null,
+    "coding": null,
+    "aesthetics": null,
+    "tool_operation": null
+   },
+   "missing_axes": [
+    "creativity",
+    "coding",
+    "aesthetics",
+    "tool_operation"
+   ],
+   "usd_per_hour": {
+    "value": 0.955,
+    "status": "ok",
+    "merge": "maintainer provisional matching deepseek-v4.1-flash-1017",
+    "used": [
+     "maintainer"
+    ],
+    "sources": {
+     "maintainer": {
+      "value": 0.955,
+      "kind": "maintainer",
+      "as_of": "2026-12-15",
+      "statement": "Provisional maintainer hourly spend matching deepseek-v4.1-flash-1017 (DeepSeek 2026-12-14 pricing unchanged) until arena.ai Agent publishes DeepSeek-V4.1-Flash-1214."
+     }
+    },
+    "kind": "maintainer",
+    "fallback": false
+   },
+   "duration_multiplier": {
+    "status": "ok",
+    "anchor_minutes": 9.289,
+    "by_effort": {
+     "high": 1.1256,
+     "max": 1.4247,
+     "low": 0.3751,
+     "medium": 0.7882,
+     "xhigh": 1.2273,
+     "none": 0.3751,
+     "minimal": 0.3751,
+     "ultra": 2.3966
+    },
+    "minutes_by_effort": {
+     "high": 10.456,
+     "max": 13.234,
+     "low": 3.484,
+     "medium": 7.322,
+     "xhigh": 11.4,
+     "none": 3.484,
+     "minimal": 3.484,
+     "ultra": 22.262
+    },
+    "basis_by_effort": {
+     "high": {
+      "method": "maintainer_provisional",
+      "source": "maintainer",
+      "as_of": "2026-12-15",
+      "note": "provisional duration matching deepseek-v4.1-flash-1017 until AA publishes 1214"
+     },
+     "max": {
+      "method": "maintainer_provisional",
+      "source": "maintainer",
+      "as_of": "2026-12-15",
+      "note": "provisional duration matching deepseek-v4.1-flash-1017 until AA publishes 1214"
+     },
+     "low": {
+      "method": "maintainer_provisional",
+      "source": "maintainer",
+      "as_of": "2026-12-15",
+      "note": "provisional duration matching deepseek-v4.1-flash-1017 until AA publishes 1214"
+     },
+     "medium": {
+      "method": "maintainer_provisional",
+      "source": "maintainer",
+      "as_of": "2026-12-15",
+      "note": "provisional duration matching deepseek-v4.1-flash-1017 until AA publishes 1214"
+     },
+     "xhigh": {
+      "method": "maintainer_provisional",
+      "source": "maintainer",
+      "as_of": "2026-12-15",
+      "note": "provisional duration matching deepseek-v4.1-flash-1017 until AA publishes 1214"
+     },
+     "none": {
+      "method": "maintainer_provisional",
+      "source": "maintainer",
+      "as_of": "2026-12-15",
+      "note": "provisional duration matching deepseek-v4.1-flash-1017 until AA publishes 1214"
+     },
+     "minimal": {
+      "method": "maintainer_provisional",
+      "source": "maintainer",
+      "as_of": "2026-12-15",
+      "note": "provisional duration matching deepseek-v4.1-flash-1017 until AA publishes 1214"
+     },
+     "ultra": {
+      "method": "maintainer_provisional",
+      "source": "maintainer",
+      "as_of": "2026-12-15",
+      "note": "provisional duration matching deepseek-v4.1-flash-1017 until AA publishes 1214"
+     }
+    },
+    "efforts_without_time": []
+   },
+   "image_input": {
+    "value": true,
+    "status": "yes",
+    "source": "vendor.modality",
+    "kind": "vendor",
+    "as_of": "2026-12-15",
+    "url": "https://api-docs.deepseek.com/quick_start/pricing",
+    "method": "DeepSeek pricing and models.dev list DeepSeek-V4.1-Flash-1214 with text and image input modalities",
+    "sources": [
+     "vendor.modality"
+    ]
+   },
+   "fast_mode": {
+    "status": "unsupported",
+    "price_multiplier": null,
+    "speed_multiplier": null,
+    "source": null
+   },
+   "price": {
+    "input_per_m": 0.15,
+    "output_per_m": 0.6,
+    "source": "models.dev",
+    "kind": "vendor",
+    "as_of": "2026-12-15",
+    "url": "https://api-docs.deepseek.com/quick_start/pricing"
+   },
+   "intelligence_index": null,
+   "tier": {
+    "value": null,
+    "method": "none",
+    "sources": []
+   },
+   "evidence": {},
+   "data_errors": [],
+   "figure_sources": {
+    "duration_multiplier.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-15",
+     "statement": "Provisional maintainer duration matching deepseek-v4.1-flash-1017 until Artificial Analysis publishes DeepSeek-V4.1-Flash-1214 Time/Task."
+    },
+    "duration_multiplier.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-15",
+     "statement": "Provisional maintainer duration matching deepseek-v4.1-flash-1017 until Artificial Analysis publishes DeepSeek-V4.1-Flash-1214 Time/Task."
+    },
+    "duration_multiplier.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-15",
+     "statement": "Provisional maintainer duration matching deepseek-v4.1-flash-1017 until Artificial Analysis publishes DeepSeek-V4.1-Flash-1214 Time/Task."
+    },
+    "duration_multiplier.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-15",
+     "statement": "Provisional maintainer duration matching deepseek-v4.1-flash-1017 until Artificial Analysis publishes DeepSeek-V4.1-Flash-1214 Time/Task."
+    },
+    "duration_multiplier.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-15",
+     "statement": "Provisional maintainer duration matching deepseek-v4.1-flash-1017 until Artificial Analysis publishes DeepSeek-V4.1-Flash-1214 Time/Task."
+    },
+    "duration_multiplier.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-15",
+     "statement": "Provisional maintainer duration matching deepseek-v4.1-flash-1017 until Artificial Analysis publishes DeepSeek-V4.1-Flash-1214 Time/Task."
+    },
+    "duration_multiplier.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-15",
+     "statement": "Provisional maintainer duration matching deepseek-v4.1-flash-1017 until Artificial Analysis publishes DeepSeek-V4.1-Flash-1214 Time/Task."
+    },
+    "duration_multiplier.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-15",
+     "statement": "Provisional maintainer duration matching deepseek-v4.1-flash-1017 until Artificial Analysis publishes DeepSeek-V4.1-Flash-1214 Time/Task."
+    },
+    "usd_per_hour.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-15",
+     "statement": "Provisional maintainer hourly spend matching deepseek-v4.1-flash-1017 (DeepSeek 2026-12-14 pricing unchanged) until arena.ai Agent publishes DeepSeek-V4.1-Flash-1214."
+    }
+   }
   }
  },
  "data_errors": [
