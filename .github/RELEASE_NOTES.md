@@ -1,6 +1,6 @@
-AgentCompass v0.7.20 puts settings in the sidebar and lets you edit local model ratings directly on the chart.
+AgentCompass v0.7.21 adjusts routing to the pace of subscription usage and makes fallback more reliable.
 
-- Open **Manage Models**, **Local Scores**, **Routing Policy** or **System Settings** without going through nested tabs.
-- In **Local Scores**, search for a model and drag its creativity, coding, aesthetics or tool operation point. Enter precise levels for categories or individual facets. Quota economy reflects hourly cost and stays read-only.
-- Switch between models without losing drafts. **Save ratings** applies the selected model's changes together on this computer only. Discard a draft or clear one saved override without changing the others.
-- Reopening the resident panel refreshes external settings while protecting unsaved edits. Saving a routing policy updates only the fields you changed.
+- Routing weighs how much of a quota window a task would use against how much time will have elapsed. A fresh reading of a full window that starts on first use now counts as available capacity.
+- OpenCode Go uses the limits reported by its Console. Existing model choices follow the same served model after the DeepSeek V4.1 Flash update.
+- The task classifier skips exhausted accounts and briefly pauses failed backends. It can use OpenCode Go as a fallback, and Jev accepts a key file through `TYPESAFE_KEY_FILE`.
+- When a Paseo status check times out, AgentCompass keeps completed replies and waits for confirmation before launching a replacement worker.

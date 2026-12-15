@@ -2,6 +2,13 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.21 - 2026-12-15
+
+- Price quota by usage pace and count fresh, full windows that start on first use.
+- Use OpenCode Go Console limits and preserve model selections across the DeepSeek V4.1 Flash update.
+- Skip exhausted classifier accounts, retry failed backends after a cooldown and support OpenCode Go fallback.
+- Keep partial Paseo status results and defer replacement when a worker may have resumed.
+
 ## v0.7.20 - 2026-12-13
 
 - Open Manage Models, Local Scores, Routing Policy and System Settings directly from the tray sidebar.
