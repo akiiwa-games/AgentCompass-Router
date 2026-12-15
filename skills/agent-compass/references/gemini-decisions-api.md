@@ -31,7 +31,7 @@ Key, cost and when it runs:
 - The API bills input tokens (no output tokens). It runs only when it is the chosen scorer type: a key alone,
   in the file or the environment, never adds it to the cascade.
 - Without a key it is skipped. A failed call (HTTP 400 covers a limit, a blocked input and a rejected key) moves on to
-  the next scorer in the cascade `claude_haiku_low`, `codex_terra_low`, `agy_flash_low` (only the configured scorer
+  the next scorer in the [cascade](task-classifier.md) (only the configured scorer
   is tried when `fallback_to_agy` is false). When none answers, `score_task` returns no profile and
   `source: scorer_unavailable`; no keyword-based or default profile is made up.
 - It answers task profiles only. Other classifier questions (free-form schemas) go to the next scorer in the cascade.

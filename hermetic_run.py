@@ -55,7 +55,7 @@ def _protected_roots():
 
 PROTECTED = _protected_roots()
 # State locations a shell may carry into the run; under test they come from the temporary home.
-STATE_VARIABLES = ('ROUTER_STATE_DIR', 'AGENTCOMPASS_APP_DIR',
+STATE_VARIABLES = ('ROUTER_STATE_DIR', 'AGENTCOMPASS_APP_DIR', 'TYPESAFE_KEY_FILE',
                    'AGENTCOMPASS_CHATGPT_CODEX_HOME',
                    'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'PASEO_HOME', 'PRO_CONSULT_HOME')
 # Session and worker markers a parent/worker shell may carry into pytest; cleared at startup and before every test.

@@ -428,6 +428,7 @@ EN = {
     '已保存 {0} 项路由参数（已备份原文件）': 'Saved {0} routing parameters (original file backed up)',
     '停用': 'Disabled',
     '本机 agy CLI，无需 Key': 'Local agy CLI; no key required',
+    '本机 OpenCode Go 订阅，无需 Key': 'Local OpenCode Go subscription; no key required',
     'TypeSafe API Key；也可设环境变量 TYPESAFE_API_KEY / JEV_API_KEY': 'TypeSafe API Key; or set TYPESAFE_API_KEY / JEV_API_KEY',
     'Gemini API Key；也可设环境变量 GEMINI_API_KEY（按输入 token 计费）': 'Gemini API Key; or set GEMINI_API_KEY (billed per input token)',
     '本机 claude CLI 订阅，无需 Key': 'Local claude CLI subscription; no key required',

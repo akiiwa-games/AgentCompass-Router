@@ -778,7 +778,7 @@ def split_result(task, count, scorer, started):
 # A named route is the user's own naming and reaches past this machine's automatic-routing switches, so a session's own
 # choice is never offered as one: with no classifier the ways out are the session itself, or the classifier back.
 SCORER_UNAVAILABLE_NEXT = (
-    'All System-One classifiers timed out or failed, and the router does not guess a route from keywords: nothing was '
+    'No System-One classifier answered, and the router does not guess a route from keywords: nothing was '
     'launched. Do the task yourself in this session, or roll again when the classifier answers (`agentcompass scorer '
     '--action test` checks it). Name a route (`--provider --account --model --effort --basis` with `--hours`) only when '
     'the user named one in this request; a choice of your own is not a named route.'

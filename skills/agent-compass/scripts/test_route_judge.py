@@ -810,7 +810,7 @@ class SystemOneScorerTests(unittest.TestCase):
     def test_scorer_invocation_response_parsing_and_fallback(self):
         task = {'objective': 'Click Save and take a screenshot', 'work_kind': 'gui_control', 'chain': {'id': 'x'}}
         profile, meta, calls = self.score(task)
-        self.assertEqual((profile, meta['source'], meta['model']), (GUI_PROFILE, 'system_one', 'gemini-3.8-flash-low'))
+        self.assertEqual((profile, meta['source'], meta['model']), (GUI_PROFILE, 'system_one', 'gemini-4-hydrogen-low'))
         cmd = calls[0]['command']
         self.assertEqual((cmd[0], cmd[-2:]), ('agy.exe', ['--print', '']))      # the prompt is on stdin, never on argv
         self.assertIn('stream-json', cmd)
@@ -841,7 +841,7 @@ class SystemOneScorerTests(unittest.TestCase):
         # No mechanical fallback on errors or skipped model call: returns scorer_unavailable so parent session chooses
         bug_task = {'objective': 'Fix a parser bug', 'work_kind': 'code_implementation'}
         for reason, stdout in (('ValueError', self.envelope(dict(GUI_PROFILE, primary_level=7))),
-                               ('RuntimeError', self.envelope(GUI_PROFILE, status='ERROR')),
+                               ('cli_error', self.envelope(GUI_PROFILE, status='ERROR')),
                                ('ValueError', 'not json')):
             prof, meta, _ = self.score(bug_task, stdout)
             self.assertEqual((prof, meta['source'], meta['fallback_reason']), (None, 'scorer_unavailable', reason))
@@ -1059,7 +1059,7 @@ class SelectableScorerTests(unittest.TestCase):
                 raise post
             return post
 
-        def fake_run(command, cwd, prompt=None, timeout=120, account=None):
+        def fake_run(command, cwd, prompt=None, timeout=120, account=None, **options):
             calls['run'].append({'command': command, 'cwd': cwd, 'stdin': prompt})
             return run(command, cwd) if callable(run) else (0, json.dumps({'status': 'SUCCESS', 'structured_output': GUI_PROFILE}), '')
 
@@ -1219,7 +1219,7 @@ class SelectableScorerTests(unittest.TestCase):
         profile, meta, _ = self.score({'scorer_type': 'jev', 'jev_api_key': SECRET},
                                       post=scorer_client.ScorerError('Scorer API answered HTTP 401.'), run=lambda c, d: (1, '', ''))
         self.assertEqual((profile, meta['source'], [a['scorer_type'] for a in meta['attempts']]),
-                         (None, 'scorer_unavailable', ['jev', 'claude_haiku_low', 'codex_terra_low', 'agy_flash_low']))
+                         (None, 'scorer_unavailable', ['jev', 'claude_haiku_low', 'codex_terra_low', 'agy_flash_low', 'opencode_go_flash']))
         self.assertEqual(meta['fallback_detail'], 'Scorer API answered HTTP 401.')
         self.assertNotIn(SECRET, json.dumps(meta))
         with patch.dict(router.os.environ, {'ROUTER_DISABLE_LIVE_SCORER': '1'}):
@@ -1392,11 +1392,21 @@ class SelectableScorerTests(unittest.TestCase):
         prof_empty, meta, _ = self.score({**custom, 'fallback_to_agy': False}, post={'choices': []})
         self.assertEqual((prof_empty, meta['source'], meta['fallback_reason']), (None, 'scorer_unavailable', 'ValueError'))
 
-        # Priority cascade order: jev (when key present) -> claude_haiku_low -> codex_terra_low -> agy_flash_low
+        # Priority cascade: keyed Jev first, then the subscription scorers.
         self.assertEqual(scorer_client.scorer_attempt_order({'scorer_type': 'claude_haiku_low', 'fallback_to_agy': True}),
-                         ('claude_haiku_low', ['claude_haiku_low', 'codex_terra_low', 'agy_flash_low']))
+                         ('claude_haiku_low', ['claude_haiku_low', 'codex_terra_low', 'agy_flash_low', 'opencode_go_flash']))
         self.assertEqual(scorer_client.scorer_attempt_order({'scorer_type': 'claude_haiku_low', 'jev_api_key': SECRET, 'fallback_to_agy': True}),
-                         ('claude_haiku_low', ['jev', 'claude_haiku_low', 'codex_terra_low', 'agy_flash_low']))
+                         ('claude_haiku_low', ['jev', 'claude_haiku_low', 'codex_terra_low', 'agy_flash_low', 'opencode_go_flash']))
+
+    def test_go_profile_after_failed_subscription_scorers(self):
+        def run(command, directory):
+            if 'opencode-go/deepseek-v4.1-flash' not in command:
+                return 1, '', 'invalid model selection'
+            return 0, json.dumps({'type': 'text', 'part': {'text': json.dumps(GUI_PROFILE)}}), ''
+
+        profile, meta, calls = self.score({'scorer_type': 'claude_haiku_low'}, run=run)
+        self.assertEqual((profile, meta['scorer_type']), (GUI_PROFILE, 'opencode_go_flash'))
+        self.assertIn('calibration_cases', calls['run'][-1]['stdin'])
 
     def test_score_task_reads_the_configured_scorer_and_scorer_cli(self):
         scorer_client.save_scorer_config('claude_haiku_low')

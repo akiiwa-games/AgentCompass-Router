@@ -19,21 +19,25 @@ import account_state
 import env_vars
 import host_policy
 import launch_values
+import live_models
+import override_store
 import provider_inventory
 import public_data
+import quota_exhaustion
 import subscription_cli
+import usage_reading
 
 
-# The System-One task scorer (spec 2026-10-19): Gemini 3.8 Flash low through the local Antigravity CLI turns a task
-# description into a task profile and route classification, never naming a model. One turn, no tools, schema-enforced JSON.
-SCORER = {'provider': 'agy', 'model': 'gemini-3.8-flash-low'}
+# Keep the existing scorer setting; the CLI advertises Gemini ids with the effort suffix.
+AGY_LOW_MODELS = ('gemini-4-hydrogen-low', 'gemini-4-neon-low', 'gemini-4-carbon-low')
+SCORER = {'provider': 'agy', 'model': AGY_LOW_MODELS[0], 'label': 'Antigravity · Gemini Low'}
 SCORER_TIMEOUT_SECONDS = 25
 # The configured small model scores tasks: ~/.agent-compass/scorer-config.json, or ROUTER_SCORER_TYPE.
 # API keys live only in that file or the environment, never in the repository.
 SCORER_CONFIG_ENV = 'ROUTER_SCORER_CONFIG'
 SCORER_TYPE_ENV = 'ROUTER_SCORER_TYPE'
 DEFAULT_SCORER_TYPE = 'claude_haiku_low'
-DEFAULT_SCORER_ORDER = ('jev', 'claude_haiku_low', 'codex_terra_low', 'agy_flash_low')
+DEFAULT_SCORER_ORDER = ('jev', 'claude_haiku_low', 'codex_terra_low', 'agy_flash_low', 'opencode_go_flash')
 JEV_DEFAULT_BASE_URL = 'https://api.typesafe.ai'
 JEV_DEFAULT_MODEL = 'jev-latest'
 JEV_KEY_ENVS = ('TYPESAFE_API_KEY', 'JEV_API_KEY')
@@ -46,7 +50,9 @@ SCORER_TYPES = {
     'jev': {'provider': 'typesafe', 'model': JEV_DEFAULT_MODEL, 'label': 'TypeSafe · Jev (System One API)'},
     'claude_haiku_low': {'provider': 'claude', 'model': 'claude-haiku-5-5', 'label': 'Claude · Haiku 5.5 Low'},
     'codex_terra_low': {'provider': 'codex', 'model': 'gpt-6.1-terra', 'label': 'Codex · GPT-6.1 Terra Low'},
-    'agy_flash_low': {'provider': 'agy', 'model': 'gemini-3.8-flash-low', 'label': 'Antigravity · Gemini 3.8 Flash Low'},
+    'agy_flash_low': SCORER,
+    'opencode_go_flash': {'provider': 'opencode', 'model': 'opencode-go/deepseek-v4.1-flash',
+                          'label': 'OpenCode Go · DeepSeek V4.1 Flash'},
     'gemini_decision': {'provider': 'google', 'model': GEMINI_DECISION_DEFAULT_MODEL,
                         'label': 'Google · Gemini Decision 1 (Decisions API)'},
     'openai_compatible': {'provider': 'openai_compatible', 'model': None, 'label': 'OpenAI-compatible API'},
@@ -94,6 +100,19 @@ SCORER_PROMPT = (
 SCORER_TASK_FIELDS = ('objective', 'context', 'environment', 'expected_hours', 'needs')
 
 
+def scorer_model(scorer_type):
+    spec = SCORER_TYPES[scorer_type]
+    if scorer_type == 'agy_flash_low' and live_models.enabled():
+        provider = 'antigravity-resilient'
+        entry = live_models.read_cached()['providers'].get(provider)
+        for model in AGY_LOW_MODELS:
+            if live_models.offers_model(provider, model, entry):
+                return model
+        if live_models.offered_model_ids(provider, entry):
+            return None  # A fresh listing rules out all our supported low-effort choices.
+    return spec['model']
+
+
 def scorer_prefix():
     if os.environ.get('ROUTER_DISABLE_LIVE_SCORER') == '1':
         raise RuntimeError('Live scorer disabled by environment.')
@@ -102,8 +121,8 @@ def scorer_prefix():
         raise ScorerUnavailable('Antigravity CLI (agy) is not installed.')
     try:
         return subscription_cli.direct_prefix(command)
-    except launch_values.UnreadableLauncher as exc:
-        raise ScorerUnavailable(str(exc)) from None
+    except launch_values.UnreadableLauncher:
+        raise ScorerUnavailable('Antigravity scorer launcher cannot be started without cmd.exe.') from None
 
 
 def _compact_schema_for_argv(schema):
@@ -123,19 +142,20 @@ def _compact_schema_for_argv(schema):
 # stdin on every platform and ends in a `result` event shaped like the --output-format json envelope. Only the compact
 # schema stays on argv, so the command line no longer limits how many calibration cases the rubric can carry; the
 # scorer model's context window does.
-def scorer_stream_command(prefix, schema):
+def scorer_stream_command(prefix, schema, model=None):
     compact_schema = _compact_schema_for_argv(schema)
-    return prefix + ['--disable-slash-commands', '--model', SCORER['model'], '--input-format', 'stream-json',
+    model = model or scorer_model('agy_flash_low')
+    if not model:
+        raise ScorerUnavailable('No supported low-effort Gemini model is listed.')
+    return prefix + ['--disable-slash-commands', '--model', model, '--input-format', 'stream-json',
                      '--output-format', 'stream-json', '--json-schema', json.dumps(compact_schema, separators=(',', ':')), '--print', '']
 
 
-def run_agy_envelope(prefix, schema, prompt, timeout):
+def run_agy_envelope(prefix, schema, prompt, timeout, model):
     """The final result envelope of one agy scorer call whose whole prompt goes through stdin."""
     message = json.dumps({'event': 'user', 'message': {'content': prompt}}, ensure_ascii=False) + chr(10)
     with tempfile.TemporaryDirectory(prefix='route-score-', ignore_cleanup_errors=True) as temporary:
-        code, out, _ = subscription_cli.run_process(scorer_stream_command(prefix, schema), Path(temporary), message, timeout)
-    if code != 0:
-        raise RuntimeError('System-One scorer CLI failed.')
+        out = _cli_output(scorer_stream_command(prefix, schema, model), Path(temporary), message, timeout)
     return parse_scorer_stream(out, envelope=True)
 
 
@@ -146,6 +166,8 @@ def parse_scorer_stream(stdout, envelope=False):
             event = json.loads(line)
         except ValueError:
             continue
+        if isinstance(event, dict) and event.get('event') == 'error':
+            raise _cli_failure(line, 'Antigravity scorer returned an error.')
         if isinstance(event, dict) and event.get('event') == 'result' and isinstance(event.get('result'), dict):
             return event['result'] if envelope else parse_scorer_output(json.dumps(event['result']))
     raise ValueError('System-One scorer stream ended without a result.')
@@ -272,6 +294,10 @@ def parse_scorer_output(stdout):
 class ScorerError(RuntimeError):
     """A scorer failure whose message is a fixed text written here (safe to show; never a key or a response body)."""
 
+    def __init__(self, detail, category='ScorerError'):
+        super().__init__(detail)
+        self.category = category
+
 
 class ScorerInputError(ScorerError):
     """The scorer could not take the whole task text. Never answered by cutting the text or by keyword guessing."""
@@ -282,23 +308,61 @@ class ScorerUnavailable(Exception):
 
 
 # Subscription family each CLI scorer runs on; the account is chosen per host from discovery, never assumed.
-SCORER_FAMILIES = {'claude_haiku_low': 'claude', 'codex_terra_low': 'codex', 'agy_flash_low': 'antigravity'}
+SCORER_FAMILIES = {'claude_haiku_low': 'claude', 'codex_terra_low': 'codex', 'agy_flash_low': 'antigravity',
+                   'opencode_go_flash': 'opencode'}
 
 
-def scorer_accounts(scorer_type, inventory=None, policy=None):
-    """Every ready, host-allowed subscription account of the scorer's family, the family's own account first (`claude`,
-    then `claude-2`, ...); [] when this host has none. API scorers have no account: [None]. Metered proxies of the
-    family are not scorer accounts. agy has no per-account home to switch, so it gets one attempt."""
+def _exhausted(name, row, rows, reading, model):
+    """Only definite exhaustion before reset. A scoped window cannot stop a different model."""
+    family = row['family']
+    plan = provider_inventory.configured_plan(family, row.get('plan'))
+    spec = provider_inventory.plan_defaults({}, family, plan) or {}
+    windows = usage_reading.binding_windows(reading, model, {**spec, 'family': family})
+    if any((w.get('seconds_until_reset') or 0) > 0 and
+           (w.get('remaining_pct_before_reset') == 0 or w.get('used_pct') == 100 or w.get('rate_limited'))
+           for w in windows):
+        return True
+    source = quota_exhaustion.subscription(name, rows) or reading.get('quota_source') or name
+    return bool(quota_exhaustion.stopping(source, reading, windows=[w.get('id') for w in windows], read_only=True))
+
+
+def scorer_accounts(scorer_type, inventory=None, policy=None, skipped=None):
+    """Ready, allowed subscriptions, in account order. Go has its own provider id, not the free OpenCode pool."""
     family = SCORER_FAMILIES.get(scorer_type)
     if family is None:
         return [None]
-    rows = (inventory if inventory is not None else provider_inventory.current()).get('accounts') or {}
-    usable = sorted((name for name, row in rows.items()
-                     if isinstance(row, dict) and row.get('family') == family and account_state.dispatchable(row)
-                     and row.get('billing', 'subscription') == 'subscription'
-                     and (family == 'antigravity' or row.get('home')) and host_policy.account_allowed(policy, name)),
-                    key=lambda name: (name != family, name))
-    return usable[:1] if family == 'antigravity' else usable
+    inventory = inventory if inventory is not None else provider_inventory.current()
+    rows = inventory.get('accounts') or {}
+    model = scorer_model(scorer_type)
+    if not model:
+        if skipped is not None:
+            skipped.append({'scorer_type': scorer_type, 'error_type': 'invalid_model',
+                            'detail': 'No supported low-effort scorer model is listed.'})
+        return []
+    usable = []
+    for name, row in rows.items():
+        if (not account_state.dispatchable(row) or row.get('family') != family
+                or not host_policy.account_allowed(policy, name) or row.get('billing', 'subscription') != 'subscription'):
+            continue
+        if family == 'opencode':
+            if (name != 'opencode-go' or row.get('billing') != 'subscription'
+                    or row.get('models') and model not in row['models']):
+                continue
+        elif family != 'antigravity' and not row.get('home'):
+            continue
+        usable.append(name)
+    if not usable:
+        return []
+    readings = usage_reading.usage_snapshot(accounts=usable, inventory=inventory)['accounts']
+    ready = []
+    for name in sorted(usable, key=lambda name: (name != family, name)):
+        if _exhausted(name, rows[name], rows, readings.get(name) or {}, model):
+            if skipped is not None:
+                skipped.append({'scorer_type': scorer_type, 'account': name, 'error_type': 'quota_exhausted',
+                                'detail': 'Subscription quota exhausted before reset.'})
+        else:
+            ready.append(name)
+    return ready[:1] if family == 'antigravity' else ready
 
 
 SCORER_CONFIG_KEYS = ('scorer_type', 'jev_api_key', 'jev_base_url', 'jev_model', 'gemini_api_key', 'gemini_base_url',
@@ -315,7 +379,7 @@ SCORER_API_DEFAULTS = {'jev': (JEV_DEFAULT_BASE_URL, JEV_DEFAULT_MODEL, JEV_KEY_
 # These APIs answer a fixed question set (choice / score / noul) about the task; they take no free-form schema.
 QUESTION_API_SCORERS = ('jev', 'gemini_decision')
 SCORER_KEY_MISSING = {
-    'jev': 'TypeSafe API key not configured (scorer-config.json jev_api_key or TYPESAFE_API_KEY).',
+    'jev': 'TypeSafe API key not configured (jev_api_key, TYPESAFE_API_KEY, JEV_API_KEY or TYPESAFE_KEY_FILE).',
     'gemini_decision': 'Gemini API key not configured (scorer-config.json gemini_api_key or GEMINI_API_KEY).',
     'openai_compatible': 'Custom scorer API key not configured.',
 }
@@ -395,7 +459,7 @@ def mask_secret(value):
 
 def scorer_api_settings(scorer_type, config):
     """(api_key, key_source, base_url, model) for an API scorer: the scorer's own key field in the config, then its
-    environment names (Jev: TYPESAFE_API_KEY / JEV_API_KEY; Gemini Decision: GEMINI_API_KEY; custom:
+    environment names (Jev: TYPESAFE_API_KEY / JEV_API_KEY / TYPESAFE_KEY_FILE; Gemini Decision: GEMINI_API_KEY; custom:
     ROUTER_SCORER_API_KEY). Jev also takes a bare api_key that is not paired with a custom base_url."""
     key_field, url_field, model_field = SCORER_API_FIELDS[scorer_type]
     default_base, default_model, key_envs = SCORER_API_DEFAULTS[scorer_type]
@@ -408,6 +472,18 @@ def scorer_api_settings(scorer_type, config):
         value = value or (env_vars.user_env(source[4:]) if source.startswith('env:') else None)
         if value:
             return value, source, base, model
+    # An explicit process setting only: never search the home or import a host key into an isolated child.
+    # A key file for TypeSafe is not authorization to send that key to a custom endpoint.
+    location = os.environ.get('TYPESAFE_KEY_FILE') if scorer_type == 'jev' else None
+    if location and base.rstrip('/') == JEV_DEFAULT_BASE_URL:
+        try:
+            path = Path(location).expanduser()
+            if path.is_absolute() and path.is_file() and path.stat().st_size <= 4096:
+                value = path.read_text(encoding='utf-8-sig').strip()
+                if value and value.isascii() and value.isprintable() and not any(c.isspace() for c in value):
+                    return value, 'env:TYPESAFE_KEY_FILE', base, model
+        except (OSError, ValueError, RuntimeError):
+            pass
     return None, None, base, model
 
 
@@ -424,9 +500,13 @@ def post_json(url, body, api_key, timeout, key_header=None):
         exc.close()
         if exc.code == 413:
             raise ScorerInputError('Scorer API refused the task as too large (HTTP 413); nothing was cut or guessed.') from None
-        raise ScorerError(f'Scorer API answered HTTP {exc.code}.') from None
-    except (urllib.error.URLError, TimeoutError):
-        raise ScorerError('Scorer API unreachable or timed out.') from None
+        category = {408: 'timeout', 429: 'rate_limited', 504: 'timeout', 401: 'authentication',
+                    403: 'authentication'}.get(exc.code, 'api_error')
+        raise ScorerError(f'Scorer API answered HTTP {exc.code}.', category) from None
+    except (urllib.error.URLError, TimeoutError) as exc:
+        if isinstance(getattr(exc, 'reason', exc), TimeoutError):
+            raise ScorerError('Scorer API timed out.', 'timeout') from None
+        raise ScorerError('Scorer API unreachable.', 'unreachable') from None
 
 
 # The question set of the question-answering classifier APIs. TypeSafe System One (docs.typesafe.ai/api.md,
@@ -666,14 +746,93 @@ def codex_scorer_command(prefix, model, directory):
                      '--output-last-message', str(directory / 'answer.json'), '--json', '-']
 
 
+def _cli_failure(detail, default):
+    """Only fixed categories leave the adapter, never a CLI transcript, task, URL or credential."""
+    text = detail.lower()
+    if any(s in text for s in ('invalid model selection', 'model not found', 'model_not_found', 'unknown model',
+                               'invalid model', 'model is not supported', 'modelnotfounderror')):
+        return ScorerError('Scorer model unavailable.', 'invalid_model')
+    if any(s in text for s in ('usage limit', 'quota exceeded', 'quota exhausted', 'quota_exceeded', 'out of quota',
+                               'quota_exhausted', 'resource_exhausted', 'weekly limit', '5-hour limit')):
+        return ScorerError('Scorer quota exhausted.', 'quota_exhausted')
+    if any(s in text for s in ('rate limit', 'rate_limit', 'too many requests', 'http 429')):
+        return ScorerError('Scorer rate limited.', 'rate_limited')
+    if 'timed out' in text or 'timeout' in text:
+        return ScorerError('Scorer CLI timed out.', 'timeout')
+    return ScorerError(default, 'cli_error')
+
+
+def _cli_output(command, directory, prompt, timeout, **options):
+    code, out, err = subscription_cli.run_process(command, directory, prompt, timeout, **options)
+    if code != 0:
+        raise _cli_failure((err or '') + '\n' + (out or ''), 'Scorer CLI failed.')
+    return out
+
+
+def _go_answer(stdout):
+    parts = []
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if event.get('type') == 'error':
+            raise _cli_failure(line, 'OpenCode scorer returned an error.')
+        if event.get('type') == 'text':
+            parts.append(event['part']['text'])
+    text = ''.join(parts).strip()
+    if text.startswith('```') and text.endswith('```'):
+        text = text.partition('\n')[2][:-3]
+    return json.loads(text)
+
+
+def _cli_answer(scorer_type, schema, prompt, timeout, account, *, profile):
+    """One subscription request. The task and the other structured classifiers use the same transport."""
+    spec = SCORER_TYPES[scorer_type]
+    provider, model = spec['provider'], scorer_model(scorer_type)
+    if provider == 'agy':
+        envelope = run_agy_envelope(scorer_prefix(), schema, prompt, timeout, model)
+        if envelope.get('is_error') or str(envelope.get('status', 'SUCCESS')).upper() != 'SUCCESS':
+            raise _cli_failure(json.dumps(envelope), 'System-One scorer returned an error.')
+        answer = parse_scorer_output(json.dumps(envelope)) if profile else envelope.get('structured_output')
+    else:
+        try:
+            prefix = subscription_cli.cli_prefix(provider)
+        except RuntimeError:
+            raise ScorerUnavailable(f'{provider} CLI is not installed.') from None
+        except launch_values.UnreadableLauncher:
+            raise ScorerUnavailable(f'{provider} CLI launcher cannot be used.') from None
+        with tempfile.TemporaryDirectory(prefix='route-score-', ignore_cleanup_errors=True) as temporary:
+            directory = Path(temporary)
+            if provider == 'claude':
+                out = _cli_output(claude_scorer_command(prefix, model, schema), directory, prompt, timeout, account=account)
+                envelope = json.loads(out)
+                if envelope.get('is_error'):
+                    raise _cli_failure(out, 'Claude scorer returned an error.')
+                answer = parse_claude_scorer_output(out) if profile else envelope.get('structured_output')
+            elif provider == 'opencode':
+                # Private server so the permission settings apply even when a shared server is already running.
+                command = prefix + ['run', '--standalone', '-m', model, '--format', 'json', '--agent', 'plan']
+                prompt = ('Return one JSON object only, without tools or Markdown. Schema: ' +
+                          json.dumps(schema, ensure_ascii=False) + '\n' + prompt)
+                options = {'OPENCODE_CONFIG_CONTENT': json.dumps({'permission': {'*': 'deny'},
+                            'agent': {'plan': {'permission': {'*': 'deny'}}}}),
+                           'OPENCODE_DISABLE_PROJECT_CONFIG': '1', 'OPENCODE_DISABLE_CLAUDE_CODE': '1',
+                           'OPENCODE_DISABLE_EXTERNAL_PLUGINS': '1'}
+                answer = _go_answer(_cli_output(command, directory, prompt, timeout, account=account, extra_env=options))
+            else:
+                (directory / 'schema.json').write_text(json.dumps({**schema, 'additionalProperties': False}), encoding='utf-8')
+                _cli_output(codex_scorer_command(prefix, model, directory), directory, prompt, timeout, account=account)
+                answer = json.loads((directory / 'answer.json').read_text(encoding='utf-8-sig'))
+    if not isinstance(answer, dict):
+        raise ValueError('Scorer returned no answer.')
+    return answer, provider, model
+
+
 def run_scorer(scorer_type, task, capabilities, timeout, config, account=None):
     """(validated profile, provider, model) from one scorer backend on `account`, ScorerUnavailable when this host
     lacks its client or key, or another exception when it was tried and failed."""
     import task_intake
     spec = SCORER_TYPES[scorer_type]
-    if scorer_type == 'agy_flash_low':
-        envelope = run_agy_envelope(scorer_prefix(), scorer_schema(capabilities), scorer_prompt(task), timeout)
-        return task_intake.validate_profile(parse_scorer_output(json.dumps(envelope))), SCORER['provider'], SCORER['model']
     if os.environ.get('ROUTER_DISABLE_LIVE_SCORER') == '1':
         raise ScorerError('Live scorer disabled by environment.')
     if scorer_type in SCORER_API_FIELDS:
@@ -695,30 +854,9 @@ def run_scorer(scorer_type, task, capabilities, timeout, config, account=None):
         request = build_openai_request(task, scorer_schema(capabilities), model)
         response = post_json(openai_chat_url(base), request, key, timeout)
         return task_intake.validate_profile(parse_openai_response(response)), spec['provider'], model
-    try:
-        prefix = subscription_cli.cli_prefix(spec['provider'])
-    except RuntimeError:
-        raise ScorerUnavailable(f"{spec['provider']} CLI is not installed.") from None
-    except launch_values.UnreadableLauncher as exc:
-        raise ScorerUnavailable(str(exc)) from None
-    schema = scorer_schema(capabilities)
-    with tempfile.TemporaryDirectory(prefix='route-score-', ignore_cleanup_errors=True) as temporary:
-        directory = Path(temporary)
-        if spec['provider'] == 'claude':
-            code, out, _ = subscription_cli.run_process(claude_scorer_command(prefix, spec['model'], schema), directory,
-                                       scorer_prompt(task), timeout, account=account)
-            if code != 0:
-                raise ScorerError('Claude scorer CLI failed.')
-            answer = parse_claude_scorer_output(out)
-        else:
-            # Codex structured output is strict: every property required and no extra ones.
-            (directory / 'schema.json').write_text(json.dumps({**schema, 'additionalProperties': False}), encoding='utf-8')
-            code, _, _ = subscription_cli.run_process(codex_scorer_command(prefix, spec['model'], directory), directory,
-                                     scorer_prompt(task), timeout, account=account)
-            if code != 0:
-                raise ScorerError('Codex scorer CLI failed.')
-            answer = json.loads((directory / 'answer.json').read_text(encoding='utf-8-sig'))
-    return task_intake.validate_profile(answer), spec['provider'], spec['model']
+    answer, provider, model = _cli_answer(scorer_type, scorer_schema(capabilities), scorer_prompt(task), timeout,
+                                          account, profile=True)
+    return task_intake.validate_profile(answer), provider, model
 
 
 SCORER_ERRORS = (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError, IndexError)
@@ -745,7 +883,7 @@ def score_cache_key(task, capabilities, order, config):
     scorers = []
     for scorer_type in order:
         spec = SCORER_TYPES[scorer_type]
-        identity = {'type': scorer_type, 'provider': spec['provider'], 'model': spec['model']}
+        identity = {'type': scorer_type, 'provider': spec['provider'], 'model': scorer_model(scorer_type)}
         if scorer_type in SCORER_API_FIELDS:
             key, _, base, model = scorer_api_settings(scorer_type, config)
             identity.update(base=base, model=model, key=hashlib.sha256((key or '').encode()).hexdigest()[:16])
@@ -802,7 +940,7 @@ def _score_cache_put(key, profile, meta):
 
 def scorer_attempt_order(config):
     """Priority cascade of System-One scorers: lightest/fastest first (`jev` when keyed -> `claude_haiku_low` ->
-    `codex_terra_low` -> `agy_flash_low`). An explicitly configured scorer leads; when `fallback_to_agy` is enabled
+    `codex_terra_low` -> `agy_flash_low` -> `opencode_go_flash`). When `fallback_to_agy` is enabled
     (the default), remaining lightweight scorers in `DEFAULT_SCORER_ORDER` follow. `gemini_decision` and
     `openai_compatible` take part only when chosen: a key alone never enlists them (GEMINI_API_KEY is shared with
     other Gemini tools, and the Decisions API bills each call)."""
@@ -823,7 +961,7 @@ def scorer_attempt_order(config):
 
 def score_task(task, capabilities, timeout=SCORER_TIMEOUT_SECONDS, use_model=True, scorer_config=None):
     """(task profile or None, scorer metadata). A profile the caller wrote wins; then the System-One scorer cascade
-    (`jev` -> `claude_haiku_low` -> `codex_terra_low` -> `agy_flash_low`). When all System-One scorers time out or
+    (see `scorer_attempt_order`). When all System-One scorers time out or
     fail, returns `(None, meta)` with `source: 'scorer_unavailable'` and nothing is routed;
     never falls back to mechanical keyword guessing."""
     import task_intake
@@ -848,58 +986,109 @@ def score_task(task, capabilities, timeout=SCORER_TIMEOUT_SECONDS, use_model=Tru
     return _unavailable(configured, 'model_call_skipped', [], [])
 
 
-def _ask_scorers(task, capabilities, timeout, config, configured, order, policy, cache_key):
-    """score_task's model calls: each scorer in ``order`` until one answers."""
+# Short, cross-process holds per endpoint/account, never a provider ban for routed workers.
+_FAILURE_TTL = {'timeout': 60, 'unreachable': 60, 'cli_error': 60, 'api_error': 60,
+                'rate_limited': 120, 'quota_exhausted': 120, 'authentication': 120, 'invalid_model': 300}
+
+
+def _cooldowns(path):
+    try:
+        entries = json.loads(path.read_text(encoding='utf-8'))
+        now = time.time()
+        return {key: item for key, item in entries.items() if isinstance(item, dict)
+                and item.get('category') in _FAILURE_TTL and now < item['until'] <= now + _FAILURE_TTL[item['category']]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _hold(path, key, category):
+    if path is None or category not in _FAILURE_TTL:
+        return
+    try:
+        with override_store.locked(path, timeout=0.2):
+            entries = _cooldowns(path)
+            entries[key] = {'category': category, 'until': time.time() + _FAILURE_TTL[category]}
+            override_store.write(path, entries)
+    except OSError:
+        pass  # Diagnostic cache only; do not strand the rest of the cascade.
+
+
+def _cascade(configured, order, policy, config, ask, *, structured=False):
     attempts, skipped = [], []
     input_error = None
+    cache = score_cache_path()
+    path = cache.with_name(cache.name + '.holds') if cache else None
+    holds = _cooldowns(path) if path else {}
     for scorer_type in order:
-        # Every usable account of the family in turn; none (no account, client or key) skips it without an error.
-        # `skipped` only explains an absence (e.g. to the tray's scorer test); it is not a failure.
-        accounts = scorer_accounts(scorer_type, policy=policy)
-        if not accounts:
+        before = len(skipped)
+        accounts = scorer_accounts(scorer_type, policy=policy, skipped=skipped)
+        if not accounts and len(skipped) == before:
             skipped.append({'scorer_type': scorer_type,
                             'detail': f'No ready {SCORER_FAMILIES.get(scorer_type)} account on this host.'})
         for account in accounts:
+            identity = [scorer_type, account, scorer_model(scorer_type)]
+            if scorer_type in SCORER_API_FIELDS:
+                secret, _, base, model = scorer_api_settings(scorer_type, config)
+                identity.extend([base, model, secret])
+            key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            target = {'scorer_type': scorer_type, **({'account': account} if account else {})}
+            if key in holds and holds[key]['until'] > time.time():
+                reason = holds[key]['category']
+                skipped.append({**target, 'error_type': reason, 'detail': f'Scorer cooling down: {reason}.'})
+                continue
             started = time.monotonic()
             try:
-                profile, provider, model = run_scorer(scorer_type, task, capabilities, timeout, config, account)
+                answer, provider, model = ask(scorer_type, account)
             except ScorerUnavailable as exc:
-                skipped.append({'scorer_type': scorer_type, 'detail': str(exc)})
+                skipped.append({**target, 'detail': str(exc)})
                 break
             except SCORER_ERRORS as exc:
-                # Never echo CLI output or response bodies; the type (and our own fixed text) tells the cause.
-                attempt = {'scorer_type': scorer_type, 'error_type': type(exc).__name__,
-                           **({'account': account} if account else {})}
-                if isinstance(exc, ScorerError):
-                    attempt['detail'] = str(exc)
-                attempts.append(attempt)
                 if isinstance(exc, ScorerInputError):
                     input_error = input_error or exc
+                    category = 'ScorerInputError'
+                elif isinstance(exc, ScorerError):
+                    category = exc.category
+                elif isinstance(exc, (TimeoutError, subscription_cli.CliTimeout)):
+                    category = 'timeout'
+                else:
+                    category = type(exc).__name__
+                failure = {**target, 'error_type': category}
+                if isinstance(exc, ScorerError):
+                    failure['detail'] = str(exc)
+                elif category == 'timeout':
+                    failure['detail'] = 'Scorer timed out.'
+                attempts.append(failure)
+                _hold(path, key, category)
                 continue
-            meta = {'source': 'system_one', 'scorer_type': scorer_type, 'provider': provider, 'model': model,
-                    **({'account': account} if account else {}), **({'skipped': skipped} if skipped else {}),
-                    'duration_ms': int((time.monotonic() - started) * 1000)}
+            meta = {'source': 'system_one', **target, 'provider': provider, 'model': model,
+                    **({'skipped': skipped} if skipped else {}), 'duration_ms': int((time.monotonic() - started) * 1000)}
             if attempts:
                 meta.update(configured_scorer=configured, fallback_reason=attempts[0]['error_type'], attempts=attempts)
-            else:       # the first scorer this host can run answered; earlier ones were absent here, not failing
-                score_cache_put(cache_key, profile, meta)
-            return profile, meta
-    if input_error is not None:
-        # No scorer could take the whole text: stop here rather than route on a cut or keyword-guessed profile.
+            return answer, meta
+    if input_error is not None and not structured:
         raise input_error
-    reason = attempts[0]['error_type'] if attempts else 'scorer_unavailable'
+    failures = attempts or [s for s in skipped if s.get('error_type')]
+    reason = failures[0]['error_type'] if failures else 'scorer_unavailable'
     return _unavailable(configured, reason, attempts, skipped)
+
+
+def _ask_scorers(task, capabilities, timeout, config, configured, order, policy, cache_key):
+    profile, meta = _cascade(configured, order, policy, config, lambda kind, account:
+                             run_scorer(kind, task, capabilities, timeout, config, account))
+    if profile is not None and not meta.get('attempts') and not any(s.get('error_type') for s in meta.get('skipped', [])):
+        score_cache_put(cache_key, profile, meta)
+    return profile, meta
 
 
 def _unavailable(configured, reason, attempts, skipped):
     meta = {'source': 'scorer_unavailable', 'model': None, 'configured_scorer': configured, 'fallback_reason': reason}
     if attempts:
         meta['attempts'] = attempts
-        if attempts[0].get('detail'):
-            meta['fallback_detail'] = attempts[0]['detail']
+        meta['fallback_detail'] = attempts[0].get('detail') or reason
     if skipped:
         meta['skipped'] = skipped
-        meta.setdefault('fallback_detail', skipped[0]['detail'])
+        relevant = next((s for s in skipped if s.get('error_type')), skipped[0])
+        meta.setdefault('fallback_detail', relevant['detail'])
     return None, meta
 
 
@@ -909,12 +1098,6 @@ def run_structured(scorer_type, instructions, text, schema, timeout, config, acc
     Decision) answer task profiles only."""
     spec = SCORER_TYPES[scorer_type]
     prompt = instructions + '\n\n' + text
-    if scorer_type == 'agy_flash_low':
-        envelope = run_agy_envelope(scorer_prefix(), schema, prompt, timeout)
-        answer = envelope.get('structured_output') if isinstance(envelope, dict) and not envelope.get('is_error') else None
-        if not isinstance(answer, dict):
-            raise ValueError('System-One scorer returned no answer.')
-        return answer, SCORER['provider'], SCORER['model']
     if os.environ.get('ROUTER_DISABLE_LIVE_SCORER') == '1':
         raise ScorerError('Live scorer disabled by environment.')
     if scorer_type in QUESTION_API_SCORERS:
@@ -937,31 +1120,7 @@ def run_structured(scorer_type, instructions, text, schema, timeout, config, acc
         if not isinstance(answer, dict):
             raise ValueError('OpenAI-compatible scorer returned no answer.')
         return answer, spec['provider'], model
-    try:
-        prefix = subscription_cli.cli_prefix(spec['provider'])
-    except RuntimeError:
-        raise ScorerUnavailable(f"{spec['provider']} CLI is not installed.") from None
-    except launch_values.UnreadableLauncher as exc:
-        raise ScorerUnavailable(str(exc)) from None
-    with tempfile.TemporaryDirectory(prefix='route-score-', ignore_cleanup_errors=True) as temporary:
-        directory = Path(temporary)
-        if spec['provider'] == 'claude':
-            code, out, _ = subscription_cli.run_process(claude_scorer_command(prefix, spec['model'], schema), directory, prompt, timeout,
-                                       account=account)
-            if code != 0:
-                raise ScorerError('Claude scorer CLI failed.')
-            envelope = json.loads(out)
-            answer = envelope.get('structured_output') if isinstance(envelope, dict) and not envelope.get('is_error') else None
-        else:
-            (directory / 'schema.json').write_text(json.dumps({**schema, 'additionalProperties': False}), encoding='utf-8')
-            code, _, _ = subscription_cli.run_process(codex_scorer_command(prefix, spec['model'], directory), directory, prompt, timeout,
-                                     account=account)
-            if code != 0:
-                raise ScorerError('Codex scorer CLI failed.')
-            answer = json.loads((directory / 'answer.json').read_text(encoding='utf-8-sig'))
-    if not isinstance(answer, dict):
-        raise ValueError('Scorer returned no answer.')
-    return answer, spec['provider'], spec['model']
+    return _cli_answer(scorer_type, schema, prompt, timeout, account, profile=False)
 
 
 def classify_structured(instructions, text, schema, validate, timeout=SCORER_TIMEOUT_SECONDS, scorer_config=None):
@@ -977,35 +1136,11 @@ def classify_structured(instructions, text, schema, validate, timeout=SCORER_TIM
 
 
 def _ask_structured(instructions, text, schema, validate, timeout, config, configured, order):
-    """classify_structured's model calls: each scorer in ``order`` until one answers."""
-    policy = host_policy.load_policy()
-    attempts, skipped = [], []
-    for scorer_type in order:
-        accounts = scorer_accounts(scorer_type, policy=policy)
-        if not accounts:
-            skipped.append({'scorer_type': scorer_type,
-                            'detail': f'No ready {SCORER_FAMILIES.get(scorer_type)} account on this host.'})
-        for account in accounts:
-            try:
-                answer, provider, model = run_structured(scorer_type, instructions, text, schema, timeout, config, account)
-                answer = validate(answer)
-            except ScorerUnavailable as exc:
-                skipped.append({'scorer_type': scorer_type, 'detail': str(exc)})
-                break
-            except SCORER_ERRORS as exc:
-                attempts.append({'scorer_type': scorer_type, 'error_type': type(exc).__name__,
-                                 **({'account': account} if account else {}),
-                                 **({'detail': str(exc)} if isinstance(exc, ScorerError) else {})})
-                continue
-            return answer, {'source': 'system_one', 'scorer_type': scorer_type, 'provider': provider, 'model': model,
-                            **({'account': account} if account else {})}
-    meta = {'source': 'scorer_unavailable', 'configured_scorer': configured,
-            'fallback_reason': attempts[0]['error_type'] if attempts else 'scorer_unavailable'}
-    if attempts:
-        meta['attempts'] = attempts
-    if skipped:
-        meta['skipped'] = skipped
-    return None, meta
+    def ask(kind, account):
+        answer, provider, model = run_structured(kind, instructions, text, schema, timeout, config, account)
+        return validate(answer), provider, model
+
+    return _cascade(configured, order, host_policy.load_policy(), config, ask, structured=True)
 
 
 def prefetch_scores(tasks, timeout=SCORER_TIMEOUT_SECONDS):
@@ -1034,7 +1169,8 @@ def scorer_status(config, path=None):
             'types': {k: v['label'] for k, v in SCORER_TYPES.items()}}
     for scorer_type in SCORER_API_FIELDS:
         key, source, base, model = scorer_api_settings(scorer_type, config)
-        view[scorer_type] = {'api_key': mask_secret(key), 'key_source': source, 'base_url': base, 'model': model}
+        view[scorer_type] = {'api_key': '••••' if source == 'env:TYPESAFE_KEY_FILE' else mask_secret(key),
+                             'key_source': source, 'base_url': base, 'model': model}
     if config.get('config_error'):
         view['config_error'] = config['config_error']
     if os.environ.get(SCORER_TYPE_ENV, '').strip():
