@@ -680,6 +680,16 @@
      "statement": "models.dev lists deepseek-v4-flash on opencode with canonical_model_id deepseek/deepseek-v4-flash-0731 (the snapshot Magpie v0.1.4470 bundles, bundledAt 2026-11-10): that provider's listing identifies the name as weights the catalog has no row for, not deepseek-v4.1-flash-1017, the row DeepSeek now serves under the name"
     }
    },
+   "opencode-go": {
+    "deepseek-v4.1-flash": {
+     "model": "deepseek-v4.1-flash-1214",
+     "canonical_id": "deepseek/deepseek-v4.1-flash",
+     "kind": "vendor",
+     "url": "https://api-docs.deepseek.com/updates",
+     "as_of": "2026-12-15",
+     "statement": "DeepSeek upgraded DeepSeek V4.1 Flash to DeepSeek-V4.1-Flash-1214 on 2026-12-14 (https://api-docs.deepseek.com/updates); OpenCode Go updated its opencode-go/deepseek-v4.1-flash listing in place to DeepSeek V4.1 Flash 1214 (models.dev lists opencode-go/deepseek-v4.1-flash as DeepSeek V4.1 Flash 1214, release_date 2026-12-14)."
+    }
+   },
    "vivgrid": {
     "deepseek-v4-flash": {
      "model": null,
@@ -1867,6 +1877,7 @@
    "deepseek-v4-pro-0813": 4,
    "deepseek-v4.1-flash": 4.1,
    "deepseek-v4.1-flash-1017": 4.1,
+   "deepseek-v4.1-flash-1214": 4.1,
    "deepseek-v4.1-flash-economy": 4.1,
    "deepseek-v4.1-flash-free": 4.1,
    "deepseek-v4.1-flash-promo": 4.1,
@@ -3629,6 +3640,16 @@
      "as_of": "2026-11-10",
      "statement": "models.dev gives deepseek/deepseek-v4.1-flash-1017 the release date 2026-10-17 (amd and neuralwatt list it as DeepSeek V4.1 Flash with that canonical_model_id)"
     }
+   }
+  },
+  "deepseek-v4.1-flash-1214": {
+   "label": "DeepSeek V4.1 Flash 1214",
+   "context_window": 1000000,
+   "model_source": {
+    "kind": "vendor",
+    "url": "https://api-docs.deepseek.com/quick_start/pricing",
+    "as_of": "2026-12-15",
+    "statement": "DeepSeek change log (2026-12-14, https://api-docs.deepseek.com/updates) and pricing page list DeepSeek-V4.1-Flash-1214 (1M context, text and image input); OpenCode Go serves it under opencode-go/deepseek-v4.1-flash. Unmeasured until independent benchmarks publish readings."
    }
   },
   "gemini-3.5-flash": {

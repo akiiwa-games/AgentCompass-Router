@@ -31,6 +31,7 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | `deepseek-v4-pro-0813` | -0.64 | -3.05~ | -2.53u | -2.64~ | -2.87~ | 2.882 | no |
 | `deepseek-v4.1-flash` | -0.48 | -2.40~ | -1.93~ | -1.20 | -2.16~ | 0.955 | yes |
 | `deepseek-v4.1-flash-1017` | -0.48 | -2.64~ | -1.96~ | -1.27 | -1.72 | 0.955 | yes |
+| `deepseek-v4.1-flash-1214` | - | missing | missing | missing | missing | - | unknown |
 | `deepseek-v4.1-flash-economy` | -0.48 | -2.64~ | -1.96~ | -1.20~ | -1.72~ | - | unknown |
 | `deepseek-v4.1-flash-free` | -0.54 | -2.83~ | -1.96~ | -1.30 | -1.72 | 0.955 | yes |
 | `deepseek-v4.1-flash-promo` | -0.48 | -2.64~ | -1.96~ | -1.20~ | -1.72~ | - | unknown |
