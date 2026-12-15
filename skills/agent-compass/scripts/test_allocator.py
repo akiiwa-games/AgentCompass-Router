@@ -622,6 +622,35 @@ class AllocatorTests(unittest.TestCase):
         self.assertNotIn('disabled', kept['agy_opus55_high'])
         self.assertNotIn('disabled', kept['agy_sonnet55_high'])
 
+    def test_antigravity_unstarted_3p_weekly_window_is_known(self):
+        accounts = account_fleet.load_accounts()
+        agy = accounts['accounts']['antigravity']
+        unstarted_obs = {
+            'id': '3p-weekly', 'used_pct': 0.0, 'resets_at': None, 'seconds_until_reset': None,
+            'observed_remaining_pct': 100.0, 'remaining_pct_before_reset': None,
+        }
+        state = quota_pools.window_state('3p-weekly', agy['windows']['3p-weekly'], unstarted_obs, agy, self.now, 6.0, False)
+        self.assertTrue(state['known'])
+        self.assertTrue(state['unstarted'])
+        self.assertEqual(state['remaining'], 100.0)
+        self.assertEqual(state['reset_hours'], 168.0)
+
+        # A non-first-use long window (claude seven_day) with missing resets_at stays unknown.
+        claude = accounts['accounts']['claude']
+        claude_obs = dict(unstarted_obs, id='seven_day')
+        claude_state = quota_pools.window_state('seven_day', claude['windows']['seven_day'], claude_obs, claude, self.now, 6.0, False)
+        self.assertFalse(claude_state['known'])
+
+        usage = self.usage(antigravity=[('gemini-5h', 80, 3), ('gemini-weekly', 60, 100)])
+        usage['accounts']['antigravity']['windows'].extend([
+            {'id': '3p-5h', 'used_pct': 0.0, 'resets_at': None, 'seconds_until_reset': None,
+             'observed_remaining_pct': 100.0, 'remaining_pct_before_reset': None},
+            unstarted_obs,
+        ])
+        task = {'work_kind': 'code_audit', 'difficulty': 'hard', 'expected_hours': 0.25, 'needs': {'local_only': True}}
+        row = self.rows(self.plan(task, usage))['agy_sonnet55_low']
+        self.assertFalse(row['excluded'], row['excluded'])
+
     def test_configured_rotation_threshold_and_missing_key_errors(self):
         import dispatch_registry as registry
 

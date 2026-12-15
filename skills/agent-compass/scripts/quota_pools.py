@@ -637,12 +637,17 @@ def window_state(wid, spec, observed, account_spec, now, short_hours, account_st
     seconds = observed.get('seconds_until_reset')
     if seconds is None and (natural_reset := parse_time(observed.get('resets_at'))) is not None:
         seconds = (natural_reset - now).total_seconds()
-    if row['short'] and remaining == 100 and seconds is None and observed.get('resets_at') is None:
-        # An unstarted rolling short window (used_pct == 0, resets_at == null) has full 5h capacity ready.
+    starts_on_first_use = (
+        row['short']
+        or account_fleet.account_family(account_spec) == 'antigravity'
+        or spec.get('starts_on_first_use')
+    )
+    if starts_on_first_use and remaining == 100 and seconds is None and observed.get('resets_at') is None:
+        # An unstarted rolling window (used_pct == 0, resets_at == null) has full window capacity ready.
         seconds = hours * 3600
         row['stale'] = bool(account_stale)
         row['unstarted'] = True
-    elif (row['short'] or account_fleet.account_family(account_spec) == 'antigravity' or spec.get('starts_on_first_use')) and remaining == 100:
+    elif starts_on_first_use and remaining == 100:
         row['unstarted'] = True
     expected_hours = ((expected_reset_at - now).total_seconds() / 3600
                       if expected_reset_at is not None and expected_reset_at > now else None)
