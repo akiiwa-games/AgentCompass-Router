@@ -175,6 +175,21 @@ test('observe_failed preserves each result even when one failed worker cannot be
   assert.equal(observations['d-second'].agent.status, 'running');
 });
 
+test('observe_failed emits a resumed worker without waiting for a slow peer', async () => {
+  const slow = Promise.withResolvers();
+  const fake = {fetchAgent: id => id === 'slow' ? slow.promise : {agent: {id, status: 'running'}}};
+  const records = [];
+  const done = execute(fake, {operation: 'observe_failed', targets: [
+    {dispatch_id: 'd-slow', agent_id: 'slow'}, {dispatch_id: 'd-fast', agent_id: 'resumed'},
+  ]}, notifier, result => records.push(result));
+  await new Promise(resolve => setImmediate(resolve));
+  slow.resolve({agent: {id: 'slow', status: 'error'}});
+  assert.equal(records.length, 1);
+  assert.equal(records[0].observations['d-fast'].agent.status, 'running');
+  await done;
+  assert.equal(records[1].observations['d-slow'].agent.status, 'error');
+});
+
 test('missing parent is a definite no-send failure; lost create reply is uncertain', async () => {
   const input = {operation: 'create', parent_id: 'parent', dispatch_id: 'dispatch',
     request: {provider: 'codex/gpt-6-astra', settings: {modeId: 'full-access'}}};

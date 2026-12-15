@@ -945,6 +945,60 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(len(self.host.creates), 1)
         self.assertFalse(any('switched to' in line for line in watcher.get('lines') or ()))
 
+    def test_batch_timeout_keeps_the_resumed_worker_before_a_torn_reply(self):
+        root = self.worker_error_root()['dispatch_id']
+        child = self.handle(root)['dispatch_id']
+        self.host.end(child, 'error', terminal={'reason': 'error'})
+        flow.reconcile(child, host=self.host)
+        self.host.end(root, 'running', attentionReason='error')
+        first = self.host({'operation': 'observe', 'dispatch_id': root})
+
+        class Hung:
+            def __init__(self, *args, stdout, **kwargs):
+                stdout.write(json.dumps({'observations': {root: first}}).encode() + b'\n{"observations":')
+
+            def wait(self, timeout=None):
+                if timeout is not None:
+                    raise subprocess.TimeoutExpired('node', timeout)
+
+            def kill(self):
+                pass
+
+        with patch.object(flow.subprocess, 'Popen', Hung):
+            outcome = fallback.handle(child, judge=self.judge)
+        self.assertEqual(outcome.get('result'), 'resumed')
+        self.assertEqual(registry.current_attempt(root), root)
+
+    def test_unanswered_resume_check_does_not_launch_a_sibling(self):
+        root = self.worker_error_root()['dispatch_id']
+        child = self.handle(root)['dispatch_id']
+        self.host.end(child, 'error', terminal={'reason': 'error'})
+        flow.reconcile(child, host=self.host)
+
+        def timeout(request):
+            if request['operation'] == 'observe_failed':
+                return {'ok': False, 'error': 'host_timeout'}
+            return self.host(request)
+
+        with patch.object(flow, '_DEFAULT_HOST_CALL', timeout):
+            outcome = fallback.handle(child, judge=self.judge, host=timeout)
+        self.assertEqual(outcome['action'], 'pending')
+        self.assertEqual(len(self.host.creates), 2)
+        # A later pass can still discover the follow-up and retire the switch.
+        self.host.end(root, 'running', attentionReason='error')
+        with self.at(minutes=1):
+            self.assertEqual(self.handle(child)['result'], 'resumed')
+
+    def test_active_child_that_fails_during_reconcile_is_not_observed_twice(self):
+        root = self.worker_error_root()['dispatch_id']
+        child = self.handle(root)['dispatch_id']
+        self.host.end(child, 'error', terminal={'reason': 'error'})
+        guarded = registry.update_fallback(root, lambda fb: fb.update(state='relaunching', holder=registry.process_identity()))
+        with patch.object(registry, 'pending', return_value=[registry.inspect(child), guarded]):
+            results = flow.reconcile(host=self.host)
+        self.assertEqual(registry.inspect(child)['state'], 'failed')
+        self.assertCountEqual([r['dispatch_id'] for r in results], [child, root])
+
     def test_one_observation_per_failed_worker_at_each_resume_check(self):
         root = self.worker_error_root()
         second = self.handle(root['dispatch_id'])

@@ -511,20 +511,15 @@ class Chain:
                 self.failed(attempt, failure, row)
                 self.ledger('worker_named', attempt)
                 return self.finish('worker_named', failure, failed_id)
-            due = resume
-            if resume:
-                resume = False
-                resumed_id = self.resumed_attempt()
-                if resumed_id:
-                    return self.settle_resumed(resumed_id, attempt, failed_id)
-            else:
+            due, resume = resume, False
+            if not due:
                 self.failed(attempt, failure, row)
                 if not failure['covered']:
                     self.ledger('declined', attempt)
                     return self.finish('declined', failure, failed_id)
-                resumed_id = self.resumed_attempt()
-                if resumed_id:
-                    return self.settle_resumed(resumed_id, attempt, failed_id)
+            outcome = self.resume_outcome(attempt, failed_id, kept)
+            if outcome:
+                return outcome
             live = self.live_attempt(failed_id)
             if live:
                 live_row = registry.inspect(live)
@@ -571,10 +566,9 @@ class Chain:
         if how == 'scheduled':
             return 'done', self.schedule(attempt, wait, failed_id)
         if how == 'switch':
-            resumed_id = self.resumed_attempt()
-            if resumed_id:
-                self.attempts[kept:] = []
-                return 'done', self.settle_resumed(resumed_id, attempt, failed_id)
+            outcome = self.resume_outcome(attempt, failed_id, kept)
+            if outcome:
+                return 'done', outcome
         new_bundle = decision['selected_bundle']
         self.ledger(how, attempt, next={'decision_id': decision['decision_id'], **bundle_view(new_bundle)})
         try:
@@ -751,19 +745,46 @@ class Chain:
             return None
         return current if registry.unresolved(row, registry.utcnow()) else None
 
-    def resumed_attempt(self):
+    def resumed_attempt(self, not_observed=None):
         """One fresh check of the whole guarded chain, both before and after a replan."""
         if not self.root:
             return None
         import dispatch_flow
         # Reconcile expands the guarded root to every failed worker, including the attempt saved
         # before its launch. Reconciling the children separately would ask about each one twice.
-        dispatch_flow.reconcile(self.root_id, host=self.host, carry_fallback=False)
+        dispatch_flow.reconcile(self.root_id, host=self.host, carry_fallback=False, not_observed=not_observed)
         self.root = registry.inspect(self.root_id)
         fb = self.root.get('fallback') or {}
         if fb.get('state') == 'final' and (fb.get('outcome') or {}).get('result') == 'resumed':
             return fb.get('current') or self.root_id
         return None
+
+    def resume_outcome(self, attempt, failed_id, kept):
+        """A resumed worker wins even over a partial read. Otherwise an unanswered lookup defers the switch."""
+        import dispatch_flow
+        skipped = []
+        resumed_id = self.resumed_attempt(skipped)
+        if resumed_id:
+            self.attempts[kept:] = []
+            return self.settle_resumed(resumed_id, attempt, failed_id)
+        if not any(item['why'] == dispatch_flow.NOT_OBSERVED['unanswered']
+                   and item.get('error') != 'agent_not_observed' for item in skipped):
+            return None
+        # Hand the pending step to the next watcher poll, not a new worker. Keep a short lease
+        # instead of this process's identity: a foreground reader can outlive the next poll.
+        until = registry.stamp(registry.utcnow() + timedelta(seconds=dispatch_flow.OBSERVE_FLOOR))
+        me = registry.process_identity()
+
+        def defer(fallback):
+            item = (fallback.get('handled') or {}).get(failed_id)
+            for claim in (item, fallback if fallback.get('state') == 'relaunching' else None):
+                if claim and claim.get('holder') == me:
+                    claim.pop('holder')
+                    claim['until'] = until
+
+        self.root = registry.update_fallback(self.root_id, defer)
+        return {'action': 'pending', 'root_dispatch_id': self.root_id,
+                'detail': 'Paseo did not confirm whether a failed worker resumed'}
 
     def settle_resumed(self, resumed_id, attempt, failed_id):
         self.ledger('resumed', attempt, resumed_dispatch_id=resumed_id)

@@ -3016,8 +3016,8 @@ def step_binds(record, now):
     and that start time: process_started) and has not released it (`released_at`, dispatch_fallback.Chain.release), however long the step takes: its lease (`until`) does
     not end it. A live step is working, not hung, because every call it waits on outside its own process is bounded by
     that call's own timeout (dispatch_flow.host_call, scorer_client.run_scorer); meanwhile the parent reads
-    FALLBACK_RUNNING_NEXT (dispatch_flow.with_fallback). A record naming no holder (written by older code) binds until
-    its lease ends."""
+    FALLBACK_RUNNING_NEXT (dispatch_flow.with_fallback). A record naming no holder (an unanswered resume check
+    handed to the next watcher poll, or an older record) binds until its lease ends."""
     if not isinstance(record, dict) or record.get('released_at'):
         return False
     holder = record.get('holder')

@@ -1683,7 +1683,7 @@ export function normalizeProviderModels(models) {
   return out;
 }
 
-export async function execute(client, input, notify = ensureNotification) {
+export async function execute(client, input, notify = ensureNotification, emitObservation) {
   if (input.operation === 'create') {
     const r = input.request;
     if (typeof input.parent_id !== 'string' || !input.parent_id.trim() || input.parent_id === 'top-level')
@@ -1944,14 +1944,18 @@ export async function execute(client, input, notify = ensureNotification) {
   if (input.operation === 'send_notice') return sendNotice(client, input);
   if (input.operation === 'observe_failed') {
     const observations = {};
-    for (const {dispatch_id, agent_id} of input.targets) {
+    // Each completed lookup reaches the caller's file independently, even if another lookup hangs.
+    await Promise.all(input.targets.map(async ({dispatch_id, agent_id}) => {
       const request = {operation: 'observe', dispatch_id, agent_id};
+      let reply;
       try {
-        observations[dispatch_id] = await execute(client, request, notify);
+        reply = await execute(client, request, notify);
       } catch (error) {
-        observations[dispatch_id] = hostFailure(error, true, request);
+        reply = hostFailure(error, true, request);
       }
-    }
+      if (emitObservation) emitObservation({observations: {[dispatch_id]: reply}});
+      else observations[dispatch_id] = reply;
+    }));
     return {ok: true, observations};
   }
   if (input.operation !== 'observe') throw new BridgeError('unsupported_operation');
@@ -2136,7 +2140,11 @@ async function main() {
   try {
     await client.connect();
     connected = true;
-    console.log(JSON.stringify(await execute(client, input)));
+    if (input.operation === 'observe_failed') {
+      await execute(client, input, ensureNotification, record => console.log(JSON.stringify(record)));
+    } else {
+      console.log(JSON.stringify(await execute(client, input)));
+    }
   } catch (error) {
     const failure = hostFailure(error, connected, input, credential);
     if (failure.sent && typeof input?.dispatch_id === 'string' && typeof input?.parent_id === 'string'
