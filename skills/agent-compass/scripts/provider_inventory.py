@@ -2697,6 +2697,15 @@ def _settle_metered_usd_spec(spec, row):
     spec.setdefault('bundles', {})
 
 
+def subscription_spec(name, row, accounts):
+    """One subscription's declared quota windows without deriving launch bundles or probing live models."""
+    templates = accounts['accounts']
+    spec = (copy.deepcopy(templates[name]) if name in templates
+            else _discovered_spec(name, row, templates, {}) or {})
+    _settle_plan(spec, row, accounts, shipped_plan_templates())
+    return spec
+
+
 def _settle_plan(spec, row, accounts, shipped_templates):
     """The discovered plan with its template's windows and capacity, and the discovered billing. Returns the template
     (None when no template names the plan), the plan and the family whose plans apply."""

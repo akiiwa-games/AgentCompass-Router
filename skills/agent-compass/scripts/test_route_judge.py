@@ -640,7 +640,9 @@ class ScoreCacheTests(unittest.TestCase):
         prof, meta = self.score('Other task', stdout='garbage')
         self.assertIsNone(prof)
         self.assertEqual(meta['source'], 'scorer_unavailable')
-        self.score('Other task', stdout='garbage')
+        self.assertFalse(path.exists())  # a cooldown is not a cached classification
+        with patch.object(time, 'time', return_value=time.time() + scorer_client._FAILURE_TTL['invalid_response'] + 1):
+            self.score('Other task')
         self.assertEqual(self.calls, 5)
 
     def test_prefetch_classifies_tasks_concurrently_and_every_result_reaches_the_cache(self):
@@ -732,7 +734,7 @@ class FullTaskTextTests(unittest.TestCase):
     def test_api_scorer_refusing_the_size_falls_back_to_agy_stdin_not_to_heuristic(self):
         ok = {'conversation_id': 'c', 'status': 'SUCCESS', 'structured_output': GUI_PROFILE}
         error = router.urllib.error.HTTPError('https://api.typesafe.ai', 413, 'too large', {}, None)
-        with patch.object(router.urllib.request, 'urlopen', side_effect=error), patch.object(env_vars, 'user_env', return_value=None),                 patch.object(scorer_client, 'scorer_prefix', return_value=['agy.exe']),                 patch.object(subscription_cli, 'run_process', return_value=(0, json.dumps({'event': 'result', 'result': ok}), '')):
+        with patch.object(router.urllib.request.OpenerDirector, 'open', side_effect=error), patch.object(env_vars, 'user_env', return_value=None),                 patch.object(scorer_client, 'scorer_prefix', return_value=['agy.exe']),                 patch.object(subscription_cli, 'run_process', return_value=(0, json.dumps({'event': 'result', 'result': ok}), '')):
             _, meta = scorer_client.score_task({'objective': self.text}, self.capabilities,
                                         scorer_config={'scorer_type': 'jev', 'jev_api_key': 'k', 'fallback_to_agy': True})
             self.assertEqual((meta['source'], meta['attempts'][0]['error_type']), ('system_one', 'ScorerInputError'))
@@ -840,9 +842,9 @@ class SystemOneScorerTests(unittest.TestCase):
 
         # No mechanical fallback on errors or skipped model call: returns scorer_unavailable so parent session chooses
         bug_task = {'objective': 'Fix a parser bug', 'work_kind': 'code_implementation'}
-        for reason, stdout in (('ValueError', self.envelope(dict(GUI_PROFILE, primary_level=7))),
+        for reason, stdout in (('invalid_response', self.envelope(dict(GUI_PROFILE, primary_level=7))),
                                ('cli_error', self.envelope(GUI_PROFILE, status='ERROR')),
-                               ('ValueError', 'not json')):
+                               ('invalid_response', 'not json')):
             prof, meta, _ = self.score(bug_task, stdout)
             self.assertEqual((prof, meta['source'], meta['fallback_reason']), (None, 'scorer_unavailable', reason))
         prof_skipped, meta, calls = self.score(bug_task, use_model=False)
@@ -1229,11 +1231,11 @@ class SelectableScorerTests(unittest.TestCase):
     def test_post_json_reports_http_failures_without_bodies(self):
         error = router.urllib.error.HTTPError('https://api.typesafe.ai/v1/systemone', 401, 'Unauthorized', {},
                                              io.BytesIO(b'{"detail":"bad key ts-live-0123"}'))
-        with patch.object(router.urllib.request, 'urlopen', side_effect=error):
+        with patch.object(router.urllib.request.OpenerDirector, 'open', side_effect=error):
             with self.assertRaises(scorer_client.ScorerError) as caught:
                 scorer_client.post_json('https://api.typesafe.ai/v1/systemone', {}, SECRET, 5)
         self.assertEqual(str(caught.exception), 'Scorer API answered HTTP 401.')
-        with patch.object(router.urllib.request, 'urlopen', side_effect=router.urllib.error.URLError('dns')):
+        with patch.object(router.urllib.request.OpenerDirector, 'open', side_effect=router.urllib.error.URLError('dns')):
             with self.assertRaisesRegex(scorer_client.ScorerError, 'unreachable'):
                 scorer_client.post_json('https://api.typesafe.ai/v1/systemone', {}, SECRET, 5)
 
@@ -1248,7 +1250,7 @@ class SelectableScorerTests(unittest.TestCase):
         def urlopen(request, timeout):
             seen.update(url=request.full_url, auth=request.get_header('Authorization'), body=json.loads(request.data), timeout=timeout)
             return Response(json.dumps(JEV_RESPONSE).encode('utf-8'))
-        with patch.object(router.urllib.request, 'urlopen', side_effect=urlopen):
+        with patch.object(router.urllib.request.OpenerDirector, 'open', side_effect=urlopen):
             self.assertEqual(scorer_client.post_json('https://api.typesafe.ai/v1/systemone', {'model': 'jev-latest'}, SECRET, 7), JEV_RESPONSE)
         self.assertEqual(seen, {'url': 'https://api.typesafe.ai/v1/systemone', 'auth': f'Bearer {SECRET}',
                                 'body': {'model': 'jev-latest'}, 'timeout': 7})
@@ -1340,7 +1342,7 @@ class SelectableScorerTests(unittest.TestCase):
         def urlopen(request, timeout):
             seen.update({name.lower(): value for name, value in request.header_items()})
             return Response(b'{"answers": {}}')
-        with patch.object(router.urllib.request, 'urlopen', side_effect=urlopen):
+        with patch.object(router.urllib.request.OpenerDirector, 'open', side_effect=urlopen):
             scorer_client.post_json('https://generativelanguage.googleapis.com/v1beta/decisions', {}, SECRET, 5,
                                     key_header='x-goog-api-key')
         self.assertEqual(seen.get('x-goog-api-key'), SECRET)

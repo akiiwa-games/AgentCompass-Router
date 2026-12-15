@@ -1,5 +1,6 @@
 """The System-One task scorer: scorer types and configuration, prompt, backends, parsing, score cache and fallback order."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -15,6 +16,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
+import account_fleet
 import account_state
 import env_vars
 import host_policy
@@ -24,7 +26,9 @@ import override_store
 import provider_inventory
 import public_data
 import quota_exhaustion
+import quota_pools
 import subscription_cli
+import usage_cache
 import usage_reading
 
 
@@ -108,7 +112,7 @@ def scorer_model(scorer_type):
         for model in AGY_LOW_MODELS:
             if live_models.offers_model(provider, model, entry):
                 return model
-        if live_models.offered_model_ids(provider, entry):
+        if isinstance(entry, dict) and entry.get('ok') is True and isinstance(entry.get('models'), list):
             return None  # A fresh listing rules out all our supported low-effort choices.
     return spec['model']
 
@@ -312,28 +316,40 @@ SCORER_FAMILIES = {'claude_haiku_low': 'claude', 'codex_terra_low': 'codex', 'ag
                    'opencode_go_flash': 'opencode'}
 
 
-def _exhausted(name, row, rows, reading, model):
-    """Only definite exhaustion before reset. A scoped window cannot stop a different model."""
-    family = row['family']
-    plan = provider_inventory.configured_plan(family, row.get('plan'))
-    spec = provider_inventory.plan_defaults({}, family, plan) or {}
-    windows = usage_reading.binding_windows(reading, model, {**spec, 'family': family})
-    if any((w.get('seconds_until_reset') or 0) > 0 and
+def _exhausted(name, fleet, readings, model, now, providers):
+    """Read the same subscription and model-scoped windows as dispatch, including unobserved declarations."""
+    rows = fleet['_discovery']['accounts']
+    row = rows[name]
+    reading = readings.get(name) or {}
+    source = reading.get('quota_source') or name
+    spec = provider_inventory.subscription_spec(source, rows.get(source) or row, fleet)
+    windows = quota_pools.applicable_windows(spec, model, reading, accounts=fleet)
+    if any(w and (w.get('seconds_until_reset') or 0) > 0 and
            (w.get('remaining_pct_before_reset') == 0 or w.get('used_pct') == 100 or w.get('rate_limited'))
-           for w in windows):
+           for _, _, w in windows):
         return True
-    source = quota_exhaustion.subscription(name, rows) or reading.get('quota_source') or name
-    return bool(quota_exhaustion.stopping(source, reading, windows=[w.get('id') for w in windows], read_only=True))
+    draws = {wid for wid, _, _ in windows}
+    due = quota_pools.latched_reset(fleet, source)
+    if (due is None or due > now) and draws & quota_pools.latched_windows(fleet, source):
+        return True
+    # A failure may be newer than discovery. Only a reading bound to the login can lift it.
+    subscription = quota_exhaustion.subscription(source, rows)
+    recovery = quota_exhaustion.recovery_reading(source, rows, providers) if subscription else reading
+    return bool(quota_exhaustion.stopping(subscription or source, recovery, windows=draws, now=now, read_only=True))
 
 
-def scorer_accounts(scorer_type, inventory=None, policy=None, skipped=None):
+_UNRESOLVED = object()
+
+
+def scorer_accounts(scorer_type, inventory=None, policy=None, skipped=None, *, model=_UNRESOLVED):
     """Ready, allowed subscriptions, in account order. Go has its own provider id, not the free OpenCode pool."""
     family = SCORER_FAMILIES.get(scorer_type)
     if family is None:
         return [None]
     inventory = inventory if inventory is not None else provider_inventory.current()
     rows = inventory.get('accounts') or {}
-    model = scorer_model(scorer_type)
+    if model is _UNRESOLVED:
+        model = scorer_model(scorer_type)
     if not model:
         if skipped is not None:
             skipped.append({'scorer_type': scorer_type, 'error_type': 'invalid_model',
@@ -353,10 +369,13 @@ def scorer_accounts(scorer_type, inventory=None, policy=None, skipped=None):
         usable.append(name)
     if not usable:
         return []
-    readings = usage_reading.usage_snapshot(accounts=usable, inventory=inventory)['accounts']
+    fleet = {**account_fleet.fleet_document(), '_discovery': inventory}
+    now = datetime.now(timezone.utc)
+    readings = usage_reading.fleet_snapshot(fleet, None, usable, now)['accounts']
+    providers = usage_cache.providers() if any(quota_exhaustion.subscription(n, rows) for n in usable) else {}
     ready = []
     for name in sorted(usable, key=lambda name: (name != family, name)):
-        if _exhausted(name, rows[name], rows, readings.get(name) or {}, model):
+        if _exhausted(name, fleet, readings, model, now, providers):
             if skipped is not None:
                 skipped.append({'scorer_type': scorer_type, 'account': name, 'error_type': 'quota_exhausted',
                                 'detail': 'Subscription quota exhausted before reset.'})
@@ -487,6 +506,13 @@ def scorer_api_settings(scorer_type, config):
     return None, None, base, model
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """An authenticated POST belongs only to the configured endpoint, including its task text."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def post_json(url, body, api_key, timeout, key_header=None):
     """The key goes out as a Bearer token, or alone in `key_header` for an API that names its own header."""
     auth = {key_header: api_key} if key_header else {'Authorization': f'Bearer {api_key}'}
@@ -494,7 +520,7 @@ def post_json(url, body, api_key, timeout, key_header=None):
                                      headers={**auth, 'Content-Type': 'application/json',
                                               'Accept': 'application/json', 'User-Agent': 'agent-compass-scorer/1'})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
             return json.loads(response.read().decode('utf-8'))
     except urllib.error.HTTPError as exc:
         exc.close()
@@ -767,10 +793,31 @@ def _cli_failure(detail, default):
     return ScorerError(default, 'cli_error')
 
 
+def _cli_exit_error(err, out):
+    """Prefer diagnostics to stdout, where task text and ordinary model answers can mention other errors."""
+    failure = _cli_failure(err or '', 'Scorer CLI failed.')
+    if failure.category != 'cli_error':
+        return failure
+    for line in reversed((out or '').splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get('event') == 'result' and isinstance(event.get('result'), dict):
+            event = event['result']
+        if (event.get('type') in ('error', 'turn.failed') or event.get('event') == 'error'
+                or event.get('is_error') or event.get('error') or event.get('status') == 'ERROR'):
+            detail = event.get('error') or event.get('message') or event.get('result') or event.get('errors')
+            return _cli_failure(json.dumps(detail), 'Scorer CLI failed.')
+    return failure
+
+
 def _cli_output(command, directory, prompt, timeout, **options):
     code, out, err = subscription_cli.run_process(command, directory, prompt, timeout, **options)
     if code != 0:
-        raise _cli_failure((err or '') + '\n' + (out or ''), 'Scorer CLI failed.')
+        raise _cli_exit_error(err, out)
     return out
 
 
@@ -790,10 +837,14 @@ def _go_answer(stdout):
     return json.loads(text)
 
 
-def _cli_answer(scorer_type, schema, prompt, timeout, account, *, profile):
+def _cli_answer(scorer_type, schema, prompt, timeout, account, model, *, profile):
     """One subscription request. The task and the other structured classifiers use the same transport."""
     spec = SCORER_TYPES[scorer_type]
-    provider, model = spec['provider'], scorer_model(scorer_type)
+    provider = spec['provider']
+    if model is _UNRESOLVED:
+        model = scorer_model(scorer_type)
+    if not model:
+        raise ScorerUnavailable('No supported scorer model is listed.')
     if provider == 'agy':
         envelope = run_agy_envelope(scorer_prefix(), schema, prompt, timeout, model)
         if envelope.get('is_error') or str(envelope.get('status', 'SUCCESS')).upper() != 'SUCCESS':
@@ -834,7 +885,7 @@ def _cli_answer(scorer_type, schema, prompt, timeout, account, *, profile):
     return answer, provider, model
 
 
-def run_scorer(scorer_type, task, capabilities, timeout, config, account=None):
+def run_scorer(scorer_type, task, capabilities, timeout, config, account=None, *, model=_UNRESOLVED):
     """(validated profile, provider, model) from one scorer backend on `account`, ScorerUnavailable when this host
     lacks its client or key, or another exception when it was tried and failed."""
     import task_intake
@@ -861,7 +912,7 @@ def run_scorer(scorer_type, task, capabilities, timeout, config, account=None):
         response = post_json(openai_chat_url(base), request, key, timeout)
         return task_intake.validate_profile(parse_openai_response(response)), spec['provider'], model
     answer, provider, model = _cli_answer(scorer_type, scorer_schema(capabilities), scorer_prompt(task), timeout,
-                                          account, profile=True)
+                                          account, model, profile=True)
     return task_intake.validate_profile(answer), provider, model
 
 
@@ -883,13 +934,14 @@ def score_cache_path():
     return Path(os.environ.get('ROUTER_STATE_DIR') or Path.home() / '.agent-compass').expanduser() / 'score-cache.json'
 
 
-def score_cache_key(task, capabilities, order, config):
+def score_cache_key(task, capabilities, order, config, *, models=None):
     """Classification identity: the exact scorer prompt (objective, context, environment, hours, needs), the output
     schema, and every configured scorer (type, provider/model, endpoint, a hash of its key). Never the raw key."""
     scorers = []
     for scorer_type in order:
         spec = SCORER_TYPES[scorer_type]
-        identity = {'type': scorer_type, 'provider': spec['provider'], 'model': scorer_model(scorer_type)}
+        selected = models[scorer_type] if models is not None else scorer_model(scorer_type)
+        identity = {'type': scorer_type, 'provider': spec['provider'], 'model': selected}
         if spec['provider'] == 'claude':
             identity['request_controls'] = HAIKU_SCORER_ENV
         if scorer_type in SCORER_API_FIELDS:
@@ -969,8 +1021,8 @@ def scorer_attempt_order(config):
 
 def score_task(task, capabilities, timeout=SCORER_TIMEOUT_SECONDS, use_model=True, scorer_config=None):
     """(task profile or None, scorer metadata). A profile the caller wrote wins; then the System-One scorer cascade
-    (see `scorer_attempt_order`). When all System-One scorers time out or
-    fail, returns `(None, meta)` with `source: 'scorer_unavailable'` and nothing is routed;
+    (see `scorer_attempt_order`). When no System-One scorer
+    answers, returns `(None, meta)` with `source: 'scorer_unavailable'` and nothing is routed;
     never falls back to mechanical keyword guessing."""
     import task_intake
     if isinstance(task.get('profile'), dict):
@@ -979,7 +1031,8 @@ def score_task(task, capabilities, timeout=SCORER_TIMEOUT_SECONDS, use_model=Tru
     configured, order = scorer_attempt_order(config)
     policy = host_policy.load_policy() if use_model else None
     if use_model:
-        cache_key = score_cache_key(task, capabilities, order, config)
+        models = {kind: scorer_model(kind) for kind in order}
+        cache_key = score_cache_key(task, capabilities, order, config, models=models)
         cached = score_cache_get(cache_key)
         if cached:
             try:
@@ -989,13 +1042,13 @@ def score_task(task, capabilities, timeout=SCORER_TIMEOUT_SECONDS, use_model=Tru
         # A paid call: a fall-back re-run gets this run's answer (public_data.carried), keyed by the task and the
         # scorers, not by the reference set the prompt was built from.
         question = json.dumps(['score', scorer_task_fields(task), order], sort_keys=True, ensure_ascii=False, default=str)
-        return public_data.carried(question, lambda: _ask_scorers(task, capabilities, timeout, config, configured, order,
+        return public_data.carried(question, lambda: _ask_scorers(task, capabilities, timeout, config, configured, models,
                                                                    policy, cache_key))
     return _unavailable(configured, 'model_call_skipped', [], [])
 
 
 # Short, cross-process holds per endpoint/account, never a provider ban for routed workers.
-_FAILURE_TTL = {'timeout': 60, 'unreachable': 60, 'cli_error': 60, 'api_error': 60,
+_FAILURE_TTL = {'timeout': 60, 'unreachable': 60, 'cli_error': 60, 'api_error': 60, 'invalid_response': 60,
                 'rate_limited': 120, 'quota_exhausted': 120, 'authentication': 120, 'invalid_model': 300}
 
 
@@ -1015,38 +1068,41 @@ def _hold(path, key, category):
     try:
         with override_store.locked(path, timeout=0.2):
             entries = _cooldowns(path)
-            entries[key] = {'category': category, 'until': time.time() + _FAILURE_TTL[category]}
+            until = time.time() + _FAILURE_TTL[category]
+            if key in entries and entries[key]['until'] >= until:
+                return
+            entries[key] = {'category': category, 'until': until}
             override_store.write(path, entries)
     except OSError:
         pass  # Diagnostic cache only; do not strand the rest of the cascade.
 
 
-def _cascade(configured, order, policy, config, ask, *, structured=False):
+def _cascade(configured, models, policy, config, ask, *, structured=False):
     attempts, skipped = [], []
     input_error = None
     cache = score_cache_path()
     path = cache.with_name(cache.name + '.holds') if cache else None
-    holds = _cooldowns(path) if path else {}
-    for scorer_type in order:
+    for scorer_type, selected in models.items():
         before = len(skipped)
-        accounts = scorer_accounts(scorer_type, policy=policy, skipped=skipped)
+        accounts = scorer_accounts(scorer_type, policy=policy, skipped=skipped, model=selected)
         if not accounts and len(skipped) == before:
             skipped.append({'scorer_type': scorer_type,
                             'detail': f'No ready {SCORER_FAMILIES.get(scorer_type)} account on this host.'})
         for account in accounts:
-            identity = [scorer_type, account, scorer_model(scorer_type)]
+            identity = [scorer_type, account, selected]
             if scorer_type in SCORER_API_FIELDS:
                 secret, _, base, model = scorer_api_settings(scorer_type, config)
                 identity.extend([base, model, secret])
             key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
             target = {'scorer_type': scorer_type, **({'account': account} if account else {})}
-            if key in holds and holds[key]['until'] > time.time():
-                reason = holds[key]['category']
+            hold = _cooldowns(path).get(key) if path else None
+            if hold:
+                reason = hold['category']
                 skipped.append({**target, 'error_type': reason, 'detail': f'Scorer cooling down: {reason}.'})
                 continue
             started = time.monotonic()
             try:
-                answer, provider, model = ask(scorer_type, account)
+                answer, provider, model = ask(scorer_type, account, selected)
             except ScorerUnavailable as exc:
                 skipped.append({**target, 'detail': str(exc)})
                 break
@@ -1058,6 +1114,8 @@ def _cascade(configured, order, policy, config, ask, *, structured=False):
                     category = exc.category
                 elif isinstance(exc, (TimeoutError, subscription_cli.CliTimeout)):
                     category = 'timeout'
+                elif scorer_type in SCORER_FAMILIES and isinstance(exc, (ValueError, LookupError, TypeError, AttributeError)):
+                    category = 'invalid_response'
                 else:
                     category = type(exc).__name__
                 failure = {**target, 'error_type': category}
@@ -1080,9 +1138,9 @@ def _cascade(configured, order, policy, config, ask, *, structured=False):
     return _unavailable(configured, reason, attempts, skipped)
 
 
-def _ask_scorers(task, capabilities, timeout, config, configured, order, policy, cache_key):
-    profile, meta = _cascade(configured, order, policy, config, lambda kind, account:
-                             run_scorer(kind, task, capabilities, timeout, config, account))
+def _ask_scorers(task, capabilities, timeout, config, configured, models, policy, cache_key):
+    profile, meta = _cascade(configured, models, policy, config, lambda kind, account, model:
+                             run_scorer(kind, task, capabilities, timeout, config, account, model=model))
     if profile is not None and not meta.get('attempts') and not any(s.get('error_type') for s in meta.get('skipped', [])):
         score_cache_put(cache_key, profile, meta)
     return profile, meta
@@ -1100,7 +1158,7 @@ def _unavailable(configured, reason, attempts, skipped):
     return None, meta
 
 
-def run_structured(scorer_type, instructions, text, schema, timeout, config, account=None):
+def run_structured(scorer_type, instructions, text, schema, timeout, config, account=None, *, model=_UNRESOLVED):
     """(answer object, provider, model) from one scorer backend reading `text` under `instructions`: the same backends
     and accounts as the task scorer, for a question other than a task profile. The question APIs (Jev, Gemini
     Decision) answer task profiles only."""
@@ -1128,7 +1186,7 @@ def run_structured(scorer_type, instructions, text, schema, timeout, config, acc
         if not isinstance(answer, dict):
             raise ValueError('OpenAI-compatible scorer returned no answer.')
         return answer, spec['provider'], model
-    return _cli_answer(scorer_type, schema, prompt, timeout, account, profile=False)
+    return _cli_answer(scorer_type, schema, prompt, timeout, account, model, profile=False)
 
 
 def classify_structured(instructions, text, schema, validate, timeout=SCORER_TIMEOUT_SECONDS, scorer_config=None):
@@ -1144,11 +1202,12 @@ def classify_structured(instructions, text, schema, validate, timeout=SCORER_TIM
 
 
 def _ask_structured(instructions, text, schema, validate, timeout, config, configured, order):
-    def ask(kind, account):
-        answer, provider, model = run_structured(kind, instructions, text, schema, timeout, config, account)
+    def ask(kind, account, selected):
+        answer, provider, model = run_structured(kind, instructions, text, schema, timeout, config, account, model=selected)
         return validate(answer), provider, model
 
-    return _cascade(configured, order, host_policy.load_policy(), config, ask, structured=True)
+    models = {kind: scorer_model(kind) for kind in order}
+    return _cascade(configured, models, host_policy.load_policy(), config, ask, structured=True)
 
 
 def prefetch_scores(tasks, timeout=SCORER_TIMEOUT_SECONDS):

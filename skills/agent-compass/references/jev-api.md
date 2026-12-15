@@ -8,7 +8,7 @@ Jev may be selected as the **System-One task scorer** (`scorer_type: jev`): the 
 `secondary_level` (`0..3`), and `noul` questions for `needs_repo_files`, `local_only`, `needs_visual` and `wants_fast` (`axis_demand`,
 `needs_gui`, `read_only_review` and `multi_task` are derived deterministically in `task_intake.validate_profile`). The key comes from
 `~/.agent-compass/scorer-config.json` (`jev_api_key`), else `TYPESAFE_API_KEY`, else `JEV_API_KEY`, then the process's `TYPESAFE_KEY_FILE`
-(absolute path to a single-line key, only for the default TypeSafe endpoint). Without a key, Jev is skipped. A failed call moves on to the next scorer in the cascade
+(absolute path to a single-line key, only for the default TypeSafe endpoint). Authenticated scorer requests never follow redirects. Without a key, Jev is skipped. A failed call moves on to the next scorer in the cascade
 `claude_haiku_low`, `codex_terra_low`, `agy_flash_low`, `opencode_go_flash` (only the configured scorer is tried when `fallback_to_agy`
 is false), each on every ready account of its family. When all of them fail or are absent, `score_task` returns no
 profile and the scorer metadata `source: scorer_unavailable` with the reason; no keyword-based or default profile is

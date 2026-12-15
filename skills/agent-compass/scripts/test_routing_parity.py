@@ -468,7 +468,7 @@ class ProfileValidationTests(RouterCase):
             profile, meta = scorer_client.score_task({'objective': 'x'}, caps, scorer_config={'scorer_type': 'claude_haiku_low', 'fallback_to_agy': True})
         self.assertIsNone(profile)
         self.assertEqual(meta['source'], 'scorer_unavailable')
-        self.assertEqual(meta['fallback_reason'], 'ValueError')
+        self.assertEqual(meta['fallback_reason'], 'invalid_response')
         self.assertGreater(scorer.call_count, 1)
 
     def test_a_cached_profile_is_revalidated_and_a_bad_one_is_a_miss(self):

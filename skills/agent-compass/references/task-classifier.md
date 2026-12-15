@@ -16,7 +16,7 @@ The work kinds and their demand table: [`work-kinds.md`](work-kinds.md).
 
 The Haiku 5.5 scorer retains the setting ID `claude_haiku_low` but sends neither an effort level nor a thinking parameter. [Haiku 5.5 always uses adaptive reasoning](https://code.claude.com/docs/en/model-config#where-you-cant-turn-thinking-off); omitting these parameters does not turn it off.
 
-CLI scorers use only host-allowed, ready subscriptions. A confirmed quota hold or exhausted window that binds the model skips that account until reset. The result lists failed `attempts` and `skipped` accounts with safe categories such as `timeout`, `quota_exhausted` and `invalid_model`. A backend failure pauses that scorer on that account for 1–5 minutes across calls (disabled by `ROUTER_SCORE_CACHE=off`); it never holds worker dispatches.
+CLI scorers use only host-allowed, ready subscriptions. A confirmed quota hold or exhausted window that binds the model skips that account until reset. The result lists failed `attempts` and `skipped` accounts with safe categories such as `timeout`, `quota_exhausted`, `invalid_model` and `invalid_response` (malformed CLI output). A backend failure pauses that scorer on that account for 1–5 minutes across calls (disabled by `ROUTER_SCORE_CACHE=off`); it never holds worker dispatches.
 
 ## 2. System-One Classifier Output Schema (`TASK_PROFILE_SCHEMA`)
 
