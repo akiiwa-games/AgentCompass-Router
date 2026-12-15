@@ -10,6 +10,12 @@ model name (`user_scores.LOCAL_UPGRADES`, schema 3 to 4) and where an auto bundl
 test_released_names.py checks it against the tag.
 """
 
+# v0.7.20 gave this (catalog provider, exact advertised name) the maker's default row. Replay its
+# checkbox only, never alias the dated row itself: other providers still serve that snapshot.
+V0_7_20_SERVED = {
+    ('opencode-go', 'opencode-go/deepseek-v4.1-flash'): 'deepseek-v4.1-flash-1017',
+}
+
 V0_7_0 = {
     'claude-fable-5': 'claude-fable-5-2',           # now a row of its own
     'claude-opus-5': 'claude-opus-5-5',             # now a row of its own
