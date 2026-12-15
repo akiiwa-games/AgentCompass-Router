@@ -254,6 +254,36 @@ class StoredChoiceFollowsTheNameTests(unittest.TestCase):
     """Round 8 item 1: a stored choice applies to the bundle its model name resolves to now, resolved where the choice
     is read (`auto_bundles.choice_for`, read by `accounts_override.apply` and by `auto_bundles.derive`)."""
 
+    def test_v0720_opencode_go_choice_follows_only_the_served_name(self):
+        import account_fleet
+        import auto_bundles
+        from router_test_support import fleet_with_derived_bundles
+
+        accounts = account_fleet.fleet_document({})
+        go, other = 'opencode-go', 'other'
+        launch = 'opencode-go/deepseek-v4.1-flash'
+        old = 'auto:opencode-go:opencode:deepseek-v4.1-flash-1017'
+        current = 'auto:opencode-go:opencode:deepseek-v4.1-flash-1214'
+        accounts['accounts'] = {p: {'family': 'opencode', 'billing': 'subscription', 'bundles': {}}
+                                for p in (go, other)}
+        # The same row under another spelling, and the old row under another serving provider.
+        names = [launch, 'opencode-go/deepseek-v4.1-flash-1214', 'other/deepseek-v4.1-flash']
+        catalog = {'providers': {p: {'ok': True, 'models': names} for p in (go, other)}}
+        doc = {'schema_version': 2, 'accounts': {p: {'bundles': {old.replace(go, p): {'disabled': True}}}
+                                                for p in (go, other)}}
+        now = 2_000_000_000
+        merged = fleet_with_derived_bundles(accounts, auto_bundles.derive(accounts, catalog, now))
+        accounts_override.apply(merged, doc)
+        direct = auto_bundles.derive(accounts, catalog, now, overrides=doc)['bundles']
+        for rows in (direct, {p: spec['bundles'] for p, spec in merged['accounts'].items()}):
+            inherited = rows[go][current]
+            self.assertTrue(inherited['disabled'])
+            self.assertEqual(inherited['_choice_ids'], [old])
+            self.assertEqual({(p, b['launch_model']) for p in rows for b in rows[p].values() if b['disabled']},
+                             {(go, launch), (other, 'other/deepseek-v4.1-flash')})
+        accounts_override.set_bundle_choice(doc, go, current, False, inherited['_choice_ids'])
+        self.assertEqual(doc['accounts'][go]['bundles'], {current: {'disabled': False}})
+
     def test_pi_google_split_inherits_legacy_model_choice_until_explicitly_changed(self):
         import account_fleet
         import auto_bundles

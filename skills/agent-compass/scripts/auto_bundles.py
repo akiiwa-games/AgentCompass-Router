@@ -371,22 +371,23 @@ def stored_choices(document, accounts):
 
 
 def replayed_owners(bundles):
-    """{id v0.7.0 gave an auto bundle of one account (`_v0_7_0_id`, `derive`): the model that bundle is now}."""
-    return {b['_v0_7_0_id']: b.get('model') for b in (bundles or {}).values()
-            if isinstance(b, dict) and b.get('auto') and b.get('_v0_7_0_id')}
+    """{id a release gave an auto bundle of one account (derive): the model that bundle is now}."""
+    return {b[key]: b.get('model') for b in (bundles or {}).values() if isinstance(b, dict) and b.get('auto')
+            for key in ('_v0_7_0_id', '_v0_7_20_id') if b.get(key)}
 
 
 def choice_for(choices, bundle, accounts, by_model, owners):
     """(disabled or None, [stored ids], whether they disagree) for an auto bundle: the stored choice whose id is the one
-    v0.7.0 gave this bundle (`_v0_7_0_id`, `derive`), and every stored choice of its account at its effort (and its
+    a release gave this bundle (derive), and every stored choice of its account at its effort (and its
     harness, unless the account takes the harness from the model) whose model name resolves now to the bundle's key or
-    is the bundle's advertised name, a tagged one only for the name its tag hashes. An id v0.7.0 gave another advertised
+    is the bundle's advertised name, a tagged one only for the name its tag hashes. An id a release gave another advertised
     name of the account (`owners`, `replayed_owners`) is that name's own: it is read only by the bundles of the model
     that name is now (owner review, round 10). Several that disagree leave the bundle disabled: the user took the model
     out of automatic routing under one of its names (a named route still launches)."""
     raw = bundle.get('launch_model') or bundle.get('model') or ''
     spelled, tag = _name_candidates(raw, accounts)[0], name_tag(raw)[1:]
-    hits = [c for c in choices or () if c['id'] == bundle.get('_v0_7_0_id') or (
+    replayed = bundle.get('_v0_7_0_id'), bundle.get('_v0_7_20_id')
+    hits = [c for c in choices or () if c['id'] in replayed or (
             owners.get(c['id'], bundle.get('model')) == bundle.get('model')
             and c['effort'] == bundle.get('effort') and (by_model or c['harness'] == bundle.get('harness'))
             and c['tag'] in (None, tag) and (c['key'] == bundle.get('model') or c['name'] == spelled))]
@@ -509,19 +510,29 @@ def derive(accounts, catalog, now, overrides=None, seen=None, account_families=N
                     pending.append((raw, harness, key, effort, released_id, model_name, provider, entry, profile, status,
                                     reason, pair_harness, served, presets, options))
         owners = {released_id: model_name for _, _, _, _, released_id, model_name, *_ in pending}
+
+        def distinct_id(bid, raw, model_name):
+            # A previous spelling or another model's replayed id keeps its owner, as in v0.7.20.
+            taken = out['bundles'].get(account, {}).get(bid)
+            if (taken and taken['launch_model'] != raw) or owners.get(bid, model_name) != model_name:
+                return bid + name_tag(raw)
+            return bid
+
         for raw, harness, key, effort, released_id, model_name, provider, entry, profile, status, reason, pair_harness, \
                 served, presets, options in pending:
-            bid = auto_bundle_id(account, harness, key, effort)
-            taken = out['bundles'].get(account, {}).get(bid)
-            # The id v0.7.0 gave another model's name stays that name's own: this one takes its tagged id.
-            if (taken and taken['launch_model'] != raw) or owners.get(bid, model_name) != model_name:
-                bid += name_tag(raw)
+            replay = {'_v0_7_0_id': released_id}
+            previous = released_names.V0_7_20_SERVED.get((provider, raw))
+            if previous:
+                old = distinct_id(auto_bundle_id(account, harness, previous, effort), raw, model_name)
+                replay['_v0_7_20_id'] = old
+                owners[old] = model_name
+            bid = distinct_id(auto_bundle_id(account, harness, key, effort), raw, model_name)
             availability, last = _availability(entry, raw, now, seen.get(bid))
             if availability == 'detected':
                 seen[bid] = now
             chosen, chosen_ids, disagree = account_choice(
                 choices, account, {'launch_model': raw, 'model': model_name, 'effort': effort, 'harness': harness,
-                                   '_v0_7_0_id': released_id}, accounts, pair_harness == PER_MODEL, owners)
+                                   **replay}, accounts, pair_harness == PER_MODEL, owners)
             # The checkbox default is public data alone: checked unless superseded there. The user's
             # model-management checkbox (`choice_for`) overrides it. Metered stays a last resort in routing.
             default_disabled = (superseded_by(raw, accounts, served) is not None
@@ -540,7 +551,7 @@ def derive(accounts, catalog, now, overrides=None, seen=None, account_families=N
                 'score_source': profile['source'], 'score_basis': profile['basis'],
                 'availability': availability, 'last_detected_at': last,
                 'compatibility': status, **({'compatibility_reason': reason} if reason else {}),
-                '_v0_7_0_id': released_id,
+                **replay,
                 **({'_served': list(served)} if served else {}),   # the serving providers read here (stored_model)
                 **({'_presets': list(presets)} if presets else {}),  # unexpanded preset/endpoint ids (_bundle_has_prefix)
             }
