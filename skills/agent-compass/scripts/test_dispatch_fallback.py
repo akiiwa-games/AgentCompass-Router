@@ -945,6 +945,80 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(len(self.host.creates), 1)
         self.assertFalse(any('switched to' in line for line in watcher.get('lines') or ()))
 
+    def test_batch_timeout_keeps_the_resumed_worker_before_a_torn_reply(self):
+        root = self.worker_error_root()['dispatch_id']
+        child = self.handle(root)['dispatch_id']
+        self.host.end(child, 'error', terminal={'reason': 'error'})
+        flow.reconcile(child, host=self.host)
+        self.host.end(root, 'running', attentionReason='error')
+        first = self.host({'operation': 'observe', 'dispatch_id': root})
+
+        class Hung:
+            def __init__(self, *args, stdout, **kwargs):
+                stdout.write(json.dumps({'observations': {root: first}}).encode() + b'\n{"observations":')
+
+            def wait(self, timeout=None):
+                if timeout is not None:
+                    raise subprocess.TimeoutExpired('node', timeout)
+
+            def kill(self):
+                pass
+
+        with patch.object(flow.subprocess, 'Popen', Hung):
+            outcome = fallback.handle(child, judge=self.judge)
+        self.assertEqual(outcome.get('result'), 'resumed')
+        self.assertEqual(registry.current_attempt(root), root)
+
+    def test_unanswered_resume_check_does_not_launch_a_sibling(self):
+        root = self.worker_error_root()['dispatch_id']
+        child = self.handle(root)['dispatch_id']
+        self.host.end(child, 'error', terminal={'reason': 'error'})
+        flow.reconcile(child, host=self.host)
+
+        def timeout(request):
+            if request['operation'] == 'observe_failed':
+                return {'ok': False, 'error': 'host_timeout'}
+            return self.host(request)
+
+        with patch.object(flow, '_DEFAULT_HOST_CALL', timeout):
+            outcome = fallback.handle(child, judge=self.judge, host=timeout)
+        self.assertEqual(outcome['action'], 'pending')
+        self.assertEqual(len(self.host.creates), 2)
+        # A later pass can still discover the follow-up and retire the switch.
+        self.host.end(root, 'running', attentionReason='error')
+        with self.at(minutes=1):
+            self.assertEqual(self.handle(child)['result'], 'resumed')
+
+    def test_active_child_that_fails_during_reconcile_is_not_observed_twice(self):
+        root = self.worker_error_root()['dispatch_id']
+        child = self.handle(root)['dispatch_id']
+        self.host.end(child, 'error', terminal={'reason': 'error'})
+        guarded = registry.update_fallback(root, lambda fb: fb.update(state='relaunching', holder=registry.process_identity()))
+        with patch.object(registry, 'pending', return_value=[registry.inspect(child), guarded]):
+            results = flow.reconcile(host=self.host)
+        self.assertEqual(registry.inspect(child)['state'], 'failed')
+        self.assertCountEqual([r['dispatch_id'] for r in results], [child, root])
+
+    def test_one_observation_per_failed_worker_at_each_resume_check(self):
+        root = self.worker_error_root()
+        second = self.handle(root['dispatch_id'])
+        self.host.end(second['dispatch_id'], 'error', terminal={'reason': 'error'})
+        flow.reconcile(second['dispatch_id'], host=self.host)
+        calls = []
+
+        def host(request):
+            if request['operation'] == 'observe':
+                calls.append(request['dispatch_id'])
+            return self.host(request)
+
+        chain = fallback.Chain.of(registry.inspect(root['dispatch_id']), judge=self.judge, host=host)
+        chain.claim(second['dispatch_id'])
+        self.assertIsNone(chain.resumed_attempt())
+        self.assertCountEqual(calls, [root['dispatch_id'], second['dispatch_id']])
+        # A new check after planning must still see a parent follow-up on any earlier attempt.
+        self.host.end(root['dispatch_id'], 'running', attentionReason='error')
+        self.assertEqual(chain.resumed_attempt(), root['dispatch_id'])
+
     def test_parent_followup_retires_pending_switch_and_restores_current_attempt(self):
         task = dict(self.task, can_wait_hours=1)
         root = self.first(task=task)
