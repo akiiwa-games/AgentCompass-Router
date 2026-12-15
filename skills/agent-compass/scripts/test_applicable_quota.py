@@ -158,5 +158,75 @@ class ApplicableQuotaTests(unittest.TestCase):
             self.assertNotIn('models',usage_reading.window_state({**raw,'models':malformed},self.now))
 
 
+    def test_stale_unstarted_long_window_is_not_treated_as_full_cycle(self):
+        import usage_cache
+        ag_spec = {
+            'provider': 'antigravity',
+            'starts_on_first_use': True,
+            'plan_usd': {'week': 100.0},
+            'windows': {'week': {'hours': 168, 'starts_on_first_use': True}},
+        }
+        claude_spec = {
+            'provider': 'claude',
+            'plan_usd': {'five_hour': 10.0, 'seven_day': 100.0},
+            'windows': {
+                'five_hour': {'hours': 5, 'starts_on_first_use': True},
+                'seven_day': {'hours': 168},
+            },
+        }
+        cache_doc = {
+            'collected_at': self.now.isoformat(),
+            'providers': {
+                'antigravity': {
+                    'available': True,
+                    'fetched_at': self.now.isoformat(),
+                    'windows': [{'id': 'week', 'used_pct': 0, 'resets_at': None}],
+                },
+                'claude': {
+                    'available': True,
+                    'fetched_at': (self.now - timedelta(minutes=25)).isoformat(),
+                    'windows': [
+                        {'id': 'five_hour', 'used_pct': 0, 'resets_at': None},
+                        {'id': 'seven_day', 'used_pct': 20, 'resets_at': (self.now + timedelta(days=5)).isoformat()},
+                    ],
+                },
+                'antigravity-2': {
+                    'available': False,
+                    'fetched_at': (self.now - timedelta(days=30)).isoformat(),
+                    'windows': [{'id': 'week', 'used_pct': 0, 'resets_at': None}],
+                },
+            }
+        }
+        import json
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_file = Path(tmpdir) / 'usage_cache.json'
+            cache_file.write_text(json.dumps(cache_doc), encoding='utf-8')
+            snap = usage_reading.usage_snapshot(
+                path=cache_file,
+                accounts={'antigravity': ag_spec, 'claude': claude_spec, 'antigravity-2': ag_spec},
+                now=self.now,
+                inventory={'antigravity': {'installed': True}, 'claude': {'installed': True}, 'antigravity-2': {'installed': True}},
+            )
+
+        # 1. Fresh all-unstarted account via usage_snapshot is routable.
+        ag_obs = quota_pools.cycle_observation(ag_spec['windows']['week'], snap['accounts']['antigravity']['windows'][0], snap['accounts']['antigravity'], self.now, read_failed_ok=True)
+        self.assertIsNotNone(ag_obs)
+        ag_state = quota_pools.window_state('week', ag_spec['windows']['week'], ag_obs, ag_spec, self.now, 24, account_stale=True)
+        self.assertTrue(ag_state['known'])
+        self.assertTrue(ag_state['unstarted'])
+
+        # 2. Fresh partial-unstarted 5h short window still deducts in-flight reservations ($9.50 / $10.0 = 95%).
+        fh_obs = quota_pools.cycle_observation(claude_spec['windows']['five_hour'], snap['accounts']['claude']['windows'][0], snap['accounts']['claude'], self.now, read_failed_ok=True)
+        self.assertIsNotNone(fh_obs)
+        fh_state = quota_pools.window_state('five_hour', claude_spec['windows']['five_hour'], fh_obs, claude_spec, self.now, 24, account_stale=False)
+        self.assertTrue(fh_state['known'])
+        self.assertEqual(fh_state['remaining'], 100.0)
+
+        # 3. 30-day stale reset-less reading is excluded and cannot be revived by expected_reset_at.
+        self.assertIsNone(quota_pools.cycle_observation(ag_spec['windows']['week'], snap['accounts']['antigravity-2']['windows'][0], snap['accounts']['antigravity-2'], self.now, read_failed_ok=True))
+        stale_state = quota_pools.window_state('week', ag_spec['windows']['week'], None, ag_spec, self.now, 24, account_stale=True, expected_reset_at=self.now + timedelta(hours=12))
+        self.assertFalse(stale_state['known'])
+
+
 if __name__=='__main__':
     unittest.main()

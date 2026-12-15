@@ -116,7 +116,7 @@ def five_axis_pace_cost(rec, spend_usd, task_hours, step_sd, *, start_offset_hou
     of its recovery-line elapsed fraction `e_end` once this task's spend lands, and `step_sd` is one demand level
     (`t3 - t2` in panel SDs, `task['five_axis_continuity']`).
 
-    At or below the recovery line (`u_end <= e_end`), cost is 0 and `pace_slack = e_end - u_end >= 0` measures how far
+    At or below the recovery line (`u_end <= e_end`), cost is 0 and `pace_slack = e_start - u_start` measures how far
     behind pace the window sits (used as a tie-break so lagging windows are spent before they expire). Above the
     recovery line, `over` rises linearly in used share up to 1.0 (cost capped at one demand level `step_sd`).
     A task that crosses the window reset is split by time: the pre-reset segment ends at the reset (`e_end = 1.0`),
@@ -200,9 +200,10 @@ FIVE_AXIS_DEMAND_GRID = tuple(
 
 def five_axis_step_scale(demand, targets):
     """One demand level (t3 - t2) on the task's own demand-weighted `fit` scale, in panel standard deviations."""
+    active = axis_scores.five_axis_targets(demand or {}, targets or {})
     num, den = 0.0, 0
     for axis, weight in (demand or {}).items():
-        if not weight or weight <= 0:
+        if not weight or weight <= 0 or axis not in active:
             continue
         gap = ((targets or {}).get(axis) or {}).get('continuity')
         if isinstance(gap, (int, float)) and gap > 0:
@@ -360,7 +361,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
     share after this task, `e_end` is the recovery line's elapsed fraction at task end, and `step_sd` is one demand
     level (`t3 - t2`). Every window (long and 5-hour alike) prices on its own clock. A multi-window candidate pays its
     most expensive window (never both); when all windows are at or below pace (cost == 0), `pace_slack` records the
-    largest lagging margin `e_end - u_end` so ties favour spending windows furthest behind pace before reset.
+    largest lagging margin `e_start - u_start` so ties favour spending windows furthest behind pace before reset.
     Fast-mode variants are separate candidates appended to `candidates` and `eligible` at their real spend (a forced fast
     replaces the base). Returns the per-window report for the plan's `system.quota_windows`."""
     econ = FiveAxisEconomy(eligible if pool is None else pool, accounts, policy, task)

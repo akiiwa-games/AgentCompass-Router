@@ -204,7 +204,7 @@ def empty_text(result):
                 if isinstance(c, dict) and not c.get("excluded")]
     has_economy = not eligible or any(isinstance(c.get("economy"), dict) for c in eligible)
     if isinstance(system, dict) and isinstance(system.get("quota_windows"), list) and has_economy:
-        return _tr("这次决策没有候选从按额度计价的长周期窗口花费：额度经济项为 0（5 小时窗口只判断能否放下）")
+        return _tr("这次决策没有候选触发超前额度计价：额度经济项为 0")
     return _tr("此决策没有额度恢复线记录（记录早于额度经济）")
 
 

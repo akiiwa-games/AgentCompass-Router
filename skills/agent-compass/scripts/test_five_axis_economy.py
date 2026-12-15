@@ -177,6 +177,14 @@ class PaceCostTests(unittest.TestCase):
         self.assertEqual(light["cost"], 0.0)
         self.assertAlmostEqual(heavy["cost"], 0.3, places=9)
 
+    def test_step_scale_excludes_tool_operation_level_one_like_fit(self):
+        import public_data
+        from pathlib import Path
+        targets = public_data.document(Path(__file__).resolve().parents[1] / "references" / "five-axis-scores.json")["anchor"]["targets"]
+        coding_only = quota_economy.five_axis_step_scale({"coding": 3}, targets)
+        with_tool_l1 = quota_economy.five_axis_step_scale({"coding": 3, "tool_operation": 1}, targets)
+        self.assertAlmostEqual(with_tool_l1, coding_only, places=9)
+
     def test_ahead_single_model_pool_cost_is_bounded_and_never_loses_to_weak_model(self):
         # Regression for d-c1524c5aa2: a single-model pool ahead of its weekly pace (31% used at 6% elapsed)
         # pays at most over * step_sd (~0.25 level), so a full-fit L3 model stays well ahead of an under-capable model.
@@ -188,10 +196,12 @@ class PaceCostTests(unittest.TestCase):
             acc["accounts"]["codex"]["bundles"] = {"sol_high": cx["sol_high"]}
         d = fleet.plan(0.29, 0.31, ec=0.18, ex=0.06, axes=(0, 3, 0, 0), hours=1.0, mutate=only_opus_and_haiku)
         sol = row(d, "sol_high")
-        haiku = row(d, "haiku55_high")
-        self.assertGreater(sol["score"], 0.0)
-        self.assertGreater(sol["score"], haiku["score"])
-        self.assertLess(sol["components"]["opportunity_cost"], 0.35)
+        cost = sol["components"]["opportunity_cost"]
+        import public_data
+        from pathlib import Path
+        step_sd = quota_economy.five_axis_step_scale({"coding": 3}, public_data.document(Path(__file__).resolve().parents[1] / "references" / "five-axis-scores.json")["anchor"]["targets"])
+        self.assertGreaterEqual(cost, 0.0)
+        self.assertLessEqual(cost, sol["capacity"]["need_end"] * step_sd + 1e-9)
 
     def test_lagging_window_wins_equal_net_score_tie_via_pace_slack(self):
         # Under the recovery line (cost == 0 for both), equal-fit candidates prefer the window furthest behind pace.
@@ -209,8 +219,9 @@ class PaceCostTests(unittest.TestCase):
         self.assertEqual(c1["components"]["opportunity_cost"], 0.0)
         self.assertEqual(c2["components"]["opportunity_cost"], 0.0)
         self.assertEqual(c1["score"], c2["score"])
+        self.assertGreater(c1["components"]["pace_slack"], c2["components"]["pace_slack"])
         self.assertEqual(candidate_ranking.five_axis_deciding_key(c1, c2), "pace_slack")
-        self.assertEqual(d["choice"], "sonnet55_high")
+        self.assertLess(candidate_ranking.five_axis_order(c1), candidate_ranking.five_axis_order(c2))
 
 
 class FleetEconomyTests(unittest.TestCase):

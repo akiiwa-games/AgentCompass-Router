@@ -335,6 +335,11 @@ def cycle_observation(window, observed, usage_row, now, read_failed_ok=False):
     reset, hours = parse_time(observed.get('resets_at')), window.get('hours')
     if reset is not None and isinstance(hours, (int, float)) and fetched < reset - timedelta(hours=hours):
         return None
+    if reset is None and isinstance(hours, (int, float)):
+        # A non-fresh reading with no reset (e.g. an unstarted window) cannot prove current-cycle capacity
+        # once the account is unavailable or the reading is older than the window's period.
+        if usage_row.get('available') is False or (now - fetched).total_seconds() > hours * 3600:
+            return None
     return observed
 
 
@@ -643,18 +648,19 @@ def window_state(wid, spec, observed, account_spec, now, short_hours, account_st
         or spec.get('starts_on_first_use')
     )
     if starts_on_first_use and remaining == 100 and seconds is None and observed.get('resets_at') is None:
-        # An unstarted rolling window (used_pct == 0, resets_at == null) has full window capacity ready.
+        # An unstarted rolling window (used_pct == 0, resets_at == null) has full window capacity ready
+        # once its observation passed cycle_observation.
         seconds = hours * 3600
-        row['stale'] = bool(account_stale)
+        row['stale'] = False
         row['unstarted'] = True
     elif starts_on_first_use and remaining == 100:
         row['unstarted'] = True
     expected_hours = ((expected_reset_at - now).total_seconds() / 3600
                       if expected_reset_at is not None and expected_reset_at > now else None)
-    if expected_hours is not None:
-        row.update(natural_reset_hours=seconds / 3600 if seconds is not None else hours,
+    if expected_hours is not None and seconds is not None:
+        row.update(natural_reset_hours=seconds / 3600,
                    expected_reset_at=expected_reset_at.isoformat())
-        seconds = min(seconds, expected_hours * 3600) if seconds is not None else expected_hours * 3600
+        seconds = min(seconds, expected_hours * 3600)
     if remaining is None or seconds is None:
         return row
     end_hours = seconds / 3600
