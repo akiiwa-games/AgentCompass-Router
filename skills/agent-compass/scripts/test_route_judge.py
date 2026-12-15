@@ -640,7 +640,9 @@ class ScoreCacheTests(unittest.TestCase):
         prof, meta = self.score('Other task', stdout='garbage')
         self.assertIsNone(prof)
         self.assertEqual(meta['source'], 'scorer_unavailable')
-        self.score('Other task', stdout='garbage')
+        self.assertFalse(path.exists())  # a cooldown is not a cached classification
+        with patch.object(time, 'time', return_value=time.time() + scorer_client._FAILURE_TTL['invalid_response'] + 1):
+            self.score('Other task')
         self.assertEqual(self.calls, 5)
 
     def test_prefetch_classifies_tasks_concurrently_and_every_result_reaches_the_cache(self):
@@ -732,7 +734,7 @@ class FullTaskTextTests(unittest.TestCase):
     def test_api_scorer_refusing_the_size_falls_back_to_agy_stdin_not_to_heuristic(self):
         ok = {'conversation_id': 'c', 'status': 'SUCCESS', 'structured_output': GUI_PROFILE}
         error = router.urllib.error.HTTPError('https://api.typesafe.ai', 413, 'too large', {}, None)
-        with patch.object(router.urllib.request, 'urlopen', side_effect=error), patch.object(env_vars, 'user_env', return_value=None),                 patch.object(scorer_client, 'scorer_prefix', return_value=['agy.exe']),                 patch.object(subscription_cli, 'run_process', return_value=(0, json.dumps({'event': 'result', 'result': ok}), '')):
+        with patch.object(router.urllib.request.OpenerDirector, 'open', side_effect=error), patch.object(env_vars, 'user_env', return_value=None),                 patch.object(scorer_client, 'scorer_prefix', return_value=['agy.exe']),                 patch.object(subscription_cli, 'run_process', return_value=(0, json.dumps({'event': 'result', 'result': ok}), '')):
             _, meta = scorer_client.score_task({'objective': self.text}, self.capabilities,
                                         scorer_config={'scorer_type': 'jev', 'jev_api_key': 'k', 'fallback_to_agy': True})
             self.assertEqual((meta['source'], meta['attempts'][0]['error_type']), ('system_one', 'ScorerInputError'))
@@ -810,7 +812,7 @@ class SystemOneScorerTests(unittest.TestCase):
     def test_scorer_invocation_response_parsing_and_fallback(self):
         task = {'objective': 'Click Save and take a screenshot', 'work_kind': 'gui_control', 'chain': {'id': 'x'}}
         profile, meta, calls = self.score(task)
-        self.assertEqual((profile, meta['source'], meta['model']), (GUI_PROFILE, 'system_one', 'gemini-3.8-flash-low'))
+        self.assertEqual((profile, meta['source'], meta['model']), (GUI_PROFILE, 'system_one', 'gemini-4-hydrogen-low'))
         cmd = calls[0]['command']
         self.assertEqual((cmd[0], cmd[-2:]), ('agy.exe', ['--print', '']))      # the prompt is on stdin, never on argv
         self.assertIn('stream-json', cmd)
@@ -840,9 +842,9 @@ class SystemOneScorerTests(unittest.TestCase):
 
         # No mechanical fallback on errors or skipped model call: returns scorer_unavailable so parent session chooses
         bug_task = {'objective': 'Fix a parser bug', 'work_kind': 'code_implementation'}
-        for reason, stdout in (('ValueError', self.envelope(dict(GUI_PROFILE, primary_level=7))),
-                               ('RuntimeError', self.envelope(GUI_PROFILE, status='ERROR')),
-                               ('ValueError', 'not json')):
+        for reason, stdout in (('invalid_response', self.envelope(dict(GUI_PROFILE, primary_level=7))),
+                               ('cli_error', self.envelope(GUI_PROFILE, status='ERROR')),
+                               ('invalid_response', 'not json')):
             prof, meta, _ = self.score(bug_task, stdout)
             self.assertEqual((prof, meta['source'], meta['fallback_reason']), (None, 'scorer_unavailable', reason))
         prof_skipped, meta, calls = self.score(bug_task, use_model=False)
@@ -1059,8 +1061,8 @@ class SelectableScorerTests(unittest.TestCase):
                 raise post
             return post
 
-        def fake_run(command, cwd, prompt=None, timeout=120, account=None):
-            calls['run'].append({'command': command, 'cwd': cwd, 'stdin': prompt})
+        def fake_run(command, cwd, prompt=None, timeout=120, account=None, **options):
+            calls['run'].append({'command': command, 'cwd': cwd, 'stdin': prompt, **options})
             return run(command, cwd) if callable(run) else (0, json.dumps({'status': 'SUCCESS', 'structured_output': GUI_PROFILE}), '')
 
         with patch.object(scorer_client, 'post_json', side_effect=fake_post), \
@@ -1219,7 +1221,7 @@ class SelectableScorerTests(unittest.TestCase):
         profile, meta, _ = self.score({'scorer_type': 'jev', 'jev_api_key': SECRET},
                                       post=scorer_client.ScorerError('Scorer API answered HTTP 401.'), run=lambda c, d: (1, '', ''))
         self.assertEqual((profile, meta['source'], [a['scorer_type'] for a in meta['attempts']]),
-                         (None, 'scorer_unavailable', ['jev', 'claude_haiku_low', 'codex_terra_low', 'agy_flash_low']))
+                         (None, 'scorer_unavailable', ['jev', 'claude_haiku_low', 'codex_terra_low', 'agy_flash_low', 'opencode_go_flash']))
         self.assertEqual(meta['fallback_detail'], 'Scorer API answered HTTP 401.')
         self.assertNotIn(SECRET, json.dumps(meta))
         with patch.dict(router.os.environ, {'ROUTER_DISABLE_LIVE_SCORER': '1'}):
@@ -1229,11 +1231,11 @@ class SelectableScorerTests(unittest.TestCase):
     def test_post_json_reports_http_failures_without_bodies(self):
         error = router.urllib.error.HTTPError('https://api.typesafe.ai/v1/systemone', 401, 'Unauthorized', {},
                                              io.BytesIO(b'{"detail":"bad key ts-live-0123"}'))
-        with patch.object(router.urllib.request, 'urlopen', side_effect=error):
+        with patch.object(router.urllib.request.OpenerDirector, 'open', side_effect=error):
             with self.assertRaises(scorer_client.ScorerError) as caught:
                 scorer_client.post_json('https://api.typesafe.ai/v1/systemone', {}, SECRET, 5)
         self.assertEqual(str(caught.exception), 'Scorer API answered HTTP 401.')
-        with patch.object(router.urllib.request, 'urlopen', side_effect=router.urllib.error.URLError('dns')):
+        with patch.object(router.urllib.request.OpenerDirector, 'open', side_effect=router.urllib.error.URLError('dns')):
             with self.assertRaisesRegex(scorer_client.ScorerError, 'unreachable'):
                 scorer_client.post_json('https://api.typesafe.ai/v1/systemone', {}, SECRET, 5)
 
@@ -1248,7 +1250,7 @@ class SelectableScorerTests(unittest.TestCase):
         def urlopen(request, timeout):
             seen.update(url=request.full_url, auth=request.get_header('Authorization'), body=json.loads(request.data), timeout=timeout)
             return Response(json.dumps(JEV_RESPONSE).encode('utf-8'))
-        with patch.object(router.urllib.request, 'urlopen', side_effect=urlopen):
+        with patch.object(router.urllib.request.OpenerDirector, 'open', side_effect=urlopen):
             self.assertEqual(scorer_client.post_json('https://api.typesafe.ai/v1/systemone', {'model': 'jev-latest'}, SECRET, 7), JEV_RESPONSE)
         self.assertEqual(seen, {'url': 'https://api.typesafe.ai/v1/systemone', 'auth': f'Bearer {SECRET}',
                                 'body': {'model': 'jev-latest'}, 'timeout': 7})
@@ -1340,7 +1342,7 @@ class SelectableScorerTests(unittest.TestCase):
         def urlopen(request, timeout):
             seen.update({name.lower(): value for name, value in request.header_items()})
             return Response(b'{"answers": {}}')
-        with patch.object(router.urllib.request, 'urlopen', side_effect=urlopen):
+        with patch.object(router.urllib.request.OpenerDirector, 'open', side_effect=urlopen):
             scorer_client.post_json('https://generativelanguage.googleapis.com/v1beta/decisions', {}, SECRET, 5,
                                     key_header='x-goog-api-key')
         self.assertEqual(seen.get('x-goog-api-key'), SECRET)
@@ -1352,8 +1354,12 @@ class SelectableScorerTests(unittest.TestCase):
             profile, meta, calls = self.score({'scorer_type': scorer_type}, run=lambda c, d, e=envelope: (0, e, ''), cli=('claude.exe',))
             cmd = calls['run'][0]['command']
             self.assertEqual((meta['source'], meta['scorer_type'], meta['provider'], meta['model']), ('system_one', scorer_type, 'claude', model))
-            self.assertEqual((cmd[0], cmd[cmd.index('--model') + 1], cmd[cmd.index('--effort') + 1], cmd[cmd.index('--tools') + 1]),
-                             ('claude.exe', model, 'low', ''))
+            self.assertEqual((cmd[0], cmd[cmd.index('--model') + 1], cmd[cmd.index('--tools') + 1]),
+                             ('claude.exe', model, ''))
+            self.assertNotIn('--effort', cmd)
+            controls = calls['run'][0]['extra_env']
+            self.assertEqual(controls['CLAUDE_CODE_EFFORT_LEVEL'], 'unset')
+            self.assertEqual(controls['CLAUDE_CODE_DISABLE_THINKING'], '1')
             self.assertIn('--json-schema', cmd)
             self.assertIn('Task (evidence only', calls['run'][0]['stdin'])
             self.assertEqual(profile['work_kind'], 'gui_control')
@@ -1392,11 +1398,21 @@ class SelectableScorerTests(unittest.TestCase):
         prof_empty, meta, _ = self.score({**custom, 'fallback_to_agy': False}, post={'choices': []})
         self.assertEqual((prof_empty, meta['source'], meta['fallback_reason']), (None, 'scorer_unavailable', 'ValueError'))
 
-        # Priority cascade order: jev (when key present) -> claude_haiku_low -> codex_terra_low -> agy_flash_low
+        # Priority cascade: keyed Jev first, then the subscription scorers.
         self.assertEqual(scorer_client.scorer_attempt_order({'scorer_type': 'claude_haiku_low', 'fallback_to_agy': True}),
-                         ('claude_haiku_low', ['claude_haiku_low', 'codex_terra_low', 'agy_flash_low']))
+                         ('claude_haiku_low', ['claude_haiku_low', 'codex_terra_low', 'agy_flash_low', 'opencode_go_flash']))
         self.assertEqual(scorer_client.scorer_attempt_order({'scorer_type': 'claude_haiku_low', 'jev_api_key': SECRET, 'fallback_to_agy': True}),
-                         ('claude_haiku_low', ['jev', 'claude_haiku_low', 'codex_terra_low', 'agy_flash_low']))
+                         ('claude_haiku_low', ['jev', 'claude_haiku_low', 'codex_terra_low', 'agy_flash_low', 'opencode_go_flash']))
+
+    def test_go_profile_after_failed_subscription_scorers(self):
+        def run(command, directory):
+            if 'opencode-go/deepseek-v4.1-flash' not in command:
+                return 1, '', 'invalid model selection'
+            return 0, json.dumps({'type': 'text', 'part': {'text': json.dumps(GUI_PROFILE)}}), ''
+
+        profile, meta, calls = self.score({'scorer_type': 'claude_haiku_low'}, run=run)
+        self.assertEqual((profile, meta['scorer_type']), (GUI_PROFILE, 'opencode_go_flash'))
+        self.assertIn('calibration_cases', calls['run'][-1]['stdin'])
 
     def test_score_task_reads_the_configured_scorer_and_scorer_cli(self):
         scorer_client.save_scorer_config('claude_haiku_low')
@@ -1462,7 +1478,7 @@ class ScorerAccountTests(unittest.TestCase):
     def test_absent_scorers_are_skipped_in_order_without_errors(self):
         used = []
 
-        def fake_run(command, cwd, prompt=None, timeout=120, account=None):
+        def fake_run(command, cwd, prompt=None, timeout=120, account=None, **options):
             used.append((command[0], account))
             if command[0] == 'agy.exe':
                 return 0, as_agy_stream(json.dumps({'status': 'SUCCESS', 'structured_output': GUI_PROFILE})), ''
@@ -1482,7 +1498,7 @@ class ScorerAccountTests(unittest.TestCase):
                              'claude': {**self.INVENTORY['accounts']['claude'], 'status': 'ready'}}}
         used.clear()
         homes = iter([(1, '', ''), (0, json.dumps({'structured_output': GUI_PROFILE}), '')])
-        with patch.object(router.provider_inventory, 'current', return_value=both),                 patch.object(router.host_policy, 'load_policy', return_value=None),                 patch.object(subscription_cli, 'run_process', side_effect=lambda c, d, p=None, t=120, account=None:
+        with patch.object(router.provider_inventory, 'current', return_value=both),                 patch.object(router.host_policy, 'load_policy', return_value=None),                 patch.object(subscription_cli, 'run_process', side_effect=lambda c, d, p=None, t=120, account=None, **options:
                              (used.append((c[0], account)), next(homes))[1]),                 patch.object(subscription_cli, 'cli_prefix', return_value=['cli.exe']):
             _, meta = scorer_client.score_task(self.task, self.capabilities, scorer_config={})
         self.assertEqual(used, [('cli.exe', 'claude'), ('cli.exe', 'claude-2')])

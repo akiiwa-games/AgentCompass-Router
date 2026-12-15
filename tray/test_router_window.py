@@ -1567,6 +1567,8 @@ class ScorerConfigTests(unittest.TestCase):
         self.assertEqual([row[0] for row in router_data.SCORER_TYPES], list(scorer_client.SCORER_TYPES))
         self.assertEqual([row[0] for row in router_data.SCORER_TYPES[:4]], ["jev", "claude_haiku_low", "codex_terra_low", "agy_flash_low"])
         self.assertEqual({row[0] for row in router_data.SCORER_TYPES if row[2]}, set(scorer_client.SCORER_API_FIELDS))
+        self.assertNotIn("Low", router_data.SCORER_LABELS["claude_haiku_low"])
+        self.assertNotIn("Low", scorer_client.SCORER_TYPES["claude_haiku_low"]["label"])
 
     def test_read_and_save_keep_masked_keys(self):
         config = router_data.read_scorer_config()

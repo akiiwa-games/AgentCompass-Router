@@ -5192,7 +5192,7 @@ class ProviderRetryTests(unittest.TestCase):
         import usage_reading
         asked = []   # the real classify_scope, with the classifier backend faked
 
-        def run(scorer_type, instructions, text, schema, timeout, config, account=None):
+        def run(scorer_type, instructions, text, schema, timeout, config, account=None, *, model=None):
             asked.append(text)
             return {'scope': 'account', 'reason': 'a free-usage quota shared by the free models',
                     'quota_exhausted': True, 'subscription_inactive': False, 'authentication_failed': False}, 'claude', 'haiku'

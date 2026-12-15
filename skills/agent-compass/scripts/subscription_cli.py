@@ -61,16 +61,22 @@ def stop_process(process):
         process.wait(timeout=10)
 
 
-def run_process(command, cwd, prompt=None, timeout=120, account=None):
+class CliTimeout(RuntimeError):
+    """The CLI exceeded its deadline; never include the command or its payload."""
+
+
+def run_process(command, cwd, prompt=None, timeout=120, account=None, *, extra_env=None):
     options = {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} \
         if os.name == 'nt' else {'start_new_session': True}
-    process = subprocess.Popen(command, cwd=cwd, env=subscription_env(account),
+    process = subprocess.Popen(command, cwd=cwd, env={**subscription_env(account), **(extra_env or {})},
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                text=True, encoding='utf-8', errors='replace', **options)
     try:
         stdout, stderr = process.communicate(input=prompt, timeout=timeout)
         return process.returncode, stdout, stderr
-    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+    except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
         stop_process(process)
         process.communicate(timeout=10)
-        raise RuntimeError('Routing CLI timed out or was interrupted; owned process stopped.') from None
+        if isinstance(exc, KeyboardInterrupt):
+            raise RuntimeError('Routing CLI interrupted; owned process stopped.') from None
+        raise CliTimeout('Routing CLI timed out; owned process stopped.') from None

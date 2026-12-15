@@ -754,11 +754,11 @@ class HeldSetTests(ChannelCase):
         import scorer_client
         calls = []
 
-        def run_scorer(scorer_type, task, capabilities, timeout, config, account=None):
+        def run_scorer(scorer_type, task, capabilities, timeout, config, account=None, *, model=None):
             calls.append(public_data.held()['source'])
             return {'work_kind': 'code_implementation'}, 'claude', 'haiku'
 
-        def run_structured(scorer_type, instructions, text, schema, timeout, config, account=None):
+        def run_structured(scorer_type, instructions, text, schema, timeout, config, account=None, *, model=None):
             calls.append(public_data.held()['source'])
             return {'scope': 'model'}, 'claude', 'haiku'
 
