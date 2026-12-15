@@ -35,7 +35,7 @@ NOW = fleet_fixture.NOW
 SPEC = {'id': 'seven_day', 'hours': 168.0}
 CAP = 1000.0
 W = ('pool-account', 'seven_day')
-LADDER = fleet_fixture.ladder_for()
+STEP_SD = 1.0
 
 
 def same_plan(acc):
@@ -83,45 +83,22 @@ def merged_state(used, hours, k):
     return {**one, 'full': 100.0 * k, 'remaining': one['remaining'] * k, 'target_remaining': one['target_remaining'] * k}
 
 
-LADDERS = {}
-
-
-def substitute_ladder(substitutes):
-    """The fixture ladder with the other members as outside alternatives at its own best fit: what
-    FiveAxisEconomy.ladder adds, since five_axis_outside_value of k alternatives at the best fit is that fit times
-    the chance one has room (fleet_fixture.ladder_for's `with_outside`)."""
-    none_open = 1.0
-    for a in substitutes:
-        none_open *= 1.0 - a
-    key = round(1.0 - none_open, 12)
-    if key not in LADDERS:
-        LADDERS[key] = fleet_fixture.ladder_for(with_outside=key) if key else LADDER
-    return LADDERS[key]
-
-
-def economy(spend_max=60.0, lump=30.0, substitutes=True):
-    """The economy's window pricing with the ladder and the burst size held fixed (they come from the account's own
-    candidates, which these tests do not vary). `substitutes=False`: the by-room split alone, each member priced on the
-    account's ladder without the other members as its substitutes (the rule as committed before review round 3)."""
+def economy(step_sd=STEP_SD):
+    """Pace-based economy with a fixed one-level step scale."""
     econ = object.__new__(quota_economy.FiveAxisEconomy)
-    econ._tables = {}
-    econ.spend_max = {W: spend_max}
-    econ.lump = lambda wkey, reset_hours=None: lump
-    econ.ladder = ((lambda wkey, subs=(): substitute_ladder(subs)) if substitutes
-                   else (lambda wkey, subs=(): LADDER))
+    econ.step_sd = step_sd
     return econ
 
 
 def term(state, spend=40.0, hours=2.0, econ=None):
-    """(cost, price, need) of `spend` on a window state, as apply_five_axis_economy's eval_windows composes them: each
-    serving window's own cost at its share on its ladder with the other members as substitutes, summed; price and need
-    weighted by the shares (R3)."""
+    """(cost, price, need) of `spend` on a window state, as apply_five_axis_economy's eval_windows composes them:
+    each serving member's pace cost at its share, share-weighted (R3)."""
     econ = econ or economy()
     recs = econ.member_records(W, state, CAP, spend)
-    gots = [econ.window_cost(W, rec, spend * share, hours, share=share, substitutes=subs)
-            for (_, rec, share), subs in zip(recs, econ.substitutes(recs, spend))]
-    return (sum(g['cost'] for g in gots), sum(g['lambda_start'] * r[2] for g, r in zip(gots, recs)),
-            sum(g['need_start'] * r[2] for g, r in zip(gots, recs)))
+    gots = [econ.window_cost(W, rec, spend * share, hours) for _, rec, share in recs]
+    return (sum(g['cost'] * r[2] for g, r in zip(gots, recs)),
+            sum(g['quota_price'] * r[2] for g, r in zip(gots, recs)),
+            sum(g['over_start'] * r[2] for g, r in zip(gots, recs)))
 
 
 GATE_FIELDS = ('known', 'full', 'remaining', 'target_remaining', 'reset_hours', 'end_hours', 'stale')
@@ -166,45 +143,6 @@ class PoolOfOneTests(unittest.TestCase):
                 self.assertEqual(one, alone)
 
 
-class SubstituteTests(unittest.TestCase):
-    def test_a_members_substitutes_are_the_other_members_slack_for_their_own_shares(self):
-        """Rule (router-internals.md, Account pools; quota_economy.FiveAxisEconomy.substitutes, ladder): through
-        allocator.plan, every time the real economy prices a pool, member i's substitutes are the k-1 other members,
-        each one's five_axis_substitute_slack for its own share of the spend, and the real ladder is built with exactly
-        those; a pool of one member has none."""
-        econ_cls = quota_economy.FiveAxisEconomy
-        real_substitutes, real_ladder = econ_cls.substitutes, econ_cls.ladder
-        calls, ladders = [], []
-
-        def spy_substitutes(recs, spend):
-            got = real_substitutes(recs, spend)
-            calls.append((list(recs), spend, got))
-            return got
-
-        def spy_ladder(self, wkey, substitutes=()):
-            ladders.append(tuple(sorted(substitutes)))
-            return real_ladder(self, wkey, substitutes)
-
-        for members in ([(0.0, 146.0), (31.0, 30.0)], [(10.0, 146.0), (40.0, 60.0), (97.0, 20.0)], [(31.0, 30.0)]):
-            with self.subTest(members=members):
-                calls.clear()
-                ladders.clear()
-                reading = raw_pool(members) if len(members) > 1 else dict(raw_pool(members), accounts=1)
-                with unittest.mock.patch.object(econ_cls, 'substitutes', staticmethod(spy_substitutes)),                         unittest.mock.patch.object(econ_cls, 'ladder', spy_ladder):
-                    plan_with(reading)
-                pooled = [c for c in calls if len(c[0]) == len(members)]
-                self.assertTrue(pooled, 'the pool was priced through FiveAxisEconomy.substitutes')
-                for recs, spend, got in pooled:
-                    self.assertEqual(len(got), len(recs))
-                    for i, subs in enumerate(got):
-                        expected = tuple(quota_economy.five_axis_substitute_slack(rec, spend * share)
-                                         for j, (_, rec, share) in enumerate(recs) if j != i)
-                        self.assertEqual(len(subs), len(recs) - 1)
-                        self.assertEqual(subs, expected)
-                        self.assertIn(tuple(sorted(subs)), ladders)     # the real ladder is built with them
-                if len(members) == 1:
-                    self.assertTrue(all(got == [()] for recs, _, got in calls if len(recs) == 1))
-
 def rows_of(decision, account):
     return [(c['id'], c.get('excluded'), c.get('available_in_hours'), c['components'].get('quota_price'),
              c['components'].get('need_probability'), round(c['components'].get('opportunity_cost') or 0.0, 12))
@@ -213,37 +151,16 @@ def rows_of(decision, account):
 
 class InStepTests(unittest.TestCase):
     CASES = ((20.0, 100.0, 2), (31.0, 30.0, 2), (0.0, 150.0, 3), (97.0, 40.0, 2), (100.0, 20.0, 3))
-    NO_SLACK = ((99.0, 40.0, 2), (99.5, 10.0, 3), (100.0, 20.0, 3))     # no member has room beyond its share of $40
-    SLACK = ((20.0, 100.0, 2), (31.0, 30.0, 2), (0.0, 150.0, 3), (60.0, 60.0, 2), (97.0, 40.0, 2))
 
-    def slacks(self, state, spend=40.0):
-        recs = economy().member_records(W, state, CAP, spend)
-        return [a for subs in economy().substitutes(recs, spend) for a in subs]
-
-    def test_members_in_step_with_no_slack_price_as_the_merged_window(self):
-        # R3/R4 and review round 3 (2): with no room in any other member (substitute slack 0) a member's ladder is the
-        # account's own, and members in step give the merged window's term: capacity, use and burst scale by the share.
-        for used, hours, k in self.NO_SLACK:
+    def test_members_in_step_price_as_the_merged_window(self):
+        # R3/R4: members in step (same used share, same reset) give the merged window's exact pace cost and over-pace share.
+        for used, hours, k in self.CASES:
             with self.subTest(used=used, hours=hours, k=k):
                 state = pool_state([(used, hours)] * k)
-                self.assertEqual(set(self.slacks(state)), {0.0})
-                for a, b in zip(term(state), term(merged_state(used, hours, k), econ=economy())):
-                    self.assertAlmostEqual(a, b, places=9)
-
-    def test_members_in_step_with_slack_price_at_most_the_merged_window_and_not_below_zero(self):
-        # Review round 3 (3): another member with room is an outside alternative of each member's dollars at the
-        # account's own best fit (FiveAxisEconomy.substitutes, ladder), which raises the outside value and lowers the
-        # ladder; the merged window had no such alternative. So the pool's cost and price are in [0, merged].
-        for used, hours, k in self.SLACK:
-            with self.subTest(used=used, hours=hours, k=k):
-                state = pool_state([(used, hours)] * k)
-                self.assertTrue(any(a > 0 for a in self.slacks(state)))      # not the no-slack case
-                cost, price, _ = term(state)
-                merged_cost, merged_price, _ = term(merged_state(used, hours, k), econ=economy())
-                self.assertGreaterEqual(cost, 0.0)
-                self.assertGreaterEqual(price, 0.0)
-                self.assertLessEqual(cost, merged_cost + 1e-12)
-                self.assertLessEqual(price, merged_price + 1e-12)
+                cost, _, over = term(state)
+                m_cost, _, m_over = term(merged_state(used, hours, k), econ=economy())
+                self.assertAlmostEqual(cost, m_cost, places=9)
+                self.assertAlmostEqual(over, m_over, places=9)
 
     def test_members_in_step_gate_as_the_merged_window(self):
         # R4: each gate gives today's figure for members in step: full capacity, what is left, reset, hours before the
@@ -296,24 +213,16 @@ class MonotoneTests(unittest.TestCase):
         # share of the work (quota_pools.shares: by room). Past that point it carries only its last dollars, and each
         # member's need is read from its own window, not from the pool's demand the split moves onto the others, so
         # the cost may fall (router-internals.md, Account pools: the limit the owner left open, report Round 3).
-        equal_share_pct = 100.0 * self.SPEND / CAP / 2
-        used = [u for u in self.USED if u <= 100.0 - equal_share_pct]
         for other in self.OTHERS:
+            other_room = max(0.0, 100.0 - other[0])
+            req_pct = 100.0 * self.SPEND / CAP
+            member_need = max(req_pct / 2, req_pct - other_room)
+            used = [u for u in self.USED if u <= 100.0 - member_need + 1e-9]
             for hours in (10.0, 30.0, 146.0):
                 with self.subTest(other=other, hours=hours):
                     costs = [term(pool_state([(u, hours), other]), self.SPEND)[0] for u in used]
                     for low, high in zip(costs, costs[1:]):
                         self.assertGreaterEqual(high, low - 1e-12)
-
-    def test_substitutes_never_raise_the_cost_of_the_by_room_split(self):
-        # Review round 3 (6): another member's room only adds an outside alternative, so a member's scarcity is never
-        # higher with it: the pool's cost is at most what the by-room split alone gives for the same reading.
-        by_room = economy(substitutes=False)
-        for other in self.OTHERS:
-            for used in (0.0, 50.0, 90.0, 98.0, 99.5, 100.0):
-                with self.subTest(other=other, used=used):
-                    state = pool_state([(used, 30.0), other])
-                    self.assertLessEqual(term(state, self.SPEND)[0], term(state, self.SPEND, econ=by_room)[0] + 1e-12)
 
     def test_a_member_at_100_percent_is_the_limit_of_one_near_it_and_takes_no_share(self):
         # (b) no jump at 100%: as a member's room shrinks to 0 it carries only that room, so the pool's term tends to
@@ -326,7 +235,7 @@ class MonotoneTests(unittest.TestCase):
                         for room in (1e-3, 1e-5, 1e-7)]
                 for wider, narrower in zip(gaps, gaps[1:]):
                     self.assertLess(narrower, wider / 10)
-                self.assertLess(gaps[-1], 0.01 * full)
+                self.assertLess(gaps[-1], max(1e-6, 0.01 * full))
                 self.assertEqual([m['position'] for m, _ in quota_pools.shares(pool_state([(100.0, 30.0), other]), 4.0)],
                                  [2])
 

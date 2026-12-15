@@ -53,7 +53,7 @@ def _snapshot_row(candidate, detail):
         row['components'] = {}
     else:
         shares = tuple(f'share_{a}' for a in axis_scores.FIVE_AXES)
-        keep = ('fit', 'opportunity_cost', *axis_scores.FIVE_AXES, *shares, 'continuity',
+        keep = ('fit', 'opportunity_cost', 'pace_slack', *axis_scores.FIVE_AXES, *shares, 'continuity',
                 'boost',
                 'five_axis_level', 'quota_price', 'need_probability', 'need_probability_end',
                 'decided_by', 'earliest_reset_hours', 'reading_at', 'duration_multiplier', 'duration_source')

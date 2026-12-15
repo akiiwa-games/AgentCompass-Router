@@ -78,20 +78,12 @@ that provider (the rule in [router-internals.md](../skills/agent-compass/referen
 every `provider_names` declaration must agree with the saved models.dev listings, and a listing of a maker's default name
 on a provider that declares nothing must be the default's row or repeat the name, and a `community` declaration of
 another row on a listing that only repeats the name is refused (`declaration_violations`), counted on each run as listings
-under a default, under a provider's declaration and under neither. `quota_cost` is the quota economy: the part of the
-task's spend that lands over the recovery line of the account's quota window, priced in panel-SD score units. The window's
-price comes from a value ladder of the candidates that draw it, built over the demand grid
-`quota_economy.FIVE_AXIS_DEMAND_GRID` (levels 0–3 on the thinking categories): a window is priced on its own account's quota
-only, and no other account's candidates, room or price enter it (an account with room is cheaper by its own price). Its
-level-3 points read the fit with the ceiling as cap. So a model that raises a ceiling moves quota prices
-for every task, at every demand level, not only for level-3 tasks. Measured on the test fixtures when the ceilings were
-introduced (2026-11-13), the fit unchanged: the Claude window priced at 0.02511 before and 0.01043 after (`Fleet` fixture,
-Claude and Codex 60% used). Equal net scores
+under a default, under a provider's declaration and under neither. `quota_cost` is the pace-based quota economy (owner decision `d-c1524c5aa2`): each window's cost is `max(0, u_end - e_end) * step_sd`, where `u_end` is the window's used share after this task's spend, `e_end` is the recovery line's elapsed fraction at task end (`elapsed / period`; `0` for non-resetting allowances), and `step_sd` is one demand level (`t3 - t2`, demand-weighted on the same weights as `fit`, in panel SDs). A window is priced on its own clock and used share alone: at or below the recovery line (`u_end <= e_end`) its cost is `0`, and above the line cost rises linearly up to at most one demand level (`step_sd`). A multi-window candidate pays its most expensive window once. Equal net scores
 `N` go to the candidate that starts sooner (shorter wait before reset), then the one whose account is declared
 `unmetered` or `unlimited` (a `cadence` such an account carries is already priced in `N`; a metered API account is not one),
+then the larger pace slack (`e_end - u_end`, so lagging windows under the recovery line are spent before they reset),
 then finishes sooner, then spends fewer list-price USD,
-then has the higher demand-weighted category level and preferred harness (`candidate_ranking.five_axis_order`). Expiring quota is
-not a tie-break: under-line allowance already lowers `quota_cost`. A near tie needs no caller action: `decision.margin` is the
+then has the higher demand-weighted category level and preferred harness (`candidate_ranking.five_axis_order`). A near tie needs no caller action: `decision.margin` is the
 winner's lead in `N` over the best candidate of another model (none when the route is forced or no other model is in the pool the winner was chosen from: the candidates within `can_wait_hours` ranked by `five_axis_order`, else—when nothing can start within `can_wait_hours`—the eligible waiting candidates ordered by earliest start first and `five_axis_order` on equal waits, so the caller defers to the soonest reset and rolls again then),
 and it is information only.
 

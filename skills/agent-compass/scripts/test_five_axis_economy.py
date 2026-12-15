@@ -50,26 +50,6 @@ def rec_of(capacity=1000.0, used_frac=0.5, elapsed=0.5, reset_hours=None, period
             'reset_hours': (1 - elapsed) * period if reset_hours is None else reset_hours, 'unstarted': False}
 
 
-def ladder_for(spend_scale=1.0, with_outside=0.0):
-    """A realistic ladder: three models (cheap weak, middle, dear strong) over the real demand grid and panel z-score targets."""
-    anchor_targets = axis_scores.load_five_axis()['anchor']['targets']
-    models = [(0.29 * spend_scale, {'creativity': -2.2, 'coding': -1.8,
-                                    'aesthetics': {'design': -1.9, 'image_recognition': -1.5},
-                                    'tool_operation': {'responsiveness': 1.0, 'image_recognition': -1.5}}),
-              (12.59 * spend_scale, {'creativity': -0.8, 'coding': -0.6,
-                                     'aesthetics': {'design': -0.6, 'image_recognition': -0.5},
-                                     'tool_operation': {'responsiveness': 0.2, 'image_recognition': -0.5}}),
-              (22.86 * spend_scale, {'creativity': 0.0, 'coding': 0.0,
-                                     'aesthetics': {'design': 0.0, 'image_recognition': 0.0},
-                                     'tool_operation': {'responsiveness': 0.0, 'image_recognition': 0.0}})]
-    hulls = []
-    for d in quota_economy.FIVE_AXIS_DEMAND_GRID:
-        targets = axis_scores.five_axis_targets(d, anchor_targets)
-        pts = [(s, axis_scores.five_axis_fit(sc, d, targets)[0]) for s, sc in models]
-        hulls.append(quota_economy.five_axis_upper_hull(pts, with_outside * max(f for _, f in pts)))
-    return quota_economy.five_axis_value_ladder(hulls)
-
-
 class Fleet:
     """Claude Max20 and Codex Pro on the shipped public data, each window on its own clock; the cheap Haiku and Luna lines
     are added as bundles so the ladders have the same three rungs the advisor's probe had. The Codex rows with a verified
@@ -146,156 +126,91 @@ def assert_ranking_follows_the_documented_order(decision):
     assert decision['choice'] == rows[0]['id']
 
 
-class NeedTailTests(unittest.TestCase):
-    def test_the_incomplete_beta_matches_known_values(self):
-        beta = quota_economy.regularized_incomplete_beta
-        self.assertAlmostEqual(beta(2.509, 4.763, 0.4312), 0.7053, places=3)      # the advisor's worked tail
-        self.assertAlmostEqual(beta(1.0, 1.0, 0.3), 0.3, places=9)                  # uniform
-        self.assertAlmostEqual(beta(3.0, 1.0, 0.5), 0.125, places=9)                # x^a when b = 1
-        self.assertAlmostEqual(beta(1.0, 4.0, 0.2), 1 - 0.8 ** 4, places=9)
-        self.assertEqual(beta(2.0, 3.0, 0.0), 0.0)
-        self.assertEqual(beta(2.0, 3.0, 1.0), 1.0)
-        self.assertAlmostEqual(beta(7.0, 2.0, 0.3) + beta(2.0, 7.0, 0.7), 1.0, places=9)
-        self.assertEqual(beta(4000.0, 3.0, 0.4), 0.0)       # underflow side
+class PaceCostTests(unittest.TestCase):
+    """Pace-based quota economy (owner decision d-c1524c5aa2):
+    cost = max(0, u_end - e_end) * step_sd, where u_end is used share after this task, e_end is the recovery-line
+    elapsed fraction at task end, and step_sd is one demand level (t3 - t2, demand-weighted to match fit)."""
 
-    def test_on_the_line_the_mean_demand_to_come_equals_the_remaining_capacity(self):
-        """Advisor test 5 / v3.1 test 4 (line identity): at U = e C the predicted demand still to come,
-        (U + q)(1 - e)/(e + s) with s = q / C, is exactly C - U for every burst size q, so the recovery line is where the
-        expected demand just fills the period. With the v3.1 burst size the distribution is close to symmetric: pi on the
-        line is within 0.45 to 0.65, below one half well under the line and above it a little way over it."""
-        rng = random.Random(7)
-        for _ in range(25):
-            cap, e, share = rng.uniform(5.0, 5000.0), rng.uniform(0.05, 0.95), rng.uniform(0.005, 0.1)
-            q = share * cap
-            rec = rec_of(cap, e, e, lump=share)
-            s_ = q / cap
-            self.assertAlmostEqual((e * cap + q) * (1 - e) / (e + s_), cap - e * cap, places=9)
-            # the integer-lump mean of the continuous-extension tail is the negative-binomial mean: q * sum_r P(K >= r)
-            mean = q * sum(quota_economy.five_axis_need_tail(rec, r * q) for r in range(1, int(8 * cap / q)))
-            self.assertAlmostEqual(mean / (cap * (1 - e)), 1.0, delta=0.01)
-            self.assertLess(quota_economy.five_axis_need_probability(rec_of(cap, 0.5 * e, e, lump=share), 0.5 * e * cap), 0.5)
-            self.assertGreater(quota_economy.five_axis_need_probability(rec_of(cap, min(1.0, e + 0.15), e, lump=share), (e + 0.15) * cap), 0.5)
+    def test_under_recovery_line_costs_zero_and_over_line_scales_linearly_capped_at_one_level(self):
+        step_sd = 0.9
+        # Behind recovery line (20% used at 50% elapsed): cost is 0, pace_slack > 0.
+        under = quota_economy.five_axis_pace_cost(rec_of(1000.0, 0.2, 0.5), 20.0, 1.0, step_sd)
+        self.assertEqual(under["cost"], 0.0)
+        self.assertAlmostEqual(under["pace_slack"], 0.3, places=9)
+        # Ahead of recovery line (80% used at 50% elapsed): cost = (u_end - e_end) * step_sd, bounded by step_sd.
+        ahead = quota_economy.five_axis_pace_cost(rec_of(1000.0, 0.8, 0.5), 20.0, 2.0, step_sd)
+        expected_over = (0.82 - (0.5 + 2.0 / WEEK))
+        self.assertAlmostEqual(ahead["over"], expected_over, places=9)
+        self.assertAlmostEqual(ahead["cost"], expected_over * step_sd, places=9)
+        self.assertLessEqual(ahead["cost"], step_sd)
+        # Monotone in used share:
+        costs = [quota_economy.five_axis_pace_cost(rec_of(1000.0, u, 0.5), 20.0, 1.0, step_sd)["cost"]
+                 for u in (0.1, 0.4, 0.5, 0.6, 0.8, 0.95)]
+        for lo, hi in zip(costs, costs[1:]):
+            self.assertGreaterEqual(hi, lo - 1e-12)
 
-    def test_the_tail_grows_with_use_falls_toward_the_reset_and_is_a_probability(self):
-        previous = -1.0
-        for u in range(0, 100, 2):
-            p = quota_economy.five_axis_need_probability(rec_of(1000.0, u / 100, 0.5), u * 10.0)
-            self.assertTrue(0.0 <= p <= 1.0)
-            self.assertGreaterEqual(p, previous - 1e-12)
-            previous = p
-        late = [quota_economy.five_axis_need_probability(rec_of(1000.0, 0.5, e), 500.0) for e in (0.2, 0.5, 0.8, 0.95, 0.999)]
-        self.assertEqual(late, sorted(late, reverse=True))
-        self.assertLess(late[-1], 0.05)
-        self.assertEqual(quota_economy.five_axis_need_tail(rec_of(1000.0, 0.5, 1.0), 100.0), 0.0)     # the reset is now
-        self.assertEqual(quota_economy.five_axis_need_tail(rec_of(1000.0, 0.5, 0.5), 0.0), 1.0)       # no room left: sure
+    def test_units_do_not_matter_and_near_reset_cost_vanishes(self):
+        base = quota_economy.five_axis_pace_cost(rec_of(1000.0, 0.7, 0.3), 25.0, 1.0, 1.2)
+        scaled = quota_economy.five_axis_pace_cost(rec_of(3000.0, 0.7, 0.3), 75.0, 1.0, 1.2)
+        self.assertAlmostEqual(base["cost"], scaled["cost"], places=12)
+        self.assertAlmostEqual(base["pace_slack"], scaled["pace_slack"], places=12)
+        # 1h before reset, a 1h task finishes at reset (e_end = 1.0) so over = 0 and cost = 0.
+        near = quota_economy.five_axis_pace_cost(rec_of(1000.0, 0.9, 1.0 - 1.0 / WEEK, reset_hours=1.0), 50.0, 1.0, 1.2)
+        self.assertEqual(near["cost"], 0.0)
 
-    def test_a_slack_reads_only_its_own_window(self):
-        tight, loose = rec_of(1000.0, 0.95, 0.5), rec_of(1000.0, 0.05, 0.5)
-        self.assertLess(quota_economy.five_axis_substitute_slack(tight, 10.0), 0.1)
-        self.assertGreater(quota_economy.five_axis_substitute_slack(loose, 10.0), 0.6)
-        self.assertEqual(quota_economy.five_axis_substitute_slack(tight, 60.0), 0.0)        # the task does not even fit
+    def test_a_task_across_the_reset_splits_by_time_onto_fresh_period(self):
+        rec = rec_of(1000.0, 0.9, 1.0 - 1.0 / WEEK, reset_hours=1.0)
+        got = quota_economy.five_axis_pace_cost(rec, 200.0, 2.0, 1.0)
+        self.assertAlmostEqual(got["spend_before"], 100.0, places=9)
+        self.assertAlmostEqual(got["spend_after"], 100.0, places=9)
+        # First hour ends at reset (over=0); second hour spends 10% in 1h/168h of fresh period (over > 0).
+        self.assertGreater(got["cost"], 0.0)
+        self.assertLess(got["cost"], 0.1)
 
+    def test_unstarted_short_window_advances_clock_over_task_duration(self):
+        rec = {"capacity_usd": 100.0, "used_usd": 0.0, "elapsed_frac": 0.0, "line_now_usd": 0.0,
+               "period_hours": 5.0, "reset_hours": 5.0, "unstarted": True}
+        # 1h task advances a 5h window to e_end = 0.20: spending 10% stays under the line (cost = 0),
+        # while spending 50% runs 30% ahead of pace (cost = 0.30 * step_sd).
+        light = quota_economy.five_axis_pace_cost(rec, 10.0, 1.0, 1.0)
+        heavy = quota_economy.five_axis_pace_cost(rec, 50.0, 1.0, 1.0)
+        self.assertEqual(light["cost"], 0.0)
+        self.assertAlmostEqual(heavy["cost"], 0.3, places=9)
 
-class PriceTests(unittest.TestCase):
-    def test_no_step_at_the_line_and_a_positive_price_below_it(self):
-        """Advisor test 4: scan the use at a fixed clock; the cost of a fixed spend rises strictly, is positive under the line
-        and the step across the line is no more than twice its neighbours; at a fixed use it falls to zero toward the reset."""
-        ladder, spend, costs = ladder_for(), 22.86, []
-        for u in range(1, 100):
-            costs.append(quota_economy.five_axis_spend_cost(rec_of(1704.5, u / 100, 0.5), ladder, spend, 1.0)['cost'])
-        self.assertTrue(all(b > a for a, b in zip(costs, costs[1:])))
-        self.assertGreater(costs[20], 0.0)           # 21% used at the half-way clock: below the line, still not free
-        steps = [b - a for a, b in zip(costs, costs[1:])]
-        across = steps[49]                           # 50% -> 51%
-        self.assertLessEqual(across, 2 * max(steps[48], steps[50]))
-        later = [quota_economy.five_axis_spend_cost(rec_of(1704.5, 0.6, e), ladder, spend, 0.5 * (1 - e) * WEEK)['cost']
-                 for e in (0.3, 0.5, 0.7, 0.9, 0.99, 0.9999)]     # the task ends before the reset each time
-        self.assertEqual(later, sorted(later, reverse=True))
-        self.assertLess(later[-1], 0.01)
+    def test_ahead_single_model_pool_cost_is_bounded_and_never_loses_to_weak_model(self):
+        # Regression for d-c1524c5aa2: a single-model pool ahead of its weekly pace (31% used at 6% elapsed)
+        # pays at most over * step_sd (~0.25 level), so a full-fit L3 model stays well ahead of an under-capable model.
+        fleet = Fleet()
+        def only_opus_and_haiku(acc):
+            cl = acc["accounts"]["claude"]["bundles"]
+            acc["accounts"]["claude"]["bundles"] = {"haiku55_high": cl["haiku55_high"]}
+            cx = acc["accounts"]["codex"]["bundles"]
+            acc["accounts"]["codex"]["bundles"] = {"sol_high": cx["sol_high"]}
+        d = fleet.plan(0.29, 0.31, ec=0.18, ex=0.06, axes=(0, 3, 0, 0), hours=1.0, mutate=only_opus_and_haiku)
+        sol = row(d, "sol_high")
+        haiku = row(d, "haiku55_high")
+        self.assertGreater(sol["score"], 0.0)
+        self.assertGreater(sol["score"], haiku["score"])
+        self.assertLess(sol["components"]["opportunity_cost"], 0.35)
 
-    def test_units_do_not_matter_and_the_task_length_cancels(self):
-        """Advisor test 6: scaling every dollar leaves the cost unchanged; scaling the task's hours and spends scales the
-        price by 1/h so h * lambda is the same."""
-        base_cost = quota_economy.five_axis_spend_cost(rec_of(1704.5, 0.6, 0.5), ladder_for(), 22.86, 1.0)
-        for k in (0.01, 3.0, 250.0):
-            scaled = quota_economy.five_axis_spend_cost(rec_of(1704.5 * k, 0.6, 0.5), ladder_for(k), 22.86 * k, 1.0)
-            self.assertAlmostEqual(scaled['cost'], base_cost['cost'], places=4)
-            self.assertAlmostEqual(scaled['lambda_start'] * k, base_cost['lambda_start'], places=6)
-        for hours in (0.5, 2.0, 40.0):       # h times the task's hours: the spends scale with h
-            lam = quota_economy.five_axis_spend_cost(rec_of(1704.5, 0.6, 0.5), ladder_for(hours), 22.86 * hours, hours)['lambda_start']
-            self.assertAlmostEqual(lam * hours, base_cost['lambda_start'], places=6)
-
-    def test_the_cost_table_agrees_with_direct_integration(self):
-        ladder, rec = ladder_for(), rec_of(1704.5, 0.6, 0.5)
-        for spend in (0.29, 3.0, 22.86, 137.15, 457.0):
-            got = quota_economy.five_axis_spend_cost(rec, ladder, spend, 1.0, spend_max=457.0)['cost']
-            n, direct = 4000, 0.0
-            for i in range(n):
-                direct += quota_economy.five_axis_quota_price(rec, ladder, rec['used_usd'] + (i + 0.5) * spend / n) * spend / n
-            self.assertAlmostEqual(got, direct, delta=max(2e-4, 0.01 * direct))
-
-    def test_a_task_across_the_reset_pays_its_second_part_on_a_fresh_period(self):
-        """Advisor test 10 (the post-reset share): 2h to the reset in a 6h task, a third of the spend before it."""
-        ladder, spend, hours = ladder_for(), 137.0, 6.0
-        rec = rec_of(1704.5, 0.6, 1 - 2 / WEEK, reset_hours=2.0)
-        got = quota_economy.five_axis_spend_cost(rec, ladder, spend, hours, spend, {})
-        before = quota_economy.five_axis_spend_cost({**rec, 'reset_hours': math.inf}, ladder, spend / 3, hours)['cost']
-        fresh = {'capacity_usd': 1704.5, 'used_usd': 0.0, 'elapsed_frac': 0.0, 'reset_hours': math.inf,
-                 'lump_usd': rec['lump_usd']}
-        after = quota_economy.five_axis_spend_cost(fresh, ladder, spend * 2 / 3, hours)['cost']
-        self.assertAlmostEqual(got['spend_before'], spend / 3, places=6)
-        self.assertAlmostEqual(got['cost'], before + after, delta=2e-3)
-        self.assertLess(got['need_start'], 0.25)         # 2h to the reset: the first dollars mostly lapse
-        # the same 60% used with a full week left prices all of it in the old period and is dearer
-        week_left = quota_economy.five_axis_spend_cost(rec_of(1704.5, 0.6, 0.5), ladder, spend, hours)['cost']
-        self.assertGreater(week_left, got['cost'])
-
-    def test_a_task_prices_each_five_hour_renewal_separately(self):
-        ladder, spend = ladder_for(), 120.0
-        current = rec_of(100.0, used_frac=0.6, reset_hours=2.0, elapsed=0.6, period=5.0, lump=0.2)
-        fresh = rec_of(100.0, used_frac=0.0, elapsed=0.0, period=5.0, lump=0.5)
-        got = quota_economy.five_axis_spend_cost(current, ladder, spend, 12.0, fresh_lump=fresh['lump_usd'])
-
-        first = quota_economy.five_axis_spend_cost(current, ladder, 20.0, 2.0, spend_max=spend)
-        renewal = quota_economy.five_axis_spend_cost(fresh, ladder, 50.0, 5.0, spend_max=spend)
-        self.assertAlmostEqual(got['cost'], first['cost'] + 2 * renewal['cost'])
-        self.assertAlmostEqual(got['need_end'], renewal['need_end'])
-
-    def test_different_clocks_give_different_prices_for_the_same_use(self):
-        """Advisor test 10 (desync)."""
-        ladder = ladder_for()
-        costs = {e: quota_economy.five_axis_spend_cost(rec_of(1704.5, 0.6, e), ladder, 45.0, 2.0)['cost'] for e in (0.2, 0.5, 0.8)}
-        self.assertEqual(len({round(v, 6) for v in costs.values()}), 3)
-        self.assertGreater(costs[0.2], costs[0.5])
-        self.assertGreater(costs[0.5], costs[0.8])
-
-    def test_the_outside_option_lowers_the_price_and_only_down_to_its_own_certainty(self):
-        """Advisor test 2 (the limit): an outside certain to have room that does the work at the full fit makes the price
-        zero, none at all gives the highest price, and anything between is in between."""
-        rec = rec_of(1704.5, 0.6, 0.5)
-        prices = [quota_economy.five_axis_spend_cost(rec, ladder_for(with_outside=v), 22.86, 2.0)['cost'] for v in (0.0, 0.3, 0.6, 1.0)]
-        self.assertEqual(prices, sorted(prices, reverse=True))
-        self.assertEqual(prices[-1], 0.0)
-        self.assertGreater(prices[0], 0.0)
-
-    def test_the_upper_hull_and_the_ladder(self):
-        hull = quota_economy.five_axis_upper_hull([(1.0, 0.4), (3.0, 0.45), (4.0, 0.7), (9.0, 0.7), (2.0, 0.39)], 0.1)
-        self.assertEqual(hull[0], (0.0, 0.1))
-        self.assertEqual(hull[-1], (4.0, 0.7))        # the cheapest of the highest fits
-        slopes = [(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(hull, hull[1:])]
-        self.assertEqual(slopes, sorted(slopes, reverse=True))      # concave
-        self.assertEqual(quota_economy.five_axis_upper_hull([(1.0, 0.3)], 0.5), [])
-        ladder = quota_economy.five_axis_value_ladder([hull, hull])
-        self.assertEqual(ladder['steps'][0][0], 1.0)
-        self.assertEqual([s for _, s in ladder['steps']], sorted(s for _, s in ladder['steps']))
-        self.assertTrue(all(0 < r <= 1 for r, _ in ladder['steps']))
-        self.assertEqual(quota_economy.five_axis_value_ladder([[(0.0, 0.5)]])['steps'], [])
-
-    def test_the_outside_value_walks_the_alternatives_by_fit(self):
-        self.assertEqual(quota_economy.five_axis_outside_value([], 0.6), 0.0)
-        self.assertAlmostEqual(quota_economy.five_axis_outside_value([(0.5, 1.0), (0.6, 1.0)], 0.6), 0.6)
-        self.assertAlmostEqual(quota_economy.five_axis_outside_value([(0.7, 0.5), (0.4, 1.0)], 0.6), 0.5 * 0.6 + 0.5 * 0.4)
-        self.assertAlmostEqual(quota_economy.five_axis_outside_value([(0.7, 0.0)], 0.6), 0.0)
+    def test_lagging_window_wins_equal_net_score_tie_via_pace_slack(self):
+        # Under the recovery line (cost == 0 for both), equal-fit candidates prefer the window furthest behind pace.
+        fleet = Fleet()
+        def same_claude(acc):
+            acc["accounts"]["claude-2"]["plan"] = acc["accounts"]["claude"]["plan"]
+            acc["accounts"]["claude-2"]["windows"] = copy.deepcopy(acc["accounts"]["claude"]["windows"])
+            acc["accounts"]["claude"]["bundles"] = {"sonnet55_high": acc["accounts"]["claude"]["bundles"]["sonnet55_high"]}
+            acc["accounts"]["claude-2"]["bundles"] = {
+                "claude-2__sonnet55_high": {**acc["accounts"]["claude"]["bundles"]["sonnet55_high"], "account": "claude-2"}
+            }
+        # claude: 10% used at 60% elapsed (slack +0.50); claude-2: 40% used at 60% elapsed (slack +0.20).
+        d = fleet.plan(0.10, 0.50, ec=0.60, claude2=(0.40, 0.60), allowed=("claude", "claude-2"), mutate=same_claude)
+        c1, c2 = row(d, "sonnet55_high"), row(d, "claude-2__sonnet55_high")
+        self.assertEqual(c1["components"]["opportunity_cost"], 0.0)
+        self.assertEqual(c2["components"]["opportunity_cost"], 0.0)
+        self.assertEqual(c1["score"], c2["score"])
+        self.assertEqual(candidate_ranking.five_axis_deciding_key(c1, c2), "pace_slack")
+        self.assertEqual(d["choice"], "sonnet55_high")
 
 
 class FleetEconomyTests(unittest.TestCase):
@@ -344,7 +259,7 @@ class FleetEconomyTests(unittest.TestCase):
             cost = {c['id']: c['components']['opportunity_cost'] for c in rows}
             pos = {c['id']: i for i, c in enumerate(rows)}
             mine = {c['id'] for c in rows if c['bundle']['account'] == account}
-            over = {c['id'] for c in rows if c['id'] in mine and (c.get('economy') or {}).get('need_end_max', 0) > 0.5}
+            over = {c['id'] for c in rows if c['id'] in mine and (c.get('economy') or {}).get('need_end_max', 0) > 0.0}
             if prev is not None:
                 p_cost, p_pos, p_mine, p_over = prev
                 for cid in cost.keys() & p_cost.keys():
@@ -477,12 +392,12 @@ class FleetEconomyTests(unittest.TestCase):
         need tail), its row is priced, and a fuller 5-hour window costs more — while the other account's scores are
         bit-identical (price independence across accounts)."""
         seen = []
-        real = quota_economy.five_axis_need_tail
+        real = quota_economy.five_axis_pace_cost
 
-        def spy(rec, room):
+        def spy(rec, *args, **kwargs):
             seen.append(rec.get('period_hours'))
-            return real(rec, room)
-        with patch.object(quota_economy, 'five_axis_need_tail', spy):
+            return real(rec, *args, **kwargs)
+        with patch.object(quota_economy, 'five_axis_pace_cost', spy):
             relaxed = self.fleet.plan(0.6, 0.9, five_hour_used=0.05)
             squeezed = self.fleet.plan(0.6, 0.9, five_hour_used=0.7)
         self.assertIn(5.0, seen)
@@ -490,7 +405,7 @@ class FleetEconomyTests(unittest.TestCase):
             row = next(c for c in eligible(d) if c['id'] == bundle_id)
             return next(w['cost'] for w in row['economy']['windows'] if w['window'] == 'five_hour')
         self.assertGreater(five_cost(squeezed, 'sonnet55_high'), five_cost(relaxed, 'sonnet55_high'))
-        self.assertGreater(five_cost(relaxed, 'sonnet55_high'), 0.0)
+        self.assertEqual(five_cost(relaxed, 'sonnet55_high'), 0.0)
         self.assertEqual([(c['id'], c['score']) for c in eligible(relaxed) if c['bundle']['account'] == 'codex'],
                          [(c['id'], c['score']) for c in eligible(squeezed) if c['bundle']['account'] == 'codex'])
 
@@ -900,334 +815,6 @@ class DurationKeyTests(unittest.TestCase):
 
 def window_reports(decision):
     return {b['label']: b for b in decision['decision']['system']['quota_windows']}
-
-
-class BurstSizeTests(unittest.TestCase):
-    """Round 15 (advisor v3.1, option A, owner): the burst size q_w = min(C_w, mean over the demand grid of the account's own
-    best candidate's spend x min(1, hours to the weekly reset / its hours)), with no 5-hour quantity in it."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.fleet = Fleet()
-
-    def plan(self, *args, hours=2.0, **kwargs):
-        """`Fleet.plan` with the task's hours also given at the top level, where `plan()` reads them."""
-        return self.fleet.plan(*args, hours=hours, expected_hours=hours, **kwargs)
-
-    def markov(self, w):
-        """E[demand to come] / room, the Markov bound on pi at the window's current use."""
-        cap, used, q = w['capacity_usd'], w['used_usd'], w['lump_usd']
-        e = 1.0 - w['reset_in_hours'] / w['period_hours']
-        return (used + q) * (1.0 - e) / ((e + q / cap) * (cap - used))
-
-    def before_the_reset(self, decision):
-        """Candidates whose whole task finishes before the weekly reset (nothing falls into the next period)."""
-        return [c for c in eligible(decision) if all(w['spend_after_reset'] == 0.0 for w in c['economy']['windows'])]
-
-    def test_two_hours_before_the_weekly_reset_nothing_of_the_week_is_needed_and_the_fast_twin_wins_on_time(self):
-        """Advisor v3.1 test 1: 2 h (and 10 min) before the weekly reset with 40 to 99 % left on Max20 and on Codex Pro,
-        the need probability is at most the Markov bound, every candidate that finishes before the reset costs less than N's
-        4-place resolution, the fast variant ties its base on N and wins on completion time."""
-        for tau, hours in ((2.0, 2.0), (1 / 6, 0.1)):
-            e = 1.0 - tau / WEEK
-            for left in (0.40, 0.60, 0.80, 0.90, 0.99):
-                d = self.plan(1 - left, 1 - left, ec=e, ex=e, hours=hours)
-                for label, w in window_reports(d).items():
-                    self.assertLessEqual(w['need_probability'], self.markov(w) + 1e-12, (label, left, tau))
-                    self.assertGreater(w['lump_usd'], 0.0)
-                    if w['period_hours'] >= 24:   # the burst bound is a long-window property; a 5h burst is a larger share of its small capacity
-                        self.assertLess(w['lump_usd'], w['capacity_usd'] * 0.1, (label, left, tau))
-                inside = self.before_the_reset(d)
-                self.assertGreaterEqual(len(inside), 4, (left, tau))
-                for c in inside:
-                    # nothing of the long windows is needed this close to their reset; the 5-hour window (reset in
-                    # 5h here, not near its own reset) still prices its pace before the task ends
-                    for w in c['economy']['windows']:
-                        if w['window'] != 'five_hour':
-                            self.assertLess(w['cost'], 5e-5, (c['id'], w['window'], left, tau))
-                pairs = 0
-                ids = {c['id'] for c in inside}
-                for fast in [c for c in inside if c['bundle'].get('fast') and c['base_id'] in ids
-                             and c['bundle']['account'] == 'codex']:   # Codex's only window is the weekly one near its reset
-                    base = row(d, fast['base_id'])
-                    self.assertEqual(round(base['score'], 4), round(fast['score'], 4), (fast['id'], left, tau))
-                    self.assertLess(candidate_ranking.five_axis_order(fast), candidate_ranking.five_axis_order(base), (fast['id'], left, tau))
-                    self.assertEqual(candidate_ranking.five_axis_deciding_key(fast, base), 'completion_hours')
-                    pairs += 1
-                self.assertGreaterEqual(pairs, 1, (left, tau))
-                assert_ranking_follows_the_documented_order(d)       # the fast twin ranks above its base (asserted pairwise above)
-
-    def test_the_5h_clock_moves_only_its_own_price_never_a_long_windows(self):
-        """Advisor v3.1 test 2, updated for 5-hour pricing: the same fleet with the 5-hour window's reset, its use, and
-        finally the window itself changed or removed: every long window's lump, need probability and price, and Codex's
-        candidate costs, are bit-identical; only the 5-hour window's own price follows its clock."""
-        def with_five_hour(used, seconds):
-            def hook(usage):
-                for w in usage['accounts']['claude']['windows']:
-                    if w['id'] == 'five_hour':
-                        w['seconds_until_reset'] = seconds
-            return dict(five_hour_used=used, usage_hook=hook)
-
-        def without_five_hour(acc):
-            windows = acc['accounts']['claude']['windows']
-            self.assertIn('five_hour', windows)
-            windows.pop('five_hour')
-
-        def drop_reading(usage):
-            usage['accounts']['claude']['windows'] = [w for w in usage['accounts']['claude']['windows'] if w['id'] != 'five_hour']
-
-        runs = [self.plan(0.55, 0.45, ec=0.6, **with_five_hour(used, secs))
-                for used, secs in ((0.05, 5 * 3600), (0.5, 3600), (0.8, 4 * 3600), (0.95, 600))]
-        runs.append(self.plan(0.55, 0.45, ec=0.6, mutate=without_five_hour, usage_hook=drop_reading))
-
-        def table(d):
-            return ({c['id']: (c['components']['opportunity_cost'], c['components']['need_probability'],
-                               c['components']['quota_price']) for c in eligible(d)
-                     if c['bundle']['account'] == 'codex'},
-                    {k: (w['need_probability'], w['lump_usd'], w['quota_price']) for k, w in window_reports(d).items()
-                     if w['period_hours'] >= 24})
-        first_costs, first_windows = table(runs[0])
-        for d in runs[1:]:
-            costs, windows = table(d)
-            shared = set(first_costs) & set(costs)
-            self.assertGreaterEqual(len(shared), 8)
-            for key in shared:
-                self.assertEqual(costs[key], first_costs[key], key)
-            self.assertEqual(windows, first_windows)
-        five_prices = {(w['quota_price'], w['need_probability']) for d in runs[:-1]
-                       for w in window_reports(d).values() if w['period_hours'] < 24}
-        self.assertGreater(len(five_prices), 1)   # the 5-hour price itself does follow its clock and use
-
-    def test_an_account_with_and_without_a_short_window_pays_the_same_weekly_cost(self):
-        """Advisor v3.1 test 3: two accounts on the same plan with the same weekly state and bundles, one with a 5-hour window
-        and one without: the same weekly cost, need probability and lump."""
-        def two_accounts(acc):
-            acc['accounts']['claude-2']['plan'] = acc['accounts']['claude']['plan']
-            acc['accounts']['claude-2']['windows'] = {k: copy.deepcopy(v) for k, v in acc['accounts']['claude']['windows'].items()
-                                                      if k != 'five_hour'}
-            three = {k: v for k, v in acc['accounts']['claude']['bundles'].items()
-                     if v['model'] in ('claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5') and v['effort'] == 'high'}
-            acc['accounts']['claude']['bundles'] = three
-            acc['accounts']['claude-2']['bundles'] = {f'claude-2__{k}': {**v, 'account': 'claude-2'} for k, v in three.items()}
-
-        def hook(usage):
-            usage['accounts']['claude-2']['windows'] = [w for w in usage['accounts']['claude-2']['windows'] if w['id'] != 'five_hour']
-        d = self.plan(0.6, 0.5, ec=0.5, allowed=('claude', 'claude-2'), claude2=(0.6, 0.5), mutate=two_accounts, usage_hook=hook)
-        reports = window_reports(d)
-        for label in ('seven_day', 'weekly_fable'):
-            if f'claude/{label}' in reports and f'claude-2/{label}' in reports:
-                a, b = reports[f'claude/{label}'], reports[f'claude-2/{label}']
-                self.assertEqual((a['lump_usd'], a['need_probability'], a['quota_price']),
-                                 (b['lump_usd'], b['need_probability'], b['quota_price']))
-        self.assertTrue(any(k.startswith('claude-2/') for k in reports))
-        for model in ('opus55_high', 'sonnet55_high', 'haiku55_high'):
-            one, two = row(d, model), row(d, f'claude-2__{model}')
-            self.assertEqual(one['components']['opportunity_cost'], two['components']['opportunity_cost'], model)
-
-    def test_the_pi_curve_is_monotone_in_use_and_non_increasing_toward_the_reset_for_any_burst_size(self):
-        rng = random.Random(11)
-        for _ in range(12):
-            cap, share = rng.uniform(10.0, 4000.0), rng.uniform(0.003, 0.1)
-            previous = -1.0
-            for u in range(0, 101, 4):
-                p = quota_economy.five_axis_need_probability(rec_of(cap, u / 100, 0.5, lump=share), cap * u / 100)
-                self.assertGreaterEqual(p, previous - 1e-12)
-                previous = p
-            late = [quota_economy.five_axis_need_probability(rec_of(cap, 0.5, e, lump=share), 0.5 * cap) for e in (0.2, 0.5, 0.8, 0.95, 0.999)]
-            self.assertEqual(late, sorted(late, reverse=True))
-
-    def test_the_burst_is_cut_at_the_reset_and_is_the_whole_task_when_the_task_ends_before_it(self):
-        """Advisor v3.1 test 5: a task longer than the hours to the reset spends only the share before it, so the lump is at
-        most the dearest candidate's dollars per hour x the hours to the reset; a task that ends before the reset gives the
-        same lump whatever the reset time is."""
-        short_a = self.plan(0.5, 0.5, ec=0.5, hours=0.25)
-        short_b = self.plan(0.5, 0.5, ec=0.9, hours=0.25)           # 17 h to the reset, still more than the task
-        for label, w in window_reports(short_a).items():
-            self.assertEqual(w['lump_usd'], window_reports(short_b)[label]['lump_usd'], label)
-        tau = 2.0
-        long_task = self.plan(0.5, 0.5, ec=1 - tau / WEEK, ex=1 - tau / WEEK, hours=20.0)
-        for label, w in window_reports(long_task).items():
-            if w['period_hours'] < 24:   # the 2h cut is the weekly reset's; the 5-hour burst is cut at its own 5h reset (above)
-                continue
-            account = label.split('/')[0]
-            # every candidate of the account counts, those the capacity check keeps out too: at the Time/Task they now take
-            # (Fable 5.1 27 h for this 20 h task) the dearest Fable lines no longer fit the weekly Fable window
-            rate = max(c['expected_usd'] / c['expected_hours'] for c in long_task['ranking']
-                       if c['bundle']['account'] == account and not c['bundle'].get('fast') and c['expected_hours'] > 0)
-            self.assertLessEqual(w['lump_usd'], rate * tau * 1.0001, label)
-            whole = window_reports(self.plan(0.5, 0.5, ec=0.5, hours=20.0)).get(label)
-            if whole is not None:
-                self.assertLess(w['lump_usd'], whole['lump_usd'], label)
-
-    def test_scaling_dollars_leaves_the_probability_and_scaling_the_task_scales_the_burst(self):
-        """Advisor v3.1 test 6: multiplying C, U and q by a constant leaves pi unchanged; a task twice as long (still ending
-        before the reset) has twice the burst."""
-        for k in (0.01, 3.0, 250.0):
-            for share in (0.01, 0.04):
-                self.assertAlmostEqual(quota_economy.five_axis_need_probability(rec_of(1000.0, 0.45, 0.5, lump=share), 450.0),
-                                       quota_economy.five_axis_need_probability(rec_of(1000.0 * k, 0.45, 0.5, lump=share), 450.0 * k), places=12)
-        one = self.plan(0.5, 0.5, ec=0.5, hours=1.0)
-        two = self.plan(0.5, 0.5, ec=0.5, hours=2.0)
-        for label, w in window_reports(one).items():
-            # the doubling is exact for long windows; the 5-hour burst's top candidate can shift with the task length
-            delta = 0.02 if w['period_hours'] >= 24 else 0.1
-            self.assertAlmostEqual(window_reports(two)[label]['lump_usd'] / w['lump_usd'], 2.0, delta=delta, msg=label)
-
-    def test_a_really_tight_week_still_prices_the_work_2h_before_the_reset(self):
-        """The advisor's near-reset window prices scarce work; a synthetic Codex week exercises the fleet path."""
-        e = 1.0 - 2.0 / WEEK
-        rec = rec_of(1704.5, 0.95, e, reset_hours=2.0, lump=30.61 / 1704.5)
-        self.assertAlmostEqual(quota_economy.five_axis_need_probability(rec, rec['used_usd']), 0.0401, places=3)
-        cost = quota_economy.five_axis_spend_cost(rec, ladder_for(), 45.72, 2.0)['cost']
-        self.assertGreater(cost, 1e-3)
-
-        data = copy.deepcopy(axis_scores.load_five_axis())
-        data['capacity']['codex']['pro']['usage']['capacity_usd'] = 1000.0
-        models = {b['model'] for b in self.fleet.accounts['accounts']['codex']['bundles'].values()}
-        for name in models | {'gpt-6.1-terra', 'gpt-6-luna'}:
-            row = data['models'].get(name)
-            if row and row.get('usd_per_hour', {}).get('value') is not None:
-                row['usd_per_hour']['value'] = 25.0
-        with patch.object(axis_scores, 'load_five_axis', return_value=data):
-            d = self.plan(0.95, 0.95, ec=e, ex=e, allowed=('codex',))
-        w = window_reports(d)['codex/usage']
-        self.assertGreater(w['need_probability'], 0.0)
-        self.assertLessEqual(w['need_probability'], self.markov(w) + 1e-12)
-
-    def test_a_lump_is_required_and_the_fresh_period_carries_its_own(self):
-        """The tail never falls back to the whole capacity: a record without `lump_usd` is an error (round 15); the part of
-        a task after the reset is priced with the new period's own untruncated burst."""
-        bare = rec_of(1000.0, 0.5, 0.5)
-        bare.pop('lump_usd')
-        with self.assertRaises(KeyError):
-            quota_economy.five_axis_need_tail(bare, 100.0)
-        ladder = ladder_for()
-        rec = rec_of(1704.5, 0.6, 1 - 2 / WEEK, reset_hours=2.0, lump=0.001)
-        small = quota_economy.five_axis_spend_cost(rec, ladder, 137.0, 6.0, fresh_lump=17.0)['cost']
-        big = quota_economy.five_axis_spend_cost(rec, ladder, 137.0, 6.0, fresh_lump=170.0)['cost']
-        self.assertNotEqual(small, big)
-
-
-
-class PoolIndependenceTests(unittest.TestCase):
-    """Round 16 (owner policy, review R2): a window price does not depend on the current task flags. Each account ladder
-    and lump come from the account own candidates (the economy pool, evaluated with the task flags neutralised) and
-    not from the ones this task may pick or from whether they fit the remaining capacity; the remaining capacity enters only
-    through the window own state (room, used, reset clock)."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.fleet = Fleet()
-
-    def plan(self, *args, hours=2.0, **kwargs):
-        return self.fleet.plan(*args, hours=hours, expected_hours=hours, **kwargs)
-
-    def economies(self, *args, **kwargs):
-        """(decision, the FiveAxisEconomy objects the plan built), so the unrounded ladder and lump compare."""
-        built = []
-        real = quota_economy.FiveAxisEconomy.report
-
-        def spy(econ):
-            built.append(econ)
-            return real(econ)
-        with patch.object(quota_economy.FiveAxisEconomy, 'report', spy):
-            d = self.plan(*args, **kwargs)
-        return d, built[-1]
-
-    def fingerprint(self, econ):
-        out = {}
-        for wkey in sorted(econ.points):
-            ladder = econ.ladder(wkey)
-            out[wkey] = (repr(ladder['steps']), econ.lump(wkey), econ.spend_max.get(wkey), len(econ.points[wkey]))
-        return out
-
-    FLAGS = {
-        'visual': {'needs': {'visual': True}},
-        'critical': {'needs': {'critical': True}},
-        'outbound_denied': {'needs': {'outbound_ok': False}},
-        'file_transfer': {'needs': {'file_transfer': True}},
-        'disable_fast': {'needs': {'disable_fast': True}},
-        'force_fast': {'force_fast': True},
-        'named_model': {'constraints': {'model': 'claude-opus-5-5'}},
-        'named_effort': {'constraints': {'effort': 'high'}},
-        'metered_ok': {'metered_ok': True},
-        'not_local_only': {'local_only': False},
-    }
-
-    def test_toggling_each_task_flag_leaves_every_windows_price_inputs_bit_identical(self):
-        d0, base = self.economies(0.5, 0.5)
-        reference = self.fingerprint(base)
-        self.assertGreaterEqual(len(reference), 3)       # claude x2 and codex weekly windows
-        reports = {w['label']: w for w in d0['decision']['system']['quota_windows']}
-        sets = {}
-        for name, flag in self.FLAGS.items():
-            d, econ = self.economies(0.5, 0.5, **flag)
-            self.assertEqual(self.fingerprint(econ), reference, name)
-            for w in d['decision']['system']['quota_windows']:
-                for key in ('quota_price', 'need_probability', 'lump_usd', 'best_fit', 'ladder_steps', 'candidates'):
-                    self.assertEqual(w[key], reports[w['label']][key], (name, w['label'], key))
-            sets[name] = {c['id'] for c in eligible(d)}
-        # the flags do change who may run (otherwise the check would be vacuous), they just do not change a price
-        self.assertNotEqual(sets['disable_fast'], {c['id'] for c in eligible(d0)})
-        self.assertNotEqual(sets['named_model'], {c['id'] for c in eligible(d0)})
-
-    def test_a_flag_that_holds_candidates_back_does_not_move_a_candidates_own_cost(self):
-        """The candidates that stay eligible are priced against the same ladder, so with the same spend their cost is the
-        same when a constraint or task flag holds other candidates back."""
-        d0 = self.plan(0.5, 0.5)
-        d1 = self.plan(0.5, 0.5, constraints={'effort': 'high'})
-        both = {c['id']: c for c in eligible(d0)}
-        shared = [c for c in eligible(d1) if c['id'] in both and c['bundle'].get('effort') == both[c['id']]['bundle'].get('effort')]
-        self.assertTrue(shared)
-        for c in shared:
-            self.assertEqual(c['components']['quota_price'], both[c['id']]['components']['quota_price'], c['id'])
-            self.assertEqual(c['components']['need_probability'], both[c['id']]['components']['need_probability'], c['id'])
-
-    def test_real_data_economy_ladders_are_non_empty(self):
-        """Q7 (2026-11-11): with fit zeroed at each category's panel weakest (t1), real public data produces non-empty
-        value ladders across priced windows."""
-        d, econ = self.economies(0.5, 0.5)
-        windows = d['decision']['system']['quota_windows']
-        self.assertGreaterEqual(len(windows), 3)
-        for w in windows:
-            self.assertGreater(w['ladder_steps'], 0, w['label'])
-            self.assertGreater(w['best_fit'], 0.0, w['label'])
-        for wkey in econ.points:
-            self.assertTrue(econ.ladder(wkey)['steps'], wkey)
-
-    def test_the_usage_sweep_through_the_old_safety_margin_boundary_moves_the_lump_and_cost_smoothly(self):
-        """Review R2(b): Claude at 93 % -> 94 % used changed the lump 21.87 -> 0.59 and Haiku cost 43 times, because the
-        candidates that stopped fitting left the ladder. The lump is now constant (it does not read the remaining capacity),
-        and the price and the cost move only as the need probability does."""
-        used = [0.90 + 0.005 * i for i in range(10)]            # 90 % .. 94.5 %
-        windows, haiku = [], []
-        for u in used:
-            d = self.plan(u, 0.5)
-            windows.append(window_reports(d)['claude/seven_day'])
-            haiku.append(next(c for c in eligible(d) if c['id'] == 'haiku55_high')['components']['opportunity_cost'])
-        self.assertEqual(len({w['lump_usd'] for w in windows}), 1)
-        prices = [w['quota_price'] for w in windows]
-        self.assertEqual(prices, sorted(prices))
-        for a, b in zip(prices, prices[1:]):
-            self.assertLess(b / a, 1.1)
-        self.assertEqual(haiku, sorted(haiku))
-        for a, b in zip(haiku, haiku[1:]):
-            self.assertLess(b / a, 1.1)
-        self.assertLess(haiku[-1] / haiku[0], 1.5)
-
-    def test_a_candidate_that_no_longer_fits_the_remaining_capacity_still_stands_in_its_accounts_ladder(self):
-        """At 96 % used no Claude candidate fits a 2 h task, yet the Claude window still has its pool: ladder steps and lump
-        of the Codex window do not change with it."""
-        d_low, econ_low = self.economies(0.5, 0.5)
-        d_high, econ_high = self.economies(0.96, 0.5)
-        self.assertFalse([c for c in eligible(d_high) if c['bundle']['account'] == 'claude' and not c.get('available_in_hours')])
-        self.assertTrue(all(c['available_in_hours'] == 84.0 for c in eligible(d_high) if c['bundle']['account'] == 'claude'))
-        key = next(k for k in econ_low.points if k[0] == 'claude')
-        self.assertEqual(econ_high.ladder(key)['steps'], econ_low.ladder(key)['steps'])
-        self.assertEqual(econ_high.lump(key), econ_low.lump(key))
-        codex = next(k for k in econ_low.points if k[0] == 'codex')
-        self.assertEqual(econ_high.lump(codex), econ_low.lump(codex))
-        self.assertEqual(len(econ_high.points[codex]), len(econ_low.points[codex]))
 
 
 class WeeklyWindowTests(unittest.TestCase):

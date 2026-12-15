@@ -440,23 +440,26 @@ class FiveAxisTests(unittest.TestCase):
         """Quota economy v3 + R2-F4: N = F - C is never rounded; C carries billed vs free, pool used share, and +fast burn.
         `earliest_reset_hours` is NOT in `five_axis_order` — reset timing enters only through C inside N."""
         self.assertNotIn('earliest_reset_hours', candidate_ranking.FIVE_AXIS_ORDER_KEYS)
-        def cand(name, score=0.5, hours=1.0, usd=10.0, level=0.8, wait=0.0, place=0, reset=48.0, unmetered=False):
+        def cand(name, score=0.5, hours=1.0, usd=10.0, level=0.8, wait=0.0, place=0, reset=48.0, unmetered=False, slack=0.0):
             return {'id': name, 'score': score, 'available_in_hours': wait or None, 'unmetered': unmetered,
                     'expected_hours': hours, 'duration_hours': hours, 'expected_usd': usd,
-                    'components': {'five_axis_level': level, 'harness_place': place, 'earliest_reset_hours': reset}}
+                    'components': {'five_axis_level': level, 'harness_place': place, 'earliest_reset_hours': reset,
+                                   'pace_slack': slack}}
         # Pairwise properties of the docstring's tuple order: change one key in the better direction while every
         # later key moves the other way; the changed key alone decides, and the better candidate sorts first.
-        base = dict(score=0.5, hours=1.0, usd=10.0, level=0.8, wait=0.0, place=0)
+        base = dict(score=0.5, hours=1.0, usd=10.0, level=0.8, wait=0.0, place=0, slack=0.0)
         worse_later = {
-            'net_score': dict(wait=3.0, hours=5.0, usd=50.0, level=0.1, place=9),
-            'wait_hours': dict(hours=5.0, usd=50.0, level=0.1, place=9),
-            'unmetered': dict(hours=5.0, usd=50.0, level=0.1, place=9),
+            'net_score': dict(wait=3.0, slack=-0.5, hours=5.0, usd=50.0, level=0.1, place=9),
+            'wait_hours': dict(slack=-0.5, hours=5.0, usd=50.0, level=0.1, place=9),
+            'unmetered': dict(slack=-0.5, hours=5.0, usd=50.0, level=0.1, place=9),
+            'pace_slack': dict(hours=5.0, usd=50.0, level=0.1, place=9),
             'completion_hours': dict(usd=50.0, level=0.1, place=9),
             'usd': dict(level=0.1, place=9),
             'axis_level': dict(place=9),
             'harness_place': {},
         }
         better = {'net_score': dict(score=0.50001), 'wait_hours': dict(wait=0.0), 'unmetered': dict(unmetered=True),
+                  'pace_slack': dict(slack=0.25),
                   'completion_hours': dict(hours=0.2),
                   'usd': dict(usd=5.0), 'axis_level': dict(level=0.9), 'harness_place': dict(place=0)}
         start = {'wait_hours': dict(wait=1.0), 'harness_place': dict(place=1)}
@@ -501,8 +504,8 @@ class FiveAxisTests(unittest.TestCase):
         self.assertEqual((starter['elapsed_frac'], starter['line_now_usd'], starter['reset_hours']), (0.0, 0.0, float('inf')))
         self.assertAlmostEqual(starter['used_usd'], 10.0)
         self.assertIsNone(quota_economy.five_axis_window_recovery({'known': False}, 100.0))
-        # The starter allowance's clock never runs: its need probability depends on use only.
-        self.assertGreater(quota_economy.five_axis_need_probability({**starter, 'lump_usd': 5.0}, starter['used_usd']), 0.0)
+        # The starter allowance's clock never runs: its pace cost depends on used share only.
+        self.assertGreater(quota_economy.five_axis_pace_cost(starter, 5.0, 1.0, 1.0)['cost'], 0.0)
 
     def test_nested_and_five_hour_windows_charge_the_most_expensive_window_once(self):
         """Quota economy v3 prices every applicable window and charges the greatest of those costs once."""
@@ -613,7 +616,7 @@ class FiveAxisTests(unittest.TestCase):
             pool_a, pool_b = pools(d)
             self.assertAlmostEqual(pool_a['components']['fit'], pool_b['components']['fit'])
             w_a, w_b = weekly(pool_a), weekly(pool_b)
-            self.assertLess(w_a['need_start'], w_b['need_start'])
+            self.assertGreater(pool_a['components']['pace_slack'], pool_b['components']['pace_slack'])
             self.assertLess(w_a['cost'], w_b['cost'])
             self.assertEqual(w_a['elapsed_hours'], w_a['period_hours'] - w_a['reset_in_hours'])
             self.assertEqual(w_a['spend_after_reset'], 0.0)

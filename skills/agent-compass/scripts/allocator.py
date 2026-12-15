@@ -386,8 +386,8 @@ def explain(top, system):
     if cap:
         rem_usd_str = f" (${cap['remaining_usd']:.2f})" if cap.get('remaining_usd') is not None else ""
         exp_usd_str = f" (~${top['expected_usd']:.2f})" if top.get('expected_usd') is not None else ""
-        priced = (f"need probability {cap['need_start']:.2f} -> {cap['need_end']:.2f}, quota price "
-                  f"{cap['quota_price']:.5f} fit/USD" if cap.get('priced') else 'a short window: feasibility only, not priced')
+        priced = (f"pace over {cap['need_start']:.0%} -> {cap['need_end']:.0%}, pace cost "
+                  f"{cap['cost']:.4f}" if cap.get('priced') else 'a short window: feasibility only, not priced')
         members = round(cap['full'] / 100.0)
         left = (f"{cap['remaining']:.0f}% left" if members == 1
                 else f"{cap['remaining']:.0f}% of one account left in a pool of {members} (full = {cap['full']:.0f}%)")
@@ -395,7 +395,7 @@ def explain(top, system):
                      f"(chain ~{top['chain_pct']}%), {priced}, "
                      + (f"before its {'expiry' if cap['expires_first'] else 'reset'} in {cap['end_hours']:.0f}h, "
                         if cap.get('end_hours') is not None else 'with no reset, ')
-                     + f"opportunity cost {top['components']['opportunity_cost']:.4f}")
+                     + f"pace cost {top['components']['opportunity_cost']:.4f}")
     if top['bundle'].get('fast'):
         parts.append(f"fast mode enabled ({top['components'].get('fast_reason') or 'priced as its own candidate'})")
     if top['components'].get('boost'):

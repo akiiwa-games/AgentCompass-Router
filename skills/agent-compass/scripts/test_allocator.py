@@ -294,7 +294,7 @@ class AllocatorTests(unittest.TestCase):
         task = {'work_kind': 'visual_analysis', 'difficulty': 'routine', 'expected_hours': 1, 'needs': {'visual': True}}
         no_argon = ['argon_high'] + [b for b in account_fleet.bundles(account_fleet.load_accounts()) if b.startswith(('agy_opus', 'agy_sonnet'))]
         # The cheapest sufficient candidate sits behind Claude's short five-hour window: a task that can wait waits for the reset.
-        deferred = self.plan(dict(task, can_wait_hours=2), usage, unavailable=no_argon)
+        deferred = self.plan(dict(task, can_wait_hours=2), usage, unavailable=['flash_high'] + no_argon)
         self.assertEqual(deferred['decision']['action'], 'defer')
 
         long_wait = self.usage(claude=[('five_hour', 3, 4), ('seven_day', 60, 100), ('weekly_fable', 100, 100)], codex=[('usage', 1, 121)])
@@ -406,17 +406,18 @@ class AllocatorTests(unittest.TestCase):
         # of pace costs more than behind pace, all else equal, instead of the 5-hour window scoring nothing.
         task = {'work_kind': 'exploration_forensics', 'difficulty': 'hard', 'expected_hours': 0.2,
                 'needs': {'local_only': True}}
-        # Same account, same everything, only the 5-hour pace differs: 90% used with 3h left (elapsed 2/5, pace
-        # line 40%) against 10% used (behind pace). The window's own price must follow the pace.
-        def sonnet_five_cost(five_used):
-            usage = self.usage(claude=[('five_hour', five_used, 3), ('seven_day', 60, 100), ('weekly_fable', 100, 100)],
-                               **{'claude-lab': [('five_hour', 10, 3), ('seven_day', 60, 100), ('weekly_fable', 100, 100)]})
+        # Same account, same everything, only the 5-hour pace differs: 30% left (70% used) with 3h left (elapsed 2/5,
+        # pace line 40% -> ahead of pace) against 90% left (10% used -> behind pace). The window's cost must follow pace.
+        def sonnet_five_cost(five_remaining):
+            usage = self.usage(claude=[('five_hour', five_remaining, 3), ('seven_day', 60, 100), ('weekly_fable', 100, 100)],
+                               **{'claude-lab': [('five_hour', 90, 3), ('seven_day', 60, 100), ('weekly_fable', 100, 100)]})
             row = self.rows(self.plan(task, usage))['sonnet55_high']
             self.assertFalse(row['excluded'], row)
             return next(w for w in row['economy']['windows'] if w['window'] == 'five_hour')['cost']
-        ahead_cost = sonnet_five_cost(90)
-        behind_cost = sonnet_five_cost(10)
+        ahead_cost = sonnet_five_cost(30)
+        behind_cost = sonnet_five_cost(90)
         self.assertGreater(ahead_cost, 0.0)
+        self.assertEqual(behind_cost, 0.0)
         self.assertGreater(ahead_cost, behind_cost)
 
     def test_constraints_and_validation(self):
@@ -745,7 +746,7 @@ class AllocatorTests(unittest.TestCase):
         usage = self.usage(claude=[('five_hour', 3, 1.0), ('seven_day', 60, 100), ('weekly_fable', 100, 100)], codex=[('usage', 1, 121)])
         task = {'work_kind': 'visual_analysis', 'difficulty': 'routine', 'expected_hours': 1, 'needs': {'visual': True}}
         no_argon = ['argon_high'] + [b for b in account_fleet.bundles(account_fleet.load_accounts()) if b.startswith(('agy_opus', 'agy_sonnet'))]
-        deferred = self.plan(dict(task, can_wait_hours=2), usage, unavailable=no_argon)
+        deferred = self.plan(dict(task, can_wait_hours=2), usage, unavailable=['flash_high'] + no_argon)
         wait_for = deferred['decision']['wait_for']
         window = next(w for w in usage['accounts'][wait_for['account']]['windows'] if w['id'] == wait_for['window'])
         self.assertAlmostEqual(window['seconds_until_reset'] / 3600, deferred['decision']['start_after_hours'], delta=0.1)
