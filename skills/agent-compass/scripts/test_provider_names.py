@@ -1012,16 +1012,26 @@ class PinIdentityMatchesBundle(unittest.TestCase):
                             copy.deepcopy(u_doc), self.at, unavailable=unavail, accounts=copy.deepcopy(fleet),
                             overrides=[], host_policy_config=hpol or None, read_local_state=bool(holds),
                         )
-                        self.assertEqual(p['choice'], 'b_b')
+                        # Clause 1 is about membership before availability filters, not the winning score.
+                        rows = {c['id']: c for c in p['ranking']}
+                        for bid in ('b_a', 'b_b'):
+                            self.assertNotIn('explicit model constraint', rows[bid]['excluded'])
+                        if state_name == 'discovery_unavailable':
+                            self.assertIn(a_row['discovery_unavailable'], rows['b_a']['excluded'])
+                        ready = {c['id'] for c in p['ranking'] if not c['excluded'] and not c['available_in_hours']}
+                        self.assertNotIn('b_a', ready)
+                        self.assertIn('b_b', ready, rows['b_b']['excluded'])
+                        self.assertIn(p['choice'], ready)
 
-            # Both can run: economy in the score decides (`codex` under recovery line beats `acct_a` over recovery line,
-            # even though `acct_a` advertises the bare `gpt-5.5` verbatim):
+            # When both can run, the bare advertised spelling must not remove the other account
+            # from scoring, even when the two accounts have different quota costs.
             both_fleet = two_acct_fleet(base_a, base_b)
             p_score = allocator.plan(
                 {'objective': 'x', 'profile': self.prof, 'expected_hours': 2.0, 'constraints': {'model': 'gpt-5.5'}},
                 copy.deepcopy(usage_a_expensive), self.at, accounts=copy.deepcopy(both_fleet), overrides=[], read_local_state=False,
             )
-            self.assertEqual(p_score['choice'], 'b_b')
+            eligible = {c['id'] for c in p_score['ranking'] if not c['excluded']}
+            self.assertTrue({'b_a', 'b_b'} <= eligible, eligible)
 
             # Neither can run (`b_a` marked unavailable by parent, `b_b` unchecked): `named_model_unavailable` lists EVERY named bundle:
             none_fleet = two_acct_fleet(base_a, dict(base_b, disabled=True))

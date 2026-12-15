@@ -7,6 +7,7 @@ import allocator
 import account_fleet
 import quota_overrides
 import quota_pools
+import usage_reading
 from router_test_support import isolated_router_state, usage_windows
 
 
@@ -53,15 +54,20 @@ class ResetPriorityTests(unittest.TestCase):
         effective = quota_pools.window_state('usage', spec['windows']['usage'], obs, spec, self.now, 24,
                                            expected_reset_at=self.now + timedelta(hours=2))
         self.assertEqual((effective['reset_hours'], effective['end_hours'], effective['remaining']), (2, 2, 90))
-        for hours in (120,):
-            later = quota_pools.window_state('usage', spec['windows']['usage'], obs, spec, self.now, 24,
-                                           expected_reset_at=self.now + timedelta(hours=hours))
-            self.assertEqual(later['reset_hours'], 100)
-        unknown = dict(obs, seconds_until_reset=None, resets_at=None)
-        fallback = quota_pools.window_state('usage', spec['windows']['usage'], unknown, spec, self.now, 24,
-                                          expected_reset_at=self.now + timedelta(hours=2))
-        self.assertTrue(fallback['known'])
-        self.assertEqual(fallback['reset_hours'], 2)
+        self.assertIsNone(quota_pools.after_reset(effective, spec['windows']['usage']['hours']))
+        # An absolute reset still bounds the horizon when the countdown is missing.
+        later = quota_pools.window_state('usage', spec['windows']['usage'], dict(obs, seconds_until_reset=None),
+                                        spec, self.now, 24, expected_reset_at=self.now + timedelta(hours=120))
+        self.assertEqual(later['reset_hours'], 100)
+
+        # A prediction is only a deadline (quota_overrides.expected_reset_time). Without a reset,
+        # a partially used window has an observed balance but no known current-cycle horizon.
+        unknown = usage_reading.window_state({'id': 'usage', 'used_pct': 10}, self.now)
+        self.assertEqual(unknown['observed_remaining_pct'], 90)
+        state = quota_pools.window_state('usage', spec['windows']['usage'], unknown, spec, self.now, 24,
+                                        expected_reset_at=self.now + timedelta(hours=2))
+        self.assertFalse(state['known'])
+        self.assertNotIn('reset_hours', state)
 
     def test_replenishment_retires_priority_and_expected_time_cannot_refill(self):
         rule = self.rule(3, stop_on_reset=True, reset_confirmation='replenishment',
