@@ -585,7 +585,7 @@ class DiscoveryTests(unittest.TestCase):
         decision = allocator.plan({'work_kind': 'code_implementation', 'expected_hours': .1}, usage, self.now,
                                   accounts=accounts, overrides=[], records=[], host_policy_config=None, read_local_state=False)
         row = next(c for c in decision['ranking'] if c['bundle'].get('launch_model') == launch)
-        self.assertNotIn('capacity_unknown', ' '.join(row['excluded']))
+        self.assertEqual(row['excluded'], [])
         over = axis_scores.five_axis_overlay(accounts, read_local_state=False)['accounts']['opencode-go']
         self.assertEqual(over['capacity_usd'], spec['capacity_usd'])
         self.assertFalse(over.get('capacity_unknown'))

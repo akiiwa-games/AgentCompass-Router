@@ -372,8 +372,9 @@ def stored_choices(document, accounts):
 
 def replayed_owners(bundles):
     """{id a release gave an auto bundle of one account (derive): the model that bundle is now}."""
-    return {b[key]: b.get('model') for b in (bundles or {}).values() if isinstance(b, dict) and b.get('auto')
-            for key in ('_v0_7_0_id', '_v0_7_20_id') if b.get(key)}
+    # The later release may have reassigned a v0.7.0 id when two names became one row.
+    return {b[key]: b.get('model') for key in ('_v0_7_0_id', '_v0_7_20_id')
+            for b in (bundles or {}).values() if isinstance(b, dict) and b.get('auto') and b.get(key)}
 
 
 def choice_for(choices, bundle, accounts, by_model, owners):
@@ -387,10 +388,10 @@ def choice_for(choices, bundle, accounts, by_model, owners):
     raw = bundle.get('launch_model') or bundle.get('model') or ''
     spelled, tag = _name_candidates(raw, accounts)[0], name_tag(raw)[1:]
     replayed = bundle.get('_v0_7_0_id'), bundle.get('_v0_7_20_id')
-    hits = [c for c in choices or () if c['id'] in replayed or (
-            owners.get(c['id'], bundle.get('model')) == bundle.get('model')
-            and c['effort'] == bundle.get('effort') and (by_model or c['harness'] == bundle.get('harness'))
-            and c['tag'] in (None, tag) and (c['key'] == bundle.get('model') or c['name'] == spelled))]
+    model = bundle.get('model')
+    hits = [c for c in choices or () if owners.get(c['id'], model) == model and (c['id'] in replayed or (
+            c['effort'] == bundle.get('effort') and (by_model or c['harness'] == bundle.get('harness'))
+            and c['tag'] in (None, tag) and (c['key'] == model or c['name'] == spelled)))]
     if not hits:
         return None, [], False
     values = {c['disabled'] for c in hits}
@@ -415,6 +416,30 @@ def account_choice(choices, account, bundle, accounts, by_model, owners):
     inherited, _, _ = choice_for(choices.get('pi'), bundle, accounts, False, {})
     # Setting a checkbox on the new account should leave the old account's stored choice intact.
     return inherited, [], False
+
+
+def _v0_7_20_ids(account, pending, owners):
+    """Replay the changed rows and their siblings in catalog order, before allocating any current ids."""
+    moved = {released_id: released_names.V0_7_20_SERVED[provider, raw]
+             for raw, _, _, _, released_id, _, provider, *_ in pending
+             if (provider, raw) in released_names.V0_7_20_SERVED}
+    if not moved:
+        return {}
+    # v0.7.20 checked the v0.7.0 owners against the rows as they were then, not as they are now.
+    previous_owners = {**owners, **moved}
+    affected = set(moved.values())
+    taken, ids = {}, {}
+    for raw, harness, _, effort, released_id, model, *_ in pending:
+        previous = previous_owners[released_id]
+        if previous not in affected:
+            continue
+        bid = auto_bundle_id(account, harness, previous, effort)
+        if taken.get(bid, raw) != raw or previous_owners.get(bid, previous) != previous:
+            bid += name_tag(raw)
+        taken[bid] = raw
+        ids[raw, harness, effort] = bid
+        owners[bid] = model
+    return ids
 
 
 def derive(accounts, catalog, now, overrides=None, seen=None, account_families=None, named=()):
@@ -511,22 +536,16 @@ def derive(accounts, catalog, now, overrides=None, seen=None, account_families=N
                                     reason, pair_harness, served, presets, options))
         owners = {released_id: model_name for _, _, _, _, released_id, model_name, *_ in pending}
 
-        def distinct_id(bid, raw, model_name):
-            # A previous spelling or another model's replayed id keeps its owner, as in v0.7.20.
-            taken = out['bundles'].get(account, {}).get(bid)
-            if (taken and taken['launch_model'] != raw) or owners.get(bid, model_name) != model_name:
-                return bid + name_tag(raw)
-            return bid
-
+        previous_ids = _v0_7_20_ids(account, pending, owners)
         for raw, harness, key, effort, released_id, model_name, provider, entry, profile, status, reason, pair_harness, \
                 served, presets, options in pending:
             replay = {'_v0_7_0_id': released_id}
-            previous = released_names.V0_7_20_SERVED.get((provider, raw))
-            if previous:
-                old = distinct_id(auto_bundle_id(account, harness, previous, effort), raw, model_name)
+            if old := previous_ids.get((raw, harness, effort)):
                 replay['_v0_7_20_id'] = old
-                owners[old] = model_name
-            bid = distinct_id(auto_bundle_id(account, harness, key, effort), raw, model_name)
+            bid = auto_bundle_id(account, harness, key, effort)
+            taken = out['bundles'].get(account, {}).get(bid)
+            if (taken and taken['launch_model'] != raw) or owners.get(bid, model_name) != model_name:
+                bid += name_tag(raw)
             availability, last = _availability(entry, raw, now, seen.get(bid))
             if availability == 'detected':
                 seen[bid] = now
