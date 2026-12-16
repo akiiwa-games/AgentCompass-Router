@@ -1808,6 +1808,35 @@ def rate_limit_windows(rate: dict) -> list[UsageWindow]:
     return windows
 
 
+def _codex_usage_details(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Sanitized extra-credit and spend-control status from ChatGPT's wham/usage response, or None."""
+    credits = payload.get("credits")
+    if not isinstance(credits, dict):
+        return None
+    if not any(k in credits for k in ("has_credits", "unlimited", "balance", "overage_limit_reached")):
+        return None
+    raw_balance = credits.get("balance")
+    balance: float | None = None
+    if isinstance(raw_balance, (int, float)) and not isinstance(raw_balance, bool):
+        balance = float(raw_balance) if math.isfinite(raw_balance) else None
+    elif isinstance(raw_balance, str) and raw_balance.strip():
+        try:
+            parsed = float(raw_balance.strip())
+            balance = parsed if math.isfinite(parsed) else None
+        except ValueError:
+            balance = None
+    spend_control = payload.get("spend_control")
+    spend_reached = bool(spend_control.get("reached")) if isinstance(spend_control, dict) else False
+    return {
+        "kind": "codex_credits",
+        "has_credits": credits.get("has_credits") is True,
+        "unlimited": credits.get("unlimited") is True,
+        "overage_limit_reached": credits.get("overage_limit_reached") is True,
+        "balance": balance,
+        "spend_control_reached": spend_reached,
+    }
+
+
 def fetch_codex_usage(account: CodexAccount) -> ProviderUsage:
     source_key = provider_credential_key(account.provider_id)
     status, payload = codex_authorized_json(CODEX_USAGE_URL, home=account.home)
@@ -1832,6 +1861,7 @@ def fetch_codex_usage(account: CodexAccount) -> ProviderUsage:
         backend_kind="subscription",
         billing="subscription",
         home=str(account.home),
+        usage_details=_codex_usage_details(payload),
     )
     cache_put_provider(result)
     return result
@@ -3260,6 +3290,7 @@ def fetch_pi_usage(provider_id: str = "pi") -> ProviderUsage:
         backend_kind="subscription",
         billing="subscription",
         home=str(home),
+        usage_details=_codex_usage_details(data),
     )
     cache_put_provider(result)
     return result

@@ -197,8 +197,9 @@ def plan(raw_task, usage, now=None, unavailable=(), records=None, accounts=None,
     candidates, eligible, system = candidate_ranking.rank(task, usage, policy, accounts, capabilities, now, unavailable, applied, records,
                                         host_policy_config, read_local_state=read_local_state,
                                         named_accounts=named_accounts)
-    # Metered last resort: only when no subscription bundle is eligible, re-rank with checked metered bundles admitted.
-    if not eligible and any(c['excluded'] == [candidate_eval.METERED_LAST_RESORT] for c in candidates):
+    # Metered / extra-credits last resort: only when no subscription bundle is eligible, re-rank with last-resort bundles admitted.
+    last_resort = (candidate_eval.METERED_LAST_RESORT, candidate_eval.EXTRA_CREDITS_LAST_RESORT)
+    if not eligible and any(c['excluded'] and all(r in last_resort for r in c['excluded']) for c in candidates):
         task['metered_fallback'] = True
         candidates, eligible, system = candidate_ranking.rank(task, usage, policy, accounts, capabilities, now, unavailable, applied,
                                             records, host_policy_config, read_local_state=read_local_state,
@@ -333,6 +334,8 @@ def plan(raw_task, usage, now=None, unavailable=(), records=None, accounts=None,
     decision['margin'] = margin
     if top.get('unreadable_warning') and top['unreadable_warning'] not in decision.get('warnings', ()):
         decision.setdefault('warnings', []).append(top['unreadable_warning'])
+    if top.get('extra_credits_warning') and top['extra_credits_warning'] not in decision.get('warnings', ()):
+        decision.setdefault('warnings', []).append(top['extra_credits_warning'])
     if top.get('data_errors'):
         for note in top.get('notes') or ():
             if str(note).startswith('data error:'):

@@ -22,6 +22,7 @@ import quota_overrides
 import quota_pools
 import task_intake
 import transfer_repo
+import usage_reading
 import worker_sessions
 import workspace_transfer
 from model_resolution import model_pin_problem, split_model_effort
@@ -30,6 +31,7 @@ from model_resolution import model_pin_problem, split_model_effort
 NEEDS_REPO_FILES_UNSENT = ("the classifier judged this work needs the repository's files (its profile) and the roll names no "
                            "--workspace: this worker runs remotely and would get the brief without the files")
 METERED_LAST_RESORT = 'metered access is a last resort'
+EXTRA_CREDITS_LAST_RESORT = 'subscription quota exhausted; extra credits available (last resort)'
 QUOTA_READING_UNAVAILABLE = 'quota reading unavailable (no current observation of any window of this account, so its spend cannot be priced)'
 # Round 15 (owner): every quota account has a weekly (long reset-period) window; one without is a surfaced data error, never
 # a 5-hour-only account whose spend goes unpriced.
@@ -54,7 +56,7 @@ CADENCE = 'cadence'
 # What only automatic routing is held to. A route the user names, and an explicit resume, reach past each:
 # dispatch_registry.prepare lifts these exclusions by value and does not wait for these windows (router-internals.md,
 # Pins). The account and model switches are lifted earlier too, for a named bundle (evaluate_bundle `user_named`).
-AUTOMATIC_ROUTING_EXCLUSIONS = (OUT_OF_AUTOMATIC_ROUTING, UNCHECKED)
+AUTOMATIC_ROUTING_EXCLUSIONS = (OUT_OF_AUTOMATIC_ROUTING, UNCHECKED, EXTRA_CREDITS_LAST_RESORT)
 AUTOMATIC_ROUTING_WAITS = (CADENCE,)
 FAST_WAIT_REFUSAL = 'this candidate must wait for a window reset, and fast mode is offered only to one that can start now'
 # A row that declares itself an advisor for the task's kind (`advisor_only`, `advisor_for`) reads a read-only review as
@@ -651,6 +653,7 @@ def evaluate_bundle(bundle, task, ctx):
     override_named = not pool and task.get('pinned_bundle') == bundle['id']
     past_full = {}      # window -> the rule's estimate this named route launches past
     estimate_warning = None     # a named route a free allowance's local estimate alone would hold (local_estimate_warning)
+    extra_credits_warning = None
     full_short = {}     # window -> the rule's estimate, refused or launched past (structured, for readers and tests)
     if not spec.get('unmetered'):
         def exclude_if_renewal_short(wid_k, wspec_k, st_k, unit_k, work_hours=None):
@@ -676,6 +679,11 @@ def evaluate_bundle(bundle, task, ctx):
 
         acct_usage = ctx['usage'].get('accounts', {}).get(bundle['account']) or {}
         acct_stale = acct_usage.get('status') == 'stale' or acct_usage.get('stale') is True
+        extra_credits_ok = usage_reading.extra_credits_available(acct_usage)
+        allow_extra_credits = bool(extra_credits_ok and (
+            user_named or pin_hit or task.get('pinned_bundle') == bundle['id']
+            or task.get('metered_fallback') or task.get('metered_ok')
+        ))
         latched = quota_pools.latched_windows(accounts, bundle['account'])
         latched_reset = quota_pools.latched_reset(accounts, bundle['account'])
         latched_long = False        # a long window at 0 until its latch ends: read, waited on, not unread
@@ -740,6 +748,14 @@ def evaluate_bundle(bundle, task, ctx):
                     (short_exclude if is_short else exclude)(floor_refusal)
                     continue
                 if state['known'] and state['remaining'] <= policy['safety_margin_pct']:
+                    if state['remaining'] <= 0 and extra_credits_ok and (observed or {}).get('rate_limited') is not True:
+                        if allow_extra_credits:
+                            extra_credits_warning = extra_credits_warning or usage_reading.extra_credits_warning(
+                                bundle['account'], acct_usage, wid)
+                            continue
+                        if not pool:
+                            exclude(EXTRA_CREDITS_LAST_RESORT)
+                            continue
                     exclude(f'{wid} has {state["remaining"]:.0f}% left, inside the {policy["safety_margin_pct"]}% reserve '
                             '(capacity unknown, so the need cannot be priced)')
                     continue
@@ -788,6 +804,15 @@ def evaluate_bundle(bundle, task, ctx):
                                                               step or 0.0, margin_pct)
                 elif empty or (step is not None and state['remaining'] - step < margin_pct
                                and not launches_past_full(wid, wspec, state, unit)):
+                    if state['remaining'] <= 0 and extra_credits_ok and (observed or {}).get('rate_limited') is not True:
+                        if allow_extra_credits:
+                            extra_credits_warning = extra_credits_warning or usage_reading.extra_credits_warning(
+                                bundle['account'], acct_usage, wid)
+                            five_window_states[wid] = (wspec, state, cap_usd_w, unit)
+                            continue
+                        if not pool:
+                            exclude(EXTRA_CREDITS_LAST_RESORT)
+                            continue
                     wait = state['reset_hours']
                     what = 'is empty' if empty else f'has {state["remaining"]:.0f}%, short of the ~{step:.1f}% the work needs,'
                     full = state.get('full', 100.0)
@@ -839,41 +864,48 @@ def evaluate_bundle(bundle, task, ctx):
                 estimate_warning = local_estimate_warning(bundle['account'], model, wid, state['remaining'], need,
                                                           policy['safety_margin_pct'])
             elif not pool and held_on_long:
-                wait = state['reset_hours']
-                full = state.get('full', 100.0)
-                if wait == float('inf'):
-                    task_exclude(floor_refusal or (
-                        f'{wid} has {state["remaining"]:.0f}% left; the work needs ~{need:.1f}% plus a {policy["safety_margin_pct"]}% margin '
-                        '(starter allowance does not reset)'))
-                elif launch_floor is not None and full <= launch_floor:
-                    task_exclude(floor_refusal or f'{wid}: launch floor ({launch_floor:g}%) reaches full capacity ({full:.0f}%)')
-                elif exclude_if_renewal_short(wid, wspec, state, unit):
-                    pass
-                elif (not below_floor and not (launch_floor is not None and state['remaining'] <= launch_floor)
-                      and launches_past_full(wid, wspec, state, unit)):
-                    pass
-                elif (not state.get('unstarted') and not state['stale'] and 0 < wait < float('inf')
-                      and wait >= state.get('natural_reset_hours', wait)
-                      and expires is not None and (expires - now).total_seconds() < (wait + hours) * 3600):
-                    task_exclude('subscription ends before the work would finish')
-                elif w_len is not None and (renewed := quota_pools.after_reset(
-                        state, w_len, holds=lambda r: (r['remaining'] - renewed_horizon(r, req_hours, req_hours * unit * context_burn) * unit * context_burn
-                                                       >= policy['safety_margin_pct']))) is not None:
-                    wait_reasons[wid] = (f'{wid} has {state["remaining"]:.0f}% left; the work needs ~{need:.1f}% plus a '
-                                         f'{policy["safety_margin_pct"]}% margin; it renews in {renewed["deferred_hours"]:.1f}h')
-                    state = renewed
-                    available_at, waiting_on = binding_wait(available_at, waiting_on, renewed['deferred_hours'], wid,
-                                                            waits)
-                    result['_five_long_wait'] = True        # a long window must renew first: no absorber of other work now
-                    h_before = renewed_horizon(renewed, req_hours, req_hours * unit * context_burn)
-                    need = h_before * unit * context_burn
-                    result['notes'].append(f'{wid} renews in {renewed["deferred_hours"]:.1f}h; start then '
-                                           + (refill_note(renewed).lstrip('; ') if renewed.get('members')
-                                              else '(assumes a full renewal)'))
+                if state['remaining'] <= 0 and extra_credits_ok and (observed or {}).get('rate_limited') is not True:
+                    if allow_extra_credits:
+                        extra_credits_warning = extra_credits_warning or usage_reading.extra_credits_warning(
+                            bundle['account'], acct_usage, wid)
+                    else:
+                        exclude(EXTRA_CREDITS_LAST_RESORT)
                 else:
-                    task_exclude(floor_refusal or (
-                        f'{wid} has {state["remaining"]:.0f}% left; the work needs ~{need:.1f}% plus a {policy["safety_margin_pct"]}% margin '
-                        f'and it resets in {state["reset_hours"] / 24:.1f} days'))
+                    wait = state['reset_hours']
+                    full = state.get('full', 100.0)
+                    if wait == float('inf'):
+                        task_exclude(floor_refusal or (
+                            f'{wid} has {state["remaining"]:.0f}% left; the work needs ~{need:.1f}% plus a {policy["safety_margin_pct"]}% margin '
+                            '(starter allowance does not reset)'))
+                    elif launch_floor is not None and full <= launch_floor:
+                        task_exclude(floor_refusal or f'{wid}: launch floor ({launch_floor:g}%) reaches full capacity ({full:.0f}%)')
+                    elif exclude_if_renewal_short(wid, wspec, state, unit):
+                        pass
+                    elif (not below_floor and not (launch_floor is not None and state['remaining'] <= launch_floor)
+                          and launches_past_full(wid, wspec, state, unit)):
+                        pass
+                    elif (not state.get('unstarted') and not state['stale'] and 0 < wait < float('inf')
+                          and wait >= state.get('natural_reset_hours', wait)
+                          and expires is not None and (expires - now).total_seconds() < (wait + hours) * 3600):
+                        task_exclude('subscription ends before the work would finish')
+                    elif w_len is not None and (renewed := quota_pools.after_reset(
+                            state, w_len, holds=lambda r: (r['remaining'] - renewed_horizon(r, req_hours, req_hours * unit * context_burn) * unit * context_burn
+                                                           >= policy['safety_margin_pct']))) is not None:
+                        wait_reasons[wid] = (f'{wid} has {state["remaining"]:.0f}% left; the work needs ~{need:.1f}% plus a '
+                                             f'{policy["safety_margin_pct"]}% margin; it renews in {renewed["deferred_hours"]:.1f}h')
+                        state = renewed
+                        available_at, waiting_on = binding_wait(available_at, waiting_on, renewed['deferred_hours'], wid,
+                                                                waits)
+                        result['_five_long_wait'] = True        # a long window must renew first: no absorber of other work now
+                        h_before = renewed_horizon(renewed, req_hours, req_hours * unit * context_burn)
+                        need = h_before * unit * context_burn
+                        result['notes'].append(f'{wid} renews in {renewed["deferred_hours"]:.1f}h; start then '
+                                               + (refill_note(renewed).lstrip('; ') if renewed.get('members')
+                                                  else '(assumes a full renewal)'))
+                    else:
+                        task_exclude(floor_refusal or (
+                            f'{wid} has {state["remaining"]:.0f}% left; the work needs ~{need:.1f}% plus a {policy["safety_margin_pct"]}% margin '
+                            f'and it resets in {state["reset_hours"] / 24:.1f} days'))
             elif not pool and exclude_if_renewal_short(wid, wspec, state, unit, work_hours=req_hours - h_before):
                 pass
             five_window_states[wid] = (wspec, state, cap_usd_w, unit)
@@ -1026,7 +1058,10 @@ def evaluate_bundle(bundle, task, ctx):
     if estimate_warning:
         result['estimate_warning'] = estimate_warning
         result['notes'].append(estimate_warning)
-    if (pool or (not task.get('disable_fast') and available_at is None)) and not result['excluded'] and not result.get('_five_long_wait'):
+    if extra_credits_warning:
+        result['extra_credits_warning'] = extra_credits_warning
+        result['notes'].append(extra_credits_warning)
+    if (pool or (not task.get('disable_fast') and available_at is None)) and not result['excluded'] and not result.get('_five_long_wait') and not extra_credits_warning:
         fast_info = ((info.get('five_axis') or {}).get('fast_mode')) or {}
         if fast_info.get('status') == 'ok' and fast_modes.supported(harness, model, info):
             f_price = float(fast_info.get('price_multiplier') or 2.0)

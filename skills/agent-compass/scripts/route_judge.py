@@ -401,8 +401,22 @@ def record_constraint(args, task=None, classified=None):
                 without_workspace=not getattr(args, '_from_roll', False),
             )
         )
+        extra_credits_warn = plan_row.get('extra_credits_warning') if plan_row is not None else None
+        if extra_credits_warn is None:
+            import quota_pools
+            acct_row = (usage.get('accounts') or {}).get(args.account) or {}
+            if usage_reading.extra_credits_available(acct_row):
+                zero_wid = next(
+                    (wid for wid, _, obs in quota_pools.applicable_windows(overlaid_spec, pin.model, acct_row, bundle, overlaid_accounts)
+                     if isinstance((obs or {}).get('remaining_pct_before_reset'), (int, float))
+                     and obs['remaining_pct_before_reset'] <= 0),
+                    None,
+                )
+                if zero_wid is not None:
+                    extra_credits_warn = usage_reading.extra_credits_warning(args.account, acct_row, zero_wid)
         warnings = [
             *([unreadable_warn] if unreadable_warn else []),
+            *([extra_credits_warn] if extra_credits_warn else []),
             *(f'{text}; launched because the user named it in this request'
               for text in automatic_routing_texts(bundle, accounts, cadence)),
             *warnings,

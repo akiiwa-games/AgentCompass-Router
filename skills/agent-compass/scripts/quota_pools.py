@@ -255,6 +255,8 @@ def below_launch_floor(window, observed, usage_row, now):
     active_reset = observed_reset(observed, now)
     if floor is not None and (observed or {}).get('rate_limited') is True and active_reset:
         return True
+    if usage_reading.extra_credits_available(usage_row) and (observed or {}).get('rate_limited') is not True:
+        return False
     fetched = parse_time(usage_row.get('fetched_at'))
     if (usage_row.get('status') != 'fresh' or usage_row.get('stale') is True or usage_row.get('available') is False
             or ('fetched_at' in usage_row and (fetched is None or not -60 <= (now - fetched).total_seconds() <= 900))):
@@ -463,6 +465,8 @@ def launch_blockers(bundle, accounts, usage, now, latched=None, records=None):
     found = []
     for wid, wspec, observed in applicable_windows(spec, model, row, bundle, accounts):
         observed = cycle_observation(wspec, observed, row, now)
+        if wid not in latched and usage_reading.extra_credits_available(row) and (observed or {}).get('rate_limited') is not True:
+            continue
         reset_label = (observed or {}).get('resets_at') or f"in {((observed or {}).get('seconds_until_reset') or 0) / 3600:.1f}h"
         reason = (wid in latched and latched_wait_text(accounts, bundle['account'], wid)) or window_refusal(
             wid, wspec, observed, row, now, latched) or (

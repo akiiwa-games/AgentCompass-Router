@@ -2540,7 +2540,8 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
                **({'warnings': warned} if (warned := [*([fast_note] if fast_note else []),
                                                        *(candidate[k] for k in ('capacity_warning', 'estimate_warning',
                                                                                 'fast_estimate_warning',
-                                                                                'unreadable_warning')
+                                                                                'unreadable_warning',
+                                                                                'extra_credits_warning')
                                                          if candidate.get(k))]) else {})}
         event(row, 'prepared', now)
         save(connection, row)

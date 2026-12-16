@@ -1054,6 +1054,18 @@ def account_cards() -> list[dict]:
             if free_unknown else
             plan_gap_text if plan_mode_b else None
         )
+        credits_details = usage_row.get("usage_details") if isinstance(usage_row.get("usage_details"), dict) else None
+        credits_note = None
+        if credits_details and credits_details.get("kind") == "codex_credits" and credits_details.get("has_credits"):
+            if usage_reading.extra_credits_available(usage_row):
+                bal = usage_reading.extra_credits_balance_text(usage_row)
+                credits_note = (
+                    _tr("额外额度：无限（订阅耗尽时可点名/兜底）")
+                    if bal == "unlimited"
+                    else _tr("额外额度：{0} credits（订阅耗尽时可点名/兜底）").format(bal or "?")
+                )
+            else:
+                credits_note = _tr("额外额度不可用（已达上限或余额为 0）")
         cards.append({"account": name, "label": spec.get("label") or account_label(name, account_family(name, row)),
                       "badge": text, "kind": kind,
                       "status": status, "status_reason": (row or {}).get("reason"), "retry_hold": bool(held),
@@ -1074,6 +1086,7 @@ def account_cards() -> list[dict]:
                       **({"local_spend_usd": local_spend} if local_spend else {}),
                       "usage_note": venice_usage.note(api_usage) if name in ('omp', 'dsh') else
                           free_note if free_note is not None else
+                          credits_note if credits_note is not None else
                           None if no_permission else
                           spent_text if metered_usd and not windows else
                           _tr("API 余额未提供，非无限额度") if spec.get('billing') == 'metered' and not windows else None,

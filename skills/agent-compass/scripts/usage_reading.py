@@ -253,6 +253,65 @@ def _metered_usd_details(details):
     return {'kind': 'metered_usd', 'spent_usd': float(spent), 'budget_usd': budget_usd}
 
 
+def _codex_credits_details(details):
+    """Sanitized Codex/Pi extra-credit status from a collector row, or None."""
+    if not isinstance(details, dict) or details.get('kind') != 'codex_credits':
+        return None
+    raw_balance = details.get('balance')
+    balance = None
+    if isinstance(raw_balance, (int, float)) and not isinstance(raw_balance, bool) and math.isfinite(raw_balance):
+        balance = float(raw_balance)
+    elif isinstance(raw_balance, str) and raw_balance.strip():
+        try:
+            parsed = float(raw_balance.strip())
+            balance = parsed if math.isfinite(parsed) else None
+        except ValueError:
+            balance = None
+    return {
+        'kind': 'codex_credits',
+        'has_credits': details.get('has_credits') is True,
+        'unlimited': details.get('unlimited') is True,
+        'overage_limit_reached': details.get('overage_limit_reached') is True,
+        'balance': balance,
+        'spend_control_reached': details.get('spend_control_reached') is True,
+    }
+
+
+def extra_credits_available(usage_row):
+    """True when a subscription account's reading reports spendable extra credits (e.g. Codex/Pi wham/usage)."""
+    details = _codex_credits_details((usage_row or {}).get('usage_details'))
+    if details is None:
+        return False
+    if not details['has_credits'] or details['overage_limit_reached'] or details['spend_control_reached']:
+        return False
+    if details['unlimited']:
+        return True
+    balance = details.get('balance')
+    return isinstance(balance, (int, float)) and math.isfinite(balance) and balance > 0
+
+
+def extra_credits_balance_text(usage_row):
+    """Human-readable remaining extra credits text ('unlimited' or formatted credit count), or None."""
+    details = _codex_credits_details((usage_row or {}).get('usage_details'))
+    if details is None or not details['has_credits']:
+        return None
+    if details['unlimited']:
+        return 'unlimited'
+    balance = details.get('balance')
+    if isinstance(balance, (int, float)) and math.isfinite(balance):
+        return f'{balance:,.1f}' if abs(balance) >= 10 else f'{balance:.2f}'.rstrip('0').rstrip('.')
+    return None
+
+
+def extra_credits_warning(account, usage_row, wid=None):
+    """Warning text when dispatching on a 0% subscription window backed by available extra credits."""
+    balance = extra_credits_balance_text(usage_row) or 'available'
+    win_part = f' {wid}' if wid else ''
+    bal_part = 'unlimited credits' if balance == 'unlimited' else f'balance: {balance} credits'
+    return (f'{account}{win_part} subscription window is exhausted (0% left); '
+            f'dispatching on extra credits ({bal_part})')
+
+
 def fleet_snapshot(fleet, path, names, now):
     """Include discovered quota owners before filtering the cache by execution account."""
     usage = usage_snapshot(path, names, now, quota_sources=provider_inventory.quota_sources(fleet),
@@ -356,7 +415,9 @@ def usage_snapshot(path=None, accounts=None, now=None, max_age_seconds=MAX_AGE_S
             **({'billing': row['billing']} if isinstance(row.get('billing'), str) else {}),
             **({'backend_kind': row['backend_kind']} if isinstance(row.get('backend_kind'), str) else {}),
             **({'summary': row['summary']} if metered_usd and isinstance(row.get('summary'), str) else {}),
-            **({'usage_details': _metered_usd_details(row.get('usage_details'))} if _metered_usd_details(row.get('usage_details')) else {}),
+            **({'usage_details': details_out}
+               if (details_out := (_metered_usd_details(row.get('usage_details'))
+                                   or _codex_credits_details(row.get('usage_details')))) else {}),
             # A Magpie pool's per-account readings, for display only (hover detail); routing uses the windows.
             **({'pool_members': details['members']} if isinstance(details := row.get('usage_details'), dict)
                and details.get('kind') == 'magpie_pool' and isinstance(details.get('members'), list) else {}),
