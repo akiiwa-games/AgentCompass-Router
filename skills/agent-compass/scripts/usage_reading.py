@@ -278,8 +278,14 @@ def _codex_credits_details(details):
 
 
 def extra_credits_available(usage_row):
-    """True when a subscription account's reading reports spendable extra credits (e.g. Codex/Pi wham/usage)."""
-    details = _codex_credits_details((usage_row or {}).get('usage_details'))
+    """True when a subscription account's fresh, available reading reports spendable extra credits."""
+    if not isinstance(usage_row, dict):
+        return False
+    if usage_row.get('available') is False or usage_row.get('stale') is True:
+        return False
+    if 'status' in usage_row and usage_row.get('status') != 'fresh':
+        return False
+    details = _codex_credits_details(usage_row.get('usage_details'))
     if details is None:
         return False
     if not details['has_credits'] or details['overage_limit_reached'] or details['spend_control_reached']:
@@ -303,11 +309,14 @@ def extra_credits_balance_text(usage_row):
     return None
 
 
-def extra_credits_warning(account, usage_row, wid=None):
-    """Warning text when dispatching on a 0% subscription window backed by available extra credits."""
+def extra_credits_warning(account, usage_row, wid=None, remaining_pct=None):
+    """Warning text when dispatching on an exhausted or low subscription window backed by available extra credits."""
     balance = extra_credits_balance_text(usage_row) or 'available'
     win_part = f' {wid}' if wid else ''
     bal_part = 'unlimited credits' if balance == 'unlimited' else f'balance: {balance} credits'
+    if isinstance(remaining_pct, (int, float)) and remaining_pct > 0:
+        return (f'{account}{win_part} subscription window is low ({remaining_pct:.0f}% left); '
+                f'dispatching on extra credits ({bal_part})')
     return (f'{account}{win_part} subscription window is exhausted (0% left); '
             f'dispatching on extra credits ({bal_part})')
 

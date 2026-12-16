@@ -1064,6 +1064,9 @@ def account_cards() -> list[dict]:
                     if bal == "unlimited"
                     else _tr("额外额度：{0} credits（订阅耗尽时可点名/兜底）").format(bal or "?")
                 )
+            elif (usage_row.get("available") is False or usage_row.get("stale") is True
+                  or usage_row.get("status") not in (None, "fresh")):
+                credits_note = _tr("额外额度读数已陈旧或不可用（路由不放行）")
             else:
                 credits_note = _tr("额外额度不可用（已达上限或余额为 0）")
         cards.append({"account": name, "label": spec.get("label") or account_label(name, account_family(name, row)),

@@ -933,6 +933,7 @@ EN = {
     'API 余额未提供，非无限额度': 'API balance not reported; not unlimited',
     '额外额度：无限（订阅耗尽时可点名/兜底）': 'Extra credits: unlimited (usable by name or as last resort when subscription is exhausted)',
     '额外额度：{0} credits（订阅耗尽时可点名/兜底）': 'Extra credits: {0} credits (usable by name or as last resort when subscription is exhausted)',
+    '额外额度读数已陈旧或不可用（路由不放行）': 'Extra credits reading is stale or unavailable (not admitted by routing)',
     '额外额度不可用（已达上限或余额为 0）': 'Extra credits unavailable (limit reached or zero balance)',
     '已刷新 Venice API 余额': 'Refreshed Venice API balance',
     '模型列表暂不可用（{0}）': 'Model list temporarily unavailable ({0})',

@@ -748,10 +748,11 @@ def evaluate_bundle(bundle, task, ctx):
                     (short_exclude if is_short else exclude)(floor_refusal)
                     continue
                 if state['known'] and state['remaining'] <= policy['safety_margin_pct']:
-                    if state['remaining'] <= 0 and extra_credits_ok and (observed or {}).get('rate_limited') is not True:
+                    if extra_credits_ok and (observed or {}).get('rate_limited') is not True:
+                        capacity_unpriced = True
                         if allow_extra_credits:
                             extra_credits_warning = extra_credits_warning or usage_reading.extra_credits_warning(
-                                bundle['account'], acct_usage, wid)
+                                bundle['account'], acct_usage, wid, remaining_pct=state['remaining'])
                             continue
                         if not pool:
                             exclude(EXTRA_CREDITS_LAST_RESORT)
@@ -804,10 +805,10 @@ def evaluate_bundle(bundle, task, ctx):
                                                               step or 0.0, margin_pct)
                 elif empty or (step is not None and state['remaining'] - step < margin_pct
                                and not launches_past_full(wid, wspec, state, unit)):
-                    if state['remaining'] <= 0 and extra_credits_ok and (observed or {}).get('rate_limited') is not True:
+                    if extra_credits_ok and (observed or {}).get('rate_limited') is not True:
                         if allow_extra_credits:
                             extra_credits_warning = extra_credits_warning or usage_reading.extra_credits_warning(
-                                bundle['account'], acct_usage, wid)
+                                bundle['account'], acct_usage, wid, remaining_pct=state['remaining'])
                             five_window_states[wid] = (wspec, state, cap_usd_w, unit)
                             continue
                         if not pool:
@@ -864,10 +865,10 @@ def evaluate_bundle(bundle, task, ctx):
                 estimate_warning = local_estimate_warning(bundle['account'], model, wid, state['remaining'], need,
                                                           policy['safety_margin_pct'])
             elif not pool and held_on_long:
-                if state['remaining'] <= 0 and extra_credits_ok and (observed or {}).get('rate_limited') is not True:
+                if extra_credits_ok and (observed or {}).get('rate_limited') is not True:
                     if allow_extra_credits:
                         extra_credits_warning = extra_credits_warning or usage_reading.extra_credits_warning(
-                            bundle['account'], acct_usage, wid)
+                            bundle['account'], acct_usage, wid, remaining_pct=state['remaining'])
                     else:
                         exclude(EXTRA_CREDITS_LAST_RESORT)
                 else:
@@ -1061,7 +1062,9 @@ def evaluate_bundle(bundle, task, ctx):
     if extra_credits_warning:
         result['extra_credits_warning'] = extra_credits_warning
         result['notes'].append(extra_credits_warning)
-    if (pool or (not task.get('disable_fast') and available_at is None)) and not result['excluded'] and not result.get('_five_long_wait') and not extra_credits_warning:
+    if ((pool or (not task.get('disable_fast') and available_at is None))
+            and not result['excluded'] and not result.get('_five_long_wait')
+            and (not extra_credits_warning or (override_named and bool(task.get('force_fast'))))):
         fast_info = ((info.get('five_axis') or {}).get('fast_mode')) or {}
         if fast_info.get('status') == 'ok' and fast_modes.supported(harness, model, info):
             f_price = float(fast_info.get('price_multiplier') or 2.0)
@@ -1097,7 +1100,7 @@ def evaluate_bundle(bundle, task, ctx):
                     f_step = h_bef * f_unit
                     f_per = min(max(0.0, f_econ_h - h_bef), w_l) * f_unit
                     _, fl_pct, mg_pct = quota_pools.short_window_limits(spec, wid, policy, now)
-                    if st['remaining'] <= fl_pct:
+                    if st['remaining'] <= fl_pct and not (named_fast and extra_credits_ok):
                         fast_ok = False
                         break
                     if st['remaining'] - f_step < mg_pct or full - f_per < mg_pct:

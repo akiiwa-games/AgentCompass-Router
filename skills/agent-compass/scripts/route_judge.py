@@ -402,18 +402,21 @@ def record_constraint(args, task=None, classified=None):
             )
         )
         extra_credits_warn = plan_row.get('extra_credits_warning') if plan_row is not None else None
-        if extra_credits_warn is None:
+        if extra_credits_warn is None and plan_row is None:
             import quota_pools
             acct_row = (usage.get('accounts') or {}).get(args.account) or {}
             if usage_reading.extra_credits_available(acct_row):
-                zero_wid = next(
-                    (wid for wid, _, obs in quota_pools.applicable_windows(overlaid_spec, pin.model, acct_row, bundle, overlaid_accounts)
+                margin = float((overlaid_accounts.get('policy') or {}).get('safety_margin_pct') or 0)
+                low_win = next(
+                    ((wid, obs['remaining_pct_before_reset'])
+                     for wid, _, obs in quota_pools.applicable_windows(overlaid_spec, pin.model, acct_row, bundle, overlaid_accounts)
                      if isinstance((obs or {}).get('remaining_pct_before_reset'), (int, float))
-                     and obs['remaining_pct_before_reset'] <= 0),
+                     and obs['remaining_pct_before_reset'] <= margin),
                     None,
                 )
-                if zero_wid is not None:
-                    extra_credits_warn = usage_reading.extra_credits_warning(args.account, acct_row, zero_wid)
+                if low_win is not None:
+                    extra_credits_warn = usage_reading.extra_credits_warning(
+                        args.account, acct_row, low_win[0], remaining_pct=low_win[1])
         warnings = [
             *([unreadable_warn] if unreadable_warn else []),
             *([extra_credits_warn] if extra_credits_warn else []),
