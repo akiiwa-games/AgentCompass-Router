@@ -12,10 +12,12 @@ The tool stays in its own repository and is found here at run time, never config
 - `read_usage` / `usage_windows`: the tool's background `usage --if-running`, the allowance page's two windows
   (`current`, `weekly`) in percent with their reset times, read like any other account's windows by the usage
   collector. When a bridge is stopped it keeps the last reading with its time (`usage_core.mark_surface_down`) so the
-  account stays routable (`account_state.SURFACE_DOWN`); for a non-auth transient error, missing reading or stale
-  reading outside cooldown, `read_usage(..., start_if_stopped=True)` runs one silent headless probe
-  (`GEMINI_WEB_HEADLESS=1`, no window, no focus steal) and stops the bridge it started (`stop_bridge`). A task run also
-  starts the bridge and reads the allowance at its end (`run`).
+  account stays routable (`account_state.SURFACE_DOWN`). Only the background periodic collector explicitly opts into
+  `read_usage(..., start_if_stopped=True)` for a non-auth transient error, missing reading or stale reading outside
+  cooldown: it verifies bridge status and account lock before starting, runs one silent headless probe
+  (`GEMINI_WEB_HEADLESS=1`, no window, no focus steal), and stops only a headless bridge this call started with no
+  concurrent owner (`stop_bridge`). Synchronous `roll` reads (`decision_reading`) and tray manual refreshes stay
+  `--if-running` only. A task run also starts the bridge and reads the allowance at its end (`run`).
 
 A launch (`prepare`, from roll) writes the prompt and the run's facts into a run directory and hands the parent one
 command (`agentcompass gemini-task run --run <dir>`), which sends the prompt once, waits for the task, applies the files
@@ -183,6 +185,62 @@ def list_accounts(environ=None, home=None):
     return [router_account(n) for n in answer.get('accounts') or [] if isinstance(n, str) and n]
 
 
+def _pid_alive(pid):
+    """True when `pid` is a running process on this host."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5           # access denied -> live process
+        try:
+            code = wintypes.DWORD()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value == 259)
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def bridge_status(account, environ=None, home=None):
+    """Read-only bridge readiness (`gemini_app.py status --account <name>`), or None when the query fails."""
+    try:
+        answer, _ = _tool(['status', '--account', account_name(account)], STOP_SECONDS, environ, home)
+    except ToolNotStarted:
+        raise
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return answer if isinstance(answer, dict) and isinstance(answer.get('bridge'), dict) else None
+
+
+def _account_lock_active(status_answer, account):
+    """True when another `gemini_app` process currently holds this account's lock file."""
+    runs = (status_answer or {}).get('runs')
+    if not isinstance(runs, str) or not runs.strip():
+        return False
+    lock_file = Path(runs).parent / 'locks' / f"gemini_app-{account_name(account) or 'default'}.lock"
+    if not lock_file.is_file():
+        return False
+    try:
+        doc = json.loads(lock_file.read_text(encoding='utf-8'))
+        pid = int(doc.get('pid'))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+    return _pid_alive(pid)
+
+
 def stop_bridge(account, environ=None, home=None):
     """Stop a bridge temporarily started for a usage probe (`gemini_web.py stop --account <name>`), without a window."""
     tool, python = tool_dir(home, environ), python_for_tool(environ)
@@ -202,28 +260,45 @@ def stop_bridge(account, environ=None, home=None):
 
 def read_usage(account, environ=None, home=None, *, start_if_stopped=False):
     """The tool's background reading of the account's allowance page: with `start_if_stopped=False` (default) passes
-    `--if-running` and returns `bridge_stopped` without starting a stopped bridge; with `start_if_stopped=True` runs
-    without `--if-running` under `GEMINI_WEB_HEADLESS=1` (no window, no focus steal) and stops the bridge via
-    `stop_bridge` when this call started it or failed after starting the tool."""
+    `--if-running` and returns `bridge_stopped` without starting a stopped bridge; with `start_if_stopped=True` checks
+    bridge status and account lock first, falls back to `--if-running` if already running, otherwise runs without
+    `--if-running` under `GEMINI_WEB_HEADLESS=1` (no window, no focus steal) and stops the bridge via `stop_bridge`
+    only when post-probe status confirms a headless bridge with no concurrent account lock."""
     probe = ['--probe-task'] if (owner_hold(account) or {}).get('status') == 'dialog_required' else []
     if not start_if_stopped:
         answer, _ = _tool(['usage', '--account', account_name(account), '--if-running', *probe],
                           USAGE_SECONDS, environ, home)
         return answer
     probe_env = {**(os.environ if environ is None else environ), 'GEMINI_WEB_HEADLESS': '1'}
+    before = bridge_status(account, environ=probe_env, home=home)
+    if before is None:
+        return {'status': 'bridge_stopped'}
+    if _account_lock_active(before, account):
+        return {'status': 'account_busy'}
+    if before['bridge'].get('running'):
+        answer, _ = _tool(['usage', '--account', account_name(account), '--if-running', *probe],
+                          USAGE_SECONDS, environ, home)
+        return answer
     answer = None
-    started_tool = False
+    failed = False
     try:
         answer, _ = _tool(['usage', '--account', account_name(account), *probe], USAGE_SECONDS, probe_env, home)
         return answer
     except ToolNotStarted:
         raise
     except Exception:
-        started_tool = True
+        failed = True
         raise
     finally:
-        if started_tool or (isinstance(answer, dict) and answer.get('bridge_started') is True):
-            stop_bridge(account, environ=probe_env, home=home)
+        explicit = answer.get('bridge_started') if isinstance(answer, dict) else None
+        if explicit is not False and (failed or answer is not None):
+            after = bridge_status(account, environ=probe_env, home=home)
+            if after is not None:
+                bridge = after['bridge']
+                if bridge.get('running') and bridge.get('headless') is True and not _account_lock_active(after, account):
+                    stop_bridge(account, environ=probe_env, home=home)
+            elif explicit is True:
+                stop_bridge(account, environ=probe_env, home=home)
 
 
 # ---- owner holds ---------------------------------------------------------------------------------------------------

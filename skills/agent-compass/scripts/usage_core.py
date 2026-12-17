@@ -2807,11 +2807,12 @@ def put_gemini_app_reading(provider_id: str, answer: dict[str, Any]) -> None:
         cache_put_provider(result)
 
 
-def fetch_gemini_app_usage(provider_id: str) -> ProviderUsage:
+def fetch_gemini_app_usage(provider_id: str, *, allow_self_heal: bool = False) -> ProviderUsage:
     """The Gemini app's usage windows of one gemini-web bridge account (gemini_task.read_usage). Reads with
-    `--if-running` first; on `bridge_stopped`, triggers one silent headless probe when the account has a non-auth
-    transient error, no reading, or a stale reading past `GEMINI_APP_STALE_PROBE_AFTER_SECONDS` (outside cooldown).
-    Auth failures (`login_required`, `dialog_required`, `approval_required`) and owner holds never trigger self-heal."""
+    `--if-running` first; on `bridge_stopped`, only when `allow_self_heal=True` (opted in by the background periodic
+    collector) triggers one silent headless probe when the account has a non-auth transient error, no reading, or a
+    stale reading past `GEMINI_APP_STALE_PROBE_AFTER_SECONDS` (outside cooldown). Auth failures (`login_required`,
+    `dialog_required`, `approval_required`) and owner holds never trigger self-heal."""
     task = _gemini_task()
     try:
         answer = task.read_usage(provider_id)
@@ -2827,7 +2828,7 @@ def fetch_gemini_app_usage(provider_id: str) -> ProviderUsage:
         if isinstance(raw, dict) and raw.get("credential_key") != key:
             raw = None
         kept = cache_get_provider(provider_id, cache=cache)
-        if _should_self_heal_gemini_app(provider_id, key, raw, kept, cache, time.time()):
+        if allow_self_heal and _should_self_heal_gemini_app(provider_id, key, raw, kept, cache, time.time()):
             probed = True
             try:
                 answer = task.read_usage(provider_id, start_if_stopped=True)
@@ -3935,16 +3936,21 @@ def record_usage_attempt(
     update_usage_cache(update)
 
 
-def fetch_all(providers: list[str], *, force: bool = False) -> list[ProviderUsage]:
+def fetch_all(providers: list[str], *, force: bool = False, allow_gemini_self_heal: bool = False) -> list[ProviderUsage]:
     """Collect and cache usage directly across the requested providers."""
     try:
         refresh_local_activity()
     except Exception:
         pass
-    return collect_local_usage(providers, force=force)
+    return collect_local_usage(providers, force=force, allow_gemini_self_heal=allow_gemini_self_heal)
 
 
-def collect_local_usage(providers: list[str], *, force: bool = False) -> list[ProviderUsage]:
+def collect_local_usage(
+    providers: list[str],
+    *,
+    force: bool = False,
+    allow_gemini_self_heal: bool = False,
+) -> list[ProviderUsage]:
     """One account-scoped collection/cache lane."""
     out = []
     polled = {}
@@ -4028,7 +4034,7 @@ def collect_local_usage(providers: list[str], *, force: bool = False) -> list[Pr
                 elif pid == 'antigravity':
                     item = fetch_antigravity_usage()
                 elif _gemini_task().is_account(pid):
-                    item = fetch_gemini_app_usage(pid)
+                    item = fetch_gemini_app_usage(pid, allow_self_heal=allow_gemini_self_heal)
                 else:
                     continue
                 if isinstance(item.usage_details, dict) and item.usage_details.get('query') == 'no_permission':
