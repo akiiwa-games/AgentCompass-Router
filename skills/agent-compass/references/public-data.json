@@ -1,7 +1,7 @@
 {
-  "schema_version": 12,
-  "version": "4762f331dada",
-  "published_at": "2026-12-17T07:55:35Z",
+  "schema_version": 13,
+  "version": "83428dced69f",
+  "published_at": "2026-12-17T08:03:00Z",
   "files": {
     "accounts.json": {
       "sha256": "1827b04b1a9b40dfe6f1f7a5f6e42ea1eb11a7a21f4bb5fe52d2afbaa1df1b03",
