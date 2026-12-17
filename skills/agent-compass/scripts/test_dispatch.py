@@ -2497,6 +2497,48 @@ class RollTests(unittest.TestCase):
                 self.assertIsNone(result['worker'].get('exit'))
                 self.assertIn('4242', result.get('next', ''))
 
+    def test_no_daemon_opencode_cli_uses_v25_flags_without_dir_or_variant(self):
+        import roll
+        (self.root / 'paseo-opencode').mkdir()
+        (self.root / 'paseo-opencode' / 'config.json').write_text(json.dumps({
+            'agents': {'providers': {'opencode-go': {'extends': 'opencode'}}}}))
+        cases = (
+            ('opencode-go without effort',
+             {'provider': 'opencode-go', 'harness': 'opencode', 'account': 'opencode-go',
+              'model': 'muse-ember-1.1', 'launch_model': 'opencode-go/muse-ember-1.1'},
+             ['opencode', 'run', '-m', 'opencode-go/muse-ember-1.1', '--auto']),
+            ('bare opencode model with effort rides as model#variant',
+             {'provider': 'opencode', 'harness': 'opencode', 'account': 'opencode',
+              'model': 'deepseek-v4.1-flash-free', 'effort': 'high'},
+             ['opencode', 'run', '-m', 'opencode/deepseek-v4.1-flash-free#high', '--auto']),
+        )
+        for label, bundle, expected_argv in cases:
+            calls = []
+
+            class Process:
+                pid = 4243
+                poll = staticmethod(lambda: None)
+
+                def __init__(self, command, stdin=None, stdout=None, cwd=None, **_):
+                    calls.append({'argv': worker_argv(command), 'cwd': cwd,
+                                  'stdin': stdin.read().decode() if hasattr(stdin, 'read') else None})
+                    stdout.write(b'worker reply')
+
+            decision = dict(stage='plan', choice=f'auto:{bundle["account"]}:opencode:{bundle["model"]}',
+                            selected_bundle=dict(bundle, bundle_id='oc_test'), decision={'action': 'start'})
+            with self.subTest(label), cli_on_path('opencode'), patch.object(roll, 'CLI_RUNS_DIR', self.root / 'runs'), \
+                    patch.object(roll.subprocess, 'Popen', Process), \
+                    patch.object(flow, 'host_call', side_effect=AssertionError('no Paseo')):
+                (result, code), _ = self.roll(decision, parent='', parent_id='parent-a', parent_host='paseo',
+                                              env={'PASEO_HOME': str(self.root / 'paseo-opencode')})
+                self.assertEqual((result['launched'], code), (True, 0))
+                prompt = self.assert_worker_prompt(result, parent='parent-a')
+                self.assertEqual(calls[0]['argv'], expected_argv + [prompt])
+                self.assertNotIn('--dir', calls[0]['argv'])
+                self.assertNotIn('--variant', calls[0]['argv'])
+                self.assertEqual(calls[0]['cwd'], str(Path.cwd()))
+                self.assertIsNone(calls[0]['stdin'])
+
     def test_no_daemon_and_no_cli_does_not_launch(self):
         import roll
         decision = dict(stage='plan', choice='x', selected_bundle={'provider': 'acp', 'account': 'x', 'model': 'm'},

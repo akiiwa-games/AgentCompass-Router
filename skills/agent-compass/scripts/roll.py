@@ -73,8 +73,8 @@ CLI_RUNS = {
     'grok': ('grok', lambda model, effort, cwd, fast=False: ['--always-approve', '-m', model,
                                                            *(['--reasoning-effort', effort] if effort else []), '--cwd', cwd]),
     'opencode': ('opencode', lambda model, effort, cwd, fast=False: [
-        'run', '-m', model if '/' in model else f'opencode/{model}',
-        *(['--variant', effort] if effort else []), '--dir', cwd]),
+        # opencode >= 2.5 dropped --dir/--variant: the process already runs in cwd, effort rides as model#variant.
+        'run', '-m', (model if '/' in model else f'opencode/{model}') + (f'#{effort}' if effort else ''), '--auto']),
 }
 PROMPT_ARGUMENT = ('antigravity-resilient', 'opencode')
 PROMPT_FILE = ('grok',)
