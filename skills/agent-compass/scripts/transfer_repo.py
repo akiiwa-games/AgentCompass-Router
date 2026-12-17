@@ -1,7 +1,8 @@
 """The user's private transfer repository as a way for a commit of this machine to reach a runner on a computer of its own.
 
 The transfer repository is the user's local setting (the tray's "private transfer repository": `transfer_repo` of
-`dot-plugin.json` in the state directory, or `DOT_TRANSFER_REPO`), a GitHub repository `owner/name`. Without it nothing
+`transfer-repo.json` in the state directory, falling back to legacy `dot-plugin.json`, or `DOT_TRANSFER_REPO`), a
+GitHub repository `owner/name`. Without it nothing
 here runs. With it, a commit that no stranger can fetch reaches a runner whose declared abilities read that repository
 (`workspace_access.transfer_repository` in accounts.json; workspace_transfer.transfer is the rule):
 
@@ -50,6 +51,11 @@ import workspace_transfer
 
 REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+')
 BRANCH_PREFIX = 'agentcompass/'
+CONFIG_FILE = 'transfer-repo.json'
+LEGACY_CONFIG_FILE = 'dot-plugin.json'
+PROBE_FILE = 'transfer-repo-probe.json'
+AUTO_DISCOVER_NAMES = ('dot-transfer', 'agentcompass-transfer')
+AUTO_DISCOVER_COOLDOWN_SECONDS = 3600
 # How long a pushed branch stays when its task is never collected. A Dot task holds a lease of about an hour and is
 # retried up to three times (dot-subagent SKILL.md, Outcomes), each attempt fetching the parts again; a day covers that
 # with a queue in front of it.
@@ -112,16 +118,176 @@ def _records():
     return out
 
 
-def configured():
+def config_path(base=None):
+    return (Path(base).expanduser() if base is not None else state_dir()) / CONFIG_FILE
+
+
+def legacy_config_path(base=None):
+    return (Path(base).expanduser() if base is not None else state_dir()) / LEGACY_CONFIG_FILE
+
+
+def _read_json_dict(path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def configured_source(base=None, environ=None):
+    """Return `(repo, source)` without any network call or file write.
+
+    `source` is one of:
+    - `'env'`: `DOT_TRANSFER_REPO` names a valid `owner/name`.
+    - `'config'`: `transfer-repo.json` holds a valid `owner/name`.
+    - `'cleared'`: `transfer-repo.json` explicitly sets `transfer_repo` to empty (user turned transfer off).
+    - `'legacy'`: `transfer-repo.json` has no `transfer_repo` entry yet, and legacy `dot-plugin.json` holds a valid one.
+    - `'none'`: no valid repository is configured.
+    """
+    env = os.environ if environ is None else environ
+    env_value = env.get('DOT_TRANSFER_REPO')
+    if isinstance(env_value, str) and REPO.fullmatch(env_value.strip()):
+        return env_value.strip(), 'env'
+    cfg = _read_json_dict(config_path(base))
+    if cfg is not None and 'transfer_repo' in cfg:
+        raw = cfg.get('transfer_repo')
+        clean = raw.strip() if isinstance(raw, str) else ''
+        if not clean:
+            return None, 'cleared'
+        return (clean, 'config') if REPO.fullmatch(clean) else (None, 'none')
+    legacy = _read_json_dict(legacy_config_path(base))
+    if legacy is not None:
+        raw = legacy.get('transfer_repo')
+        clean = raw.strip() if isinstance(raw, str) else ''
+        if REPO.fullmatch(clean):
+            return clean, 'legacy'
+    return None, 'none'
+
+
+def configured(base=None, environ=None):
     """The configured transfer repository `owner/name`, or None. A value that is not a GitHub `owner/name` is None."""
-    value = os.environ.get('DOT_TRANSFER_REPO')
-    if not value:
-        try:
-            value = json.loads((state_dir() / 'dot-plugin.json').read_text(encoding='utf-8')).get('transfer_repo')
-        except (OSError, ValueError, AttributeError):
-            value = None
-    value = value.strip() if isinstance(value, str) else ''
-    return value if REPO.fullmatch(value) else None
+    return configured_source(base=base, environ=environ)[0]
+
+
+def save_configured(repo, base=None):
+    """Persist `transfer_repo` atomically into `transfer-repo.json` (empty string records an explicit clear)."""
+    clean = repo.strip() if isinstance(repo, str) else ''
+    path = config_path(base)
+    with override_store.locked(path):
+        existing = _read_json_dict(path) or {}
+        existing['transfer_repo'] = clean
+        override_store.write(path, existing)
+    return clean
+
+
+def migrate_legacy_config(base=None):
+    """Copy a legacy `dot-plugin.json` `transfer_repo` into `transfer-repo.json` once; return migrated repo or None."""
+    repo, source = configured_source(base=base, environ={})
+    if source != 'legacy' or not repo:
+        return None
+    save_configured(repo, base=base)
+    return repo
+
+
+def discover_private_repo(run=None, workspaces=()):
+    """Read-only lookup via `gh` for an existing private transfer repository owned by the signed-in user.
+
+    Never creates a remote repository and never runs on the routing hot path. Returns a dict with `status` in
+    (`found`, `not_found`, `ambiguous`, `gh_unavailable`, `gh_unauthenticated`, `error`), `repo`, and `candidates`.
+    """
+    run = gh if run is None else run
+    code, out, err = run(
+        'repo', 'list', '--visibility', 'private',
+        '--json', 'nameWithOwner,name,isPrivate,visibility',
+        '--limit', '100',
+    )
+    if code == 127:
+        return {'status': 'gh_unavailable', 'repo': None, 'candidates': [], 'detail': (err or 'gh is not installed').strip()[:200]}
+    if code != 0:
+        detail = (err or out).strip()[:200] or f'gh exit {code}'
+        low = detail.lower()
+        status = 'gh_unauthenticated' if any(tok in low for tok in ('auth login', 'not logged', 'authentication', 'no oauth token', 'gh auth')) else 'error'
+        return {'status': status, 'repo': None, 'candidates': [], 'detail': detail}
+    try:
+        items = json.loads(out)
+    except ValueError:
+        return {'status': 'error', 'repo': None, 'candidates': [], 'detail': 'gh repo list returned invalid JSON'}
+    if not isinstance(items, list):
+        return {'status': 'error', 'repo': None, 'candidates': [], 'detail': 'gh repo list returned non-list JSON'}
+    workspace_dirs = [str(Path(w)) for w in (workspaces or ()) if w]
+    candidates = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get('isPrivate') is not True:
+            continue
+        vis = item.get('visibility')
+        if vis is not None and str(vis).strip().upper() != 'PRIVATE':
+            continue
+        name = str(item.get('name') or '').strip().lower()
+        if name not in AUTO_DISCOVER_NAMES:
+            continue
+        full = str(item.get('nameWithOwner') or '').strip()
+        if not REPO.fullmatch(full) or full.lower() in seen:
+            continue
+        if any(own_remote(ws, full) is not False for ws in workspace_dirs):
+            continue
+        seen.add(full.lower())
+        candidates.append(full)
+    if len(candidates) == 1:
+        return {'status': 'found', 'repo': candidates[0], 'candidates': candidates}
+    if len(candidates) > 1:
+        return {'status': 'ambiguous', 'repo': None, 'candidates': candidates}
+    return {'status': 'not_found', 'repo': None, 'candidates': []}
+
+
+def ensure_configured(run=None, workspaces=(), base=None, environ=None, dry_run=False, allow_network=True):
+    """Migrate a legacy setting or auto-claim a unique existing private transfer repo (off the routing hot path)."""
+    repo, source = configured_source(base=base, environ=environ)
+    if source in ('env', 'config'):
+        return {'action': 'configured', 'repo': repo, 'source': source}
+    if source == 'cleared':
+        return {'action': 'cleared', 'repo': None, 'source': 'cleared'}
+    if source == 'legacy':
+        if not dry_run:
+            save_configured(repo, base=base)
+        return {'action': 'would_migrate' if dry_run else 'migrated', 'repo': repo,
+                'source': 'legacy' if dry_run else 'config'}
+    if not allow_network:
+        return {'action': 'not_configured', 'repo': None, 'source': 'none'}
+    found = discover_private_repo(run=run, workspaces=workspaces)
+    if found['status'] == 'found' and found['repo']:
+        if not dry_run:
+            save_configured(found['repo'], base=base)
+        return {'action': 'would_claim' if dry_run else 'claimed', 'repo': found['repo'],
+                'source': 'none' if dry_run else 'config', 'candidates': found['candidates']}
+    return {'action': found['status'], 'repo': None, 'source': 'none',
+            'candidates': found.get('candidates', []), 'detail': found.get('detail')}
+
+
+def maintain(run=None, workspaces=(), base=None, environ=None, now=None, cooldown=AUTO_DISCOVER_COOLDOWN_SECONDS):
+    """Low-frequency background maintenance for the tray collector tick: migrate legacy config or probe `gh`."""
+    repo, source = configured_source(base=base, environ=environ)
+    if source in ('env', 'config', 'cleared'):
+        return {'action': 'configured' if repo else 'cleared', 'repo': repo, 'source': source}
+    if source == 'legacy':
+        save_configured(repo, base=base)
+        return {'action': 'migrated', 'repo': repo, 'source': 'config'}
+    now = time.time() if now is None else float(now)
+    root = Path(base).expanduser() if base is not None else state_dir()
+    probe = root / PROBE_FILE
+    last = _read_json_dict(probe) or {}
+    last_at = last.get('at')
+    if isinstance(last_at, (int, float)) and now - float(last_at) < cooldown:
+        return {'action': 'cooldown', 'repo': None, 'source': 'none'}
+    result = ensure_configured(run=run, workspaces=workspaces, base=base, environ=environ, dry_run=False, allow_network=True)
+    try:
+        with override_store.locked(probe):
+            override_store.write(probe, {'at': now, 'action': result.get('action'), 'repo': result.get('repo')})
+    except OSError:
+        pass
+    return result
 
 
 def gh(*args, timeout=GH_SECONDS):

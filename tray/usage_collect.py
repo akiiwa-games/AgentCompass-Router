@@ -25,6 +25,10 @@ def main(argv: list[str] | None = None) -> int:
     code = usage_collector.main(["--once", *(sys.argv[1:] if argv is None else argv)])
     try:
         import transfer_repo
+        try:
+            transfer_repo.maintain()
+        except Exception as error:
+            sys.stderr.write(f"transfer maintain: {type(error).__name__}\n")
         transfer_repo.sweep()
     except Exception as error:      # its own failure is said here and leaves the collection's answer alone
         sys.stderr.write(f"transfer sweep: {type(error).__name__}\n")

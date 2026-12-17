@@ -34,6 +34,10 @@ RETRY_SECONDS = 20 * 60
 MAX_TRIES = 4
 SLOW_RETRY_SECONDS = 6 * 60 * 60   # after MAX_TRIES the attempts go on, slowly: a failure never ends by itself otherwise
 RUN_SECONDS = 300
+_RECONNECT_KEYS = frozenset({
+    "host", "url", "mcp_fp", "name", "at", "old_names", "wake_pending",
+    "failed_url", "failed_at", "tries", "last_error",
+})
 
 
 def load_state() -> dict:
@@ -46,7 +50,33 @@ def load_state() -> dict:
 
 def save_state(state: dict) -> None:
     STATE.parent.mkdir(parents=True, exist_ok=True)
-    STATE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    fd, tmp = tempfile.mkstemp(prefix=STATE.name + ".", suffix=".tmp", dir=STATE.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(state, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(tmp, STATE)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def _save_reconnect_state(fields: dict) -> None:
+    """Write reconnect state atomically without dropping non-reconnect keys (e.g. legacy `transfer_repo`)."""
+    preserved = {k: v for k, v in load_state().items() if k not in _RECONNECT_KEYS}
+    save_state({**preserved, **fields})
 
 
 def published() -> tuple[str, str] | None:
@@ -164,29 +194,29 @@ def reconnect(now: float | None = None) -> str | None:
             tries = state.get("tries", 0) + 1 if state.get("failed_url") == base else 1
             # The plugin may exist although a later step failed: remember its name so the next success removes it.
             orphans = list(dict.fromkeys([*state.get("old_names", []), name]))
-            save_state({**state, "failed_url": base, "failed_at": now, "tries": tries, "old_names": orphans,
-                        "last_error": f"{result.get('step')}: {result.get('error')}"})
+            _save_reconnect_state({**state, "failed_url": base, "failed_at": now, "tries": tries, "old_names": orphans,
+                                   "last_error": f"{result.get('step')}: {result.get('error')}"})
             return _tr('Dot 连接地址更新失败（{0}），稍后重试').format(f"{result.get('step')}") if tries == 1 else None
     # Only this host's recorded names are eligible. Never scan account-wide names for deletion.
     previous = list(dict.fromkeys(n for n in [*([] if resuming else [state.get("name")]), *state.get("old_names", [])]
                                  if isinstance(n, str) and n.startswith(BASE_NAME + " ") and n != name))
     current = {"host": HOST, "url": base, "mcp_fp": dot_health.mcp_fingerprint(mcp), "name": name,
                "at": state["at"] if resuming else now, "old_names": previous, "wake_pending": True}
-    save_state(current)
+    _save_reconnect_state(current)
     with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
         message_file = Path(directory) / "message.txt"
         message_file.write_text(wake_message(name), encoding="utf-8")
         woke = run_node(endpoint, "wake", str(message_file))
     if not woke.get("ok"):
         paused = woke.get("step") == "paused"
-        save_state({**current, "failed_url": base, "failed_at": now, "tries": state.get("tries", 0) + 1,
-                    "last_error": ("paused: " if paused else "wake did not complete; it is sent again later: ") + str(woke.get("step"))})
+        _save_reconnect_state({**current, "failed_url": base, "failed_at": now, "tries": state.get("tries", 0) + 1,
+                               "last_error": ("paused: " if paused else "wake did not complete; it is sent again later: ") + str(woke.get("step"))})
         if paused:
             return _tr("Dot 在 ChatGPT 中已暂停：请在 Dot 页面点“继续运行 你的 dot”，之后自动重发连接消息") if not resuming else None
         return _tr("Dot 本机插件已连接；但没能给 Dot 发消息，稍后自动重发；其他主机连接未更改") if not resuming else None
     current["wake_pending"] = False
-    save_state(current)
+    _save_reconnect_state(current)
     cleaned = run_node(endpoint, "remove", *previous) if previous else {"ok": True, "removed": []}
     if cleaned.get("ok"):
-        save_state({**current, "old_names": []})
+        _save_reconnect_state({**current, "old_names": []})
     return _tr('Dot 连接已自动更新到新地址（插件“{0}”）').format(f'{name}')

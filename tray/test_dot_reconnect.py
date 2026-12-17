@@ -205,6 +205,31 @@ class ReconnectTests(unittest.TestCase):
         self.assertIn("保留所有其他主机的插件、队列订阅和任务", message)
         self.assertIn("只替换本主机", message)
 
+    def test_reconnect_preserves_non_reconnect_fields_such_as_transfer_repo(self):
+        # Rule (dot_reconnect._save_reconnect_state): updating tunnel/plugin state must never wipe unrelated keys
+        # persisted in dot-plugin.json (such as a legacy transfer_repo setting).
+        old = dr.BASE_NAME + " old"
+        extras = {"transfer_repo": "owner/dot-transfer", "custom_flag": True}
+        dr.save_state({"url": "https://old", "name": old, **extras})
+        with self.node({"register": {"ok": False, "step": "create", "error": "x"}}):
+            dr.reconnect(NOW)
+        state = dr.load_state()
+        self.assertEqual(state.get("transfer_repo"), "owner/dot-transfer")
+        self.assertIs(state.get("custom_flag"), True)
+        with self.node({"register": {"ok": True}, "wake": {"ok": False, "step": "type", "error": "x"}}):
+            dr.reconnect(NOW + dr.RETRY_SECONDS + 1)
+        state = dr.load_state()
+        self.assertEqual(state.get("transfer_repo"), "owner/dot-transfer")
+        self.assertIs(state.get("custom_flag"), True)
+        with self.node({"wake": {"ok": True}, "remove": {"ok": True}}):
+            dr.reconnect(NOW + 2 * dr.RETRY_SECONDS + 2)
+        state = dr.load_state()
+        self.assertEqual(state["url"], BASE)
+        self.assertEqual(state["old_names"], [])
+        self.assertFalse(state["wake_pending"])
+        self.assertEqual(state.get("transfer_repo"), "owner/dot-transfer")
+        self.assertIs(state.get("custom_flag"), True)
+
 
 if __name__ == "__main__":
     unittest.main()

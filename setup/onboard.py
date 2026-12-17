@@ -366,6 +366,18 @@ def clear_obsolete_usage_configs(home: Path, dry_run: bool = False) -> dict:
     return cleared
 
 
+def ensure_transfer_repo(home: Path, dry_run: bool = False, allow_network: bool = True, run=None) -> dict:
+    """Migrate a legacy `transfer_repo` setting or auto-claim a unique existing private transfer repo via `gh`."""
+    import transfer_repo
+    env = detection_environ(home)
+    workspaces = (str(Path.cwd()),) if (Path.cwd() / ".git").exists() else ()
+    kwargs = {"workspaces": workspaces, "base": home / ".agent-compass", "environ": env,
+              "dry_run": dry_run, "allow_network": allow_network}
+    if run is not None:
+        kwargs["run"] = run
+    return transfer_repo.ensure_configured(**kwargs)
+
+
 def setup_main(argv: list[str] | None = None) -> int:
     args = setup_parser().parse_args(argv)
     home = Path(args.home).expanduser().resolve() if args.home else Path.home()
@@ -437,6 +449,8 @@ def setup_main(argv: list[str] | None = None) -> int:
     summary["override"] = override
     summary["host_policy"] = str(policy_path)
     summary["usage_config_cleanup"] = clear_obsolete_usage_configs(home, dry)
+    transfer_res = ensure_transfer_repo(home, dry_run=dry, allow_network=not args.no_usage)
+    summary["transfer_repo"] = transfer_res
     _line(f"\nAccounts in automatic routing: {', '.join(r['name'] for r in usable if r['name'] not in disabled) or 'none'}")
     if disabled:
         _line(f"Kept out of automatic routing (a route you name still dispatches): {', '.join(sorted(disabled))}")
@@ -480,6 +494,10 @@ def setup_main(argv: list[str] | None = None) -> int:
     rules_state = "skipped" if not do_docs else f"{len(sg.DRIFTED)} edited by hand, left untouched" if sg.DRIFTED else "written"
     _line(f"  global rules  : {rules_state}  (overlay folder: {home / '.agent-compass' / 'host-rules'})")
     _line(f"  router hook   : {summary['hooks']}")
+    tr_action = transfer_res.get("action")
+    tr_repo = transfer_res.get("repo")
+    tr_text = f"{tr_repo} ({tr_action})" if tr_repo else f"not configured ({tr_action})"
+    _line(f"  transfer repo : {tr_text}")
     _line(f"  backups       : {home / '.agent-compass' / 'backups'}")
     _line(f"  undo          : {_undo_command()}")
     for note in install_notes():

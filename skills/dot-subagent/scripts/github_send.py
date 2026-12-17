@@ -47,9 +47,17 @@ from remote_root import root_step as _root_step, check_root
 def _default_repo() -> str:
     if os.environ.get("DOT_TRANSFER_REPO"):
         return os.environ["DOT_TRANSFER_REPO"]
+    state = Path(os.environ.get("ROUTER_STATE_DIR") or Path.home() / ".agent-compass").expanduser()
     try:
-        cfg = json.loads((Path.home() / ".agent-compass" / "dot-plugin.json").read_text(encoding="utf-8"))
-        if isinstance(cfg.get("transfer_repo"), str) and cfg["transfer_repo"].strip():
+        cfg = json.loads((state / "transfer-repo.json").read_text(encoding="utf-8-sig"))
+        if isinstance(cfg, dict) and "transfer_repo" in cfg:
+            val = cfg["transfer_repo"].strip() if isinstance(cfg["transfer_repo"], str) else ""
+            return val or "owner/dot-transfer"
+    except (OSError, ValueError):
+        pass
+    try:
+        cfg = json.loads((state / "dot-plugin.json").read_text(encoding="utf-8-sig"))
+        if isinstance(cfg, dict) and isinstance(cfg.get("transfer_repo"), str) and cfg["transfer_repo"].strip():
             return cfg["transfer_repo"].strip()
     except (OSError, ValueError):
         pass
