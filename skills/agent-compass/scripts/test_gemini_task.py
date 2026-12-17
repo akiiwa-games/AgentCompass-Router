@@ -412,3 +412,130 @@ class TheToolOpensNoWindow(Base):
                 patch.object(gemini_task.subprocess, 'run', run):
             self.assertEqual(gemini_task._tool(['usage'], 5), ({'status': 'ok'}, 0))
         self.assertEqual(seen.get('creationflags', 0), subprocess.CREATE_NO_WINDOW if gemini_task.os.name == 'nt' else 0)
+
+
+class SelfHealOnStoppedBridge(Base):
+    def _reading(self, hours_ago=0.0, pct=12.0, bridge_started=False):
+        read_at = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+        return {'status': 'ok', 'plan': 'ULTRA', 'read_at': read_at, 'bridge_started': bridge_started,
+                'windows': {'current-usage': {'percent_used': pct, 'resets_at': None}}}
+
+    def test_transient_error_and_stale_reading_self_heal_on_bridge_stopped(self):
+        # Rule (usage_core.fetch_gemini_app_usage): a non-auth transient error or a reading past the stale probe bound
+        # triggers one silent self-heal probe (`start_if_stopped=True`) on `bridge_stopped` and clears the error.
+        usage_core.put_gemini_app_reading('gemini-app-heal', self._reading(hours_ago=24, pct=7))
+        usage_core.mark_provider_stale('gemini-app-heal', '更新失败')
+        fresh = self._reading(hours_ago=0, pct=21, bridge_started=True)
+        calls = []
+
+        def fake_read(account, environ=None, home=None, *, start_if_stopped=False):
+            calls.append(start_if_stopped)
+            return fresh if start_if_stopped else {'status': 'bridge_stopped'}
+
+        with patch.object(gemini_task, 'read_usage', side_effect=fake_read):
+            healed = usage_core.fetch_gemini_app_usage('gemini-app-heal')
+        self.assertEqual(calls, [False, True])
+        self.assertTrue(healed.available and not healed.error)
+        self.assertEqual(healed.windows[0].used_pct, 21.0)
+        row = usage_core.load_usage_cache()['providers']['gemini-app-heal']
+        self.assertIsNone(row.get('error'))
+        self.assertIsNone(account_state.reading(row, datetime.now(timezone.utc))[0])
+
+        # Stale reading without error also self-heals once past GEMINI_APP_STALE_PROBE_AFTER_SECONDS.
+        usage_core.put_gemini_app_reading('gemini-app-stale', self._reading(hours_ago=3, pct=9))
+        stale_calls = []
+
+        def fake_stale_read(account, environ=None, home=None, *, start_if_stopped=False):
+            stale_calls.append(start_if_stopped)
+            return self._reading(hours_ago=0, pct=15, bridge_started=True) if start_if_stopped else {'status': 'bridge_stopped'}
+
+        with patch.object(gemini_task, 'read_usage', side_effect=fake_stale_read):
+            refreshed = usage_core.fetch_gemini_app_usage('gemini-app-stale')
+        self.assertEqual(stale_calls, [False, True])
+        self.assertEqual(refreshed.windows[0].used_pct, 15.0)
+
+    def test_auth_errors_and_owner_holds_never_trigger_self_heal(self):
+        # Rule (usage_core._gemini_app_auth_blocked): hard auth / owner-intervention errors (`login_required`,
+        # `dialog_required`, `approval_required`) and active owner holds never start a stopped bridge.
+        for code in ('login_required', 'dialog_required', 'approval_required'):
+            with self.subTest(error_code=code):
+                acct = f'gemini-app-auth-{code}'
+                usage_core.mark_provider_stale(acct, '更新失败', code=code)
+                calls = []
+                with patch.object(gemini_task, 'read_usage',
+                                  side_effect=lambda a, *_, start_if_stopped=False: calls.append(start_if_stopped) or {'status': 'bridge_stopped'}):
+                    usage_core.fetch_gemini_app_usage(acct)
+                self.assertEqual(calls, [False])
+
+        gemini_task.hold_for_owner('gemini-app-held', 'dialog_required', 'after_send')
+        usage_core.mark_provider_stale('gemini-app-held', '更新失败')
+        held_calls = []
+        with patch.object(gemini_task, 'read_usage',
+                          side_effect=lambda a, *_, start_if_stopped=False: held_calls.append(start_if_stopped) or {'status': 'bridge_stopped'}):
+            usage_core.fetch_gemini_app_usage('gemini-app-held')
+        self.assertEqual(held_calls, [False])
+
+    def test_self_heal_cooldown_prevents_repeated_bridge_starts(self):
+        # Rule (usage_core._gemini_self_heal_in_cooldown): once a self-heal probe runs (even if it fails or on force),
+        # another probe is suppressed during the cooldown window and allowed again after the cooldown elapses.
+        acct = 'gemini-app-cool'
+        usage_core.mark_provider_stale(acct, '更新失败')
+        calls = []
+
+        def failing_probe(account, environ=None, home=None, *, start_if_stopped=False):
+            calls.append(start_if_stopped)
+            return {'status': 'usage_unreadable'} if start_if_stopped else {'status': 'bridge_stopped'}
+
+        t0 = 1_800_000_000.0
+        with patch.object(gemini_task, 'read_usage', side_effect=failing_probe), \
+                patch.object(usage_core.time, 'time', return_value=t0):
+            usage_core.fetch_gemini_app_usage(acct)
+            self.assertEqual(calls, [False, True])
+            # Inside cooldown (even via forced collection): no second start_if_stopped probe.
+            usage_core.collect_local_usage([acct], force=True)
+            self.assertEqual(calls, [False, True, False])
+
+        # After cooldown elapses (1 failure -> 2x base cooldown), probing is allowed again.
+        later = t0 + usage_core._gemini_self_heal_cooldown(1) + 5
+        with patch.object(gemini_task, 'read_usage', side_effect=failing_probe), \
+                patch.object(usage_core.time, 'time', return_value=later):
+            usage_core.fetch_gemini_app_usage(acct)
+        self.assertEqual(calls, [False, True, False, False, True])
+
+    def test_read_usage_start_if_stopped_runs_headless_and_stops_only_started_bridge(self):
+        # Rule (gemini_task.read_usage): `start_if_stopped=True` omits `--if-running`, forces `GEMINI_WEB_HEADLESS=1`,
+        # and stops the bridge via `gemini_web.py stop` only when this call started it (or failed after starting).
+        (self.tool / 'gemini_web.py').write_text('', encoding='utf-8')
+        seen_runs = []
+
+        def fake_subproc_run(argv, **kw):
+            seen_runs.append((argv, kw))
+            if Path(argv[3]).name == 'gemini_app.py':
+                return subprocess.CompletedProcess(argv, 0, json.dumps({'status': 'ok', 'bridge_started': True}), '')
+            return subprocess.CompletedProcess(argv, 0, 'stopped', '')
+
+        with patch.object(gemini_task.subprocess, 'run', side_effect=fake_subproc_run):
+            ans = gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+        self.assertEqual(ans['status'], 'ok')
+        self.assertEqual(len(seen_runs), 2)
+        app_argv, app_kw = seen_runs[0]
+        stop_argv, stop_kw = seen_runs[1]
+        self.assertNotIn('--if-running', app_argv)
+        self.assertEqual((app_kw.get('env') or {}).get('GEMINI_WEB_HEADLESS'), '1')
+        self.assertEqual(Path(stop_argv[3]).name, 'gemini_web.py')
+        self.assertEqual(stop_argv[4:], ['stop', '--account', 'a'])
+        self.assertEqual(stop_kw.get('creationflags', 0), subprocess.CREATE_NO_WINDOW if gemini_task.os.name == 'nt' else 0)
+
+        # When bridge_started is False, stop_bridge is not called.
+        seen_runs.clear()
+        with patch.object(gemini_task, '_tool', return_value=({'status': 'ok', 'bridge_started': False}, 0)), \
+                patch.object(gemini_task, 'stop_bridge') as stop_mock:
+            gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+        self.assertFalse(stop_mock.called)
+
+        # When _tool fails after starting (e.g. TimeoutExpired), stop_bridge still cleans up.
+        with patch.object(gemini_task, '_tool', side_effect=subprocess.TimeoutExpired(['usage'], 5)), \
+                patch.object(gemini_task, 'stop_bridge') as stop_mock:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+        self.assertTrue(stop_mock.called)
