@@ -829,5 +829,116 @@ class TransferRepoPersistenceAndAutoDiscovery(Configured):
         self.assertEqual(gh_called, [])
 
 
+class DirtyWorkingTreeUsesTransferRepository(Configured):
+    IMPORT_RUNNER = {
+        'fetches_public_repository': True,
+        'receives_files': True,
+        'returns_files': True,
+        'packet_bytes': 2285,
+        'packet_bytes_reason': 'measured inline packet limit',
+        'transfer_repository': {
+            'form': 'import',
+            'reads_by': 'its GitHub import',
+            'files_bytes': 100_000_000,
+            'files_bytes_reason': 'stated import limit',
+            'files_count': 5000,
+            'files_count_reason': 'stated import file limit',
+        },
+    }
+
+    def _public_repo(self, name, files):
+        ws = Path(repository(self.root / name, files))
+        subprocess.run(['git', '-C', str(ws), 'remote', 'add', 'origin', 'https://github.com/example/pub.git'],
+                       check=True, capture_output=True)
+        head = subprocess.run(['git', '-C', str(ws), 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(['git', '-C', str(ws), 'update-ref', 'refs/remotes/origin/main', head], check=True, capture_output=True)
+        return ws, head
+
+    def test_dirty_public_and_private_workspaces_exceeding_packet_bytes_use_working_tree_transfer(self):
+        # Rule (workspace_transfer.read, transfer): clean or small-overlay public repos keep the zero-upload fetch fast
+        # path; when tracked uncommitted changes exceed inline packet_bytes on either a public or private repo and a
+        # private transfer_repo is configured within bounds, transfer uses working_tree=True with overlay=False.
+        self.configure()
+        ws, _head = self._public_repo('pub', {'a.py': 'x = 1\n', 'doc.md': 'short\n'})
+
+        reach_calls = []
+        clean_state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: (reach_calls.append(a), tr.reach(*a, run=private))[1])
+        self.assertEqual(reach_calls, [])
+        self.assertEqual(wt.transfer(self.IMPORT_RUNNER, wt.facts(clean_state), True), {'mode': 'fetch', 'overlay': False})
+
+        # Small edit fits inline packet_bytes -> still zero-upload fetch + inline overlay.
+        (ws / 'doc.md').write_text('small edit\n', encoding='utf-8', newline='\n')
+        small_state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        self.assertEqual(wt.transfer(self.IMPORT_RUNNER, wt.facts(small_state), True), {'mode': 'fetch', 'overlay': True})
+
+        # Large tracked edit exceeds 2,285 bytes -> switches to transfer_repo working-tree snapshot (public & private).
+        (ws / 'doc.md').write_text('line\n' * 1200, encoding='utf-8', newline='\n')
+        dirty_pub = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        chosen_pub = wt.transfer(self.IMPORT_RUNNER, wt.facts(dirty_pub), True)
+        self.assertEqual(chosen_pub, {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': 'import'})
+        self.assertEqual(wt.packet(dirty_pub, chosen_pub), [])
+
+        dirty_priv = wt.read(str(ws), probe=lambda _u: False, reach=lambda *a: tr.reach(*a, run=private))
+        chosen_priv = wt.transfer(self.IMPORT_RUNNER, wt.facts(dirty_priv), True)
+        self.assertEqual(chosen_priv, {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': 'import'})
+
+        # Exceeding transfer_repository files_bytes still refuses cleanly.
+        tight = dict(self.IMPORT_RUNNER, transfer_repository=dict(self.IMPORT_RUNNER['transfer_repository'], files_bytes=100))
+        self.assertIn('working tree', wt.transfer(tight, wt.facts(dirty_pub), True)['refused'])
+
+        # Without a configured transfer_repo, large dirty edit is refused cleanly.
+        tr.save_configured('')
+        no_tr_state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        self.assertIn('no transfer repository is set', wt.transfer(self.IMPORT_RUNNER, wt.facts(no_tr_state), True)['refused'])
+
+    def test_working_tree_snapshot_and_manifest_apply_tracked_edits_and_deletes_while_excluding_untracked_and_ignored(self):
+        # Rule (transfer_repo.snapshot, push, workspace_transfer.manifest): working_tree=True pushes tracked uncommitted
+        # edits and staged additions, omits tracked deletions, never includes untracked/gitignored/held-back files, and
+        # records current working-tree digests in the manifest.
+        self.configure()
+        ws, head = self._public_repo('wt_snap', {
+            '.gitignore': 'ignored.log\n',
+            'keep.py': 'v = 1\n',
+            'edit.md': 'old\n',
+            'drop.txt': 'bye\n',
+        })
+        new_edit = 'updated line\n' * 400
+        (ws / 'edit.md').write_text(new_edit, encoding='utf-8', newline='\n')
+        (ws / 'drop.txt').unlink()
+        (ws / 'staged.py').write_text('added = True\n', encoding='utf-8', newline='\n')
+        subprocess.run(['git', '-C', str(ws), 'add', 'staged.py'], check=True, capture_output=True)
+        (ws / 'untracked.txt').write_text('local only\n', encoding='utf-8', newline='\n')
+        (ws / '.env').write_text('SECRET=1\n', encoding='utf-8', newline='\n')
+        (ws / 'ignored.log').write_text('noise\n', encoding='utf-8', newline='\n')
+
+        state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        chosen = wt.transfer(self.IMPORT_RUNNER, wt.facts(state), True)
+        self.assertTrue(chosen.get('working_tree'))
+
+        built = tr.snapshot(str(ws), head, state['held_back'], 'import', working_tree=True)
+        names = [p for p, _, _ in built['entries']]
+        self.assertIn('keep.py', names)
+        self.assertIn('edit.md', names)
+        self.assertIn('staged.py', names)
+        for absent in ('drop.txt', 'untracked.txt', '.env', 'ignored.log'):
+            self.assertNotIn(absent, names)
+        edit_blob = dict((p, b) for p, _, b in built['entries'])['edit.md']
+        self.assertEqual(built['extra_blobs'][edit_blob], new_edit.encode('utf-8'))
+
+        # Manifest records the working-tree digest of edit.md and staged.py, and omits drop.txt and untracked/ignored.
+        chosen_planned = dict(chosen, planned={'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j1', 'executable': []})
+        man = wt.manifest(state, chosen_planned, self.IMPORT_RUNNER, True)
+        self.assertEqual(man['files']['edit.md'], wt.digest(new_edit.encode('utf-8')))
+        self.assertEqual(man['files']['staged.py'], wt.digest(b'added = True\n'))
+        self.assertNotIn('drop.txt', man['files'])
+        self.assertNotIn('untracked.txt', man['files'])
+        self.assertNotIn('.env', man['files'])
+        self.assertNotIn('ignored.log', man['files'])
+
+        # Instructions do not ask the runner to manually delete already-deleted paths.
+        prompt_text = wt.section(state, chosen_planned, self.IMPORT_RUNNER, True)
+        self.assertNotIn('Deleted in the workspace', prompt_text)
+
+
 if __name__ == '__main__':
     unittest.main()

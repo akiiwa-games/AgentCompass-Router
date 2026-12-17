@@ -267,7 +267,8 @@ def read(workspace, probe=None, reach=None, *, defer=False):
         except (OSError, subprocess.TimeoutExpired) as exc:
             state.update(unreadable=f'git could not read it ({exc})')
             return
-        carried = (reach or transfer_repo.reach)(workspace, commit, held_back) if commit and not fetch else None
+        sent_changes = [n for n in state['changed'] if n in files]
+        carried = (reach or transfer_repo.reach)(workspace, commit, held_back) if commit and (not fetch or sent_changes) else None
         state.update(fetch=fetch, no_fetch=no_fetch, transfer=carried)
 
     if defer:
@@ -345,7 +346,9 @@ def facts(state, access=None):
             own = [n for n in sent_changes if n not in out_of]
             forms[form] = dict(sizes, changed=len(own), changed_bytes=_packed(state, own))
         out = dict(out, **({'no_transfer': carried['why']} if carried.get('why') else
-                           {'transfer': {'files': carried['files'], 'bytes': carried['bytes'], 'forms': forms}}))
+                           {'transfer': {'files': carried['files'], 'bytes': carried['bytes'], 'forms': forms,
+                                         **({'working_tree': carried['working_tree']}
+                                            if carried.get('working_tree') else {})}}))
     value = dict(out, commit=state['commit'], fetch=state['fetch'], no_fetch=state['no_fetch'],
                 files=len(state['files']), bytes=_packed(state, state['files']),
                 changed=len(sent_changes), changed_bytes=_packed(state, sent_changes),
@@ -398,29 +401,38 @@ def transfer(abilities, found, writing):
     why.append(f"its {found['files']} file(s) ({found['bytes']} bytes as a packet) do not fit one packet"
                + (f' (at most {limit} bytes: {abilities.get("packet_bytes_reason") or "the declared bound of this worker"})'
                   if limit is not None else ': this worker receives no files'))
-    # The user's private transfer repository (transfer_repo): read only when one is configured and the commit is not
-    # public. The runner must declare how it reads that repository and how much.
+    # The user's private transfer repository (transfer_repo): used when the commit is not public, or when local
+    # uncommitted changes on a public or private commit do not fit beside it in one packet. The runner must declare how
+    # it reads that repository and how much.
     reads, carried = abilities.get('transfer_repository'), found.get('transfer')
-    if isinstance(reads, dict) and not found.get('fetch') and not carried and not found.get('no_transfer'):
+    needs_transfer = (not found.get('fetch')) or (bool(found['changed']) and not fits(found['changed_bytes']))
+    if isinstance(reads, dict) and needs_transfer and not carried and not found.get('no_transfer'):
         why.append("no transfer repository is set (the tray's private transfer repository, or DOT_TRANSFER_REPO), so the "
-                   'commit cannot reach it through one')
+                   f"{'working tree' if found.get('fetch') else 'commit'} cannot reach it through one")
     elif carried or found.get('no_transfer'):
         if not isinstance(reads, dict):
             why.append('this worker declares no way to read the transfer repository (transfer_repository)')
         elif not carried:
             why.append(found['no_transfer'])
         else:
-            # What this form carries (form_set): the files it pushes and the local changes that ride beside them.
+            # What this form carries (form_set): the commit's files with an inline overlay when local changes fit the
+            # packet, or the tracked working-tree snapshot when uncommitted changes exceed packet_bytes.
             own = {'files': carried['files'], 'bytes': carried['bytes'], 'changed': found['changed'],
                    'changed_bytes': found['changed_bytes'], **(carried.get('forms') or {}).get(reads.get('form'), {})}
-            if reads.get('files_bytes') and own['bytes'] > reads['files_bytes']:
-                why.append(f"the commit's {own['files']} file(s) that may leave hold {own['bytes']} bytes, more than "
+            wt_sizes = own.get('working_tree') or carried.get('working_tree')
+            use_wt = bool(own['changed'] and not fits(own['changed_bytes']) and isinstance(wt_sizes, dict))
+            target = wt_sizes if use_wt else own
+            scope = 'working tree' if use_wt else 'commit'
+            if reads.get('files_bytes') and target['bytes'] > reads['files_bytes']:
+                why.append(f"the {scope}'s {target['files']} file(s) that may leave hold {target['bytes']} bytes, more than "
                            f"this worker is declared to read through the transfer repository (at most "
                            f"{reads['files_bytes']}: {reads['files_bytes_reason']})")
-            elif reads.get('files_count') and own['files'] > reads['files_count']:
-                why.append(f"the commit has {own['files']} file(s) that may leave, more than this worker is declared to "
+            elif reads.get('files_count') and target['files'] > reads['files_count']:
+                why.append(f"the {scope} has {target['files']} file(s) that may leave, more than this worker is declared to "
                            f"read through the transfer repository (at most {reads['files_count']}: "
                            f"{reads['files_count_reason']})")
+            elif use_wt:
+                return {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': reads['form']}
             elif own['changed'] and not fits(own['changed_bytes']):
                 why.append(f"the commit can go through the transfer repository, but the {own['changed']} locally "
                            f"changed file(s) ({own['changed_bytes']} bytes as a packet) do not fit beside it")
@@ -458,8 +470,10 @@ def preview(state, chosen):
     if chosen['mode'] == 'transfer':
         carried = state['transfer']
         own = (carried.get('forms') or {}).get(chosen['form'], carried)
-        out.update(repo=carried['repo'], form=chosen['form'], commit=state['commit'], files=own['files'],
-                   bytes=own['bytes'], left_out={**carried['left_out'], **form_set(state, chosen['form'])},
+        sized = (own.get('working_tree') or carried.get('working_tree') or own) if chosen.get('working_tree') else own
+        out.update(repo=carried['repo'], form=chosen['form'], commit=state['commit'], files=sized['files'],
+                   bytes=sized['bytes'], left_out={**carried['left_out'], **form_set(state, chosen['form'])},
+                   **({'working_tree': True} if chosen.get('working_tree') else {}),
                    branch=f'{transfer_repo.BRANCH_PREFIX}<job>, ' + (
                        "named by the launch and pushed by its next_argv right before it sends" if chosen['form'] == 'import'
                        else 'named and pushed only by the launch'))
@@ -481,8 +495,9 @@ def manifest(state, chosen, abilities, writing):
     seen = set(packet(state, chosen))
     if chosen['mode'] in ('fetch', 'transfer'):
         # A fetch brings every file of the public commit; the transfer repository only the files that may leave, and
-        # in a tree form not those it leaves out by their path (transfer_repo.form_left_out).
-        differs = set(state['changed']) | set(state['deleted'])
+        # in a tree form not those it leaves out by their path (transfer_repo.form_left_out). When the transfer pushes
+        # a working-tree snapshot (`working_tree`), tracked uncommitted changes are already in the pushed tree.
+        differs = set(state['deleted']) if chosen.get('working_tree') else (set(state['changed']) | set(state['deleted']))
         pool = state['files'] if chosen['mode'] == 'transfer' else (*state['files'], *state['held_back'])
         if chosen['mode'] == 'transfer':
             differs |= set(form_set(state, chosen.get('form')))
@@ -547,19 +562,22 @@ def section(state, chosen, abilities, writing):
         if state['deleted']:
             lines.append('- Deleted in the workspace, so delete them after the checkout: ' + ', '.join(state['deleted']) + '.')
     elif chosen['mode'] == 'transfer' and chosen.get('form') == 'import':
-        lines += import_lines(state, chosen['planned'], abilities['transfer_repository'])
+        lines += import_lines(state, chosen['planned'], abilities['transfer_repository'],
+                              working_tree=bool(chosen.get('working_tree')))
         if sent:
             lines.append(f'- The {len(sent)} file(s) under "Input Files" below are the workspace\'s own uncommitted '
                          'versions: write each over the unpacked one at its relative path after you report the tree.')
-        if state['deleted']:
+        if state['deleted'] and not chosen.get('working_tree'):
             lines.append('- Deleted in the workspace, so delete them after you report the tree: '
                          + ', '.join(state['deleted']) + '.')
     elif chosen['mode'] == 'transfer':
         pushed, reads = chosen['pushed'], abilities['transfer_repository']
+        what = (f"the tracked working-tree snapshot of commit {state['commit']}" if chosen.get('working_tree')
+                else f"the files of commit {state['commit']}")
         lines += [f"- Get it from the user's private GitHub repository `{pushed['repo']}`, branch `{pushed['branch']}`, "
                   f"which the user connected to you on purpose. Read it only through {reads['reads_by']}; ask for no "
-                  'token or key, and write nothing to that repository. The branch holds the files of commit '
-                  f"{state['commit']} as one gzip tar archive in {len(pushed['parts'])} base64 text part(s):",
+                  f'token or key, and write nothing to that repository. The branch holds {what} '
+                  f"as one gzip tar archive in {len(pushed['parts'])} base64 text part(s):",
                   *[f"  {n}. `{p['name']}`: {p['bytes']} bytes, sha256 {p['sha256']}, blob {p['blob']}"
                     for n, p in enumerate(pushed['parts'], 1)],
                   "- Fetch each part by its blob id (the connector's `fetch_blob`; not `fetch_file`), write the text it "
@@ -568,12 +586,12 @@ def section(state, chosen, abilities, writing):
                   'still does not match, stop and report which.',
                   f"- Then `mkdir work && cat part_*.b64.txt | base64 -d | tar -xz -C work && cd work && git init -q && "
                   f"printf '%s\\n' '{transfer_repo.VERBATIM}' > .git/info/attributes && git add -A -f && git write-tree` "
-                  f"must print `{pushed['tree']}`: exactly the files of that commit that left the user's machine. Report "
+                  f"must print `{pushed['tree']}`: exactly the files that left the user's machine. Report "
                   'that line; if it differs, stop and report.']
         if sent:
             lines.append(f'- The {len(sent)} file(s) under "Input Files" below are the workspace\'s own uncommitted '
                          'versions: write each over the unpacked one at its relative path before you start.')
-        if state['deleted']:
+        if state['deleted'] and not chosen.get('working_tree'):
             lines.append('- Deleted in the workspace, so delete them after unpacking: ' + ', '.join(state['deleted']) + '.')
     else:
         lines.append(f'- Get it: the {len(sent)} file(s) under "Input Files" below are the whole workspace as you '
@@ -605,7 +623,7 @@ def section(state, chosen, abilities, writing):
     return '\n'.join(lines) + '\n'
 
 
-def import_lines(state, planned, reads):
+def import_lines(state, planned, reads, working_tree=False):
     """How a runner whose app imports the branch (the `import` form) gets its copy, and the check its reply passes: it
     unpacks the archive the import put on its computer and reports, on one `TRANSFER TREE` line, the git tree id those
     files make. Nothing it is given holds that id (not this text, not the pushed commit's message), so a reported id
@@ -617,10 +635,12 @@ def import_lines(state, planned, reads):
     import shlex
     run_x = planned.get('executable') or []
     chmod = f" && git update-index --chmod=+x -- {' '.join(shlex.quote(p) for p in run_x)}" if run_x else ''
+    what = (f"tracked working-tree snapshot of commit {state['commit']} (including uncommitted tracked changes)"
+            if working_tree else f"files of the workspace's commit {state['commit']}")
     return [f"- The user's private GitHub repository `{planned['repo']}`, branch `{planned['branch']}`, which the user "
             f"connected to you on purpose, is attached to this task through {reads['reads_by']}: an archive of that "
             'branch is on your computer among the files uploaded to you (one top-level folder inside). It holds the '
-            f"files of the workspace's commit {state['commit']} that may leave the user's machine. Use only that "
+            f"{what} that may leave the user's machine. Use only that "
             'attachment: ask for no token or key, and write nothing to any repository.',
             '- Unpack it with your own code into a new empty directory and work in its top-level folder (`work` below). '
             f"Before you change anything, in `work`: `git init -q && printf '%s\\n' '{transfer_repo.VERBATIM}' > "
@@ -662,26 +682,35 @@ def said(state, chosen, abilities, writing, label):
                 + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here" if state['deleted'] else ''))
     elif chosen['mode'] == 'transfer' and chosen.get('form') == 'import':
         planned = chosen['planned']
-        sees = (f"the {state['transfer']['files']} file(s) of commit {state['commit'][:10]} that may leave this machine "
+        wt_count = (state['transfer'].get('working_tree') or {}).get('files', state['transfer']['files'])
+        what = (f"the {wt_count} file(s) of the tracked working-tree snapshot of commit {state['commit'][:10]}"
+                if chosen.get('working_tree')
+                else f"the {state['transfer']['files']} file(s) of commit {state['commit'][:10]}")
+        sees = (f"{what} that may leave this machine "
                 '(less any found not to be UTF-8 text when they are read, and the paths the import form leaves out), '
                 f"which next_argv pushes right before it sends, to branch {planned['branch']} of the private transfer "
                 f"repository {planned['repo']} (one commit with no parent: nothing else of the repository), and which "
                 f"reach the runner's computer through {abilities['transfer_repository']['reads_by']}; it rebuilds their "
                 'git tree there and reports it, and is not told it'
                 + (f', and the {len(sent)} file(s) changed here since that commit, sent in the packet ({size} bytes)' if sent else '')
-                + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here" if state['deleted'] else '')
+                + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here"
+                   if state['deleted'] and not chosen.get('working_tree') else '')
                 + '. next_argv takes the result only from a reply that reports the tree of what it pushed. The branch is '
                 'removed when next_argv collects the result, sees the task failed or sends nothing, else after '
                 f"{transfer_repo.KEEP_SECONDS // 3600} h")
     elif chosen['mode'] == 'transfer':
         pushed = chosen['pushed']
-        sees = (f"the {pushed['files']} file(s) of commit {state['commit'][:10]} that may leave this machine "
+        what = (f"the {pushed['files']} file(s) of the tracked working-tree snapshot of commit {state['commit'][:10]}"
+                if chosen.get('working_tree')
+                else f"the {pushed['files']} file(s) of commit {state['commit'][:10]}")
+        sees = (f"{what} that may leave this machine "
                 f"({pushed['bytes']} bytes), which roll pushed as a gzip tar archive in {len(pushed['parts'])} part(s) "
                 f"to branch {pushed['branch']} of the private transfer repository {pushed['repo']} (commit "
                 f"{pushed['commit'][:10]}, no parent: nothing else of the repository), and which it reads through "
                 f"{abilities['transfer_repository']['reads_by']} and checks against git tree {pushed['tree'][:10]}"
                 + (f', and the {len(sent)} file(s) changed here since that commit, sent in the packet ({size} bytes)' if sent else '')
-                + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here" if state['deleted'] else '')
+                + (f"; it is told to delete the {len(state['deleted'])} file(s) deleted here"
+                   if state['deleted'] and not chosen.get('working_tree') else '')
                 + f". next_argv takes the result only from a reply that reports that tree. The branch is removed when "
                 f"next_argv collects the result or sees the task failed, else after "
                 f"{transfer_repo.KEEP_SECONDS // 3600} h")
@@ -753,17 +782,21 @@ def consult_section(state, chosen, abilities):
             lines.append('- Deleted in the workspace since that commit (treat them as absent): ' + ', '.join(state['deleted']) + '.')
     elif chosen['mode'] == 'transfer':
         planned = chosen['planned']
+        what = (f"the tracked working-tree snapshot of commit {state['commit']}" if chosen.get('working_tree')
+                else f"the files of the workspace's commit {state['commit']}")
         lines += [f"- Repository: {planned['repo']}, the user's private transfer repository, which the user connected to "
                   'you on purpose.', f"- Branch: {planned['branch']}",
                   f"- Read it through {abilities['transfer_repository']['reads_by']}, at exactly that branch (not the "
-                  'default branch, not another one). It holds the files of the workspace\'s commit '
-                  f"{state['commit']} that may leave the user's machine. A file you cannot read there is \"not read\": "
-                  'say so. Change nothing in that repository.']
-        lines.append(f'- The {len(sent)} file(s) under "Files" below are the workspace\'s own versions, changed since '
-                     'that commit and not pushed: they replace the file at the same path.' if sent
-                     else '- The workspace holds no change since that commit.')
-        if state['deleted']:
-            lines.append('- Deleted in the workspace since that commit (treat them as absent): ' + ', '.join(state['deleted']) + '.')
+                  f"default branch, not another one). It holds {what} that may leave the user's machine. A file you "
+                  'cannot read there is "not read": say so. Change nothing in that repository.']
+        if chosen.get('working_tree'):
+            lines.append('- Tracked uncommitted changes and deletions in the workspace are already applied in that branch.')
+        else:
+            lines.append(f'- The {len(sent)} file(s) under "Files" below are the workspace\'s own versions, changed since '
+                         'that commit and not pushed: they replace the file at the same path.' if sent
+                         else '- The workspace holds no change since that commit.')
+            if state['deleted']:
+                lines.append('- Deleted in the workspace since that commit (treat them as absent): ' + ', '.join(state['deleted']) + '.')
     else:
         lines.append(f'- The {len(sent)} file(s) under "Files" below are the whole workspace as git tracks '
                      'it. Nothing else of it reaches you: do not read a repository, a web page or your memory in its place.')
@@ -790,13 +823,18 @@ def consult_said(state, chosen, abilities, label):
                 + (f"; it is told the {len(state['deleted'])} file(s) deleted here are absent" if state['deleted'] else ''))
     elif chosen['mode'] == 'transfer':
         planned = chosen['planned']
-        sees = (f"the {state['transfer']['files']} file(s) of commit {state['commit'][:10]} that may leave this machine "
+        wt_count = (state['transfer'].get('working_tree') or {}).get('files', state['transfer']['files'])
+        what = (f"the {wt_count} file(s) of the tracked working-tree snapshot of commit {state['commit'][:10]}"
+                if chosen.get('working_tree')
+                else f"the {state['transfer']['files']} file(s) of commit {state['commit'][:10]}")
+        sees = (f"{what} that may leave this machine "
                 '(any found not to be UTF-8 text when they are read stays out too), which next_argv pushes right before '
                 f"it sends, to branch {planned['branch']} of the private transfer repository {planned['repo']} (one "
                 'commit with no parent: nothing else of the repository), and which it reads through '
                 f"{abilities['transfer_repository']['reads_by']}"
                 + (f', and the {len(sent)} file(s) changed here since that commit, sent in the prompt ({size} bytes)' if sent else '')
-                + (f"; it is told the {len(state['deleted'])} file(s) deleted here are absent" if state['deleted'] else '')
+                + (f"; it is told the {len(state['deleted'])} file(s) deleted here are absent"
+                   if state['deleted'] and not chosen.get('working_tree') else '')
                 + '. The command removes the branch when the answer is complete or nothing was sent, and otherwise it '
                 f'goes {transfer_repo.KEEP_SECONDS // 3600} h after the push')
     else:
