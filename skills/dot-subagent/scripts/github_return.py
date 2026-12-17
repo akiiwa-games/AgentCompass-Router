@@ -32,21 +32,29 @@ import subprocess
 import sys
 
 
+_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
+
+
 def _default_repo() -> str:
-    if os.environ.get("DOT_TRANSFER_REPO"):
-        return os.environ["DOT_TRANSFER_REPO"]
+    env_val = (os.environ.get("DOT_TRANSFER_REPO") or "").strip()
+    if _REPO_RE.fullmatch(env_val):
+        return env_val
     state = Path(os.environ.get("ROUTER_STATE_DIR") or Path.home() / ".agent-compass").expanduser()
     try:
         cfg = json.loads((state / "transfer-repo.json").read_text(encoding="utf-8-sig"))
         if isinstance(cfg, dict) and "transfer_repo" in cfg:
             val = cfg["transfer_repo"].strip() if isinstance(cfg["transfer_repo"], str) else ""
-            return val or "owner/dot-transfer"
+            if not val:
+                return ""
+            return val if _REPO_RE.fullmatch(val) else "owner/dot-transfer"
     except (OSError, ValueError):
         pass
     try:
         cfg = json.loads((state / "dot-plugin.json").read_text(encoding="utf-8-sig"))
-        if isinstance(cfg, dict) and isinstance(cfg.get("transfer_repo"), str) and cfg["transfer_repo"].strip():
-            return cfg["transfer_repo"].strip()
+        if isinstance(cfg, dict) and isinstance(cfg.get("transfer_repo"), str):
+            val = cfg["transfer_repo"].strip()
+            if _REPO_RE.fullmatch(val):
+                return val
     except (OSError, ValueError):
         pass
     return "owner/dot-transfer"

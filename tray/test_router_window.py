@@ -714,10 +714,18 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(router_data.countdown(3660), "1小时01分")
         self.assertEqual(router_data.countdown(None), "—")
 
-    def test_save_dot_repo_writes_dot_plugin_json(self):
+    def test_save_dot_repo_writes_transfer_repo_json_without_touching_dot_plugin_json(self):
+        dot_plugin = router_data.STATE_DIR / "dot-plugin.json"
+        dot_plugin.parent.mkdir(parents=True, exist_ok=True)
+        dot_plugin.write_text('{"url": "https://keep"}\n', encoding="utf-8")
         msg = router_data.save_dot_repo("owner/dot-transfer")
         self.assertIn("owner/dot-transfer", msg)
         self.assertEqual(router_data.dot_details()["transfer_repo"], "owner/dot-transfer")
+        self.assertEqual(
+            json.loads((router_data.STATE_DIR / "transfer-repo.json").read_text(encoding="utf-8"))["transfer_repo"],
+            "owner/dot-transfer",
+        )
+        self.assertEqual(json.loads(dot_plugin.read_text(encoding="utf-8")), {"url": "https://keep"})
 
 
 class WorkerDiscoveryTests(unittest.TestCase):

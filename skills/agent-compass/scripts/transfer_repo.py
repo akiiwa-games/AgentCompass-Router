@@ -40,6 +40,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import tarfile
 import tempfile
@@ -55,6 +56,7 @@ CONFIG_FILE = 'transfer-repo.json'
 LEGACY_CONFIG_FILE = 'dot-plugin.json'
 PROBE_FILE = 'transfer-repo-probe.json'
 AUTO_DISCOVER_NAMES = ('dot-transfer', 'agentcompass-transfer')
+AUTO_DISCOVER_LIMIT = 100
 AUTO_DISCOVER_COOLDOWN_SECONDS = 3600
 # How long a pushed branch stays when its task is never collected. A Dot task holds a lease of about an hour and is
 # retried up to three times (dot-subagent SKILL.md, Outcomes), each attempt fetching the parts again; a day covers that
@@ -180,41 +182,113 @@ def save_configured(repo, base=None):
     return clean
 
 
+def _write_configured_if_source(repo, expected_sources, base=None):
+    """Under the config file lock, re-check disk state and write only if it still matches `expected_sources`."""
+    clean = repo.strip() if isinstance(repo, str) else ''
+    path = config_path(base)
+    with override_store.locked(path):
+        current_repo, current_source = configured_source(base=base, environ={})
+        if current_source not in expected_sources:
+            return False, current_repo, current_source
+        existing = _read_json_dict(path) or {}
+        existing['transfer_repo'] = clean
+        override_store.write(path, existing)
+        return True, clean, 'config'
+
+
 def migrate_legacy_config(base=None):
     """Copy a legacy `dot-plugin.json` `transfer_repo` into `transfer-repo.json` once; return migrated repo or None."""
     repo, source = configured_source(base=base, environ={})
     if source != 'legacy' or not repo:
         return None
-    save_configured(repo, base=base)
-    return repo
+    wrote, final_repo, _ = _write_configured_if_source(repo, ('legacy',), base=base)
+    return final_repo if wrote else None
+
+
+def git_root(path):
+    """Canonical git top-level directory for `path` (including subdirectories), or None if not in a git repo."""
+    try:
+        candidate = Path(path).expanduser()
+        if not candidate.is_dir():
+            return None
+        proc = subprocess.run(['git', '-C', str(candidate), 'rev-parse', '--show-toplevel'],
+                              capture_output=True, timeout=10, **NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    top = proc.stdout.decode('utf-8', 'replace').strip()
+    return top or None
+
+
+def known_workspaces(extra=(), state_base=None):
+    """Best-effort deduplicated git roots known on this machine (extra paths, cwd, and dispatch.sqlite3 workspaces)."""
+    raw = [*(extra or ())]
+    try:
+        raw.append(Path.cwd())
+    except OSError:
+        pass
+    root = Path(state_base).expanduser() if state_base is not None else state_dir()
+    db = root / 'dispatch.sqlite3'
+    if db.is_file():
+        try:
+            with sqlite3.connect(f'file:{db.as_posix()}?mode=ro', uri=True, timeout=2) as conn:
+                rows = conn.execute(
+                    "SELECT DISTINCT json_extract(data, '$.workspace') FROM dispatches "
+                    "WHERE json_extract(data, '$.workspace') IS NOT NULL LIMIT 50"
+                ).fetchall()
+            raw.extend(r[0] for r in rows if isinstance(r[0], str) and r[0].strip())
+        except sqlite3.Error:
+            pass
+    roots = []
+    seen = set()
+    for item in raw:
+        top = git_root(item)
+        if not top:
+            continue
+        key = os.path.normcase(os.path.normpath(top))
+        if key not in seen:
+            seen.add(key)
+            roots.append(top)
+    return tuple(roots)
 
 
 def discover_private_repo(run=None, workspaces=()):
     """Read-only lookup via `gh` for an existing private transfer repository owned by the signed-in user.
 
     Never creates a remote repository and never runs on the routing hot path. Returns a dict with `status` in
-    (`found`, `not_found`, `ambiguous`, `gh_unavailable`, `gh_unauthenticated`, `error`), `repo`, and `candidates`.
+    (`found`, `not_found`, `ambiguous`, `truncated`, `gh_unavailable`, `gh_unauthenticated`, `error`), `repo`,
+    and `candidates`. Error `detail` is a redacted classification code, never raw CLI stderr/stdout.
     """
     run = gh if run is None else run
     code, out, err = run(
         'repo', 'list', '--visibility', 'private',
         '--json', 'nameWithOwner,name,isPrivate,visibility',
-        '--limit', '100',
+        '--limit', str(AUTO_DISCOVER_LIMIT),
     )
     if code == 127:
-        return {'status': 'gh_unavailable', 'repo': None, 'candidates': [], 'detail': (err or 'gh is not installed').strip()[:200]}
+        return {'status': 'gh_unavailable', 'repo': None, 'candidates': [], 'detail': 'gh_not_installed'}
     if code != 0:
-        detail = (err or out).strip()[:200] or f'gh exit {code}'
-        low = detail.lower()
-        status = 'gh_unauthenticated' if any(tok in low for tok in ('auth login', 'not logged', 'authentication', 'no oauth token', 'gh auth')) else 'error'
-        return {'status': status, 'repo': None, 'candidates': [], 'detail': detail}
+        low = (err or out or '').lower()
+        unauth = any(tok in low for tok in ('auth login', 'not logged', 'authentication', 'no oauth token', 'gh auth'))
+        return {'status': 'gh_unauthenticated' if unauth else 'error', 'repo': None, 'candidates': [],
+                'detail': 'gh_auth_required' if unauth else 'gh_command_failed'}
     try:
         items = json.loads(out)
     except ValueError:
-        return {'status': 'error', 'repo': None, 'candidates': [], 'detail': 'gh repo list returned invalid JSON'}
+        return {'status': 'error', 'repo': None, 'candidates': [], 'detail': 'gh_invalid_json'}
     if not isinstance(items, list):
-        return {'status': 'error', 'repo': None, 'candidates': [], 'detail': 'gh repo list returned non-list JSON'}
-    workspace_dirs = [str(Path(w)) for w in (workspaces or ()) if w]
+        return {'status': 'error', 'repo': None, 'candidates': [], 'detail': 'gh_invalid_json'}
+    workspace_dirs = []
+    seen_ws = set()
+    for w in (workspaces or ()):
+        if not w:
+            continue
+        resolved = git_root(w) or str(Path(w))
+        key = os.path.normcase(os.path.normpath(resolved))
+        if key not in seen_ws:
+            seen_ws.add(key)
+            workspace_dirs.append(resolved)
     candidates = []
     seen = set()
     for item in items:
@@ -223,18 +297,23 @@ def discover_private_repo(run=None, workspaces=()):
         if item.get('isPrivate') is not True:
             continue
         vis = item.get('visibility')
-        if vis is not None and str(vis).strip().upper() != 'PRIVATE':
-            continue
-        name = str(item.get('name') or '').strip().lower()
-        if name not in AUTO_DISCOVER_NAMES:
+        if not isinstance(vis, str) or vis.strip().upper() != 'PRIVATE':
             continue
         full = str(item.get('nameWithOwner') or '').strip()
         if not REPO.fullmatch(full) or full.lower() in seen:
+            continue
+        repo_name = full.split('/', 1)[1].lower()
+        if repo_name not in AUTO_DISCOVER_NAMES:
+            continue
+        listed_name = item.get('name')
+        if listed_name is not None and str(listed_name).strip().lower() != repo_name:
             continue
         if any(own_remote(ws, full) is not False for ws in workspace_dirs):
             continue
         seen.add(full.lower())
         candidates.append(full)
+    if len(items) >= AUTO_DISCOVER_LIMIT:
+        return {'status': 'truncated', 'repo': None, 'candidates': candidates, 'detail': 'repo_list_truncated'}
     if len(candidates) == 1:
         return {'status': 'found', 'repo': candidates[0], 'candidates': candidates}
     if len(candidates) > 1:
@@ -250,42 +329,55 @@ def ensure_configured(run=None, workspaces=(), base=None, environ=None, dry_run=
     if source == 'cleared':
         return {'action': 'cleared', 'repo': None, 'source': 'cleared'}
     if source == 'legacy':
-        if not dry_run:
-            save_configured(repo, base=base)
-        return {'action': 'would_migrate' if dry_run else 'migrated', 'repo': repo,
-                'source': 'legacy' if dry_run else 'config'}
+        if dry_run:
+            return {'action': 'would_migrate', 'repo': repo, 'source': 'legacy'}
+        wrote, final_repo, final_source = _write_configured_if_source(repo, ('legacy',), base=base)
+        if wrote:
+            return {'action': 'migrated', 'repo': final_repo, 'source': 'config'}
+        return {'action': 'configured' if final_repo else 'cleared', 'repo': final_repo, 'source': final_source}
     if not allow_network:
         return {'action': 'not_configured', 'repo': None, 'source': 'none'}
     found = discover_private_repo(run=run, workspaces=workspaces)
     if found['status'] == 'found' and found['repo']:
-        if not dry_run:
-            save_configured(found['repo'], base=base)
-        return {'action': 'would_claim' if dry_run else 'claimed', 'repo': found['repo'],
-                'source': 'none' if dry_run else 'config', 'candidates': found['candidates']}
+        if dry_run:
+            return {'action': 'would_claim', 'repo': found['repo'], 'source': 'none', 'candidates': found['candidates']}
+        wrote, final_repo, final_source = _write_configured_if_source(found['repo'], ('none',), base=base)
+        if wrote:
+            return {'action': 'claimed', 'repo': final_repo, 'source': 'config', 'candidates': found['candidates']}
+        return {'action': 'configured' if final_repo else 'cleared', 'repo': final_repo, 'source': final_source}
     return {'action': found['status'], 'repo': None, 'source': 'none',
             'candidates': found.get('candidates', []), 'detail': found.get('detail')}
 
 
-def maintain(run=None, workspaces=(), base=None, environ=None, now=None, cooldown=AUTO_DISCOVER_COOLDOWN_SECONDS):
+def maintain(run=None, workspaces=None, base=None, environ=None, now=None, cooldown=AUTO_DISCOVER_COOLDOWN_SECONDS):
     """Low-frequency background maintenance for the tray collector tick: migrate legacy config or probe `gh`."""
     repo, source = configured_source(base=base, environ=environ)
     if source in ('env', 'config', 'cleared'):
         return {'action': 'configured' if repo else 'cleared', 'repo': repo, 'source': source}
     if source == 'legacy':
-        save_configured(repo, base=base)
-        return {'action': 'migrated', 'repo': repo, 'source': 'config'}
+        wrote, final_repo, final_source = _write_configured_if_source(repo, ('legacy',), base=base)
+        if wrote:
+            return {'action': 'migrated', 'repo': final_repo, 'source': 'config'}
+        return {'action': 'configured' if final_repo else 'cleared', 'repo': final_repo, 'source': final_source}
     now = time.time() if now is None else float(now)
     root = Path(base).expanduser() if base is not None else state_dir()
     probe = root / PROBE_FILE
-    last = _read_json_dict(probe) or {}
-    last_at = last.get('at')
-    if isinstance(last_at, (int, float)) and now - float(last_at) < cooldown:
+    try:
+        with override_store.locked(probe):
+            last = _read_json_dict(probe) or {}
+            last_at = last.get('at')
+            if isinstance(last_at, (int, float)) and now - float(last_at) < cooldown:
+                return {'action': 'cooldown', 'repo': None, 'source': 'none'}
+            # Reserve this probe slot before releasing the lock so concurrent ticks do not probe gh twice.
+            override_store.write(probe, {'at': now, 'action': 'probing', 'repo': None})
+    except (OSError, TimeoutError):
         return {'action': 'cooldown', 'repo': None, 'source': 'none'}
-    result = ensure_configured(run=run, workspaces=workspaces, base=base, environ=environ, dry_run=False, allow_network=True)
+    ws_list = known_workspaces(state_base=root) if workspaces is None else workspaces
+    result = ensure_configured(run=run, workspaces=ws_list, base=base, environ=environ, dry_run=False, allow_network=True)
     try:
         with override_store.locked(probe):
             override_store.write(probe, {'at': now, 'action': result.get('action'), 'repo': result.get('repo')})
-    except OSError:
+    except (OSError, TimeoutError):
         pass
     return result
 

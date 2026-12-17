@@ -71,7 +71,7 @@ def detection_environ(home: Path, environ: dict | None = None) -> dict:
                LOCALAPPDATA=str(home / "AppData" / "Local"), USERPROFILE=str(home), HOME=str(home))
     try:
         if home.resolve() == Path.home().resolve():
-            for key in ("PASEO_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"):
+            for key in ("PASEO_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "DOT_TRANSFER_REPO"):
                 if source.get(key):
                     env[key] = source[key]
     except OSError:
@@ -370,12 +370,18 @@ def ensure_transfer_repo(home: Path, dry_run: bool = False, allow_network: bool 
     """Migrate a legacy `transfer_repo` setting or auto-claim a unique existing private transfer repo via `gh`."""
     import transfer_repo
     env = detection_environ(home)
-    workspaces = (str(Path.cwd()),) if (Path.cwd() / ".git").exists() else ()
-    kwargs = {"workspaces": workspaces, "base": home / ".agent-compass", "environ": env,
+    state_base = home / ".agent-compass"
+    workspaces = transfer_repo.known_workspaces(extra=(Path.cwd(),), state_base=state_base)
+    kwargs = {"workspaces": workspaces, "base": state_base, "environ": env,
               "dry_run": dry_run, "allow_network": allow_network}
     if run is not None:
         kwargs["run"] = run
-    return transfer_repo.ensure_configured(**kwargs)
+    result = transfer_repo.ensure_configured(**kwargs)
+    return {
+        "action": result.get("action"),
+        "repo": result.get("repo"),
+        "source": result.get("source"),
+    }
 
 
 def setup_main(argv: list[str] | None = None) -> int:

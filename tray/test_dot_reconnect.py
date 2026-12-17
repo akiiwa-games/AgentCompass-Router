@@ -230,6 +230,31 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(state.get("transfer_repo"), "owner/dot-transfer")
         self.assertIs(state.get("custom_flag"), True)
 
+    def test_bom_file_corrupt_file_and_concurrent_extra_field_update_are_safe(self):
+        # Rule (dot_reconnect._read_state_strict, _save_reconnect_state): UTF-8 BOM JSON is read without losing
+        # unknown keys; a corrupt state file is never overwritten; a concurrent update to a non-reconnect key during
+        # register failure is not clobbered by the stale pre-call snapshot.
+        self.state_path.write_bytes(
+            b"\xef\xbb\xbf" + json.dumps({"url": "https://old", "name": "old", "transfer_repo": "owner/bom-repo"}).encode("utf-8")
+        )
+        self.assertEqual(dr.load_state()["transfer_repo"], "owner/bom-repo")
+
+        def update_extra_during_register(endpoint, *arguments):
+            self.state_path.write_text(
+                json.dumps({"url": "https://old", "name": "old", "transfer_repo": "owner/newer-repo"}),
+                encoding="utf-8",
+            )
+            return {"ok": False, "step": "create", "error": "x"}
+
+        with mock.patch.object(dr, "run_node", side_effect=update_extra_during_register):
+            dr.reconnect(NOW)
+        self.assertEqual(dr.load_state().get("transfer_repo"), "owner/newer-repo")
+
+        corrupt = "{not valid json"
+        self.state_path.write_text(corrupt, encoding="utf-8")
+        self.assertFalse(dr._save_reconnect_state({"url": BASE}))
+        self.assertEqual(self.state_path.read_text(encoding="utf-8"), corrupt)
+
 
 if __name__ == "__main__":
     unittest.main()

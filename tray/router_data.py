@@ -2523,8 +2523,12 @@ def test_scorer_config(scorer_type: str | None = None, api_key: str | None = Non
 def dot_details() -> dict:
     connect = _read_json(Path.home() / ".dot2api" / "connect.json")
     import transfer_repo
-    repo = transfer_repo.configured(base=STATE_DIR, environ={}) or ""
-    return {"tunnel_url": connect.get("public_base_url") or "", "transfer_repo": repo}
+    repo, source = transfer_repo.configured_source(base=STATE_DIR)
+    return {
+        "tunnel_url": connect.get("public_base_url") or "",
+        "transfer_repo": repo or "",
+        "transfer_repo_source": source,
+    }
 
 
 def save_dot_repo(repo: str) -> str:

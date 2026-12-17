@@ -24,6 +24,7 @@ from pathlib import Path
 import owned_process
 import services
 import dot_health
+import override_store
 
 SCRIPT = Path(__file__).resolve().parent / "dot_plugin.mjs"
 STATE = services.STATE_DIR / "dot-plugin.json"
@@ -40,12 +41,20 @@ _RECONNECT_KEYS = frozenset({
 })
 
 
-def load_state() -> dict:
+def _read_state_strict() -> tuple[dict | None, bool]:
+    """Return `(state, writable)`. A missing file is `({}, True)`; an unreadable/corrupt file is `(None, False)`."""
+    if not STATE.exists():
+        return {}, True
     try:
-        state = json.loads(STATE.read_text(encoding="utf-8"))
-        return state if isinstance(state, dict) else {}
+        state = json.loads(STATE.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        return {}
+        return None, False
+    return (state, True) if isinstance(state, dict) else (None, False)
+
+
+def load_state() -> dict:
+    state, _ = _read_state_strict()
+    return state if isinstance(state, dict) else {}
 
 
 def save_state(state: dict) -> None:
@@ -73,10 +82,19 @@ def save_state(state: dict) -> None:
                 pass
 
 
-def _save_reconnect_state(fields: dict) -> None:
-    """Write reconnect state atomically without dropping non-reconnect keys (e.g. legacy `transfer_repo`)."""
-    preserved = {k: v for k, v in load_state().items() if k not in _RECONNECT_KEYS}
-    save_state({**preserved, **fields})
+def _save_reconnect_state(fields: dict) -> bool:
+    """Atomically update only `_RECONNECT_KEYS` under lock; never overwrite a corrupt file or drop unknown keys."""
+    reconnect_only = {k: v for k, v in fields.items() if k in _RECONNECT_KEYS}
+    try:
+        with override_store.locked(STATE):
+            existing, ok = _read_state_strict()
+            if not ok or existing is None:
+                return False
+            preserved = {k: v for k, v in existing.items() if k not in _RECONNECT_KEYS}
+            save_state({**preserved, **reconnect_only})
+            return True
+    except (OSError, TimeoutError):
+        return False
 
 
 def published() -> tuple[str, str] | None:
@@ -174,7 +192,9 @@ def reconnect(now: float | None = None) -> str | None:
     if address is None or not services.dot_ready() or not services.tunnel_pids():
         return None
     base, mcp = address
-    state = load_state()
+    state, readable = _read_state_strict()
+    if not readable or state is None:
+        return None
     if not due(state, base, now, mcp):
         return None
     endpoint = bridge_endpoint()
@@ -194,7 +214,8 @@ def reconnect(now: float | None = None) -> str | None:
             tries = state.get("tries", 0) + 1 if state.get("failed_url") == base else 1
             # The plugin may exist although a later step failed: remember its name so the next success removes it.
             orphans = list(dict.fromkeys([*state.get("old_names", []), name]))
-            _save_reconnect_state({**state, "failed_url": base, "failed_at": now, "tries": tries, "old_names": orphans,
+            reconnect_prev = {k: v for k, v in state.items() if k in _RECONNECT_KEYS}
+            _save_reconnect_state({**reconnect_prev, "failed_url": base, "failed_at": now, "tries": tries, "old_names": orphans,
                                    "last_error": f"{result.get('step')}: {result.get('error')}"})
             return _tr('Dot 连接地址更新失败（{0}），稍后重试').format(f"{result.get('step')}") if tries == 1 else None
     # Only this host's recorded names are eligible. Never scan account-wide names for deletion.

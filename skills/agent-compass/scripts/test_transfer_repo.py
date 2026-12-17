@@ -678,14 +678,26 @@ class TransferRepoPersistenceAndAutoDiscovery(Configured):
         ws = repository(self.root / 'ws', {'a.py': 'x = 1\n'})
         git(ws, 'remote', 'add', 'origin', 'https://github.com/owner/own-transfer.git')
 
-        # 1. Public, internal, and unrelated private repos are rejected.
+        # 1. Public, internal, missing visibility, mismatched nameWithOwner, and unrelated private repos are rejected.
         bad_payload = json.dumps([
             {'nameWithOwner': 'owner/dot-transfer', 'name': 'dot-transfer', 'isPrivate': False, 'visibility': 'PUBLIC'},
             {'nameWithOwner': 'org/agentcompass-transfer', 'name': 'agentcompass-transfer', 'isPrivate': True, 'visibility': 'INTERNAL'},
+            {'nameWithOwner': 'owner/dot-transfer', 'name': 'dot-transfer', 'isPrivate': True},
+            {'nameWithOwner': 'owner/other-repo', 'name': 'dot-transfer', 'isPrivate': True, 'visibility': 'PRIVATE'},
             {'nameWithOwner': 'owner/other-private', 'name': 'other-private', 'isPrivate': True, 'visibility': 'PRIVATE'},
         ])
         res = tr.ensure_configured(run=lambda *a: (0, bad_payload, ''), workspaces=(ws,))
         self.assertEqual(res['action'], 'not_found')
+        self.assertFalse(tr.config_path().exists())
+
+        # 1b. Truncated listing (>= AUTO_DISCOVER_LIMIT) refuses to claim because uniqueness is not proven.
+        truncated_items = [
+            {'nameWithOwner': 'owner/dot-transfer', 'name': 'dot-transfer', 'isPrivate': True, 'visibility': 'PRIVATE'},
+            *[{'nameWithOwner': f'owner/repo-{i}', 'name': f'repo-{i}', 'isPrivate': True, 'visibility': 'PRIVATE'}
+              for i in range(tr.AUTO_DISCOVER_LIMIT - 1)],
+        ]
+        res = tr.ensure_configured(run=lambda *a: (0, json.dumps(truncated_items), ''), workspaces=(ws,))
+        self.assertEqual(res['action'], 'truncated')
         self.assertFalse(tr.config_path().exists())
 
         # 2. Ambiguous candidates (two matching private repos) are not auto-claimed.
@@ -698,20 +710,21 @@ class TransferRepoPersistenceAndAutoDiscovery(Configured):
         self.assertEqual(len(res['candidates']), 2)
         self.assertFalse(tr.config_path().exists())
 
-        # 3. Unauthenticated or missing gh does not claim or write.
-        res = tr.ensure_configured(run=lambda *a: (4, '', 'To get started with GitHub CLI, please run: gh auth login'))
+        # 3. Unauthenticated or missing gh does not claim, write, or leak raw stderr text.
+        res = tr.ensure_configured(run=lambda *a: (4, '', 'gh auth login needed for secret-user@example.com'))
         self.assertEqual(res['action'], 'gh_unauthenticated')
+        self.assertNotIn('secret-user', str(res.get('detail') or ''))
         res = tr.ensure_configured(run=lambda *a: (127, '', 'gh is not installed'))
         self.assertEqual(res['action'], 'gh_unavailable')
         self.assertFalse(tr.config_path().exists())
 
-        # 4. Candidate matching a workspace remote is excluded.
-        own_ws = repository(self.root / 'own_ws', {'a.py': 'x = 1\n'})
+        # 4. Candidate matching a workspace remote (even passed via a subdirectory) is excluded.
+        own_ws = repository(self.root / 'own_ws', {'sub/a.py': 'x = 1\n'})
         git(own_ws, 'remote', 'add', 'origin', 'git@github.com:owner/dot-transfer.git')
         unique_payload = json.dumps([
             {'nameWithOwner': 'owner/dot-transfer', 'name': 'dot-transfer', 'isPrivate': True, 'visibility': 'PRIVATE'},
         ])
-        res = tr.ensure_configured(run=lambda *a: (0, unique_payload, ''), workspaces=(own_ws,))
+        res = tr.ensure_configured(run=lambda *a: (0, unique_payload, ''), workspaces=(Path(own_ws) / 'sub',))
         self.assertEqual(res['action'], 'not_found')
         self.assertFalse(tr.config_path().exists())
 
@@ -721,23 +734,52 @@ class TransferRepoPersistenceAndAutoDiscovery(Configured):
         self.assertEqual(res['repo'], 'owner/dot-transfer')
         self.assertEqual(tr.configured_source(), ('owner/dot-transfer', 'config'))
 
-    def test_maintain_throttles_probes_and_skips_network_once_configured(self):
-        # Rule (transfer_repo.maintain): background collector ticks probe gh at most once per cooldown while unset,
-        # and make zero gh calls once configured.
+    def test_toctou_user_save_or_clear_during_discovery_is_never_overwritten(self):
+        # Rule (transfer_repo._write_configured_if_source): a user save or explicit clear that happens while gh is
+        # being queried must never be overwritten when ensure_configured finishes.
+        unique_payload = json.dumps([
+            {'nameWithOwner': 'owner/dot-transfer', 'name': 'dot-transfer', 'isPrivate': True, 'visibility': 'PRIVATE'},
+        ])
+
+        def user_clears_mid_probe(*args):
+            tr.save_configured('')
+            return (0, unique_payload, '')
+
+        res = tr.ensure_configured(run=user_clears_mid_probe, workspaces=())
+        self.assertEqual(res['action'], 'cleared')
+        self.assertEqual(tr.configured_source(), (None, 'cleared'))
+
+        tr.config_path().unlink()
+
+        def user_sets_custom_mid_probe(*args):
+            tr.save_configured('owner/custom-transfer')
+            return (0, unique_payload, '')
+
+        res = tr.ensure_configured(run=user_sets_custom_mid_probe, workspaces=())
+        self.assertEqual(res['action'], 'configured')
+        self.assertEqual(tr.configured_source(), ('owner/custom-transfer', 'config'))
+
+    def test_maintain_reserves_cooldown_before_network_and_skips_once_configured(self):
+        # Rule (transfer_repo.maintain): background collector ticks reserve the probe cooldown under lock before
+        # running gh so concurrent calls do not double-probe, and make zero gh calls once configured.
         calls = []
+        nested = []
 
         def fake_gh(*args):
             calls.append(args)
+            if len(calls) == 1:
+                nested.append(tr.maintain(run=fake_gh, workspaces=(), now=1001.0, cooldown=3600))
             return (0, '[]', '')
 
-        r1 = tr.maintain(run=fake_gh, now=1000.0, cooldown=3600)
-        r2 = tr.maintain(run=fake_gh, now=1500.0, cooldown=3600)
+        r1 = tr.maintain(run=fake_gh, workspaces=(), now=1000.0, cooldown=3600)
+        r2 = tr.maintain(run=fake_gh, workspaces=(), now=1500.0, cooldown=3600)
         self.assertEqual(r1['action'], 'not_found')
+        self.assertEqual(nested[0]['action'], 'cooldown')
         self.assertEqual(r2['action'], 'cooldown')
         self.assertEqual(len(calls), 1)
 
         tr.save_configured('owner/dot-transfer')
-        r3 = tr.maintain(run=lambda *a: self.fail('gh must not run once configured'), now=9999.0, cooldown=3600)
+        r3 = tr.maintain(run=lambda *a: self.fail('gh must not run once configured'), workspaces=(), now=9999.0, cooldown=3600)
         self.assertEqual(r3['action'], 'configured')
 
 
