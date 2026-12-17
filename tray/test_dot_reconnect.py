@@ -205,6 +205,75 @@ class ReconnectTests(unittest.TestCase):
         self.assertIn("保留所有其他主机的插件、队列订阅和任务", message)
         self.assertIn("只替换本主机", message)
 
+    def test_reconnect_preserves_non_reconnect_fields_such_as_transfer_repo(self):
+        # Rule (dot_reconnect._save_reconnect_state): updating tunnel/plugin state must never wipe unrelated keys
+        # persisted in dot-plugin.json (such as a legacy transfer_repo setting).
+        old = dr.BASE_NAME + " old"
+        extras = {"transfer_repo": "owner/dot-transfer", "custom_flag": True}
+        dr.save_state({"url": "https://old", "name": old, **extras})
+        with self.node({"register": {"ok": False, "step": "create", "error": "x"}}):
+            dr.reconnect(NOW)
+        state = dr.load_state()
+        self.assertEqual(state.get("transfer_repo"), "owner/dot-transfer")
+        self.assertIs(state.get("custom_flag"), True)
+        with self.node({"register": {"ok": True}, "wake": {"ok": False, "step": "type", "error": "x"}}):
+            dr.reconnect(NOW + dr.RETRY_SECONDS + 1)
+        state = dr.load_state()
+        self.assertEqual(state.get("transfer_repo"), "owner/dot-transfer")
+        self.assertIs(state.get("custom_flag"), True)
+        with self.node({"wake": {"ok": True}, "remove": {"ok": True}}):
+            dr.reconnect(NOW + 2 * dr.RETRY_SECONDS + 2)
+        state = dr.load_state()
+        self.assertEqual(state["url"], BASE)
+        self.assertEqual(state["old_names"], [])
+        self.assertFalse(state["wake_pending"])
+        self.assertEqual(state.get("transfer_repo"), "owner/dot-transfer")
+        self.assertIs(state.get("custom_flag"), True)
+
+    def test_bom_file_corrupt_file_and_concurrent_extra_field_update_are_safe(self):
+        # Rule (dot_reconnect._read_state_strict, _save_reconnect_state): UTF-8 BOM JSON is read without losing
+        # unknown keys; a corrupt state file is never overwritten; a concurrent update to a non-reconnect key during
+        # register failure is not clobbered by the stale pre-call snapshot.
+        self.state_path.write_bytes(
+            b"\xef\xbb\xbf" + json.dumps({"url": "https://old", "name": "old", "transfer_repo": "owner/bom-repo"}).encode("utf-8")
+        )
+        self.assertEqual(dr.load_state()["transfer_repo"], "owner/bom-repo")
+
+        def update_extra_during_register(endpoint, *arguments):
+            self.state_path.write_text(
+                json.dumps({"url": "https://old", "name": "old", "transfer_repo": "owner/newer-repo"}),
+                encoding="utf-8",
+            )
+            return {"ok": False, "step": "create", "error": "x"}
+
+        with mock.patch.object(dr, "run_node", side_effect=update_extra_during_register):
+            dr.reconnect(NOW)
+        self.assertEqual(dr.load_state().get("transfer_repo"), "owner/newer-repo")
+
+        corrupt = "{not valid json"
+        self.state_path.write_text(corrupt, encoding="utf-8")
+        self.assertFalse(dr._save_reconnect_state({"url": BASE}))
+        self.assertEqual(self.state_path.read_text(encoding="utf-8"), corrupt)
+
+    def test_state_save_failure_stops_cleanup_and_reports_failure(self):
+        # Rule (dot_reconnect.reconnect): if saving reconnect state fails (e.g. corrupt file guard), reconnect must not
+        # remove old plugins or report success.
+        old_name = f"{dr.BASE_NAME} 000000"
+        dr.save_state({"url": "https://old", "mcp_fp": "old", "name": old_name})
+        calls = []
+
+        def corrupt_on_wake(endpoint, *arguments):
+            calls.append(arguments[0])
+            if arguments[0] == "wake":
+                self.state_path.write_text("{corrupt", encoding="utf-8")
+            return {"ok": True}
+
+        with mock.patch.object(dr, "run_node", side_effect=corrupt_on_wake):
+            note = dr.reconnect(NOW)
+        self.assertEqual(calls, ["register", "wake"])
+        self.assertIn("失败", note or "")
+        self.assertNotIn("已自动更新", note or "")
+
 
 if __name__ == "__main__":
     unittest.main()

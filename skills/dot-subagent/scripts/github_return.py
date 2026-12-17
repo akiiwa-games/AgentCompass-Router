@@ -32,14 +32,29 @@ import subprocess
 import sys
 
 
+_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
+
+
 def _default_repo() -> str:
-    if os.environ.get("DOT_TRANSFER_REPO"):
-        return os.environ["DOT_TRANSFER_REPO"]
+    env_val = (os.environ.get("DOT_TRANSFER_REPO") or "").strip()
+    if _REPO_RE.fullmatch(env_val):
+        return env_val
+    state = Path(os.environ.get("ROUTER_STATE_DIR") or Path.home() / ".agent-compass").expanduser()
     try:
-        state = Path(os.environ.get("ROUTER_STATE_DIR") or Path.home() / ".agent-compass").expanduser()
-        cfg = json.loads((state / "dot-plugin.json").read_text(encoding="utf-8"))
-        if isinstance(cfg.get("transfer_repo"), str) and cfg["transfer_repo"].strip():
-            return cfg["transfer_repo"].strip()
+        cfg = json.loads((state / "transfer-repo.json").read_text(encoding="utf-8-sig"))
+        if isinstance(cfg, dict) and "transfer_repo" in cfg:
+            val = cfg["transfer_repo"].strip() if isinstance(cfg["transfer_repo"], str) else ""
+            if not val:
+                return ""
+            return val if _REPO_RE.fullmatch(val) else "owner/dot-transfer"
+    except (OSError, ValueError):
+        pass
+    try:
+        cfg = json.loads((state / "dot-plugin.json").read_text(encoding="utf-8-sig"))
+        if isinstance(cfg, dict) and isinstance(cfg.get("transfer_repo"), str):
+            val = cfg["transfer_repo"].strip()
+            if _REPO_RE.fullmatch(val):
+                return val
     except (OSError, ValueError):
         pass
     return "owner/dot-transfer"
@@ -53,12 +68,20 @@ LINES_PER_PART = 5200
 FILE_LINE = re.compile(r"^FILE[ \t]+(\S+)[ \t]+(\d+)[ \t]+([0-9a-fA-F]{64})[ \t]+parts=(\d+)[ \t]+gzip=(yes|no)[ \t]*$", re.M)
 
 
+def _require_repo(repo) -> str:
+    val = (repo or "").strip() if isinstance(repo, str) else ""
+    if not _REPO_RE.fullmatch(val):
+        raise ValueError("transfer repository is not configured; pass --repo owner/name or set DOT_TRANSFER_REPO")
+    return val
+
+
 def recipe(job, branch=BRANCH, use_gzip=True):
+    repo = _require_repo(REPO)
     if not JOB.fullmatch(job):
         raise ValueError("job id must be letters, digits, _ -")
     compress = ("Compress it with `gzip -9` (keep the original), then work with the compressed file."
                 if use_gzip else "Do not compress it.")
-    return f"""Return the result files through GitHub, not through your reply. The user connected GitHub to this account on purpose: use only the connector you already have, write only to the existing branch `{branch}` of `{REPO}` under `returns/{job}/`, never touch `main`, and do not ask for or write any token or key.
+    return f"""Return the result files through GitHub, not through your reply. The user connected GitHub to this account on purpose: use only the connector you already have, write only to the existing branch `{branch}` of `{repo}` under `returns/{job}/`, never touch `main`, and do not ask for or write any token or key.
 
 For each file to return (call it F, plain letters, digits, _ . - in its name):
 1. Compute the size and `sha256sum` of F.
@@ -83,8 +106,9 @@ def gh_get(repo, branch, path):
     return result.stdout
 
 
-def fetch(reply_path, out_dir, repo=REPO, branch=BRANCH, job=None, get=gh_get):
+def fetch(reply_path, out_dir, repo=None, branch=BRANCH, job=None, get=gh_get):
     """Download, join, decode and verify every FILE line of the reply; returns [(name, bytes, ok)]."""
+    repo = _require_repo(REPO if repo is None else repo)
     text = Path(reply_path).read_text(encoding="utf-8").replace("\r\n", "\n")
     lines = FILE_LINE.findall(text)
     if not lines:
@@ -139,7 +163,7 @@ def main(argv=None):
     fc = sub.add_parser("fetch")
     fc.add_argument("reply")
     fc.add_argument("out_dir")
-    fc.add_argument("--repo", default=REPO)
+    fc.add_argument("--repo", default=None)
     fc.add_argument("--branch", default=BRANCH)
     fc.add_argument("--job")
     pg = sub.add_parser("purge")

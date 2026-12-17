@@ -197,6 +197,21 @@ class GithubSendTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             github_send.stage(self.source, self.repo, self.packet, xfer="dup", plain=True, push=False)
 
+    def test_explicit_clear_refuses_stage_and_repacket_before_git(self):
+        # Rule (github_send.stage, repacket): an explicitly cleared transfer repository ("") is refused immediately
+        # before staging files or invoking git push.
+        from unittest import mock
+
+        with mock.patch.object(github_send, "REPO", ""), mock.patch.object(subprocess, "run") as run_mock:
+            with self.assertRaises(ValueError):
+                github_send.stage(self.source, self.repo, self.packet, xfer="cleared", plain=True, push=True)
+            self.assertEqual(
+                github_send.main(["stage", str(self.source), str(self.repo), str(self.packet), "--plain"]),
+                2,
+            )
+            run_mock.assert_not_called()
+            self.assertFalse((self.repo / "cleared").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

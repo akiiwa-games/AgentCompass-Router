@@ -651,5 +651,183 @@ class TheImportTreeIsComputedAndReportedOnce(Configured):
                 self.assertEqual(run_dot_task.apply_workspace_reply(reply, manifest) == run_dot_task.EXIT_OK, taken)
 
 
+class TransferRepoPersistenceAndAutoDiscovery(Configured):
+    def test_legacy_config_is_read_migrated_and_explicit_clear_blocks_fallback_and_auto_claim(self):
+        # Rule (transfer_repo.configured_source, save_configured, ensure_configured): a legacy transfer_repo in
+        # dot-plugin.json is read seamlessly without writing; ensure_configured migrates it to transfer-repo.json;
+        # saving empty records an explicit clear that neither falls back to legacy nor triggers gh auto-claim.
+        self.configure('owner/dot-transfer')
+        self.assertEqual(tr.configured_source(), ('owner/dot-transfer', 'legacy'))
+        self.assertFalse(tr.config_path().exists())
+
+        migrated = tr.ensure_configured(run=lambda *a: self.fail('gh must not run for legacy migration'), allow_network=False)
+        self.assertEqual(migrated, {'action': 'migrated', 'repo': 'owner/dot-transfer', 'source': 'config'})
+        self.assertEqual(tr.configured_source(), ('owner/dot-transfer', 'config'))
+        self.assertEqual(json.loads(tr.config_path().read_text(encoding='utf-8'))['transfer_repo'], 'owner/dot-transfer')
+
+        tr.save_configured('')
+        self.assertEqual(tr.configured_source(), (None, 'cleared'))
+        self.assertIsNone(tr.configured())
+        cleared = tr.ensure_configured(run=lambda *a: self.fail('gh must not run when explicitly cleared'))
+        self.assertEqual(cleared, {'action': 'cleared', 'repo': None, 'source': 'cleared'})
+
+    def test_auto_discover_claims_only_a_unique_separate_private_transfer_repo(self):
+        # Rule (transfer_repo.discover_private_repo, ensure_configured): only a unique private (not public/internal,
+        # not a workspace own remote) dot-transfer/agentcompass-transfer repository is claimed; ambiguous, public,
+        # internal, own-remote, or unauthenticated gh states never claim or write transfer-repo.json.
+        ws = repository(self.root / 'ws', {'a.py': 'x = 1\n'})
+        git(ws, 'remote', 'add', 'origin', 'https://github.com/owner/own-transfer.git')
+
+        # 1. Public, internal, missing visibility, mismatched nameWithOwner, and unrelated private repos are rejected.
+        bad_payload = json.dumps([
+            {'nameWithOwner': 'owner/dot-transfer', 'name': 'dot-transfer', 'isPrivate': False, 'visibility': 'PUBLIC'},
+            {'nameWithOwner': 'org/agentcompass-transfer', 'name': 'agentcompass-transfer', 'isPrivate': True, 'visibility': 'INTERNAL'},
+            {'nameWithOwner': 'owner/dot-transfer', 'name': 'dot-transfer', 'isPrivate': True},
+            {'nameWithOwner': 'owner/other-repo', 'name': 'dot-transfer', 'isPrivate': True, 'visibility': 'PRIVATE'},
+            {'nameWithOwner': 'owner/other-private', 'name': 'other-private', 'isPrivate': True, 'visibility': 'PRIVATE'},
+        ])
+        res = tr.ensure_configured(run=lambda *a: (0, bad_payload, ''), workspaces=(ws,))
+        self.assertEqual(res['action'], 'not_found')
+        self.assertFalse(tr.config_path().exists())
+
+        # 1b. Truncated listing (>= AUTO_DISCOVER_LIMIT) refuses to claim because uniqueness is not proven.
+        truncated_items = [
+            {'nameWithOwner': 'owner/dot-transfer', 'name': 'dot-transfer', 'isPrivate': True, 'visibility': 'PRIVATE'},
+            *[{'nameWithOwner': f'owner/repo-{i}', 'name': f'repo-{i}', 'isPrivate': True, 'visibility': 'PRIVATE'}
+              for i in range(tr.AUTO_DISCOVER_LIMIT - 1)],
+        ]
+        res = tr.ensure_configured(run=lambda *a: (0, json.dumps(truncated_items), ''), workspaces=(ws,))
+        self.assertEqual(res['action'], 'truncated')
+        self.assertFalse(tr.config_path().exists())
+
+        # 2. Ambiguous candidates (two matching private repos) are not auto-claimed.
+        ambiguous_payload = json.dumps([
+            {'nameWithOwner': 'owner/dot-transfer', 'name': 'dot-transfer', 'isPrivate': True, 'visibility': 'PRIVATE'},
+            {'nameWithOwner': 'owner/agentcompass-transfer', 'name': 'agentcompass-transfer', 'isPrivate': True, 'visibility': 'PRIVATE'},
+        ])
+        res = tr.ensure_configured(run=lambda *a: (0, ambiguous_payload, ''), workspaces=(ws,))
+        self.assertEqual(res['action'], 'ambiguous')
+        self.assertEqual(len(res['candidates']), 2)
+        self.assertFalse(tr.config_path().exists())
+
+        # 3. Unauthenticated or missing gh does not claim, write, or leak raw stderr text.
+        res = tr.ensure_configured(run=lambda *a: (4, '', 'gh auth login needed for secret-user@example.com'))
+        self.assertEqual(res['action'], 'gh_unauthenticated')
+        self.assertNotIn('secret-user', str(res.get('detail') or ''))
+        res = tr.ensure_configured(run=lambda *a: (127, '', 'gh is not installed'))
+        self.assertEqual(res['action'], 'gh_unavailable')
+        self.assertFalse(tr.config_path().exists())
+
+        # 4. Candidate matching a workspace remote (even passed via a subdirectory) is excluded.
+        own_ws = repository(self.root / 'own_ws', {'sub/a.py': 'x = 1\n'})
+        git(own_ws, 'remote', 'add', 'origin', 'git@github.com:owner/dot-transfer.git')
+        unique_payload = json.dumps([
+            {'nameWithOwner': 'owner/dot-transfer', 'name': 'dot-transfer', 'isPrivate': True, 'visibility': 'PRIVATE'},
+        ])
+        res = tr.ensure_configured(run=lambda *a: (0, unique_payload, ''), workspaces=(Path(own_ws) / 'sub',))
+        self.assertEqual(res['action'], 'not_found')
+        self.assertFalse(tr.config_path().exists())
+
+        # 5. Unique private separate transfer repo is claimed and persisted.
+        res = tr.ensure_configured(run=lambda *a: (0, unique_payload, ''), workspaces=(ws,))
+        self.assertEqual(res['action'], 'claimed')
+        self.assertEqual(res['repo'], 'owner/dot-transfer')
+        self.assertEqual(tr.configured_source(), ('owner/dot-transfer', 'config'))
+
+    def test_toctou_user_save_or_clear_during_discovery_is_never_overwritten(self):
+        # Rule (transfer_repo._write_configured_if_source): a user save or explicit clear that happens while gh is
+        # being queried must never be overwritten when ensure_configured finishes.
+        unique_payload = json.dumps([
+            {'nameWithOwner': 'owner/dot-transfer', 'name': 'dot-transfer', 'isPrivate': True, 'visibility': 'PRIVATE'},
+        ])
+
+        def user_clears_mid_probe(*args):
+            tr.save_configured('')
+            return (0, unique_payload, '')
+
+        res = tr.ensure_configured(run=user_clears_mid_probe, workspaces=())
+        self.assertEqual(res['action'], 'cleared')
+        self.assertEqual(tr.configured_source(), (None, 'cleared'))
+
+        tr.config_path().unlink()
+
+        def user_sets_custom_mid_probe(*args):
+            tr.save_configured('owner/custom-transfer')
+            return (0, unique_payload, '')
+
+        res = tr.ensure_configured(run=user_sets_custom_mid_probe, workspaces=())
+        self.assertEqual(res['action'], 'configured')
+        self.assertEqual(tr.configured_source(), ('owner/custom-transfer', 'config'))
+
+    def test_maintain_reserves_cooldown_before_network_and_skips_once_configured(self):
+        # Rule (transfer_repo.maintain): background collector ticks reserve the probe cooldown under lock before
+        # running gh so concurrent calls do not double-probe, and make zero gh calls once configured.
+        calls = []
+        nested = []
+
+        def fake_gh(*args):
+            calls.append(args)
+            if len(calls) == 1:
+                nested.append(tr.maintain(run=fake_gh, workspaces=(), now=1001.0, cooldown=3600))
+            return (0, '[]', '')
+
+        r1 = tr.maintain(run=fake_gh, workspaces=(), now=1000.0, cooldown=3600)
+        r2 = tr.maintain(run=fake_gh, workspaces=(), now=1500.0, cooldown=3600)
+        self.assertEqual(r1['action'], 'not_found')
+        self.assertEqual(nested[0]['action'], 'cooldown')
+        self.assertEqual(r2['action'], 'cooldown')
+        self.assertEqual(len(calls), 1)
+
+        tr.save_configured('owner/dot-transfer')
+        r3 = tr.maintain(run=lambda *a: self.fail('gh must not run once configured'), workspaces=(), now=9999.0, cooldown=3600)
+        self.assertEqual(r3['action'], 'configured')
+
+    def test_known_workspaces_reads_all_history_and_fails_closed_on_corrupt_db(self):
+        # Rule (transfer_repo.known_workspaces, ensure_configured, maintain): workspace history is read without a 50-row
+        # cap, and a present-but-unreadable dispatch.sqlite3 fails closed so auto-claim never runs blind.
+        import sqlite3
+        from unittest import mock
+
+        state = tr.state_dir()
+        state.mkdir(parents=True, exist_ok=True)
+        db = state / 'dispatch.sqlite3'
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute('CREATE TABLE dispatches (data TEXT)')
+            for i in range(60):
+                conn.execute('INSERT INTO dispatches (data) VALUES (?)',
+                             (json.dumps({'workspace': f'D:/work/repo-{i:03d}'}),))
+            conn.commit()
+        finally:
+            conn.close()
+
+        with mock.patch.object(tr, 'git_root', side_effect=lambda p: str(p)):
+            found = tr.known_workspaces(state_base=state)
+        self.assertIn('D:/work/repo-059', found)
+
+        db.write_text('not a sqlite database', encoding='utf-8')
+        with self.assertRaises(tr.WorkspaceDiscoveryError):
+            tr.known_workspaces(state_base=state)
+
+        gh_called = []
+        res = tr.ensure_configured(
+            run=lambda *a: (gh_called.append(a), (0, '[]', ''))[1],
+            workspaces=None,
+            base=state,
+        )
+        self.assertEqual(res['action'], 'error')
+        self.assertEqual(res['detail'], 'workspace_history_unreadable')
+        self.assertEqual(gh_called, [])
+
+        mres = tr.maintain(
+            run=lambda *a: (gh_called.append(a), (0, '[]', ''))[1],
+            workspaces=None,
+            base=state,
+            now=2000.0,
+        )
+        self.assertEqual(mres['action'], 'error')
+        self.assertEqual(gh_called, [])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -254,6 +254,29 @@ class DoctorTests(unittest.TestCase):
         self.assertIn(f"  bun: {bun}", lines)
         self.assertTrue(any(line.startswith("  uv: missing") for line in lines))
 
+    def test_transfer_repo_line_reports_states_read_only(self):
+        import json
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            env = doctor.pinned_environ(home)
+            self.assertIn("not configured", doctor.transfer_repo_line(home, env))
+            self.assertFalse((home / ".agent-compass").exists())
+
+            state = home / ".agent-compass"
+            state.mkdir(parents=True)
+            (state / "dot-plugin.json").write_text(json.dumps({"transfer_repo": "owner/dot-transfer"}), encoding="utf-8")
+            self.assertIn("legacy", doctor.transfer_repo_line(home, env))
+            self.assertFalse((state / "transfer-repo.json").exists())
+
+            (state / "transfer-repo.json").write_text(json.dumps({"transfer_repo": "owner/dot-transfer"}), encoding="utf-8")
+            self.assertIn("configured", doctor.transfer_repo_line(home, env))
+
+            (state / "transfer-repo.json").write_text(json.dumps({"transfer_repo": ""}), encoding="utf-8")
+            self.assertIn("disabled", doctor.transfer_repo_line(home, env))
+
+            env_override = {**env, "DOT_TRANSFER_REPO": "owner/env-transfer"}
+            self.assertIn("DOT_TRANSFER_REPO", doctor.transfer_repo_line(home, env_override))
+
 
 if __name__ == "__main__":
     unittest.main()

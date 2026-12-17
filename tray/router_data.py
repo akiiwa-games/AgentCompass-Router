@@ -2522,16 +2522,18 @@ def test_scorer_config(scorer_type: str | None = None, api_key: str | None = Non
 
 def dot_details() -> dict:
     connect = _read_json(Path.home() / ".dot2api" / "connect.json")
-    dot_cfg = _read_json(STATE_DIR / "dot-plugin.json")
-    return {"tunnel_url": connect.get("public_base_url") or "", "transfer_repo": dot_cfg.get("transfer_repo") or ""}
+    import transfer_repo
+    repo, source = transfer_repo.configured_source(base=STATE_DIR)
+    return {
+        "tunnel_url": connect.get("public_base_url") or "",
+        "transfer_repo": repo or "",
+        "transfer_repo_source": source,
+    }
 
 
 def save_dot_repo(repo: str) -> str:
-    clean = repo.strip()
-    path = STATE_DIR / "dot-plugin.json"
-    data = _read_json(path)
-    data["transfer_repo"] = clean
-    _atomic_json(path, data)
+    import transfer_repo
+    clean = transfer_repo.save_configured(repo, base=STATE_DIR)
     return _tr('已保存私有中转仓库：{0}').format(f"{clean or _tr('（已清空）')}")
 
 

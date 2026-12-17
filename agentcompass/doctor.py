@@ -107,6 +107,33 @@ def public_data_line(environ: dict | None) -> str:
         return f"unavailable ({error.__class__.__name__}: {error})"
 
 
+def transfer_repo_line(home: Path, environ: dict | None) -> str:
+    """Private transfer repository setting. Strictly read-only and offline."""
+    try:
+        scripts = locations.skill_root() / "agent-compass" / "scripts"
+        script = scripts / "transfer_repo.py"
+        if not script.is_file():
+            return "unavailable (transfer_repo.py is not in this install)"
+        if str(scripts) not in sys.path:
+            sys.path.append(str(scripts))
+        import transfer_repo
+        env = os.environ if environ is None else environ
+        state = (env.get("ROUTER_STATE_DIR") or "").strip()
+        base = Path(state) if state else home / ".agent-compass"
+        repo, source = transfer_repo.configured_source(base=base, environ=env)
+    except Exception as error:
+        return f"unavailable ({error.__class__.__name__}: {error})"
+    if source == "env" and repo:
+        return f"{repo} (from DOT_TRANSFER_REPO)"
+    if source == "config" and repo:
+        return f"{repo} (configured)"
+    if source == "legacy" and repo:
+        return f"{repo} (legacy dot-plugin.json; run `agentcompass setup` or save in tray to migrate)"
+    if source == "cleared":
+        return "disabled (explicitly cleared in transfer-repo.json)"
+    return "not configured (set a private GitHub repo in Tray -> System Settings, or run `agentcompass setup` when signed into `gh`)"
+
+
 def _tool_lines(checkout: Path | None) -> list[str]:
     if checkout is not None and (checkout / "tray" / "runtime_paths.py").is_file():
         tray = str(checkout / "tray")
@@ -361,6 +388,7 @@ def collect(home: Path | None = None) -> dict:
         "accounts": account_rows(home, environ),
         "cache": _cache_line(home, environ),
         "public_data": public_data_line(environ),
+        "transfer_repo": transfer_repo_line(home, environ),
         "plugins": _plugin_lines(home),
         "ports": port_state,
         "listeners": listeners(list(port_state["ports"].values())),
@@ -402,6 +430,8 @@ def render(report: dict) -> str:
             )
     lines.append(f"Usage cache: {report.get('cache', '')}")
     lines.append(f"Reference data: {report.get('public_data', '')}")
+    if "transfer_repo" in report:
+        lines.append(f"Transfer repo: {report.get('transfer_repo', '')}")
     lines.append("Plugins:")
     lines.extend(report.get("plugins") or ["  none"])
     lines.append("Ports:")
