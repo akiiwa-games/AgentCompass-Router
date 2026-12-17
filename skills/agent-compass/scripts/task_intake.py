@@ -113,7 +113,7 @@ LOCAL_ONLY_QUESTION = (
     'own tests, or inspecting/working on the copied tree (without needing this machine\'s exclusive git history/branches or '
     'committing directly into the original worktree); naming local absolute/worktree paths, output or _tmp/ report paths, '
     'or rule/skill docs (boilerplate); merely naming source files of a GUI/daemon component (tray/deploy.py) without using '
-    '(tray/deploy.py) without using the running instance; negated/offline/mock constraints (e.g. do not push, offline '
+    'the running instance; negated/offline/mock constraints (e.g. do not push, offline '
     'mocks only); or tasks whose inputs are inlined or on the public web.'
 )
 NEEDS_VISUAL_QUESTION = (

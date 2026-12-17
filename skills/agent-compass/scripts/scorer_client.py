@@ -96,7 +96,7 @@ SCORER_PROMPT = (
     'directly into the original worktree); local absolute/worktree paths, output or `_tmp/` report paths, or rule/skill doc '
     'paths (boilerplate); naming a GUI/daemon source file (`tray/deploy.py`) without using the running instance; or negated/'
     'offline/mock constraints (`do not push`, `offline mocks only`). `needs_visual: true` whenever inspecting images/photos/'
-    'operating a GUI.\n'
+    'screenshots/mockups or operating a GUI.\n'
     '4. `wants_fast`: `true` ONLY when affirmatively requesting fast mode, priority tier, urgent/ASAP turnaround, or a '
     'pre-reset quota sprint (`pre-reset sprint`, `before quota resets`, `重置前冲刺`) without negation (`do not use fast '
     'mode` -> `false`; runtime step adverbs like `click immediately` or ordinary quota mentions -> `false`).\n'
