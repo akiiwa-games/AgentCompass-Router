@@ -10,7 +10,8 @@ For an evidence capture only: install `numpy pandas pyarrow` in a maintainer env
 
 Use the same channel for a value-only update compatible with installed readers.
 Bump the schema before publishing data that old readers would interpret differently;
-never overwrite a frozen older channel. Schema 12 adds quota-weight semantics.
+never overwrite a frozen older channel. Schema 13 aligns `gemini-task` scoring
+with `--model Neon` (schema 12 added quota-weight semantics).
 Run `agentcompass data publish` only when ready to publish, then
 `agentcompass data publish --check-released`.
 

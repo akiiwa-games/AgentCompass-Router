@@ -666,9 +666,9 @@ def _run(run_dir, wait, environ):
                     return ({'status': 'transfer_push_failed', 'run': str(run_dir), 'do_not_resend': False,
                              'next': 'Nothing was sent: ' + refused + ' Then run this command again.'}, EXIT_FAILED)
             sending = True
-            _tool(['run', '--task', '--account', account_name(account), '--prompt-file', str(run_dir / 'prompt.md'),
-                   *importing, '--out', str(last), '--wait', str(wait), '--stop-started'], wait + RUN_GRACE_SECONDS,
-                  environ)
+            _tool(['run', '--task', '--model', 'Neon', '--account', account_name(account),
+                   '--prompt-file', str(run_dir / 'prompt.md'), *importing, '--out', str(last), '--wait', str(wait),
+                   '--stop-started'], wait + RUN_GRACE_SECONDS, environ)
     except subprocess.TimeoutExpired:
         # The runner was killed: the bridge it started is stopped (`release`), and the attempt, which did not end by
         # itself, is only ever collected from here on.

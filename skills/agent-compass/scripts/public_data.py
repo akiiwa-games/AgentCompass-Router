@@ -51,7 +51,7 @@ import state_upgrade  # noqa: E402
 # by an install whose SCHEMA_VERSION is N, from published/N/. Bump it with any change after which an installed reader
 # of the previous schema would misread data written for this code (a new required field, a renamed key, a changed
 # meaning); `publish --check-released` runs every released reader of this schema against a new publication.
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 # Schema 7 (2026-11-18, v0.7.0): level 3 is the panel maximum. five-axis-scores.json is `agent-compass.five-axis-scores/6`
 # and user-scores.json `schema_version = 3`.
 # Schema 8 (2026-11-19, v0.7.1): a value at every (model, effort) a host offers, `none` to `ultra`. five-axis-scores.json
@@ -69,6 +69,10 @@ SCHEMA_VERSION = 12
 # job branch; bounds `files_bytes` and `files_count` with their reasons). A schema-10 reader knows the forms `branch`
 # and `archive` only and refuses accounts.json; the classifier rubric also names the system this machine runs, which a
 # schema-10 reader does not tell its classifier.
+# Schema 12 (2026-12-08): quota weights change quota capacity and spend semantics.
+# Schema 13 (2026-12-17): `gemini_task.py` passes `--model Neon` to Gemini App Task mode, so `gemini-task` carries
+# `gemini-4-neon` (high) figures. A schema-12 reader does not pass `--model Neon` and still runs Hydrogen, so it must
+# stay on `published/12/`.
 UPDATE_APP = 'update AgentCompass to the latest release to receive new reference data'
 # What a run-time reader reads (router-internals.md, Reference data). Left out on purpose: level-3-conversion.json (the
 # frozen conversion of the user-scores upgrade step, owned with that code) and the generated model-capabilities.{json,md} (documentation views, no run-time reader).

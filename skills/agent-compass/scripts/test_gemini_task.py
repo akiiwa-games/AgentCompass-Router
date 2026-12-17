@@ -102,6 +102,25 @@ class ASentPromptIsNeverSentAgain(Base):
         self.assertEqual(calls, ['run', 'collect'])
         self.assertTrue(answer['do_not_resend'])
 
+    def test_a_task_run_requests_the_neon_mode(self):
+        # Rule (gemini_task.run, accounts.json same_model['gemini-task']): every Task send explicitly passes
+        # --model Neon so the Gemini app switches from its default Hydrogen picker to 4 Neon.
+        run_dir = self.prepared()
+        seen_args = []
+        base_tool = self.fake_tool({'status': 'timeout_or_pending', 'submitted': True}, [])
+
+        def capture(args, *rest, **kw):
+            seen_args.append(list(args))
+            return base_tool(args, *rest, **kw)
+
+        with patch.object(gemini_task, '_tool', capture):
+            gemini_task.run(run_dir, wait=1, environ=self.env)
+        self.assertEqual(len(seen_args), 1)
+        args = seen_args[0]
+        self.assertEqual(args[:2], ['run', '--task'])
+        self.assertIn('--model', args)
+        self.assertEqual(args[args.index('--model') + 1], 'Neon')
+
 
     def test_an_attempt_whose_runner_was_killed_is_never_sent_again_and_its_bridge_is_released(self):
         # Rules (gemini_task.run, not_sent): only an attempt that ended by itself before sending may be followed by a
