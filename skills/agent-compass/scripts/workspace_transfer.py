@@ -533,10 +533,28 @@ def manifest(state, chosen, abilities, writing, *, base_objects=None):
         seen |= {n for n in pool if n not in differs and (root / n).is_file() and not (root / n).is_symlink()}
     # A transfer names what it left out of what the runner is given, and what rode the packet (record_push reads it):
     # a reply writes no left-out path (dot-subagent unpack_files.apply).
-    left_out = (sorted((set(_transfer_left_out(state, chosen)) | set(form_set(state, chosen.get('form'))))
-                       - set(packet(state, chosen))) if chosen['mode'] == 'transfer' else None)
+    left_out_set = ((set(_transfer_left_out(state, chosen)) | set(form_set(state, chosen.get('form'))))
+                    - set(packet(state, chosen))) if chosen['mode'] == 'transfer' else None
     # The import form pushes in the launch's own command, right before it sends (record_push adds the tree then).
     pushed = chosen.get('pushed') or ({**chosen['planned'], 'tree': None} if chosen.get('planned') else {})
+    pushed_digests = (chosen.get('pushed') or {}).get('digests')
+    if chosen['mode'] == 'transfer' and chosen.get('working_tree') and isinstance(pushed_digests, dict):
+        # Use the exact digests computed when the working-tree snapshot was pushed rather than re-reading disk, so
+        # local edits made between push and manifest creation are never misrecorded as what the runner saw.
+        files_digests = dict(sorted(pushed_digests.items()))
+    elif chosen['mode'] == 'transfer' and chosen.get('working_tree'):
+        # Align deferred working-tree manifest filtering with transfer_repo.snapshot(working_tree=True, strict=True):
+        # files failing full NUL/UTF-8 checks go to left_out instead of files / expected_digests.
+        files_digests = {}
+        for n in sorted(seen):
+            data = (root / n).read_bytes()
+            if _not_text(data, strict=True):
+                left_out_set.add(n)
+            else:
+                files_digests[n] = digest(data)
+    else:
+        files_digests = {n: digest((root / n).read_bytes()) for n in sorted(seen)}
+    left_out = sorted(left_out_set) if left_out_set is not None else None
     patch_bound = inline_patch(state, chosen, abilities, writing)
     return {**({'inline_patch': {'commit': state['commit'], 'bound': patch_bound}} if patch_bound else {}),
             'schema': 'agent-compass.workspace-transfer/1', 'root': state['dir'], 'apply': bool(writing),
@@ -551,7 +569,7 @@ def manifest(state, chosen, abilities, writing, *, base_objects=None):
                if pushed else {}),
             'runs_on': abilities.get('runs_on'),
             **({'left_out': left_out, 'sent': sorted(packet(state, chosen))} if left_out is not None else {}),
-            'files': {n: digest((root / n).read_bytes()) for n in sorted(seen)}}
+            'files': files_digests}
 
 
 def _names(names, limit=8):

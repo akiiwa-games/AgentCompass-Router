@@ -1161,6 +1161,48 @@ class DirtyWorkingTreeUsesTransferRepository(Configured):
         man = wt.manifest(state, chosen_planned, self.IMPORT_RUNNER, True)
         self.assertNotIn('old.pem', man['left_out'])
 
+    def test_manifest_uses_pushed_digests_without_rereading_local_edits_after_push(self):
+        # Rule (workspace_transfer.manifest): when `pushed` already carries `digests`, manifest uses those exact
+        # digests rather than re-reading disk, so local edits after push are not mistaken for what the runner saw.
+        self.configure()
+        ws, head = self._public_repo('wt_pushed_digests', {'note.md': 'base\n'})
+        sent_text = 'pushed version A\n' * 200
+        (ws / 'note.md').write_text(sent_text, encoding='utf-8', newline='\n')
+        state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        reads = self.IMPORT_RUNNER['transfer_repository']
+        pushed = tr.push(str(ws), head, state['held_back'], 'owner/dot-transfer', reads, 'jdig1',
+                         run=private, git=lambda *a: '2' * 40, working_tree=True)
+
+        # User edits the file locally to B after the push completes and before manifest() runs.
+        (ws / 'note.md').write_text('local edit B after push\n', encoding='utf-8', newline='\n')
+        chosen = {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': 'import', 'pushed': pushed}
+        man = wt.manifest(state, chosen, self.IMPORT_RUNNER, True)
+        self.assertEqual(man['files']['note.md'], wt.digest(sent_text.encode('utf-8')))
+
+    def test_deferred_working_tree_manifest_excludes_large_tail_binary_so_push_does_not_false_drift(self):
+        # Rule (workspace_transfer.manifest, transfer_repo.push): deferred working-tree manifest applies the same
+        # strict full-payload NUL/UTF-8 filter as snapshot(working_tree=True), placing failing >1 MiB files in left_out
+        # so expected_digests matches the pushed snapshot without false drift aborts.
+        self.configure()
+        ws, head = self._public_repo('wt_strict_align', {'keep.py': 'v = 1\n', 'big_bad.txt': 'ok\n'})
+        pad = b'a' * (wt.TEXT_CHECK_BYTES + 128)
+        (ws / 'big_bad.txt').write_bytes(pad + b'\x00tail')
+        state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        chosen = {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': 'import',
+                  'planned': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/jalign', 'executable': []}}
+        _, manifest_path = wt.write_plan(self.root / 'align_dir', state, chosen, self.IMPORT_RUNNER, True)
+        man = json.loads(manifest_path.read_text(encoding='utf-8'))
+
+        self.assertIn('big_bad.txt', man['left_out'])
+        self.assertNotIn('big_bad.txt', man['files'])
+        pushed = tr.push(str(ws), head, state['held_back'], 'owner/dot-transfer',
+                         self.IMPORT_RUNNER['transfer_repository'], 'jalign', run=private,
+                         git=lambda *a: '3' * 40, working_tree=True, expected_digests=man['files'])
+        updated = wt.record_push(manifest_path, pushed)
+        self.assertEqual(updated['transfer']['tree'], pushed['tree'])
+        self.assertIn('big_bad.txt', updated['left_out'])
+        self.assertNotIn('big_bad.txt', updated['files'])
+
 
 if __name__ == '__main__':
     unittest.main()
