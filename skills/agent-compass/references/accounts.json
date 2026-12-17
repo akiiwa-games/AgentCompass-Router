@@ -988,7 +988,7 @@
    "not_carried": "tool_operation: Dot takes no image or screenshot input through its packet channel (owner, 2026-10-09) and its per-turn speed is the packet channel's, so tool operation is the channel's own and stays missing, not Astra's."
   },
   "gemini-task": {
-   "model": "gemini-4-hydrogen-high",
+   "model": "gemini-4-neon",
    "carries": [
     "creativity",
     "coding",
@@ -997,9 +997,9 @@
     "usd_per_hour"
    ],
    "kind": "maintainer",
-   "as_of": "2026-12-07",
-   "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
-   "not_carried": "tool_operation: the task's per-turn speed and what it sees are the Task channel's own (a cloud computer driven through the Gemini app page), so tool operation stays missing, not Hydrogen's."
+   "as_of": "2026-12-17",
+   "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control).",
+   "not_carried": "tool_operation: the task's per-turn speed and what it sees are the Task channel's own (a cloud computer driven through the Gemini app page), so tool operation stays missing, not Neon's."
   },
   "glm-5.3-flash": {
    "model": "glm-5.3-flash-free",

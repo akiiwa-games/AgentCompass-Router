@@ -21975,278 +21975,408 @@
     "creativity": {
      "facets": {
       "creative_writing": {
-       "value": -0.7075,
+       "value": 0.1076,
        "by_effort": {
-        "none": -3.3331,
-        "minimal": -3.3331,
-        "low": -3.0411,
-        "medium": -1.924,
-        "high": -0.7075,
-        "xhigh": -0.7075,
-        "max": -0.5461,
-        "ultra": -0.2735
+        "none": -0.8175,
+        "minimal": -0.8175,
+        "low": -0.5255,
+        "medium": -0.0538,
+        "high": 0.1076,
+        "xhigh": 0.2566,
+        "max": 0.3808,
+        "ultra": 0.6534
        },
-       "sources": {},
        "status": "estimated",
+       "sources": {},
        "estimate": {
-        "method": "same_model",
-        "base_model": "gemini-4-hydrogen-high",
-        "base_status": "measured",
-        "kind": "maintainer",
-        "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
-        "as_of": "2026-12-07"
+        "method": "sibling_shift",
+        "base_model": [
+         "gemini-4-argon-high",
+         "gemini-4-carbon"
+        ],
+        "base_value": [
+         0.153,
+         -0.0283
+        ],
+        "base_tier": [
+         0.1217,
+         0.1583
+        ],
+        "tier": 0.1505,
+        "tier_source": "other_overall",
+        "shift": [
+         0.1241,
+         -0.0336
+        ],
+        "fit": "creativity.creative_writing~tier",
+        "r": 0.95,
+        "skill": 0.8991,
+        "loo_rmse": 0.5136,
+        "n": 72,
+        "slope": 4.3107,
+        "version_distance": 0,
+        "tie": "median of the tied relatives"
        },
        "measured_efforts": [],
        "filled_efforts": {
+        "low": {
+         "method": "panel_effort_step",
+         "from_effort": "medium",
+         "from_value": -0.0538,
+         "step": -0.4717,
+         "n": 9
+        },
+        "xhigh": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": 0.1076,
+         "step": 0.149,
+         "n": 9
+        },
         "max": {
          "method": "panel_effort_step",
-         "from_effort": "xhigh",
-         "from_value": -0.7075,
-         "step": 0.1614,
-         "n": 8
+         "from_effort": "high",
+         "from_value": 0.1076,
+         "step": 0.2732,
+         "n": 7
         },
         "minimal": {
          "method": "other_facets_median",
          "from_effort": "low",
-         "from_value": -3.0411,
+         "from_value": -0.5255,
          "step": -0.292,
          "n": 3
         },
         "ultra": {
          "method": "other_facets_median",
          "from_effort": "max",
-         "from_value": -0.5461,
+         "from_value": 0.3808,
          "step": 0.2726,
          "n": 3
         },
         "none": {
          "method": "fleet_off_step",
          "from_effort": "high",
-         "from_value": -0.7075,
+         "from_value": 0.1076,
          "step": 0.0,
          "n": 4,
-         "bounded_from": -0.7075
+         "bounded_from": 0.1076
         }
        }
       }
      },
      "missing_facets": [],
-     "value": -0.7075,
+     "value": 0.1076,
      "by_effort": {
-      "none": -3.3331,
-      "minimal": -3.3331,
-      "low": -3.0411,
-      "medium": -1.924,
-      "high": -0.7075,
-      "xhigh": -0.7075,
-      "max": -0.5461,
-      "ultra": -0.2735
+      "none": -0.8175,
+      "minimal": -0.8175,
+      "low": -0.5255,
+      "medium": -0.0538,
+      "high": 0.1076,
+      "xhigh": 0.2566,
+      "max": 0.3808,
+      "ultra": 0.6534
      },
      "status": "estimated"
     },
     "coding": {
      "facets": {
       "execution": {
-       "value": -0.1847,
+       "value": 0.604,
        "by_effort": {
-        "none": -3.2767,
-        "minimal": -3.2767,
-        "low": -2.7561,
-        "medium": -1.0516,
-        "high": -0.1847,
-        "xhigh": 0.0073,
-        "max": 0.1652,
-        "ultra": 0.4378
+        "none": -1.7056,
+        "minimal": -1.7056,
+        "low": -1.185,
+        "medium": 0.0132,
+        "high": 0.604,
+        "xhigh": 0.7287,
+        "max": 0.8866,
+        "ultra": 1.1592
        },
-       "sources": {},
-       "status": "estimated",
-       "estimate": {
-        "method": "same_model",
-        "base_model": "gemini-4-hydrogen-high",
-        "base_status": "measured",
-        "kind": "maintainer",
-        "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
-        "as_of": "2026-12-07"
+       "status": "measured",
+       "sources": {
+        "aa.terminalbench_4": {
+         "by_effort": {
+          "low": -1.2084,
+          "medium": -0.1028,
+          "high": 0.2571,
+          "xhigh": 0.3599
+         },
+         "listed_as": "Gemini 4 Neon (High)",
+         "effort_shift": "measured",
+         "link_scale": 1.0,
+         "link_offset": 0.0,
+         "effort_basis": {
+          "low": {
+           "method": "listed"
+          },
+          "medium": {
+           "method": "listed"
+          },
+          "xhigh": {
+           "method": "listed"
+          },
+          "high": {
+           "method": "listed"
+          }
+         }
+        },
+        "aa.frontiercode_2": {
+         "by_effort": {
+          "low": -1.1617,
+          "medium": 0.1292,
+          "high": 0.9509,
+          "xhigh": 1.0975
+         },
+         "listed_as": "Gemini 4 Neon (High)",
+         "effort_shift": "measured",
+         "link_scale": 1.0,
+         "link_offset": 0.0,
+         "effort_basis": {
+          "low": {
+           "method": "listed"
+          },
+          "medium": {
+           "method": "listed"
+          },
+          "xhigh": {
+           "method": "listed"
+          },
+          "high": {
+           "method": "listed"
+          }
+         }
+        }
        },
-       "measured_efforts": [],
+       "measured_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+       ],
        "filled_efforts": {
         "max": {
          "method": "panel_effort_step",
          "from_effort": "xhigh",
-         "from_value": 0.0073,
+         "from_value": 0.7287,
          "step": 0.1579,
          "n": 6
         },
         "minimal": {
          "method": "fleet_lowest_step",
          "from_effort": "low",
-         "from_value": -2.7561,
+         "from_value": -1.185,
          "step": -0.5206,
          "n": 38
         },
         "ultra": {
          "method": "fleet_highest_step",
          "from_effort": "max",
-         "from_value": 0.1652,
+         "from_value": 0.8866,
          "step": 0.2726,
          "n": 31
         },
         "none": {
          "method": "fleet_off_step",
-         "from_effort": "high",
-         "from_value": -0.1847,
+         "from_effort": "low",
+         "from_value": -1.185,
          "step": 0.0,
          "n": 15,
-         "bounded_from": -0.1847
+         "bounded_from": -1.185
         }
        }
       },
       "faithfulness": {
-       "value": -1.2737,
+       "value": -0.6541,
        "by_effort": {
-        "none": -3.0465,
-        "minimal": -3.0465,
-        "low": -2.7545,
-        "medium": -1.5886,
-        "high": -1.2737,
-        "xhigh": -1.0265,
-        "max": -0.4411,
-        "ultra": -0.1685
+        "none": -2.4784,
+        "minimal": -2.4784,
+        "low": -2.1864,
+        "medium": -0.7496,
+        "high": -0.6541,
+        "xhigh": -0.4069,
+        "max": 0.1785,
+        "ultra": 0.4511
        },
-       "sources": {},
        "status": "estimated",
+       "sources": {},
        "estimate": {
-        "method": "same_model",
-        "base_model": "gemini-4-hydrogen-high",
-        "base_status": "estimated",
-        "kind": "maintainer",
-        "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
-        "as_of": "2026-12-07"
+        "method": "sibling_shift",
+        "base_model": "gemini-4-argon-high",
+        "base_value": -0.6541,
+        "base_tier": 0.1217,
+        "tier": 0.1505,
+        "tier_source": "other_overall",
+        "shift": 0.0,
+        "shift_basis": "shift 0: no fit, out-of-sample skill -0.056 (leave-one-out error not below the mean predictor's)",
+        "version_distance": 0
        },
        "measured_efforts": [],
        "filled_efforts": {
+        "low": {
+         "method": "panel_effort_step",
+         "from_effort": "medium",
+         "from_value": -0.7496,
+         "step": -1.4368,
+         "n": 7
+        },
         "xhigh": {
          "method": "panel_effort_step",
          "from_effort": "high",
-         "from_value": -1.2737,
+         "from_value": -0.6541,
          "step": 0.2472,
          "n": 7
         },
         "max": {
          "method": "panel_effort_step",
          "from_effort": "high",
-         "from_value": -1.2737,
+         "from_value": -0.6541,
          "step": 0.8326,
          "n": 6
         },
         "minimal": {
          "method": "other_facets_median",
          "from_effort": "low",
-         "from_value": -2.7545,
+         "from_value": -2.1864,
          "step": -0.292,
          "n": 3
         },
         "ultra": {
          "method": "other_facets_median",
          "from_effort": "max",
-         "from_value": -0.4411,
+         "from_value": 0.1785,
          "step": 0.2726,
          "n": 3
         },
         "none": {
          "method": "other_facets_median",
          "from_effort": "high",
-         "from_value": -1.2737,
+         "from_value": -0.6541,
          "step": 0.0,
          "n": 4,
-         "bounded_from": -1.2737
+         "bounded_from": -0.6541
         }
        }
       }
      },
      "missing_facets": [],
-     "value": -1.2737,
+     "value": -0.6541,
      "by_effort": {
-      "none": -3.2767,
-      "minimal": -3.2767,
-      "low": -2.7561,
-      "medium": -1.5886,
-      "high": -1.2737,
-      "xhigh": -1.0265,
-      "max": -0.4411,
-      "ultra": -0.1685
+      "none": -2.4784,
+      "minimal": -2.4784,
+      "low": -2.1864,
+      "medium": -0.7496,
+      "high": -0.6541,
+      "xhigh": -0.4069,
+      "max": 0.1785,
+      "ultra": 0.4511
      },
      "status": "estimated"
     },
     "aesthetics": {
      "facets": {
       "design": {
-       "value": -0.4487,
+       "value": -0.2646,
        "by_effort": {
-        "none": -2.7697,
-        "minimal": -2.7697,
-        "low": -2.604,
-        "medium": -1.4994,
-        "high": -0.4487,
-        "xhigh": -0.3701,
-        "max": -0.1892,
-        "ultra": 0.135
+        "none": -1.0929,
+        "minimal": -1.0929,
+        "low": -0.9272,
+        "medium": -0.4314,
+        "high": -0.2646,
+        "xhigh": -0.1016,
+        "max": 0.1021,
+        "ultra": 0.4263
        },
-       "sources": {},
        "status": "estimated",
+       "sources": {},
        "estimate": {
-        "method": "same_model",
-        "base_model": "gemini-4-hydrogen-high",
-        "base_status": "measured",
-        "kind": "maintainer",
-        "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
-        "as_of": "2026-12-07"
+        "method": "sibling_shift",
+        "base_model": [
+         "gemini-4-argon-high",
+         "gemini-4-carbon"
+        ],
+        "base_value": [
+         -0.5781,
+         -0.0309
+        ],
+        "base_tier": [
+         0.1217,
+         0.1583
+        ],
+        "tier": 0.1505,
+        "tier_source": "other_overall",
+        "shift": [
+         0.1096,
+         -0.0297
+        ],
+        "fit": "aesthetics.design~tier",
+        "r": 0.8002,
+        "skill": 0.6287,
+        "loo_rmse": 0.8981,
+        "n": 76,
+        "slope": 3.8047,
+        "version_distance": 0,
+        "tie": "median of the tied relatives"
        },
        "measured_efforts": [],
        "filled_efforts": {
+        "low": {
+         "method": "panel_effort_step",
+         "from_effort": "medium",
+         "from_value": -0.4314,
+         "step": -0.4958,
+         "n": 7
+        },
+        "xhigh": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": -0.2646,
+         "step": 0.163,
+         "n": 7
+        },
         "max": {
          "method": "panel_effort_step",
-         "from_effort": "xhigh",
-         "from_value": -0.3701,
-         "step": 0.1809,
+         "from_effort": "high",
+         "from_value": -0.2646,
+         "step": 0.3667,
          "n": 6
         },
         "minimal": {
          "method": "fleet_lowest_step",
          "from_effort": "low",
-         "from_value": -2.604,
+         "from_value": -0.9272,
          "step": -0.1657,
          "n": 6
         },
         "ultra": {
          "method": "fleet_highest_step",
          "from_effort": "max",
-         "from_value": -0.1892,
+         "from_value": 0.1021,
          "step": 0.3242,
          "n": 6
         },
         "none": {
          "method": "fleet_off_step",
          "from_effort": "high",
-         "from_value": -0.4487,
+         "from_value": -0.2646,
          "step": 0.0,
          "n": 8,
-         "bounded_from": -0.4487
+         "bounded_from": -0.2646
         }
        }
       }
      },
      "missing_facets": [],
-     "value": -0.4487,
+     "value": -0.2646,
      "by_effort": {
-      "none": -2.7697,
-      "minimal": -2.7697,
-      "low": -2.604,
-      "medium": -1.4994,
-      "high": -0.4487,
-      "xhigh": -0.3701,
-      "max": -0.1892,
-      "ultra": 0.135
+      "none": -1.0929,
+      "minimal": -1.0929,
+      "low": -0.9272,
+      "medium": -0.4314,
+      "high": -0.2646,
+      "xhigh": -0.1016,
+      "max": 0.1021,
+      "ultra": 0.4263
      },
      "status": "estimated"
     },
@@ -22264,57 +22394,54 @@
     }
    },
    "scores": {
-    "creativity": -0.7075,
-    "coding": -1.2737,
-    "aesthetics": -0.4487,
+    "creativity": 0.1076,
+    "coding": -0.6541,
+    "aesthetics": -0.2646,
     "tool_operation": null
    },
    "missing_axes": [
     "tool_operation"
    ],
    "usd_per_hour": {
-    "value": 17.094,
+    "value": 16.245,
     "status": "ok",
     "kind": "maintainer",
     "method": "same_model",
-    "base_model": "gemini-4-hydrogen-high",
+    "base_model": "gemini-4-neon",
     "fallback": false,
-    "merge": "same_model: usd_per_hour of gemini-4-hydrogen-high (maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.)",
+    "merge": "same_model: usd_per_hour of gemini-4-neon (maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control).)",
     "used": [
      "arena.agent_sessions"
     ],
-    "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
-    "as_of": "2026-12-07",
+    "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control).",
+    "as_of": "2026-12-17",
     "sources": {
      "base": {
-      "value": 17.094,
+      "value": 16.245,
       "status": "ok",
-      "merge": "arena.agent_sessions: High listing",
+      "kind": "benchmark",
+      "fallback": false,
       "used": [
        "arena.agent_sessions"
       ],
       "sources": {
        "arena.agent_sessions": {
-        "value": 17.094,
-        "how": "High listing",
-        "kind": "community",
-        "as_of": "2026-11-13",
+        "kind": "benchmark",
         "url": "https://arena.ai/leaderboard/agent",
-        "method": "arena.ai Agent / Overall: Cost/Task (P50) / Time/Task (P50) x 60",
+        "as_of": "2026-12-04",
+        "statement": "xhigh: USD 2.87 median task cost / 10.6 median minutes × 60.",
+        "value": 16.245,
         "by_effort": {
-         "high": 17.094
-        },
-        "sessions": 8639
+         "xhigh": 16.245
+        }
        }
       },
-      "kind": "community",
-      "fallback": false,
-      "model": "gemini-4-hydrogen-high"
+      "model": "gemini-4-neon"
      },
      "declaration": {
       "kind": "maintainer",
-      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control.",
-      "as_of": "2026-12-07"
+      "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control).",
+      "as_of": "2026-12-17"
      }
     }
    },
@@ -22322,57 +22449,53 @@
     "status": "ok",
     "anchor_minutes": 9.289,
     "by_effort": {
-     "high": 0.9114,
-     "low": 0.1604,
-     "medium": 0.4355,
-     "xhigh": 1.6175,
-     "max": 2.7211,
-     "minimal": 0.0774,
-     "ultra": 4.5773,
-     "none": 0.0774
+     "high": 1.5949,
+     "low": 0.4014,
+     "medium": 0.8906,
+     "xhigh": 2.3132,
+     "max": 3.8913,
+     "minimal": 0.1937,
+     "ultra": 5.9553,
+     "none": 0.1937
     },
     "minutes_by_effort": {
-     "high": 8.466,
-     "low": 1.49,
-     "medium": 4.045,
-     "xhigh": 15.025,
-     "max": 25.276,
-     "minimal": 0.719,
-     "ultra": 42.519,
-     "none": 0.719
+     "high": 14.815,
+     "low": 3.729,
+     "medium": 8.273,
+     "xhigh": 21.487,
+     "max": 36.146,
+     "minimal": 1.799,
+     "ultra": 55.319,
+     "none": 1.799
     },
     "basis_by_effort": {
      "high": {
-      "method": "same_model",
-      "base_model": "gemini-4-hydrogen-high",
-      "kind": "maintainer",
-      "url": null,
-      "as_of": "2026-12-07",
-      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "Gemini 4 Neon (High)",
+      "as_of": "2026-11-19",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
      },
      "low": {
-      "method": "same_model",
-      "base_model": "gemini-4-hydrogen-high",
-      "kind": "maintainer",
-      "url": null,
-      "as_of": "2026-12-07",
-      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "Gemini 4 Neon (Low)",
+      "as_of": "2026-11-19",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
      },
      "medium": {
-      "method": "same_model",
-      "base_model": "gemini-4-hydrogen-high",
-      "kind": "maintainer",
-      "url": null,
-      "as_of": "2026-12-07",
-      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "Gemini 4 Neon (Medium)",
+      "as_of": "2026-11-19",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
      },
      "xhigh": {
-      "method": "same_model",
-      "base_model": "gemini-4-hydrogen-high",
-      "kind": "maintainer",
-      "url": null,
-      "as_of": "2026-12-07",
-      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "Gemini 4 Neon (Xhigh)",
+      "as_of": "2026-11-19",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
      },
      "max": {
       "method": "fleet_effort_ratio",
@@ -22387,28 +22510,30 @@
       "note": "fleet effort ratio max/xhigh, n=12, IQR 1.55-2.01"
      },
      "minimal": {
-      "method": "same_model",
-      "base_model": "gemini-4-hydrogen-high",
-      "kind": "maintainer",
-      "url": null,
-      "as_of": "2026-12-07",
-      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+      "method": "fleet_lowest_step",
+      "from_effort": "low",
+      "ratio": 0.4825,
+      "n": 14,
+      "source": "aa.cost_time"
      },
      "ultra": {
-      "method": "same_model",
-      "base_model": "gemini-4-hydrogen-high",
-      "kind": "maintainer",
-      "url": null,
-      "as_of": "2026-12-07",
-      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+      "method": "fleet_highest_step",
+      "from_effort": "max",
+      "ratio": 1.6822,
+      "n": 12,
+      "source": "aa.cost_time",
+      "clipped_to_fleet_range": [
+       0.625,
+       55.319
+      ]
      },
      "none": {
-      "method": "same_model",
-      "base_model": "gemini-4-hydrogen-high",
-      "kind": "maintainer",
-      "url": null,
-      "as_of": "2026-12-07",
-      "statement": "maintainer measurement: switching the Gemini app composer to Task sets its mode picker to Hydrogen (gemini.google.com, 2026-12-07, every Task run); gemini-4-hydrogen-high is the catalogue's one Hydrogen row. Task mode offers no thinking-level control."
+      "method": "fleet_off_step",
+      "from_effort": "low",
+      "ratio": 1.0,
+      "n": 5,
+      "source": "aa.cost_time",
+      "bounded_by": "minimal"
      }
     },
     "efforts_without_time": []
@@ -22430,28 +22555,20 @@
    "price": null,
    "intelligence_index": null,
    "tier": {
-    "value": -0.1335,
+    "value": 0.1505,
     "method": "sibling",
-    "base_model": "gemini-4-hydrogen-high",
+    "base_model": "gemini-4-neon",
     "version_distance": 0,
     "sources": []
    },
    "evidence": {
     "independent_sources": {
-     "creativity": [
-      "lmarena.creative_writing"
-     ],
-     "coding": [
-      "arena.agent_code"
-     ],
-     "aesthetics": [
-      "designarena.3d",
-      "designarena.website",
-      "lmarena.webdev"
-     ],
+     "creativity": [],
+     "coding": [],
+     "aesthetics": [],
      "tool_operation": []
     },
-    "aa_only": false
+    "aa_only": true
    },
    "data_errors": [
     {
@@ -22475,79 +22592,367 @@
     "url": "https://github.com/akiiwa-games/AgentCompass-Router/blob/e4dfe43fa2b743801c77430f068b8abbb10553fc/skills/agent-compass/references/five-axis-scores.json",
     "statement": "Retained fixed values from the v0.7.15 reference set; previous estimation and measurement records are historical provenance, not an executable input."
    },
-   "inherited_figures": {
-    "axes.creativity.value": "11ef25c7a704955db4889f78931585ec6b3b002cad7f4f124bbc1d9ebe70f3aa",
-    "axes.creativity.by_effort.none": "2fc249b1a4f58b98d02a5355f4544796ec0a287cfa7317d19fe32ed1a0a97f8f",
-    "axes.creativity.by_effort.minimal": "efeb4bb7fcdf91052341253fbb9f5cca3cd6b5d45e4558a22fde04a203b59b51",
-    "axes.creativity.by_effort.low": "efe08d49cbc2c04aca039d876df084fc8356e987e2fc17e6136ff995f71276d3",
-    "axes.creativity.by_effort.medium": "bc44f9d4e8db784ea0d2403fa2cf58e1e34f3df6bb6c15fe75ad119931754dae",
-    "axes.creativity.by_effort.high": "f78868da42fc2e43c2da30bdc5575f94b8453339458c20087af4e9097198833f",
-    "axes.creativity.by_effort.xhigh": "4a071bdf1e21f055e9240747a2de0cf82ab8e96314e7fcba12284f58674d9f7a",
-    "axes.creativity.by_effort.max": "870478344706cc895c5e38a6629118ca033a55008876f4753e5c6d04a02bdd24",
-    "axes.creativity.by_effort.ultra": "4c4fe5b3eba1f177e907886dfea87d7b5bf9e2e5fb06400f65aa2403abe3ca2c",
-    "axes.creativity.facets.creative_writing.value": "c5a3efa96257cdce40c47d7f20c0344bcfce8941e2f30a72458feb05212238f5",
-    "axes.creativity.facets.creative_writing.by_effort.none": "2a04f9ef2363dcb3b59f478d52a7475b660cf3f96ee0ff0da19f4bb8d5c6a1af",
-    "axes.creativity.facets.creative_writing.by_effort.minimal": "38d1487fa4c7b6ef0d28da5ef1862b1c97c7139aa6961ffb68503c12ceacc283",
-    "axes.creativity.facets.creative_writing.by_effort.low": "03cc6641bfe702ce57d0113fad069d4bbb52770f53d2fe631f0a78787cb787f9",
-    "axes.creativity.facets.creative_writing.by_effort.medium": "5362ac5f701d50204864c4f1238b4e2198843e3aa42b463fe1818f06cc9afd9e",
-    "axes.creativity.facets.creative_writing.by_effort.high": "58b900f66654f6081590686f0312a464c6ca704ad1cdb8746b2286e403001844",
-    "axes.creativity.facets.creative_writing.by_effort.xhigh": "8d9cab6afd4bd5ce5d4d078df13555029114ad199475bc2b2572156074fcfc0a",
-    "axes.creativity.facets.creative_writing.by_effort.max": "d1737058369550c819e8abcb0e47545db67ec997a88abf26cca87fc3bdcc24f9",
-    "axes.creativity.facets.creative_writing.by_effort.ultra": "2e1a10d77ee451733dc52102500e6bd79a6c6967ba74980c7c46d7efd2b6fdb9",
-    "axes.coding.value": "60df2d943e082adbd9b3ed6595d54f9ee5f4aab33c081bb233a594828b27e8a2",
-    "axes.coding.by_effort.none": "1b209d0a51767fe3a2c130e117d0a9f4e385d1610628204804f6e9be811f0483",
-    "axes.coding.by_effort.minimal": "780eaf0c251dad28bd58822b14d0791f720eccaaa47a6ea91fea60b9ef6fafd6",
-    "axes.coding.by_effort.low": "3a57a55e9a3fcaf9ca1972b4b0704223a65714efeb71022a05a4a1e701944a62",
-    "axes.coding.by_effort.medium": "a91adaa227768d55acc145b8fe7bd5864613257dcf71316230df0f5911e94d42",
-    "axes.coding.by_effort.high": "8d78f701a1bc9a3c52f89325c2a7c81be22091c94c0aba33d2dce90e1ceaedc8",
-    "axes.coding.by_effort.xhigh": "1e06bccad89eda286f8f1c956cfc885781fe6b7b0e25f59c80e07499de0af599",
-    "axes.coding.by_effort.max": "bd98a68732f330eb89adfbe1e0a9b519c628cd383fb55f7effe628283ac84d7d",
-    "axes.coding.by_effort.ultra": "b1a9610c9be61b7e82c74c33db170632372c3a67dba5555179d892e7ef25dbe1",
-    "axes.coding.facets.execution.value": "1da465ccce20e5bbe9d19695df1ed9cd89ea1bccc4f3be94e64367554fb4dbed",
-    "axes.coding.facets.execution.by_effort.none": "f10d10da7dc23eee92b5c5bb3d171f828584526c8df9bf4c62335b59f7e8a3bd",
-    "axes.coding.facets.execution.by_effort.minimal": "f47358aa4b4ea7730e5cb7a9a678a66a0dca2cc213c8f12dbe2c6bcfddeeb020",
-    "axes.coding.facets.execution.by_effort.low": "6a25237f889954f4c47a2506dea55a81254c3b9bb5bcc2b6f71adce79ada033d",
-    "axes.coding.facets.execution.by_effort.medium": "152ac753c241ae84c3ddaea34f62e191cbba070bd666cb74813fe6b86cc4e30f",
-    "axes.coding.facets.execution.by_effort.high": "70d3825f9b90c911fbdb70fa85f48365ffdf336c878094471301e4b92cc98098",
-    "axes.coding.facets.execution.by_effort.xhigh": "9cd791bc136d5f10d8a742e399b6cd2921c247d22f244ac76c937d2d1850770a",
-    "axes.coding.facets.execution.by_effort.max": "278f97b1cf79562daaf69422d4a7c5be38ee48044d3d1a4944a3689685ff1109",
-    "axes.coding.facets.execution.by_effort.ultra": "1986adf9538342110123d17b9550244f34432a52a7ffe1eb3d7bc8916974d8c8",
-    "axes.coding.facets.faithfulness.value": "12d541ea031be7da257174b465082a76acf5039f0d5c6f1ec19f0f206ff1c082",
-    "axes.coding.facets.faithfulness.by_effort.none": "3af3809987be86ee4c48c1004aff3963f122c4d9ac5a6b4fdda70234e063a02e",
-    "axes.coding.facets.faithfulness.by_effort.minimal": "2eee24c5b2fa481aaf8e136ef999bf7aae8d110b27c176018bebe3bffbc4c7d1",
-    "axes.coding.facets.faithfulness.by_effort.low": "8d937874ce4c7b8091db2f94cc3a688194923f047b7bdbe4bcde26f977c61f37",
-    "axes.coding.facets.faithfulness.by_effort.medium": "3f65f40b1929664d7c223dab8220ca9658e92c6a0cc7209c3e1e6d21801bc4e5",
-    "axes.coding.facets.faithfulness.by_effort.high": "60eae8ee1e76e1dce2fc1350e4116e4571b3a3919de3aa65b698035be901dad1",
-    "axes.coding.facets.faithfulness.by_effort.xhigh": "e0c9ee58a9c408e3f860fe4ef431a9e332d62d90fcaf9dbda9e901cd872442b9",
-    "axes.coding.facets.faithfulness.by_effort.max": "db2bc0b562fbe1297821a895cf70a7988ad4208117dcd0d94c7c7fc86d516bc1",
-    "axes.coding.facets.faithfulness.by_effort.ultra": "b1974e21326887768e8ccec6b66e7836d7bfeef649c92b04c86122ec4f83c6ac",
-    "axes.aesthetics.value": "9ada12bf1f8258468edb349f9238ae9648fcd7c5e20e94c5b7cc9fefcbbe8f70",
-    "axes.aesthetics.by_effort.none": "6d30f9fd7d4980298017edc9f0a4960067f7d8ef80f3da2de24aa0155d41b173",
-    "axes.aesthetics.by_effort.minimal": "5cc49146a03d5cb805108d3a997b464ea73ae4c980f6e083931701d291ca87bb",
-    "axes.aesthetics.by_effort.low": "44a58d0f2fe5948a584e052c8ed25c2cb0d68ac0db2be4f76a0ccf8cb455ce7c",
-    "axes.aesthetics.by_effort.medium": "dc66efc46d4cc72303eb78ded30107a1fabdcd81617d717e6a95113b042254f6",
-    "axes.aesthetics.by_effort.high": "deea56dfb07308ff93ef60f4f04b90ec8ac53aac2ed1e1285f0986acf4457986",
-    "axes.aesthetics.by_effort.xhigh": "e9cc76eb846d6523ea635c8ab90171f5c037ee31257e3132ce8b39e112e22c87",
-    "axes.aesthetics.by_effort.max": "a6d9104ce37bc161ef9e376f5ed06ed8921cb48fa72cd975da679ce109e657f0",
-    "axes.aesthetics.by_effort.ultra": "41f939d0a57575652729e6e0abc3fcb67f77b7ddd5e45616ae816a0470ce55f2",
-    "axes.aesthetics.facets.design.value": "195add7d2fa8bd7bc69238cdb07cf4ef8231680a41215a65d348ec7045967fc0",
-    "axes.aesthetics.facets.design.by_effort.none": "d1624eed01933ed6748ec6e2ee1d001fa7f2d8ec125d1cf7860b81fa49c4306f",
-    "axes.aesthetics.facets.design.by_effort.minimal": "4b403f73a930d83f9735402044368f195b91e540400f46a6f44becdf9ebf9dd3",
-    "axes.aesthetics.facets.design.by_effort.low": "54cf8852adb5df4c714b384705415341d20f0da9208ac6e4bf5930c9ffed116a",
-    "axes.aesthetics.facets.design.by_effort.medium": "dd4aa3d804d35df5f7010819a66ead456913ad07a503c66549b90f25d3e8de96",
-    "axes.aesthetics.facets.design.by_effort.high": "22e08ddd614048355a0a9418e644db850bc3842744fd9cbd0ecf63e141e72055",
-    "axes.aesthetics.facets.design.by_effort.xhigh": "af134d670546a0580a23b9bc6d20c768d788a8dfa0a06ccd566f33e3c8f65377",
-    "axes.aesthetics.facets.design.by_effort.max": "1d822dc3c5ae964ede32f1899fe43b8451d9241317abdc21e9541bf9f7363fb1",
-    "axes.aesthetics.facets.design.by_effort.ultra": "37072dc523ed7ba3eb26d696a6cbab3b2735a1555ca0660940b8fc8f700bb575",
-    "duration_multiplier.by_effort.high": "4052ca6b351b64f258ee0fae074551760db0603596a20817d3e189e1cc7a858a",
-    "duration_multiplier.by_effort.low": "bab9699c8d51cf24b11a9fa29c4ac052fb7c32d415dbaac4a44f47f81f1db614",
-    "duration_multiplier.by_effort.medium": "9ac1ba81a3a0b1787ba890fc415d4938e06b3df9eeee266035ef621180f283c6",
-    "duration_multiplier.by_effort.xhigh": "829f0f843c11c14c73d0e48a34c86b54782e9d027474fa1719fe5d8fa86bacc6",
-    "duration_multiplier.by_effort.max": "cc4fa92bf3a33c4d363dd5e0dd3daf602f80a64ca67836ebbf2bc694356e35a0",
-    "duration_multiplier.by_effort.minimal": "98db9dbad223a0f5cbb67e06b981b024cc2818cabdc512acecdde74d968e4a0d",
-    "duration_multiplier.by_effort.ultra": "e402cbfa35806c5752dca47a56c6919493bf4dec6b3bd95f37ce088988641755",
-    "duration_multiplier.by_effort.none": "385a63dccd0f7c4ef1f0c5f7d8970e08cfa707ab12fdeaa07042712b5c7989ef",
-    "usd_per_hour.value": "e009f9ec05930b5e684cf8f704cc9ca9128ad6d10c5573573379caa4f039fcb3"
+   "figure_sources": {
+    "axes.aesthetics.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.facets.design.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.facets.design.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.facets.design.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.facets.design.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.facets.design.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.facets.design.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.facets.design.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.facets.design.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.facets.design.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.aesthetics.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.execution.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.execution.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.execution.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.execution.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.execution.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.execution.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.execution.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.execution.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.execution.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.faithfulness.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.faithfulness.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.faithfulness.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.faithfulness.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.faithfulness.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.faithfulness.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.faithfulness.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.faithfulness.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.facets.faithfulness.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.coding.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.facets.creative_writing.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "axes.creativity.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "duration_multiplier.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "duration_multiplier.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "duration_multiplier.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "duration_multiplier.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "duration_multiplier.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "duration_multiplier.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "duration_multiplier.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "duration_multiplier.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    },
+    "usd_per_hour.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-17",
+     "statement": "maintainer configuration: gemini_task.py explicitly passes --model Neon when sending a Gemini app Task run, selecting 'Deeper analysis (4 Neon)' in the Task mode picker (gemini-4-neon, defaulting to high as Task mode offers no thinking-level control)."
+    }
    }
   },
   "gpt-6-pro": {
