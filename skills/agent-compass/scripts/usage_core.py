@@ -2695,14 +2695,96 @@ def fetch_antigravity_usage() -> ProviderUsage:
     return result
 
 
-# The Gemini app's allowance page (gemini_task): a reading opens a background tab of the gemini-web tool's Chrome when it
-# is running and never starts it, read hourly, as Antigravity is.
+# The Gemini app's allowance page (gemini_task): reads hourly from a running bridge, and on `bridge_stopped` performs
+# at most one silent headless self-heal probe per cooldown window when the account has a non-auth transient error, no
+# reading, or a reading past `GEMINI_APP_STALE_PROBE_AFTER_SECONDS`.
 GEMINI_APP_REFRESH_SECONDS = 3600
+GEMINI_APP_STALE_PROBE_AFTER_SECONDS = GEMINI_APP_REFRESH_SECONDS
+GEMINI_APP_SELF_HEAL_COOLDOWN_SECONDS = 3600
+GEMINI_APP_SELF_HEAL_MAX_COOLDOWN_SECONDS = 6 * 3600
 
 
 def _gemini_task():
     import gemini_task
     return gemini_task
+
+
+def _gemini_app_auth_blocked(provider_id: str, raw: dict[str, Any] | None) -> bool:
+    """True when the account requires owner sign-in, dialog or approval; background self-heal never bypasses this."""
+    import account_state
+    task = _gemini_task()
+    if task.owner_hold(provider_id):
+        return True
+    if not isinstance(raw, dict):
+        return False
+    if raw.get("error_code") in task.AUTH_ERROR_CODES:
+        return True
+    return account_state.usage_refused_credentials(raw)
+
+
+def _gemini_self_heal_cooldown(failures: int) -> int:
+    """Cooldown between silent self-heal probes: 1h after success, exponential backoff (2h, 4h, max 6h) on failures."""
+    if failures <= 0:
+        return GEMINI_APP_SELF_HEAL_COOLDOWN_SECONDS
+    return min(GEMINI_APP_SELF_HEAL_MAX_COOLDOWN_SECONDS,
+               GEMINI_APP_SELF_HEAL_COOLDOWN_SECONDS * (2 ** min(failures, 4)))
+
+
+def _gemini_self_heal_in_cooldown(provider_id: str, key: str | None, cache: dict[str, Any], now_ts: float) -> bool:
+    entry = (cache.get("gemini_self_heal") or {}).get(provider_id)
+    if not isinstance(entry, dict) or entry.get("credential_key") != key:
+        return False
+    last_at = entry.get("at")
+    if not isinstance(last_at, (int, float)) or isinstance(last_at, bool):
+        return False
+    failures = entry.get("failures")
+    fail_count = failures if isinstance(failures, int) and not isinstance(failures, bool) and failures > 0 else 0
+    return 0 <= (now_ts - float(last_at)) < _gemini_self_heal_cooldown(fail_count)
+
+
+def _record_gemini_self_heal(provider_id: str, key: str | None, *, succeeded: bool) -> None:
+    now_ts = time.time()
+
+    def update(cache):
+        section = cache.setdefault("gemini_self_heal", {})
+        prev = section.get(provider_id) if isinstance(section.get(provider_id), dict) else {}
+        prev_failures = (
+            prev.get("failures")
+            if prev.get("credential_key") == key
+            and isinstance(prev.get("failures"), int)
+            and not isinstance(prev.get("failures"), bool)
+            and prev.get("failures") > 0
+            else 0
+        )
+        section[provider_id] = {
+            "at": now_ts,
+            "credential_key": key,
+            "failures": 0 if succeeded else prev_failures + 1,
+        }
+
+    update_usage_cache(update)
+
+
+def _should_self_heal_gemini_app(
+    provider_id: str,
+    key: str | None,
+    raw: dict[str, Any] | None,
+    kept: ProviderUsage | None,
+    cache: dict[str, Any],
+    now_ts: float,
+) -> bool:
+    if _gemini_app_auth_blocked(provider_id, raw):
+        return False
+    if _gemini_self_heal_in_cooldown(provider_id, key, cache, now_ts):
+        return False
+    if kept is None or not isinstance(raw, dict):
+        return True
+    if raw.get("error") or raw.get("available") is False:
+        return True
+    observed = _iso_epoch(kept.fetched_at, -1.0)
+    if observed <= 0:
+        return True
+    return (now_ts - observed) >= GEMINI_APP_STALE_PROBE_AFTER_SECONDS
 
 
 def gemini_app_reading(provider_id: str, answer: dict[str, Any]) -> ProviderUsage | None:
@@ -2725,10 +2807,12 @@ def put_gemini_app_reading(provider_id: str, answer: dict[str, Any]) -> None:
         cache_put_provider(result)
 
 
-def fetch_gemini_app_usage(provider_id: str) -> ProviderUsage:
-    """The Gemini app's usage windows of one gemini-web bridge account (gemini_task.read_usage). A stopped bridge is not
-    started: the last reading is kept with its own time. A signed-out profile is kept as the error code
-    `login_required`; no page text is stored."""
+def fetch_gemini_app_usage(provider_id: str, *, allow_self_heal: bool = False) -> ProviderUsage:
+    """The Gemini app's usage windows of one gemini-web bridge account (gemini_task.read_usage). Reads with
+    `--if-running` first; on `bridge_stopped`, only when `allow_self_heal=True` (opted in by the background periodic
+    collector) triggers one silent headless probe when the account has a non-auth transient error, no reading, or a
+    stale reading past `GEMINI_APP_STALE_PROBE_AFTER_SECONDS` (outside cooldown). Auth failures (`login_required`,
+    `dialog_required`, `approval_required`) and owner holds never trigger self-heal."""
     task = _gemini_task()
     try:
         answer = task.read_usage(provider_id)
@@ -2736,25 +2820,49 @@ def fetch_gemini_app_usage(provider_id: str) -> ProviderUsage:
         return stale_provider_usage(provider_id, _tr("更新失败", "Update failed"))
     task.observe_reading(provider_id, answer)
     status = answer.get("status")
+    probed = False
     if status == "bridge_stopped":
-        reason = _tr("用量页面的浏览器没在运行", "The browser its usage page needs is not running")
-        kept = cache_get_provider(provider_id)
-        if kept is not None:
-            mark_surface_down(provider_id)
-            kept.error = reason
-            kept.error_code = "bridge_stopped"
-            kept.waiting = True
-            return kept
-        return ProviderUsage(
-            provider_id=provider_id, display_name=f"Gemini app {task.account_name(provider_id)}",
-            available=False, stale=True, error=reason, error_code="bridge_stopped", waiting=True,
-        )
+        key = provider_credential_key(provider_id)
+        cache = load_usage_cache()
+        raw = (cache.get("providers") or {}).get(provider_id)
+        if isinstance(raw, dict) and raw.get("credential_key") != key:
+            raw = None
+        kept = cache_get_provider(provider_id, cache=cache)
+        if allow_self_heal and _should_self_heal_gemini_app(provider_id, key, raw, kept, cache, time.time()):
+            probed = True
+            try:
+                answer = task.read_usage(provider_id, start_if_stopped=True)
+            except Exception:
+                _record_gemini_self_heal(provider_id, key, succeeded=False)
+                return stale_provider_usage(provider_id, _tr("更新失败", "Update failed"))
+            task.observe_reading(provider_id, answer)
+            status = answer.get("status")
+        if status == "bridge_stopped":
+            if probed:
+                _record_gemini_self_heal(provider_id, key, succeeded=False)
+            reason = _tr("用量页面的浏览器没在运行", "The browser its usage page needs is not running")
+            if kept is not None:
+                mark_surface_down(provider_id)
+                kept.error = reason
+                kept.error_code = "bridge_stopped"
+                kept.waiting = True
+                return kept
+            return ProviderUsage(
+                provider_id=provider_id, display_name=f"Gemini app {task.account_name(provider_id)}",
+                available=False, stale=True, error=reason, error_code="bridge_stopped", waiting=True,
+            )
     if status != "ok":
+        if probed:
+            _record_gemini_self_heal(provider_id, provider_credential_key(provider_id), succeeded=False)
         code = status if isinstance(status, str) and re.fullmatch(r"[a-z_]{1,40}", status) else "read_failed"
         return stale_provider_usage(provider_id, _tr("更新失败", "Update failed"), code=code)
     result = gemini_app_reading(provider_id, answer)
     if result is None:
+        if probed:
+            _record_gemini_self_heal(provider_id, provider_credential_key(provider_id), succeeded=False)
         return stale_provider_usage(provider_id, _tr("更新失败", "Update failed"), code="usage_unreadable")
+    if probed:
+        _record_gemini_self_heal(provider_id, provider_credential_key(provider_id), succeeded=True)
     cache_put_provider(result)
     return result
 
@@ -3828,16 +3936,21 @@ def record_usage_attempt(
     update_usage_cache(update)
 
 
-def fetch_all(providers: list[str], *, force: bool = False) -> list[ProviderUsage]:
+def fetch_all(providers: list[str], *, force: bool = False, allow_gemini_self_heal: bool = False) -> list[ProviderUsage]:
     """Collect and cache usage directly across the requested providers."""
     try:
         refresh_local_activity()
     except Exception:
         pass
-    return collect_local_usage(providers, force=force)
+    return collect_local_usage(providers, force=force, allow_gemini_self_heal=allow_gemini_self_heal)
 
 
-def collect_local_usage(providers: list[str], *, force: bool = False) -> list[ProviderUsage]:
+def collect_local_usage(
+    providers: list[str],
+    *,
+    force: bool = False,
+    allow_gemini_self_heal: bool = False,
+) -> list[ProviderUsage]:
     """One account-scoped collection/cache lane."""
     out = []
     polled = {}
@@ -3921,7 +4034,7 @@ def collect_local_usage(providers: list[str], *, force: bool = False) -> list[Pr
                 elif pid == 'antigravity':
                     item = fetch_antigravity_usage()
                 elif _gemini_task().is_account(pid):
-                    item = fetch_gemini_app_usage(pid)
+                    item = fetch_gemini_app_usage(pid, allow_self_heal=allow_gemini_self_heal)
                 else:
                     continue
                 if isinstance(item.usage_details, dict) and item.usage_details.get('query') == 'no_permission':

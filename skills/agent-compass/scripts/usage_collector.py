@@ -134,12 +134,12 @@ def recollect_earlier_shape(path) -> None:
     worker.join(RECOLLECT_SECONDS)
 
 
-def collect(*, force: bool = False):
+def collect(*, force: bool = False, allow_gemini_self_heal: bool = True):
     usage = usage_core
     venice_usage.refresh(STATE)
     subscriptions = resolve_targets()
     selected = usage.active_providers(subscriptions)
-    observations = usage.fetch_all(selected, force=force)
+    observations = usage.fetch_all(selected, force=force, allow_gemini_self_heal=allow_gemini_self_heal)
     try:
         import dispatch_registry
         import provider_retry

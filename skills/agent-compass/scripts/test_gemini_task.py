@@ -412,3 +412,241 @@ class TheToolOpensNoWindow(Base):
                 patch.object(gemini_task.subprocess, 'run', run):
             self.assertEqual(gemini_task._tool(['usage'], 5), ({'status': 'ok'}, 0))
         self.assertEqual(seen.get('creationflags', 0), subprocess.CREATE_NO_WINDOW if gemini_task.os.name == 'nt' else 0)
+
+
+class SelfHealOnStoppedBridge(Base):
+    def _reading(self, hours_ago=0.0, pct=12.0, bridge_started=False):
+        read_at = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+        return {'status': 'ok', 'plan': 'ULTRA', 'read_at': read_at, 'bridge_started': bridge_started,
+                'windows': {'current-usage': {'percent_used': pct, 'resets_at': None}}}
+
+    def test_self_heal_is_opt_in_and_stays_off_for_sync_hot_paths(self):
+        # Rule (usage_core.fetch_gemini_app_usage, usage_core.collect_local_usage, usage_collector.collect):
+        # silent self-heal runs only when explicitly opted in by the background collector; default callers
+        # (including decision_reading's forced hot path and tray manual refresh) stay `--if-running` only.
+        usage_core.put_gemini_app_reading('gemini-app-sync', self._reading(hours_ago=5, pct=7))
+        usage_core.mark_provider_stale('gemini-app-sync', '更新失败')
+        calls = []
+
+        def fake_read(account, environ=None, home=None, *, start_if_stopped=False):
+            calls.append(start_if_stopped)
+            return self._reading(hours_ago=0, pct=21, bridge_started=True) if start_if_stopped else {'status': 'bridge_stopped'}
+
+        with patch.object(gemini_task, 'read_usage', side_effect=fake_read):
+            usage_core.fetch_gemini_app_usage('gemini-app-sync')
+            usage_core.collect_local_usage(['gemini-app-sync'], force=True)
+            usage_core.fetch_all(['gemini-app-sync'], force=True)
+        self.assertEqual(calls, [False, False, False])
+
+        # Background collector (`usage_collector.collect`) explicitly opts into self-heal.
+        import usage_collector
+        with patch.object(usage_collector.venice_usage, 'refresh'), \
+                patch.object(usage_collector, 'resolve_targets', return_value=['gemini-app-sync']), \
+                patch.object(usage_core, 'active_providers', return_value=['gemini-app-sync']), \
+                patch.object(gemini_task, 'read_usage', side_effect=fake_read):
+            usage_collector.collect(force=True)
+        self.assertEqual(calls, [False, False, False, False, True])
+
+    def test_transient_error_and_stale_reading_self_heal_on_bridge_stopped(self):
+        # Rule (usage_core.fetch_gemini_app_usage): when opted in (`allow_self_heal=True`), a non-auth transient error
+        # or a reading past the stale probe bound triggers one silent self-heal probe on `bridge_stopped` and clears
+        # the error.
+        usage_core.put_gemini_app_reading('gemini-app-heal', self._reading(hours_ago=24, pct=7))
+        usage_core.mark_provider_stale('gemini-app-heal', '更新失败')
+        fresh = self._reading(hours_ago=0, pct=21, bridge_started=True)
+        calls = []
+
+        def fake_read(account, environ=None, home=None, *, start_if_stopped=False):
+            calls.append(start_if_stopped)
+            return fresh if start_if_stopped else {'status': 'bridge_stopped'}
+
+        with patch.object(gemini_task, 'read_usage', side_effect=fake_read):
+            healed = usage_core.fetch_gemini_app_usage('gemini-app-heal', allow_self_heal=True)
+        self.assertEqual(calls, [False, True])
+        self.assertTrue(healed.available and not healed.error)
+        self.assertEqual(healed.windows[0].used_pct, 21.0)
+        row = usage_core.load_usage_cache()['providers']['gemini-app-heal']
+        self.assertIsNone(row.get('error'))
+        self.assertIsNone(account_state.reading(row, datetime.now(timezone.utc))[0])
+
+        # Stale reading without error also self-heals once past GEMINI_APP_STALE_PROBE_AFTER_SECONDS.
+        usage_core.put_gemini_app_reading('gemini-app-stale', self._reading(hours_ago=3, pct=9))
+        stale_calls = []
+
+        def fake_stale_read(account, environ=None, home=None, *, start_if_stopped=False):
+            stale_calls.append(start_if_stopped)
+            return self._reading(hours_ago=0, pct=15, bridge_started=True) if start_if_stopped else {'status': 'bridge_stopped'}
+
+        with patch.object(gemini_task, 'read_usage', side_effect=fake_stale_read):
+            refreshed = usage_core.fetch_gemini_app_usage('gemini-app-stale', allow_self_heal=True)
+        self.assertEqual(stale_calls, [False, True])
+        self.assertEqual(refreshed.windows[0].used_pct, 15.0)
+
+    def test_auth_errors_and_owner_holds_never_trigger_self_heal(self):
+        # Rule (usage_core._gemini_app_auth_blocked): hard auth / owner-intervention errors (`login_required`,
+        # `dialog_required`, `approval_required`) and active owner holds never start a stopped bridge.
+        for code in ('login_required', 'dialog_required', 'approval_required'):
+            with self.subTest(error_code=code):
+                acct = f'gemini-app-auth-{code}'
+                usage_core.mark_provider_stale(acct, '更新失败', code=code)
+                calls = []
+                with patch.object(gemini_task, 'read_usage',
+                                  side_effect=lambda a, *_, start_if_stopped=False: calls.append(start_if_stopped) or {'status': 'bridge_stopped'}):
+                    usage_core.fetch_gemini_app_usage(acct, allow_self_heal=True)
+                self.assertEqual(calls, [False])
+
+        gemini_task.hold_for_owner('gemini-app-held', 'dialog_required', 'after_send')
+        usage_core.mark_provider_stale('gemini-app-held', '更新失败')
+        held_calls = []
+        with patch.object(gemini_task, 'read_usage',
+                          side_effect=lambda a, *_, start_if_stopped=False: held_calls.append(start_if_stopped) or {'status': 'bridge_stopped'}):
+            usage_core.fetch_gemini_app_usage('gemini-app-held', allow_self_heal=True)
+        self.assertEqual(held_calls, [False])
+
+    def test_self_heal_cooldown_prevents_repeated_bridge_starts(self):
+        # Rule (usage_core._gemini_self_heal_in_cooldown): once a self-heal probe runs (even if it fails or on force),
+        # another probe is suppressed during the cooldown window and allowed again after the cooldown elapses.
+        acct = 'gemini-app-cool'
+        usage_core.mark_provider_stale(acct, '更新失败')
+        calls = []
+
+        def failing_probe(account, environ=None, home=None, *, start_if_stopped=False):
+            calls.append(start_if_stopped)
+            return {'status': 'usage_unreadable'} if start_if_stopped else {'status': 'bridge_stopped'}
+
+        t0 = 1_800_000_000.0
+        with patch.object(gemini_task, 'read_usage', side_effect=failing_probe), \
+                patch.object(usage_core.time, 'time', return_value=t0):
+            usage_core.fetch_gemini_app_usage(acct, allow_self_heal=True)
+            self.assertEqual(calls, [False, True])
+            # Inside cooldown (even via forced background collection): no second start_if_stopped probe.
+            usage_core.collect_local_usage([acct], force=True, allow_gemini_self_heal=True)
+            self.assertEqual(calls, [False, True, False])
+
+        # After cooldown elapses (1 failure -> 2x base cooldown), probing is allowed again.
+        later = t0 + usage_core._gemini_self_heal_cooldown(1) + 5
+        with patch.object(gemini_task, 'read_usage', side_effect=failing_probe), \
+                patch.object(usage_core.time, 'time', return_value=later):
+            usage_core.fetch_gemini_app_usage(acct, allow_self_heal=True)
+        self.assertEqual(calls, [False, True, False, False, True])
+
+    def test_read_usage_start_if_stopped_runs_headless_and_stops_only_started_bridge(self):
+        # Rule (gemini_task.read_usage): `start_if_stopped=True` checks bridge status first, omits `--if-running`,
+        # forces `GEMINI_WEB_HEADLESS=1`, and stops the bridge via `gemini_web.py stop` only when this call started
+        # a headless bridge with no concurrent owner.
+        (self.tool / 'gemini_web.py').write_text('', encoding='utf-8')
+        runs_dir = self.root / 'gw' / 'runs'
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        seen_runs = []
+        status_replies = [
+            {'status': 'ok', 'bridge': {'account': 'a', 'running': False}, 'runs': str(runs_dir)},
+            {'status': 'ok', 'bridge': {'account': 'a', 'running': True, 'headless': True, 'pid': 1234}, 'runs': str(runs_dir)},
+        ]
+
+        def fake_subproc_run(argv, **kw):
+            seen_runs.append((argv, kw))
+            if Path(argv[3]).name == 'gemini_app.py' and argv[4] == 'status':
+                return subprocess.CompletedProcess(argv, 0, json.dumps(status_replies.pop(0)), '')
+            if Path(argv[3]).name == 'gemini_app.py' and argv[4] == 'usage':
+                return subprocess.CompletedProcess(argv, 0, json.dumps({'status': 'ok', 'bridge_started': True}), '')
+            return subprocess.CompletedProcess(argv, 0, 'stopped', '')
+
+        with patch.object(gemini_task.subprocess, 'run', side_effect=fake_subproc_run):
+            ans = gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+        self.assertEqual(ans['status'], 'ok')
+        usage_calls = [(a, k) for a, k in seen_runs if Path(a[3]).name == 'gemini_app.py' and a[4] == 'usage']
+        stop_calls = [(a, k) for a, k in seen_runs if Path(a[3]).name == 'gemini_web.py']
+        self.assertEqual(len(usage_calls), 1)
+        self.assertEqual(len(stop_calls), 1)
+        app_argv, app_kw = usage_calls[0]
+        stop_argv, stop_kw = stop_calls[0]
+        self.assertNotIn('--if-running', app_argv)
+        self.assertEqual((app_kw.get('env') or {}).get('GEMINI_WEB_HEADLESS'), '1')
+        self.assertEqual(stop_argv[4:], ['stop', '--account', 'a'])
+        self.assertEqual(stop_kw.get('creationflags', 0), subprocess.CREATE_NO_WINDOW if gemini_task.os.name == 'nt' else 0)
+
+        # When bridge_started is False, stop_bridge is not called.
+        stopped_status = {'status': 'ok', 'bridge': {'account': 'a', 'running': False}, 'runs': str(runs_dir)}
+        with patch.object(gemini_task, 'bridge_status', return_value=stopped_status), \
+                patch.object(gemini_task, '_tool', return_value=({'status': 'ok', 'bridge_started': False}, 0)), \
+                patch.object(gemini_task, 'stop_bridge') as stop_mock:
+            gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+        self.assertFalse(stop_mock.called)
+
+    def test_read_usage_start_if_stopped_cleans_open_error_leak_and_protects_concurrent_bridges(self):
+        # Rule (gemini_task.read_usage):
+        # 1. OpenError JSON (`runner_error` / `bridge_unavailable`, no `bridge_started` field) still stops a headless
+        #    bridge that came up during this call when no account lock is held (no orphan Chrome leak).
+        # 2. A bridge already running before the call falls back to `--if-running` without stopping it.
+        # 3. A live account lock or a visible (non-headless) bridge is never stopped even after a timeout/error.
+        runs_dir = self.root / 'gw2' / 'runs'
+        locks_dir = runs_dir.parent / 'locks'
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        locks_dir.mkdir(parents=True, exist_ok=True)
+        before_down = {'status': 'ok', 'bridge': {'account': 'a', 'running': False}, 'runs': str(runs_dir)}
+        after_headless = {'status': 'ok', 'bridge': {'account': 'a', 'running': True, 'headless': True, 'pid': 4321}, 'runs': str(runs_dir)}
+        after_visible = {'status': 'ok', 'bridge': {'account': 'a', 'running': True, 'headless': False, 'pid': 4321}, 'runs': str(runs_dir)}
+
+        # Case 1 (Leak A): OpenError JSON omits `bridge_started`, but post-check sees a headless bridge -> stop it.
+        with patch.object(gemini_task, 'bridge_status', side_effect=[before_down, after_headless]), \
+                patch.object(gemini_task, '_tool', return_value=({'status': 'runner_error', 'message': 'boom'}, 1)), \
+                patch.object(gemini_task, 'stop_bridge') as stop_mock:
+            ans = gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+        self.assertEqual(ans['status'], 'runner_error')
+        self.assertTrue(stop_mock.called)
+
+        # Case 2 (Race B1): Bridge already running before probe -> falls back to `--if-running`, never stops.
+        seen_tool_args = []
+        with patch.object(gemini_task, 'bridge_status', return_value=after_visible), \
+                patch.object(gemini_task, '_tool', side_effect=lambda args, *a, **k: (seen_tool_args.append(args) or {'status': 'ok'}, 0)), \
+                patch.object(gemini_task, 'stop_bridge') as stop_mock:
+            ans = gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+        self.assertEqual(ans['status'], 'ok')
+        self.assertEqual(len(seen_tool_args), 1)
+        self.assertIn('--if-running', seen_tool_args[0])
+        self.assertFalse(stop_mock.called)
+
+        # Case 3 (Race B2): Timeout while a visible user window is running -> never stop it.
+        with patch.object(gemini_task, 'bridge_status', side_effect=[before_down, after_visible]), \
+                patch.object(gemini_task, '_tool', side_effect=subprocess.TimeoutExpired(['usage'], 5)), \
+                patch.object(gemini_task, 'stop_bridge') as stop_mock:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+        self.assertFalse(stop_mock.called)
+
+        # Case 4a (Race B3 pre-check): Live account lock before probe -> returns `account_busy`, never runs or stops.
+        lock_file = locks_dir / 'gemini_app-a.lock'
+        lock_file.write_text(json.dumps({'pid': gemini_task.os.getpid(), 'since': '2026-12-17T00:00:00Z'}), encoding='utf-8')
+        try:
+            with patch.object(gemini_task, 'bridge_status', return_value=before_down), \
+                    patch.object(gemini_task, '_tool') as tool_mock, \
+                    patch.object(gemini_task, 'stop_bridge') as stop_mock:
+                ans = gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+            self.assertEqual(ans['status'], 'account_busy')
+            self.assertFalse(tool_mock.called)
+            self.assertFalse(stop_mock.called)
+        finally:
+            lock_file.unlink(missing_ok=True)
+
+        # Case 4b (Race B3 post-check): Concurrent `gemini_app` run acquires the lock mid-probe and probe times out -> never stop it.
+        def lock_then_timeout(*a, **k):
+            lock_file.write_text(json.dumps({'pid': gemini_task.os.getpid(), 'since': '2026-12-17T00:00:00Z'}), encoding='utf-8')
+            raise subprocess.TimeoutExpired(['usage'], 5)
+
+        try:
+            with patch.object(gemini_task, 'bridge_status', side_effect=[before_down, after_headless]), \
+                    patch.object(gemini_task, '_tool', side_effect=lock_then_timeout), \
+                    patch.object(gemini_task, 'stop_bridge') as stop_mock:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+            self.assertFalse(stop_mock.called)
+        finally:
+            lock_file.unlink(missing_ok=True)
+
+        # Case 5: Timeout with headless bridge and no lock -> stop_bridge cleans up the orphan headless Chrome.
+        with patch.object(gemini_task, 'bridge_status', side_effect=[before_down, after_headless]), \
+                patch.object(gemini_task, '_tool', side_effect=subprocess.TimeoutExpired(['usage'], 5)), \
+                patch.object(gemini_task, 'stop_bridge') as stop_mock:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+        self.assertTrue(stop_mock.called)
