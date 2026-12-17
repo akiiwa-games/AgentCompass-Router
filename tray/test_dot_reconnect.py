@@ -255,6 +255,25 @@ class ReconnectTests(unittest.TestCase):
         self.assertFalse(dr._save_reconnect_state({"url": BASE}))
         self.assertEqual(self.state_path.read_text(encoding="utf-8"), corrupt)
 
+    def test_state_save_failure_stops_cleanup_and_reports_failure(self):
+        # Rule (dot_reconnect.reconnect): if saving reconnect state fails (e.g. corrupt file guard), reconnect must not
+        # remove old plugins or report success.
+        old_name = f"{dr.BASE_NAME} 000000"
+        dr.save_state({"url": "https://old", "mcp_fp": "old", "name": old_name})
+        calls = []
+
+        def corrupt_on_wake(endpoint, *arguments):
+            calls.append(arguments[0])
+            if arguments[0] == "wake":
+                self.state_path.write_text("{corrupt", encoding="utf-8")
+            return {"ok": True}
+
+        with mock.patch.object(dr, "run_node", side_effect=corrupt_on_wake):
+            note = dr.reconnect(NOW)
+        self.assertEqual(calls, ["register", "wake"])
+        self.assertIn("失败", note or "")
+        self.assertNotIn("已自动更新", note or "")
+
 
 if __name__ == "__main__":
     unittest.main()

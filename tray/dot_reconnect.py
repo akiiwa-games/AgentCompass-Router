@@ -223,7 +223,8 @@ def reconnect(now: float | None = None) -> str | None:
                                  if isinstance(n, str) and n.startswith(BASE_NAME + " ") and n != name))
     current = {"host": HOST, "url": base, "mcp_fp": dot_health.mcp_fingerprint(mcp), "name": name,
                "at": state["at"] if resuming else now, "old_names": previous, "wake_pending": True}
-    _save_reconnect_state(current)
+    if not _save_reconnect_state(current):
+        return _tr('Dot 连接地址更新失败（{0}），稍后重试').format('state')
     with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
         message_file = Path(directory) / "message.txt"
         message_file.write_text(wake_message(name), encoding="utf-8")
@@ -236,7 +237,8 @@ def reconnect(now: float | None = None) -> str | None:
             return _tr("Dot 在 ChatGPT 中已暂停：请在 Dot 页面点“继续运行 你的 dot”，之后自动重发连接消息") if not resuming else None
         return _tr("Dot 本机插件已连接；但没能给 Dot 发消息，稍后自动重发；其他主机连接未更改") if not resuming else None
     current["wake_pending"] = False
-    _save_reconnect_state(current)
+    if not _save_reconnect_state(current):
+        return _tr('Dot 连接地址更新失败（{0}），稍后重试').format('state')
     cleaned = run_node(endpoint, "remove", *previous) if previous else {"ok": True, "removed": []}
     if cleaned.get("ok"):
         _save_reconnect_state({**current, "old_names": []})

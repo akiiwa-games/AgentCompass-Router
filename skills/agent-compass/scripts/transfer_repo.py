@@ -221,8 +221,16 @@ def git_root(path):
     return top or None
 
 
+class WorkspaceDiscoveryError(OSError):
+    """Raised when local workspace history exists but cannot be read safely."""
+
+
 def known_workspaces(extra=(), state_base=None):
-    """Best-effort deduplicated git roots known on this machine (extra paths, cwd, and dispatch.sqlite3 workspaces)."""
+    """Deduplicated git roots known on this machine (extra paths, cwd, and all dispatch.sqlite3 workspaces).
+
+    Raises `WorkspaceDiscoveryError` if `dispatch.sqlite3` exists on disk but cannot be read, so callers fail closed
+    instead of auto-claiming without the full business-repo exclusion list.
+    """
     raw = [*(extra or ())]
     try:
         raw.append(Path.cwd())
@@ -231,15 +239,19 @@ def known_workspaces(extra=(), state_base=None):
     root = Path(state_base).expanduser() if state_base is not None else state_dir()
     db = root / 'dispatch.sqlite3'
     if db.is_file():
+        conn = None
         try:
-            with sqlite3.connect(f'file:{db.as_posix()}?mode=ro', uri=True, timeout=2) as conn:
-                rows = conn.execute(
-                    "SELECT DISTINCT json_extract(data, '$.workspace') FROM dispatches "
-                    "WHERE json_extract(data, '$.workspace') IS NOT NULL LIMIT 50"
-                ).fetchall()
+            conn = sqlite3.connect(f'file:{db.as_posix()}?mode=ro', uri=True, timeout=2)
+            rows = conn.execute(
+                "SELECT DISTINCT json_extract(data, '$.workspace') FROM dispatches "
+                "WHERE json_extract(data, '$.workspace') IS NOT NULL"
+            ).fetchall()
             raw.extend(r[0] for r in rows if isinstance(r[0], str) and r[0].strip())
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as exc:
+            raise WorkspaceDiscoveryError('workspace_history_unreadable') from exc
+        finally:
+            if conn is not None:
+                conn.close()
     roots = []
     seen = set()
     for item in raw:
@@ -321,7 +333,7 @@ def discover_private_repo(run=None, workspaces=()):
     return {'status': 'not_found', 'repo': None, 'candidates': []}
 
 
-def ensure_configured(run=None, workspaces=(), base=None, environ=None, dry_run=False, allow_network=True):
+def ensure_configured(run=None, workspaces=None, base=None, environ=None, dry_run=False, allow_network=True):
     """Migrate a legacy setting or auto-claim a unique existing private transfer repo (off the routing hot path)."""
     repo, source = configured_source(base=base, environ=environ)
     if source in ('env', 'config'):
@@ -337,6 +349,13 @@ def ensure_configured(run=None, workspaces=(), base=None, environ=None, dry_run=
         return {'action': 'configured' if final_repo else 'cleared', 'repo': final_repo, 'source': final_source}
     if not allow_network:
         return {'action': 'not_configured', 'repo': None, 'source': 'none'}
+    if workspaces is None:
+        root = Path(base).expanduser() if base is not None else state_dir()
+        try:
+            workspaces = known_workspaces(state_base=root)
+        except WorkspaceDiscoveryError:
+            return {'action': 'error', 'repo': None, 'source': 'none',
+                    'candidates': [], 'detail': 'workspace_history_unreadable'}
     found = discover_private_repo(run=run, workspaces=workspaces)
     if found['status'] == 'found' and found['repo']:
         if dry_run:
@@ -372,8 +391,7 @@ def maintain(run=None, workspaces=None, base=None, environ=None, now=None, coold
             override_store.write(probe, {'at': now, 'action': 'probing', 'repo': None})
     except (OSError, TimeoutError):
         return {'action': 'cooldown', 'repo': None, 'source': 'none'}
-    ws_list = known_workspaces(state_base=root) if workspaces is None else workspaces
-    result = ensure_configured(run=run, workspaces=ws_list, base=base, environ=environ, dry_run=False, allow_network=True)
+    result = ensure_configured(run=run, workspaces=workspaces, base=base, environ=environ, dry_run=False, allow_network=True)
     try:
         with override_store.locked(probe):
             override_store.write(probe, {'at': now, 'action': result.get('action'), 'repo': result.get('repo')})

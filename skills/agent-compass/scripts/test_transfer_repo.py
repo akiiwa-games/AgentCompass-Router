@@ -782,6 +782,52 @@ class TransferRepoPersistenceAndAutoDiscovery(Configured):
         r3 = tr.maintain(run=lambda *a: self.fail('gh must not run once configured'), workspaces=(), now=9999.0, cooldown=3600)
         self.assertEqual(r3['action'], 'configured')
 
+    def test_known_workspaces_reads_all_history_and_fails_closed_on_corrupt_db(self):
+        # Rule (transfer_repo.known_workspaces, ensure_configured, maintain): workspace history is read without a 50-row
+        # cap, and a present-but-unreadable dispatch.sqlite3 fails closed so auto-claim never runs blind.
+        import sqlite3
+        from unittest import mock
+
+        state = tr.state_dir()
+        state.mkdir(parents=True, exist_ok=True)
+        db = state / 'dispatch.sqlite3'
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute('CREATE TABLE dispatches (data TEXT)')
+            for i in range(60):
+                conn.execute('INSERT INTO dispatches (data) VALUES (?)',
+                             (json.dumps({'workspace': f'D:/work/repo-{i:03d}'}),))
+            conn.commit()
+        finally:
+            conn.close()
+
+        with mock.patch.object(tr, 'git_root', side_effect=lambda p: str(p)):
+            found = tr.known_workspaces(state_base=state)
+        self.assertIn('D:/work/repo-059', found)
+
+        db.write_text('not a sqlite database', encoding='utf-8')
+        with self.assertRaises(tr.WorkspaceDiscoveryError):
+            tr.known_workspaces(state_base=state)
+
+        gh_called = []
+        res = tr.ensure_configured(
+            run=lambda *a: (gh_called.append(a), (0, '[]', ''))[1],
+            workspaces=None,
+            base=state,
+        )
+        self.assertEqual(res['action'], 'error')
+        self.assertEqual(res['detail'], 'workspace_history_unreadable')
+        self.assertEqual(gh_called, [])
+
+        mres = tr.maintain(
+            run=lambda *a: (gh_called.append(a), (0, '[]', ''))[1],
+            workspaces=None,
+            base=state,
+            now=2000.0,
+        )
+        self.assertEqual(mres['action'], 'error')
+        self.assertEqual(gh_called, [])
+
 
 if __name__ == '__main__':
     unittest.main()

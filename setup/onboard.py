@@ -371,8 +371,7 @@ def ensure_transfer_repo(home: Path, dry_run: bool = False, allow_network: bool 
     import transfer_repo
     env = detection_environ(home)
     state_base = home / ".agent-compass"
-    workspaces = transfer_repo.known_workspaces(extra=(Path.cwd(),), state_base=state_base)
-    kwargs = {"workspaces": workspaces, "base": state_base, "environ": env,
+    kwargs = {"workspaces": None, "base": state_base, "environ": env,
               "dry_run": dry_run, "allow_network": allow_network}
     if run is not None:
         kwargs["run"] = run

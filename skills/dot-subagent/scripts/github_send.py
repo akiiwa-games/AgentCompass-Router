@@ -250,7 +250,15 @@ def write_packets(manifest, packet_out, root, per_packet, cleanup):
     return names
 
 
+def _require_repo(repo) -> str:
+    val = (repo or "").strip() if isinstance(repo, str) else ""
+    if not _REPO_RE.fullmatch(val):
+        raise ValueError("transfer repository is not configured; set DOT_TRANSFER_REPO or transfer-repo.json")
+    return val
+
+
 def stage(source, repo_dir, packet_out, xfer=None, part_mb=3, plain=False, cleanup=False, push=True, root="auto", per_packet=15):
+    _require_repo(REPO)
     source, repo_dir = Path(source), Path(repo_dir)
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+", source.name):
         raise ValueError(f"file name {source.name!r} must be plain letters, digits, _ . -")
@@ -288,6 +296,7 @@ def stage(source, repo_dir, packet_out, xfer=None, part_mb=3, plain=False, clean
 
 def repacket(manifest_path, packet_out, root="auto", per_packet=15, cleanup=False):
     """Rewrite the packets of an already staged transfer (new root, new packet size) without touching GitHub."""
+    _require_repo(REPO)
     check_root(root)
     manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
     manifest["packets"] = write_packets(manifest, packet_out, root, per_packet, cleanup)

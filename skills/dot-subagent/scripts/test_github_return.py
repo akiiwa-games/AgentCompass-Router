@@ -111,6 +111,19 @@ class FetchTests(unittest.TestCase):
         self.assertNotIn("returns/job1", listed)
         self.assertIn("returns/job2/f.part001.b64.txt", listed)
 
+    def test_explicit_clear_refuses_fetch_and_recipe_before_gh(self):
+        # Rule (github_return.fetch, recipe): an explicitly cleared transfer repository ("") is refused immediately
+        # before invoking gh.
+        from unittest import mock
+
+        reply = self.reply("FILE a.txt 1 " + ("0" * 64) + " parts=1 gzip=no")
+        with mock.patch.object(github_return, "REPO", ""):
+            with self.assertRaises(ValueError):
+                github_return.fetch(reply, self.base / "o_cleared", get=lambda *a: self.fail("gh must not be called"))
+            with self.assertRaises(ValueError):
+                github_return.recipe("job1")
+            self.assertEqual(github_return.main(["fetch", str(reply), str(self.base / "o_cli")]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
