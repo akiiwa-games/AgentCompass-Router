@@ -103,14 +103,18 @@ NEEDS_REPO_FILES_QUESTION = (
     'public web—even if the brief has a workspace header or names a local output path.'
 )
 LOCAL_ONLY_QUESTION = (
-    'True ONLY when the task needs this machine itself, which a copy of the repository on another computer cannot give: its running '
-    'processes, daemons, or local services (localhost ports), its desktop, GUI, or installed applications, its hardware, its '
-    'credentials, signed-in accounts (e.g. pushing with this machine\'s GitHub sign-in, even to a public repository), or live sessions, other hosts or servers reached with the access this machine holds (ssh to a '
-    'host, a VPS, a Perforce or deployment server), behaviour specific to the operating system it runs (e.g. Windows-only on a Windows machine), or files outside '
-    'the one project repository or ignored by git (logs, caches, databases, state directories, captures, another repository or '
-    'directory of this machine). False when a fresh checkout on another computer could do the work (edit code, run the '
-    'repository\'s own tests, review a diff), when all inputs are inlined or on the public web, or when the work needs an '
-    'operating system this machine does not run (a Linux run on a Windows machine): this machine cannot do it.'
+    'True ONLY when a clean copy of the project repository on another computer cannot perform the requested work, because '
+    'it needs this machine\'s: (1) running processes, daemons, local services (localhost ports), desktop GUI, installed apps, '
+    'or hardware; (2) credentials, signed-in accounts, or network/server access (e.g. git push/gh with this machine\'s '
+    'sign-in, ssh, VPS, Perforce, internal/deployment servers); (3) runtime behaviour specific to the operating system this '
+    'machine runs (work needing an OS this machine does not run is false); or (4) existing files outside the one project '
+    'repository or ignored by git read as inputs (local logs, caches, databases, state directories, captures, another local '
+    'repository). False when a clean copy of the repository elsewhere suffices: editing tracked files, running the repo\'s '
+    'own tests, or inspecting/working on the copied tree (without needing this machine\'s exclusive git history/branches or '
+    'committing directly into the original worktree); naming local absolute/worktree paths, output or _tmp/ report paths, '
+    'or rule/skill docs (boilerplate); merely naming source files of a GUI/daemon component (tray/deploy.py) without using '
+    'the running instance; negated/offline/mock constraints (e.g. do not push, offline '
+    'mocks only); or tasks whose inputs are inlined or on the public web.'
 )
 NEEDS_VISUAL_QUESTION = (
     'True when the worker must inspect images, photos, screenshots, mockups, or operate a GUI (always true for visual_analysis and gui_control); '
