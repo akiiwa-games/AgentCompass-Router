@@ -774,7 +774,8 @@ def push_transfer(out, remote, provider):
     public_data.effect('transfer repository push')     # a branch on GitHub: a re-run would push another
     try:
         pushed = transfer_repo.push(state['dir'], state['commit'], state['held_back'], state['transfer']['repo'], reads,
-                                    uuid.uuid4().hex[:16], returns=remote['writing'])
+                                    uuid.uuid4().hex[:16], returns=remote['writing'],
+                                    working_tree=bool((remote.get('chosen') or {}).get('working_tree')))
     except transfer_repo.NoReturnBranch as exc:
         return dict(out, launched=False, dispatch_mode=provider, caller_action='check_error',
                     error='return_branch_missing', next=f'Nothing was launched or pushed: {exc}.')
@@ -946,17 +947,27 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
             # that is never run pushes nothing. What the runner is told names the branch and the files git must mark
             # executable, never the tree (workspace_transfer.import_lines).
             job, reads = uuid.uuid4().hex[:16], remote['abilities']['transfer_repository']
-            transfer_plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
-                                                     state['dir'], state['commit'], state['held_back'],
-                                                     state['transfer']['repo'], reads, job)
-            skipped = {**state['transfer']['left_out'], **workspace_transfer.form_set(state, reads['form'])}
-            executable = sorted(path for path, mode, *_ in transfer_repo.listing(state['dir'], state['commit'])
+            working_tree = bool(remote['chosen'].get('working_tree'))
+            wt_left = ((state['transfer'].get('working_tree') or {}).get('left_out')
+                       if working_tree else None)
+            base_left = wt_left if isinstance(wt_left, dict) else state['transfer']['left_out']
+            skipped = {**base_left, **workspace_transfer.form_set(state, reads['form'])}
+            entries = (transfer_repo.working_tree_listing(state['dir']) if working_tree
+                       else transfer_repo.listing(state['dir'], state['commit']))
+            executable = sorted(path for path, mode, *_ in entries
                                 if mode == '100755' and path in state['files'] and path not in skipped)
             remote['chosen'] = dict(remote['chosen'], planned={'repo': state['transfer']['repo'],
                                                                'branch': transfer_repo.BRANCH_PREFIX + job,
                                                                'executable': executable})
         plan = (remote['chosen'], remote['abilities'], writing)
         _, manifest = workspace_transfer.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex, state, *plan)
+        if remote['chosen'].get('mode') == 'transfer':
+            expected_digests = (json.loads(manifest.read_text(encoding='utf-8')).get('files')
+                                if working_tree else None)
+            transfer_plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
+                                                     state['dir'], state['commit'], state['held_back'],
+                                                     state['transfer']['repo'], reads, job, working_tree=working_tree,
+                                                     expected_digests=expected_digests)
         text = text.rstrip() + '\n\n' + workspace_transfer.section(state, *plan)
         names, base_dir = workspace_transfer.packet(state, remote['chosen']), state['dir']
         out = dict(out, assumptions=[*out.get('assumptions', []), *workspace_transfer.said(state, *plan, remote['label'])],
@@ -1020,7 +1031,8 @@ def consult_reading(prompt_file, remote, before=''):
         job = uuid.uuid4().hex[:16]
         plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
                                         state['dir'], state['commit'], state['held_back'], state['transfer']['repo'],
-                                        abilities['transfer_repository'], job)
+                                        abilities['transfer_repository'], job,
+                                        working_tree=bool(chosen.get('working_tree')))
         chosen = dict(chosen, planned={'repo': state['transfer']['repo'],
                                        'branch': transfer_repo.BRANCH_PREFIX + job})
         given += ['--transfer-plan', str(plan)]

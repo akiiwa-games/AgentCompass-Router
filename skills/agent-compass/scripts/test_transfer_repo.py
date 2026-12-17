@@ -829,5 +829,380 @@ class TransferRepoPersistenceAndAutoDiscovery(Configured):
         self.assertEqual(gh_called, [])
 
 
+class DirtyWorkingTreeUsesTransferRepository(Configured):
+    IMPORT_RUNNER = {
+        'fetches_public_repository': True,
+        'receives_files': True,
+        'returns_files': True,
+        'packet_bytes': 2285,
+        'packet_bytes_reason': 'measured inline packet limit',
+        'transfer_repository': {
+            'form': 'import',
+            'reads_by': 'its GitHub import',
+            'files_bytes': 100_000_000,
+            'files_bytes_reason': 'stated import limit',
+            'files_count': 5000,
+            'files_count_reason': 'stated import file limit',
+        },
+    }
+
+    def _public_repo(self, name, files):
+        ws = Path(repository(self.root / name, files))
+        subprocess.run(['git', '-C', str(ws), 'remote', 'add', 'origin', 'https://github.com/example/pub.git'],
+                       check=True, capture_output=True)
+        head = subprocess.run(['git', '-C', str(ws), 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(['git', '-C', str(ws), 'update-ref', 'refs/remotes/origin/main', head], check=True, capture_output=True)
+        return ws, head
+
+    def test_dirty_public_and_private_workspaces_exceeding_packet_bytes_use_working_tree_transfer(self):
+        # Rule (workspace_transfer.read, transfer): clean or small-overlay public repos keep the zero-upload fetch fast
+        # path; when tracked uncommitted changes exceed inline packet_bytes on either a public or private repo and a
+        # private transfer_repo is configured within bounds, transfer uses working_tree=True with overlay=False.
+        self.configure()
+        ws, _head = self._public_repo('pub', {'a.py': 'x = 1\n', 'doc.md': 'short\n'})
+
+        reach_calls = []
+        clean_state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: (reach_calls.append(a), tr.reach(*a, run=private))[1])
+        self.assertEqual(reach_calls, [])
+        self.assertEqual(wt.transfer(self.IMPORT_RUNNER, wt.facts(clean_state), True), {'mode': 'fetch', 'overlay': False})
+
+        # Small edit fits inline packet_bytes -> still zero-upload fetch + inline overlay.
+        (ws / 'doc.md').write_text('small edit\n', encoding='utf-8', newline='\n')
+        small_state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        self.assertEqual(wt.transfer(self.IMPORT_RUNNER, wt.facts(small_state), True), {'mode': 'fetch', 'overlay': True})
+
+        # Large tracked edit exceeds 2,285 bytes -> switches to transfer_repo working-tree snapshot (public & private).
+        (ws / 'doc.md').write_text('line\n' * 1200, encoding='utf-8', newline='\n')
+        dirty_pub = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        chosen_pub = wt.transfer(self.IMPORT_RUNNER, wt.facts(dirty_pub), True)
+        self.assertEqual(chosen_pub, {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': 'import'})
+        self.assertEqual(wt.packet(dirty_pub, chosen_pub), [])
+
+        dirty_priv = wt.read(str(ws), probe=lambda _u: False, reach=lambda *a: tr.reach(*a, run=private))
+        chosen_priv = wt.transfer(self.IMPORT_RUNNER, wt.facts(dirty_priv), True)
+        self.assertEqual(chosen_priv, {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': 'import'})
+
+        # Exceeding transfer_repository files_bytes still refuses cleanly.
+        tight = dict(self.IMPORT_RUNNER, transfer_repository=dict(self.IMPORT_RUNNER['transfer_repository'], files_bytes=100))
+        self.assertIn('working tree', wt.transfer(tight, wt.facts(dirty_pub), True)['refused'])
+
+        # Without a configured transfer_repo, large dirty edit is refused cleanly.
+        tr.save_configured('')
+        no_tr_state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        self.assertIn('no transfer repository is set', wt.transfer(self.IMPORT_RUNNER, wt.facts(no_tr_state), True)['refused'])
+
+    def test_working_tree_snapshot_and_manifest_apply_tracked_edits_and_deletes_while_excluding_untracked_and_ignored(self):
+        # Rule (transfer_repo.snapshot, push, workspace_transfer.manifest): working_tree=True pushes tracked uncommitted
+        # edits and staged additions, omits tracked deletions, never includes untracked/gitignored/held-back files, and
+        # records current working-tree digests in the manifest.
+        self.configure()
+        ws, head = self._public_repo('wt_snap', {
+            '.gitignore': 'ignored.log\n',
+            'keep.py': 'v = 1\n',
+            'edit.md': 'old\n',
+            'drop.txt': 'bye\n',
+        })
+        new_edit = 'updated line\n' * 400
+        (ws / 'edit.md').write_text(new_edit, encoding='utf-8', newline='\n')
+        (ws / 'drop.txt').unlink()
+        (ws / 'staged.py').write_text('added = True\n', encoding='utf-8', newline='\n')
+        subprocess.run(['git', '-C', str(ws), 'add', 'staged.py'], check=True, capture_output=True)
+        (ws / 'untracked.txt').write_text('local only\n', encoding='utf-8', newline='\n')
+        (ws / '.env').write_text('SECRET=1\n', encoding='utf-8', newline='\n')
+        (ws / 'ignored.log').write_text('noise\n', encoding='utf-8', newline='\n')
+
+        state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        chosen = wt.transfer(self.IMPORT_RUNNER, wt.facts(state), True)
+        self.assertTrue(chosen.get('working_tree'))
+
+        built = tr.snapshot(str(ws), head, state['held_back'], 'import', working_tree=True)
+        names = [p for p, _, _ in built['entries']]
+        self.assertIn('keep.py', names)
+        self.assertIn('edit.md', names)
+        self.assertIn('staged.py', names)
+        for absent in ('drop.txt', 'untracked.txt', '.env', 'ignored.log'):
+            self.assertNotIn(absent, names)
+        edit_blob = dict((p, b) for p, _, b in built['entries'])['edit.md']
+        self.assertEqual(built['extra_blobs'][edit_blob], new_edit.encode('utf-8'))
+
+        # Manifest records the working-tree digest of edit.md and staged.py, and omits drop.txt and untracked/ignored.
+        chosen_planned = dict(chosen, planned={'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j1', 'executable': []})
+        man = wt.manifest(state, chosen_planned, self.IMPORT_RUNNER, True)
+        self.assertEqual(man['files']['edit.md'], wt.digest(new_edit.encode('utf-8')))
+        self.assertEqual(man['files']['staged.py'], wt.digest(b'added = True\n'))
+        self.assertNotIn('drop.txt', man['files'])
+        self.assertNotIn('untracked.txt', man['files'])
+        self.assertNotIn('.env', man['files'])
+        self.assertNotIn('ignored.log', man['files'])
+
+        # Instructions do not ask the runner to manually delete already-deleted paths.
+        prompt_text = wt.section(state, chosen_planned, self.IMPORT_RUNNER, True)
+        self.assertNotIn('Deleted in the workspace', prompt_text)
+
+    def test_tracked_secret_and_symlink_or_outside_path_are_never_read_or_sent(self):
+        # Rule (transfer_repo.working_tree_listing, snapshot; B1): tracked secret files (e.g. staged .env) and tracked
+        # paths replaced by a symlink or resolving outside the workspace are held back and never read from disk.
+        from unittest import mock
+
+        self.configure()
+        ws, head = self._public_repo('wt_sec', {'keep.py': 'v = 1\n', 'swap.txt': 'clean\n'})
+        (ws / '.env').write_text('API_KEY=secret\n', encoding='utf-8', newline='\n')
+        subprocess.run(['git', '-C', str(ws), 'add', '.env'], check=True, capture_output=True)
+        (ws / 'swap.txt').write_text('dirty\n', encoding='utf-8', newline='\n')
+
+        outside = self.root / 'outside-secret.txt'
+        outside.write_text('DO_NOT_READ\n', encoding='utf-8', newline='\n')
+
+        orig_is_symlink = Path.is_symlink
+        orig_resolve = Path.resolve
+        orig_read_bytes = Path.read_bytes
+        read_paths = []
+
+        def tracked_read(p):
+            read_paths.append(p.name)
+            return orig_read_bytes(p)
+
+        # Case 1: path replaced with a symlink after listing (TOCTOU) must never call read_bytes.
+        def fake_is_symlink(p):
+            if p.name == 'swap.txt':
+                return True
+            return orig_is_symlink(p)
+
+        with mock.patch.object(Path, 'is_symlink', fake_is_symlink), \
+                mock.patch.object(Path, 'read_bytes', tracked_read):
+            built = tr.snapshot(str(ws), head, {}, 'import', working_tree=True)
+        names = [p for p, _, _ in built['entries']]
+        self.assertIn('keep.py', names)
+        self.assertNotIn('.env', names)
+        self.assertNotIn('swap.txt', names)
+        self.assertIn('.env', built['left_out'])
+        self.assertEqual(built['left_out'].get('swap.txt'), 'a symbolic link')
+        self.assertNotIn('swap.txt', read_paths)
+
+        # Case 2: path resolving outside the workspace (e.g. directory symlink / junction) must never call read_bytes.
+        read_paths.clear()
+
+        def fake_resolve(p, *a, **kw):
+            if p.name == 'swap.txt':
+                return outside.resolve()
+            return orig_resolve(p, *a, **kw)
+
+        with mock.patch.object(Path, 'resolve', fake_resolve), \
+                mock.patch.object(Path, 'read_bytes', tracked_read):
+            built2 = tr.snapshot(str(ws), head, {}, 'import', working_tree=True)
+        names2 = [p for p, _, _ in built2['entries']]
+        self.assertIn('keep.py', names2)
+        self.assertNotIn('swap.txt', names2)
+        self.assertEqual(built2['left_out'].get('swap.txt'), wt.OUTSIDE)
+        self.assertNotIn('swap.txt', read_paths)
+
+    def test_large_dirty_file_with_tail_nul_or_invalid_utf8_is_held_back(self):
+        # Rule (workspace_transfer._not_text, transfer_repo.snapshot; B5): working_tree=True validates full NUL and
+        # UTF-8 on files larger than TEXT_CHECK_BYTES so tail binary/invalid bytes cannot enter the transfer repo.
+        self.configure()
+        ws, head = self._public_repo('wt_big', {'keep.py': 'ok\n', 'big_nul.txt': 'a\n', 'big_bad.txt': 'b\n'})
+        pad = b'a' * (wt.TEXT_CHECK_BYTES + 128)
+        (ws / 'big_nul.txt').write_bytes(pad + b'\x00tail')
+        (ws / 'big_bad.txt').write_bytes(pad + b'\xff\xfe')
+
+        built = tr.snapshot(str(ws), head, {}, 'import', working_tree=True)
+        names = [p for p, _, _ in built['entries']]
+        self.assertIn('keep.py', names)
+        self.assertNotIn('big_nul.txt', names)
+        self.assertNotIn('big_bad.txt', names)
+        self.assertEqual(built['left_out'].get('big_nul.txt'), 'not text')
+        self.assertEqual(built['left_out'].get('big_bad.txt'), 'not UTF-8 text')
+
+    def test_working_tree_snapshot_enforces_actual_byte_bound(self):
+        # Rule (transfer_repo.snapshot; B4): actual bytes read for the working-tree snapshot are re-checked against
+        # `bound` after reading disk content so growth after pre-check still raises TooLarge.
+        from unittest import mock
+
+        self.configure()
+        ws, head = self._public_repo('wt_bound', {'a.txt': '1234\n'})
+        (ws / 'a.txt').write_text('12345\n', encoding='utf-8', newline='\n')
+
+        orig_read = Path.read_bytes
+
+        def grows_on_read(p):
+            if p.name == 'a.txt':
+                return b'x' * 50
+            return orig_read(p)
+
+        with mock.patch.object(Path, 'read_bytes', grows_on_read):
+            with self.assertRaises(tr.TooLarge):
+                tr.snapshot(str(ws), head, {}, 'import', bound=20, working_tree=True)
+
+    def test_deferred_push_aborts_on_working_tree_drift_without_pushing(self):
+        # Rule (transfer_repo.push_planned, workspace_transfer.record_push; B3): a deferred working-tree transfer plan
+        # binds expected file digests from the manifest and aborts before pushing if local files drift.
+        self.configure()
+        ws, head = self._public_repo('wt_drift', {'a.txt': 'base\n', 'b.txt': 'keep\n'})
+        (ws / 'a.txt').write_text('planned edit\n' * 300, encoding='utf-8', newline='\n')
+        state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        chosen = {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': 'import',
+                  'planned': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/jdrift', 'executable': []}}
+        _, manifest_path = wt.write_plan(self.root / 'plan_dir', state, chosen, self.IMPORT_RUNNER, True)
+        expected = json.loads(manifest_path.read_text(encoding='utf-8'))['files']
+        plan_path = tr.write_plan(self.root / 'plan_dir' / 'transfer-plan.json', str(ws), head, state['held_back'],
+                                  'owner/dot-transfer', self.IMPORT_RUNNER['transfer_repository'], 'jdrift',
+                                  working_tree=True, expected_digests=expected)
+
+        # Mutate local file between plan creation and deferred push.
+        (ws / 'a.txt').write_text('drifted edit\n' * 300, encoding='utf-8', newline='\n')
+        git_called = []
+        with self.assertRaisesRegex(ValueError, 'changed after the transfer plan'):
+            tr.push(str(ws), head, state['held_back'], 'owner/dot-transfer',
+                    self.IMPORT_RUNNER['transfer_repository'], 'jdrift', run=private,
+                    git=lambda *a: (git_called.append(a), 'deadbeef')[1],
+                    working_tree=True, expected_digests=expected)
+        self.assertEqual(git_called, [])
+        with self.assertRaisesRegex(ValueError, 'changed after the transfer plan'):
+            tr.push_planned(plan_path, run=private)
+
+    def test_dot_dirty_working_tree_return_patch_rebuilds_base_tree_from_saved_base_objects(self):
+        # Rule (transfer_repo.push, workspace_transfer.write_plan, return_change.collect; B2): extra blobs from an
+        # unstaged dirty working tree are stored in the transfer directory's base-objects (never in the workspace's
+        # .git) so return_change can rebuild the exact base tree and apply the runner's patch.
+        import base64
+        import gzip
+        import hashlib
+        import sys
+
+        dot_scripts = str(Path(__file__).resolve().parents[2] / 'dot-subagent' / 'scripts')
+        if dot_scripts not in sys.path:
+            sys.path.insert(0, dot_scripts)
+        import return_change
+        import unpack_files
+        from unittest import mock
+
+        self.configure()
+        ws, head = self._public_repo('wt_dot_ret', {'app.py': 'v = 1\n', 'note.md': 'base\n'})
+        dirty_text = 'unstaged line\n' * 300
+        (ws / 'note.md').write_text(dirty_text, encoding='utf-8', newline='\n')
+        dirty_blob = tr.blob_id(dirty_text.encode('utf-8'))
+
+        reads = {
+            'form': 'archive', 'reads_by': 'fetch_blob', 'part_bytes': 120_000,
+            'files_bytes': 5_000_000, 'files_bytes_reason': 'limit',
+            'files_count': 500, 'files_count_reason': 'limit',
+            'returns_branch': 'dot-returns', 'returns_binary': False, 'returns_part_lines': 200,
+        }
+        abilities = {'fetches_public_repository': True, 'receives_files': True, 'returns_files': True,
+                     'packet_bytes': 200, 'transfer_repository': reads}
+        state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+
+        def fake_gh(*args):
+            if args[:2] == ('api', 'repos/owner/dot-transfer') and '--jq' in args:
+                return (0, 'private\n', '')
+            if args[:2] == ('api', 'repos/owner/dot-transfer/git/ref/heads/dot-returns'):
+                return (0, '{"ref":"refs/heads/dot-returns"}\n', '')
+            return (0, '', '')
+
+        pushed = tr.push(str(ws), head, state['held_back'], 'owner/dot-transfer', reads, 'jret1',
+                         run=fake_gh, git=lambda *a: '1' * 40, returns=True, working_tree=True)
+        chosen = {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': 'archive', 'pushed': pushed}
+        transfer_dir = self.root / 'dot_transfer_dir'
+        _, manifest_path = wt.write_plan(transfer_dir, state, chosen, abilities, True)
+        man = json.loads(manifest_path.read_text(encoding='utf-8'))
+
+        # Dirty blob must NOT exist in the workspace's own .git object store, and MUST exist in base-objects.
+        ws_has_blob = subprocess.run(['git', '-C', str(ws), 'cat-file', '-e', dirty_blob], capture_output=True)
+        self.assertNotEqual(ws_has_blob.returncode, 0)
+        base_objects = Path(man['transfer']['base_objects'])
+        self.assertTrue((base_objects / dirty_blob[:2] / dirty_blob[2:]).is_file())
+
+        # Simulate the runner unpacking the exact given tree, editing note.md, and returning a patch.
+        runner_dir = self.root / 'runner_copy'
+        runner_dir.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
+        subprocess.run(['git', 'init', '-q'], cwd=runner_dir, check=True, env=env)
+        subprocess.run(['git', 'config', 'core.autocrlf', 'false'], cwd=runner_dir, check=True, env=env)
+        ws_objs = subprocess.run(['git', '-C', str(ws), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                                 check=True, capture_output=True, text=True, env=env).stdout.strip() + '/objects'
+        (runner_dir / '.git' / 'objects' / 'info' / 'alternates').write_text(
+            f'{ws_objs}\n{base_objects}\n', encoding='utf-8', newline='\n')
+        rows = ''.join(f'{m} blob {b}\t{p}\n' for p, m, b in man['transfer']['entries'])
+        subprocess.run(['git', 'update-index', '--index-info'], cwd=runner_dir, input=rows.encode('utf-8'),
+                       check=True, env=env)
+        base_tree = subprocess.run(['git', 'write-tree'], cwd=runner_dir, check=True, capture_output=True,
+                                   text=True, env=env).stdout.strip()
+        self.assertEqual(base_tree, man['transfer']['tree'])
+        subprocess.run(['git', 'checkout-index', '-a', '-f'], cwd=runner_dir, check=True, env=env)
+        (runner_dir / 'note.md').write_text(dirty_text + 'runner appended\n', encoding='utf-8', newline='\n')
+        subprocess.run(['git', 'add', '-A', '-f'], cwd=runner_dir, check=True, env=env)
+        patch = subprocess.run(['git', 'diff', '--cached', '--binary', '--full-index', '--no-renames',
+                                man['transfer']['tree']], cwd=runner_dir, check=True, capture_output=True,
+                               env=env).stdout
+        result_tree = subprocess.run(['git', 'write-tree'], cwd=runner_dir, check=True, capture_output=True,
+                                     text=True, env=env).stdout.strip()
+        encoded = base64.encodebytes(gzip.compress(patch, mtime=0))
+        served = {f"{man['transfer']['returns']['path']}/change.patch.part001.b64.txt": encoded}
+        reply = (f'Done.\nRESULT TREE {result_tree}\n'
+                 f'FILE change.patch {len(patch)} {hashlib.sha256(patch).hexdigest()} parts=1 gzip=yes\n')
+
+        with mock.patch.object(unpack_files, 'git_ignores', return_value=False):
+            applied = dict(return_change.collect(reply, man, transfer_dir, get=lambda _r, _b, p: served[p]))
+        self.assertEqual(applied, {'note.md': 'ok'})
+        self.assertEqual((ws / 'note.md').read_text(encoding='utf-8'), dirty_text + 'runner appended\n')
+
+    def test_working_tree_left_out_drops_deleted_head_exclusions(self):
+        # Rule (workspace_transfer._transfer_left_out, manifest): working_tree=True derives left_out from the current
+        # working tree rather than stale HEAD entries (e.g. a held-back file in HEAD deleted from the working tree).
+        self.configure()
+        ws, _head = self._public_repo('wt_left', {'a.py': 'v = 1\n', 'old.pem': 'secret\n'})
+        (ws / 'old.pem').unlink()
+        (ws / 'a.py').write_text('edit\n' * 600, encoding='utf-8', newline='\n')
+
+        state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        chosen = wt.transfer(self.IMPORT_RUNNER, wt.facts(state), True)
+        self.assertTrue(chosen.get('working_tree'))
+        chosen_planned = dict(chosen, planned={'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j2', 'executable': []})
+        man = wt.manifest(state, chosen_planned, self.IMPORT_RUNNER, True)
+        self.assertNotIn('old.pem', man['left_out'])
+
+    def test_manifest_uses_pushed_digests_without_rereading_local_edits_after_push(self):
+        # Rule (workspace_transfer.manifest): when `pushed` already carries `digests`, manifest uses those exact
+        # digests rather than re-reading disk, so local edits after push are not mistaken for what the runner saw.
+        self.configure()
+        ws, head = self._public_repo('wt_pushed_digests', {'note.md': 'base\n'})
+        sent_text = 'pushed version A\n' * 200
+        (ws / 'note.md').write_text(sent_text, encoding='utf-8', newline='\n')
+        state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        reads = self.IMPORT_RUNNER['transfer_repository']
+        pushed = tr.push(str(ws), head, state['held_back'], 'owner/dot-transfer', reads, 'jdig1',
+                         run=private, git=lambda *a: '2' * 40, working_tree=True)
+
+        # User edits the file locally to B after the push completes and before manifest() runs.
+        (ws / 'note.md').write_text('local edit B after push\n', encoding='utf-8', newline='\n')
+        chosen = {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': 'import', 'pushed': pushed}
+        man = wt.manifest(state, chosen, self.IMPORT_RUNNER, True)
+        self.assertEqual(man['files']['note.md'], wt.digest(sent_text.encode('utf-8')))
+
+    def test_deferred_working_tree_manifest_excludes_large_tail_binary_so_push_does_not_false_drift(self):
+        # Rule (workspace_transfer.manifest, transfer_repo.push): deferred working-tree manifest applies the same
+        # strict full-payload NUL/UTF-8 filter as snapshot(working_tree=True), placing failing >1 MiB files in left_out
+        # so expected_digests matches the pushed snapshot without false drift aborts.
+        self.configure()
+        ws, head = self._public_repo('wt_strict_align', {'keep.py': 'v = 1\n', 'big_bad.txt': 'ok\n'})
+        pad = b'a' * (wt.TEXT_CHECK_BYTES + 128)
+        (ws / 'big_bad.txt').write_bytes(pad + b'\x00tail')
+        state = wt.read(str(ws), probe=lambda _u: True, reach=lambda *a: tr.reach(*a, run=private))
+        chosen = {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': 'import',
+                  'planned': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/jalign', 'executable': []}}
+        _, manifest_path = wt.write_plan(self.root / 'align_dir', state, chosen, self.IMPORT_RUNNER, True)
+        man = json.loads(manifest_path.read_text(encoding='utf-8'))
+
+        self.assertIn('big_bad.txt', man['left_out'])
+        self.assertNotIn('big_bad.txt', man['files'])
+        pushed = tr.push(str(ws), head, state['held_back'], 'owner/dot-transfer',
+                         self.IMPORT_RUNNER['transfer_repository'], 'jalign', run=private,
+                         git=lambda *a: '3' * 40, working_tree=True, expected_digests=man['files'])
+        updated = wt.record_push(manifest_path, pushed)
+        self.assertEqual(updated['transfer']['tree'], pushed['tree'])
+        self.assertIn('big_bad.txt', updated['left_out'])
+        self.assertNotIn('big_bad.txt', updated['files'])
+
+
 if __name__ == '__main__':
     unittest.main()
