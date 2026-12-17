@@ -429,13 +429,15 @@ def visibility(repo, run=gh):
     return f'GitHub did not say whether {repo} is private ({(err or out).strip()[:160] or f"gh exit {code}"})'
 
 
-def write_plan(path, workspace, commit, held_back, repo, reads, job, working_tree=False):
+def write_plan(path, workspace, commit, held_back, repo, reads, job, working_tree=False, expected_digests=None):
     """What a launcher that runs later (a consultation's own command) pushes, written now: the push itself happens in
     that command, right before it sends (push_planned), so nothing is pushed for a launch that never runs."""
     path.parent.mkdir(parents=True, exist_ok=True)
     doc = {'workspace': workspace, 'commit': commit, 'held_back': held_back, 'repo': repo, 'reads': reads, 'job': job}
     if working_tree:
         doc['working_tree'] = True
+    if expected_digests is not None:
+        doc['expected_digests'] = expected_digests
     path.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
     return path
 
@@ -444,7 +446,7 @@ def push_planned(path, run=gh):
     """Push what `write_plan` wrote (push): the permission is asked again and the files are read now."""
     plan = json.loads(Path(path).read_text(encoding='utf-8'))
     return push(plan['workspace'], plan['commit'], plan['held_back'], plan['repo'], plan['reads'], plan['job'],
-                run=run, working_tree=bool(plan.get('working_tree')))
+                run=run, working_tree=bool(plan.get('working_tree')), expected_digests=plan.get('expected_digests'))
 
 
 def remote_url(repo):
@@ -593,6 +595,24 @@ class TooLarge(ValueError):
     """The commit's files that may leave exceed the bound the runner declares: nothing was read or pushed."""
 
 
+def _disk_entry_issue(root, real_root, path):
+    """Verify a tracked working-tree path is a regular non-symlink file whose real path stays inside `real_root`.
+    Returns (why_held_back_or_None, exists_bool)."""
+    disk = root / path
+    if disk.is_symlink():
+        return 'a symbolic link', True
+    if not disk.exists():
+        return None, False
+    if not disk.is_file():
+        return 'not a regular file', True
+    try:
+        if real_root not in disk.resolve().parents:
+            return workspace_transfer.OUTSIDE, True
+    except OSError:
+        return 'not readable', True
+    return None, True
+
+
 def working_tree_listing(workspace):
     """Tracked working-tree entries [(path, mode, index blob id, disk size or None)] from `git ls-files --stage`,
     skipping paths deleted on disk. Untracked and gitignored files are never listed."""
@@ -601,6 +621,7 @@ def working_tree_listing(workspace):
     if listed.returncode != 0:
         raise OSError(listed.stderr.decode('utf-8', 'replace').strip()[:200] or 'git ls-files failed')
     root = Path(workspace)
+    real_root = root.resolve()
     by_path = {}
     for item in listed.stdout.decode('utf-8', 'replace').split('\0'):
         if not item or '\t' not in item:
@@ -615,33 +636,74 @@ def working_tree_listing(workspace):
         if mode == '160000':
             out.append((path, mode, blob, None))
             continue
-        disk = root / path
-        if not disk.exists() and not disk.is_symlink():
+        why, exists = _disk_entry_issue(root, real_root, path)
+        if not exists:
             continue        # deleted in working tree: absent from the snapshot
-        size = None if disk.is_symlink() else disk.stat().st_size
+        if why == 'a symbolic link':
+            out.append((path, '120000', blob, None))
+            continue
+        if why == 'not a regular file':
+            out.append((path, '040000', blob, None))
+            continue
+        if why:
+            out.append((path, mode, blob, None))
+            continue
+        try:
+            size = (root / path).stat().st_size
+        except OSError:
+            size = None
         out.append((path, mode, blob, size))
     return out
 
 
 def _dirty_tracked_paths(workspace):
     """Tracked paths whose working-tree or staged state differs from HEAD."""
-    proc = subprocess.run(['git', '-C', workspace, '-c', 'core.quotepath=off', 'status', '--porcelain=v1', '-z',
-                           '--no-renames', '--untracked-files=no'],
+    proc = subprocess.run(['git', '-C', workspace, '--no-optional-locks', '-c', 'core.quotepath=off', 'status',
+                           '--porcelain=v1', '-z', '--no-renames', '--untracked-files=no'],
                           capture_output=True, timeout=60, **NO_WINDOW)
     if proc.returncode != 0:
         raise OSError(proc.stderr.decode('utf-8', 'replace').strip()[:200] or 'git status failed')
     return {entry[3:] for entry in proc.stdout.decode('utf-8', 'replace').split('\0') if len(entry) > 3}
 
 
+def _working_tree_entries(workspace, commit):
+    """Align working-tree entry sizes to the actual source read by `snapshot` (HEAD blob size for unmodified tracked
+    files, disk size for dirty/staged ones) and collect any working-tree path boundary issues."""
+    head_map = {path: (blob, size) for path, _mode, blob, size in listing(workspace, commit)}
+    dirty = _dirty_tracked_paths(workspace)
+    root = Path(workspace)
+    real_root = root.resolve()
+    sized, disk_issues = [], {}
+    for path, mode, blob, disk_size in working_tree_listing(workspace):
+        if mode != '160000':
+            why, exists = _disk_entry_issue(root, real_root, path)
+            if not exists:
+                continue
+            if why:
+                disk_issues[path] = why
+                sized.append((path, mode, blob, None))
+                continue
+        if path not in dirty and path in head_map and blob == head_map[path][0]:
+            sized.append((path, mode, head_map[path][0], head_map[path][1]))
+        else:
+            sized.append((path, mode, blob, disk_size))
+    return sized, head_map, dirty, disk_issues
+
+
 def snapshot(workspace, commit, held_back, form, bound=None, count=None, working_tree=False):
     """What a launch pushes for `commit` (or its tracked working tree when `working_tree` is true) in `form`
     ('archive', 'branch' or 'import'). `held_back` ({name: why}, the working tree's reading) is added to what each
     entry says (workspace_transfer.entry_held_back), and the files' bytes and number are checked against `bound` and
-    `count` before any is read (TooLarge). {'entries': [(path, mode, blob id)], 'tree', 'files', 'bytes',
-    'archive' (gzip tar bytes, for an archive), 'left_out': {path: why}, 'objects': the object directory,
-    'extra_blobs': {blob id: bytes}}."""
-    source_entries = working_tree_listing(workspace) if working_tree else listing(workspace, commit)
-    kept, left = _candidates(source_entries, held_back, form)
+    `count` before any is read and again on the actual snapshot bytes (TooLarge). {'entries': [(path, mode, blob id)],
+    'tree', 'files', 'bytes', 'archive' (gzip tar bytes, for an archive), 'left_out': {path: why}, 'objects': the
+    object directory, 'extra_blobs': {blob id: bytes}}."""
+    if working_tree:
+        source_entries, head_map, dirty, disk_issues = _working_tree_entries(workspace, commit)
+        merged_held = {**disk_issues, **held_back}
+    else:
+        source_entries = listing(workspace, commit)
+        head_map, dirty, merged_held = {}, set(), held_back
+    kept, left = _candidates(source_entries, merged_held, form)
     total = sum(size or 0 for _, _, _, size in kept)
     scope = 'working tree' if working_tree else 'commit'
     if bound is not None and total > bound:
@@ -652,28 +714,37 @@ def snapshot(workspace, commit, held_back, form, bound=None, count=None, working
                        'to read')
     extra_blobs = {}
     if working_tree:
-        head_blobs = {path: blob for path, _mode, blob, _size in listing(workspace, commit)}
-        dirty = _dirty_tracked_paths(workspace)
         from_disk = []
         from_store = []
         for path, mode, blob, _ in kept:
-            if path in dirty or path not in head_blobs or blob != head_blobs[path]:
+            if path in dirty or path not in head_map or blob != head_map[path][0]:
                 from_disk.append((path, mode))
             else:
-                from_store.append((path, mode, head_blobs[path]))
+                from_store.append((path, mode, head_map[path][0]))
         contents = _blobs(workspace, sorted({blob for _, _, blob in from_store})) if from_store else {}
         root = Path(workspace)
+        real_root = root.resolve()
         resolved = []
         for path, mode, blob in from_store:
             resolved.append((path, mode, blob, contents[blob], False))
         for path, mode in from_disk:
-            data = (root / path).read_bytes()
+            why, exists = _disk_entry_issue(root, real_root, path)
+            if not exists:
+                continue
+            if why:
+                left[path] = why
+                continue
+            try:
+                data = (root / path).read_bytes()
+            except OSError:
+                left[path] = 'not readable'
+                continue
             new_blob = blob_id(data)
             contents[new_blob] = data
             resolved.append((path, mode, new_blob, data, True))
         entries = []
         for path, mode, blob, data, is_disk in sorted(resolved, key=lambda item: item[0]):
-            why = workspace_transfer.entry_held_back(path, mode, data)
+            why = workspace_transfer.entry_held_back(path, mode, data, strict=True)
             if why:
                 left[path] = why
             else:
@@ -689,6 +760,13 @@ def snapshot(workspace, commit, held_back, form, bound=None, count=None, working
                 left[path] = why
             else:
                 entries.append((path, mode, blob))
+    actual_bytes = sum(len(contents[b]) for _, _, b in entries)
+    if bound is not None and actual_bytes > bound:
+        raise TooLarge(f"the {scope}'s {len(entries)} file(s) that may leave hold {actual_bytes} bytes, more than the "
+                       f'{bound} the runner is declared to read')
+    if count is not None and len(entries) > count:
+        raise TooLarge(f"the {scope} has {len(entries)} file(s) that may leave, more than the {count} the runner is "
+                       'declared to read')
     archive = None
     if form == 'archive':
         buffer = io.BytesIO()
@@ -701,9 +779,11 @@ def snapshot(workspace, commit, held_back, form, bound=None, count=None, working
         archive = buffer.getvalue()
     common = subprocess.run(['git', '-C', workspace, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
                             capture_output=True, timeout=30, **NO_WINDOW).stdout.decode('utf-8', 'replace').strip()
+    digests = ({path: workspace_transfer.digest(contents[blob]) for path, _, blob in entries} if working_tree else None)
     return {'entries': entries, 'tree': tree_id(entries), 'files': len(entries),
-            'bytes': sum(len(contents[b]) for _, _, b in entries), 'archive': archive, 'left_out': left,
-            'objects': str(Path(common) / 'objects'), 'extra_blobs': extra_blobs}
+            'bytes': actual_bytes, 'archive': archive, 'left_out': left,
+            'objects': str(Path(common) / 'objects'), 'extra_blobs': extra_blobs,
+            **({'digests': digests} if digests is not None else {})}
 
 
 def parts_of(archive, part_bytes):
@@ -732,19 +812,21 @@ def reach(workspace, commit, held_back, run=gh_routing):
     try:
         entries = listing(workspace, commit)
         kept, left = _candidates(entries, held_back)
-        wt_entries = working_tree_listing(workspace)
-        wt_kept, _ = _candidates(wt_entries, held_back)
+        wt_entries, _, _, wt_disk_issues = _working_tree_entries(workspace, commit)
+        wt_held = {**wt_disk_issues, **held_back}
+        wt_kept, wt_left = _candidates(wt_entries, wt_held)
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         return {'why': f'the files of commit {commit[:10]} could not be listed for the transfer repository ({exc})'}
     forms = {}
     for form in ('archive', *TREE_FORMS):       # what each form would push, by the same set the push leaves out
         own, _ = _candidates(entries, held_back, form)
-        wt_own, _ = _candidates(wt_entries, held_back, form)
+        wt_own, _ = _candidates(wt_entries, wt_held, form)
         forms[form] = {'files': len(own), 'bytes': sum(size or 0 for _, _, _, size in own),
                        'working_tree': {'files': len(wt_own), 'bytes': sum(size or 0 for _, _, _, size in wt_own)}}
     return {'repo': repo, 'files': len(kept), 'bytes': sum(size or 0 for _, _, _, size in kept), 'left_out': left,
             'workflows': workflows(kept), 'forms': forms,
-            'working_tree': {'files': len(wt_kept), 'bytes': sum(size or 0 for _, _, _, size in wt_kept)}}
+            'working_tree': {'files': len(wt_kept), 'bytes': sum(size or 0 for _, _, _, size in wt_kept),
+                             'left_out': wt_left}}
 
 
 def returns_place(reads, job):
@@ -757,7 +839,8 @@ def returns_place(reads, job):
             'part_lines': reads['returns_part_lines'], 'bound': reads['files_bytes']}
 
 
-def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=None, returns=False, working_tree=False):
+def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=None, returns=False, working_tree=False,
+         expected_digests=None):
     """At the launch: build what may leave of `commit` (or its tracked working tree when `working_tree` is true)
     (snapshot) in the form `reads` declares (workspace_access.transfer_repository) and push it as one parentless commit
     on the new branch agentcompass/<job> of `repo`, record it, and sweep old ones. With `returns` (work that changes the
@@ -778,6 +861,8 @@ def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=N
             raise NoReturnBranch(missing)
     built = snapshot(workspace, commit, held_back, form, reads.get('files_bytes'), reads.get('files_count'),
                      working_tree=working_tree)
+    if expected_digests is not None and built.get('digests') != expected_digests:
+        raise ValueError('workspace files changed after the transfer plan was prepared; roll again')
     parts = parts_of(built['archive'], reads['part_bytes']) if form == 'archive' else []
     listed = [{'name': f'part_{n:03d}.b64.txt', 'bytes': len(p), 'sha256': hashlib.sha256(p).hexdigest(),
                'blob': blob_id(p)} for n, p in enumerate(parts, 1)]
@@ -811,7 +896,9 @@ def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=N
     sweep(now=stamp, run=run)
     return {'repo': repo, 'branch': branch, 'commit': pushed, 'tree': built['tree'], 'form': form,
             'files': built['files'], 'bytes': built['bytes'], 'left_out': built['left_out'], 'parts': listed,
-            'entries': [list(entry) for entry in built['entries']], 'returns': place}
+            'entries': [list(entry) for entry in built['entries']], 'returns': place,
+            **({'working_tree': True, 'digests': built['digests']} if working_tree else {}),
+            **({'extra_blobs': built['extra_blobs']} if working_tree and built.get('extra_blobs') else {})}
 
 
 def _git_push(repo, branch, message, rows, blobs, objects):

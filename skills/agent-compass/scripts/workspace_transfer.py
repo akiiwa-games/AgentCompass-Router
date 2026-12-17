@@ -30,6 +30,7 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 import transfer_repo
 
@@ -165,12 +166,13 @@ def _named_secret(name):
     return any(fnmatch.fnmatchcase(name.rsplit('/', 1)[-1].lower(), pattern) for pattern in NEVER_SENT)
 
 
-def _not_text(data):
+def _not_text(data, *, strict=False):
     """Why bytes are not what the channel carries (UTF-8 text), or None: a NUL in the first block is not text (as git
-    decides it), and bytes up to TEXT_CHECK_BYTES are decoded whole; a longer file is read by its first block."""
-    if b'\0' in data[:TEXT_PROBE_BYTES]:
+    decides it), and bytes up to TEXT_CHECK_BYTES are decoded whole; a longer file is read by its first block unless
+    `strict` is true, which checks the entire payload for NUL bytes and valid UTF-8."""
+    if b'\0' in (data if strict else data[:TEXT_PROBE_BYTES]):
         return 'not text'
-    if len(data) <= TEXT_CHECK_BYTES:
+    if strict or len(data) <= TEXT_CHECK_BYTES:
         try:
             data.decode('utf-8')
         except UnicodeDecodeError:
@@ -178,7 +180,7 @@ def _not_text(data):
     return None
 
 
-def entry_held_back(name, mode, data=None):
+def entry_held_back(name, mode, data=None, *, strict=False):
     """Why a file of a commit never leaves this machine, or None, read from the commit's own entry: its name, its git
     mode and, when `data` (the blob's bytes) is given, its text. Whatever the working tree holds: a file deleted or
     replaced there is held back as the commit has it."""
@@ -190,7 +192,7 @@ def entry_held_back(name, mode, data=None):
         return 'not a regular file'
     if _named_secret(name):
         return 'named as a credential or key file'
-    return None if data is None else _not_text(data)
+    return None if data is None else _not_text(data, strict=strict)
 
 
 def _fetchable(workspace, commit, probe):
@@ -347,7 +349,8 @@ def facts(state, access=None):
             forms[form] = dict(sizes, changed=len(own), changed_bytes=_packed(state, own))
         out = dict(out, **({'no_transfer': carried['why']} if carried.get('why') else
                            {'transfer': {'files': carried['files'], 'bytes': carried['bytes'], 'forms': forms,
-                                         **({'working_tree': carried['working_tree']}
+                                         **({'working_tree': {'files': carried['working_tree']['files'],
+                                                              'bytes': carried['working_tree']['bytes']}}
                                             if carried.get('working_tree') else {})}}))
     value = dict(out, commit=state['commit'], fetch=state['fetch'], no_fetch=state['no_fetch'],
                 files=len(state['files']), bytes=_packed(state, state['files']),
@@ -461,6 +464,17 @@ def form_set(state, form):
     return transfer_repo.form_left_out(form, list(dict.fromkeys(names)))
 
 
+def _transfer_left_out(state, chosen):
+    """{path: why} left out of the transfer itself, aligned to the actual snapshot when `working_tree` is used."""
+    pushed = chosen.get('pushed')
+    if pushed and isinstance(pushed.get('left_out'), dict):
+        return pushed['left_out']
+    carried = state.get('transfer') or {}
+    if chosen.get('working_tree') and isinstance((carried.get('working_tree') or {}).get('left_out'), dict):
+        return carried['working_tree']['left_out']
+    return carried.get('left_out') or {}
+
+
 def preview(state, chosen):
     """What a launch would carry, said by a dry run before anything is pushed or sent: the chosen way and the packet,
     and for a transfer what would be pushed, where and in which form; or why the runner does not take the work."""
@@ -472,7 +486,7 @@ def preview(state, chosen):
         own = (carried.get('forms') or {}).get(chosen['form'], carried)
         sized = (own.get('working_tree') or carried.get('working_tree') or own) if chosen.get('working_tree') else own
         out.update(repo=carried['repo'], form=chosen['form'], commit=state['commit'], files=sized['files'],
-                   bytes=sized['bytes'], left_out={**carried['left_out'], **form_set(state, chosen['form'])},
+                   bytes=sized['bytes'], left_out={**_transfer_left_out(state, chosen), **form_set(state, chosen['form'])},
                    **({'working_tree': True} if chosen.get('working_tree') else {}),
                    branch=f'{transfer_repo.BRANCH_PREFIX}<job>, ' + (
                        "named by the launch and pushed by its next_argv right before it sends" if chosen['form'] == 'import'
@@ -487,7 +501,20 @@ def inline_patch(state, chosen, abilities, writing):
             and (abilities.get('transfer_repository') or {}).get('files_bytes')) or None
 
 
-def manifest(state, chosen, abilities, writing):
+def _save_base_objects(directory, extra_blobs):
+    """Write extra working-tree blobs as loose git objects in the transfer's own directory (never into the workspace's
+    `.git`), so return_change can rebuild the exact base tree the runner received."""
+    objects_dir = Path(directory) / 'base-objects'
+    for sha, data in extra_blobs.items():
+        raw = b'blob %d\0' % len(data) + data
+        obj_path = objects_dir / sha[:2] / sha[2:]
+        obj_path.parent.mkdir(parents=True, exist_ok=True)
+        if not obj_path.exists():
+            obj_path.write_bytes(zlib.compress(raw))
+    return objects_dir
+
+
+def manifest(state, chosen, abilities, writing, *, base_objects=None):
     """What the runner was shown, for the return: `files` holds the digest of every file it saw as the workspace holds it
     (the packet's files; with a fetch, also every file of the commit unchanged here). A returned file replaces only a
     file listed here that still has this digest, or creates one that does not exist."""
@@ -501,10 +528,12 @@ def manifest(state, chosen, abilities, writing):
         pool = state['files'] if chosen['mode'] == 'transfer' else (*state['files'], *state['held_back'])
         if chosen['mode'] == 'transfer':
             differs |= set(form_set(state, chosen.get('form')))
+            if chosen.get('working_tree'):
+                differs |= set(_transfer_left_out(state, chosen))
         seen |= {n for n in pool if n not in differs and (root / n).is_file() and not (root / n).is_symlink()}
     # A transfer names what it left out of what the runner is given, and what rode the packet (record_push reads it):
     # a reply writes no left-out path (dot-subagent unpack_files.apply).
-    left_out = (sorted((set((state.get('transfer') or {}).get('left_out') or {}) | set(form_set(state, chosen.get('form'))))
+    left_out = (sorted((set(_transfer_left_out(state, chosen)) | set(form_set(state, chosen.get('form'))))
                        - set(packet(state, chosen))) if chosen['mode'] == 'transfer' else None)
     # The import form pushes in the launch's own command, right before it sends (record_push adds the tree then).
     pushed = chosen.get('pushed') or ({**chosen['planned'], 'tree': None} if chosen.get('planned') else {})
@@ -516,7 +545,8 @@ def manifest(state, chosen, abilities, writing):
             # return branch, the files it was given (entries) are what its change is applied to before anything is
             # written (dot-subagent return_change).
             **({'transfer': {'repo': pushed['repo'], 'branch': pushed['branch'], 'tree': pushed['tree'],
-                             **({'entries': pushed['entries'], 'returns': pushed['returns']}
+                             **({'entries': pushed['entries'], 'returns': pushed['returns'],
+                                 **({'base_objects': str(base_objects)} if base_objects else {})}
                                 if writing and pushed.get('returns') else {})}}
                if pushed else {}),
             'runs_on': abilities.get('runs_on'),
@@ -535,7 +565,7 @@ def not_seen(state, chosen):
     held = state['held_back']
     if chosen['mode'] == 'transfer':     # and what the commit itself holds that never leaves, unless it rode the packet
         sent = set(packet(state, chosen))
-        held = {n: why for n, why in {**held, **(chosen.get('pushed') or state['transfer'])['left_out'],
+        held = {n: why for n, why in {**held, **_transfer_left_out(state, chosen),
                                       **form_set(state, chosen['form'])}.items() if n not in sent}
     if chosen['mode'] == 'fetch':
         # The others are in the public commit; a submodule's files are not, and the fetch does not bring them.
@@ -955,12 +985,19 @@ def record_push(manifest_path, pushed):
     when it rode the packet (`sent`); otherwise it joins `left_out`, which no reply writes."""
     path = Path(manifest_path)
     doc = json.loads(path.read_text(encoding='utf-8'))
+    sent = set(doc.get('sent') or ())
+    gone = {n for n in pushed.get('left_out', {}) if n not in sent}
+    if pushed.get('working_tree') and isinstance(pushed.get('digests'), dict):
+        expected = {n: d for n, d in (doc.get('files') or {}).items() if n not in sent and n not in gone}
+        if pushed['digests'] != expected:
+            raise ValueError('workspace files changed after the transfer plan was prepared; roll again')
     doc['transfer'] = {'repo': pushed['repo'], 'branch': pushed['branch'], 'tree': pushed['tree'],
                        **({'form': pushed['form']} if pushed.get('form') else {})}
-    sent = set(doc.get('sent') or ())
-    gone = [n for n in pushed.get('left_out', {}) if n not in sent]
     doc['files'] = {n: d for n, d in doc['files'].items() if n not in gone}
-    doc['left_out'] = sorted(set(doc.get('left_out') or ()) | set(gone))
+    if pushed.get('working_tree'):
+        doc['left_out'] = sorted(gone)
+    else:
+        doc['left_out'] = sorted(set(doc.get('left_out') or ()) | gone)
     path.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
     return doc
 
@@ -974,7 +1011,10 @@ def write_plan(directory, state, chosen, abilities, writing):
     if sent:
         names = directory / 'files.txt'
         names.write_text('\n'.join(sent) + '\n', encoding='utf-8', newline='\n')
+    pushed = chosen.get('pushed') or {}
+    base_objects = (_save_base_objects(directory, pushed['extra_blobs'])
+                    if writing and pushed.get('returns') and pushed.get('extra_blobs') else None)
     plan = directory / 'manifest.json'
-    plan.write_text(json.dumps(manifest(state, chosen, abilities, writing), ensure_ascii=False, indent=1) + '\n',
-                    encoding='utf-8', newline='\n')
+    plan.write_text(json.dumps(manifest(state, chosen, abilities, writing, base_objects=base_objects),
+                               ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
     return names, plan

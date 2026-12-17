@@ -118,8 +118,12 @@ def changes(root, transfer, patch, tree, *, admitted=None):
         index = str(Path(scratch) / 'index')
         env = dict(_env(), GIT_INDEX_FILE=index)
         _git('init', '-q', scratch, env=_env())
-        (Path(scratch) / '.git' / 'objects' / 'info' / 'alternates').write_text(str(objects) + '\n', encoding='utf-8',
-                                                                                newline='\n')
+        alternates = [str(objects)]
+        base_objects = transfer.get('base_objects')
+        if base_objects and Path(base_objects).is_dir():
+            alternates.append(str(Path(base_objects).resolve()))
+        (Path(scratch) / '.git' / 'objects' / 'info' / 'alternates').write_text(
+            '\n'.join(alternates) + '\n', encoding='utf-8', newline='\n')
         if transfer.get('commit'):
             _git('read-tree', transfer['commit'], env=env, cwd=scratch)
         else:
@@ -140,7 +144,8 @@ def changes(root, transfer, patch, tree, *, admitted=None):
             raise Refused(f'applied to the files the runner was given, the returned change gives tree {made}, not the '
                           f'tree {tree} the runner reported')
         raw = _git('diff-tree', '-r', '--no-renames', '-z', base, made, env=env, cwd=scratch).split(b'\0')
-        reading = dict(_env(), GIT_ALTERNATE_OBJECT_DIRECTORIES=str(Path(scratch) / '.git' / 'objects'))
+        alt_dirs = [str(Path(scratch) / '.git' / 'objects'), *alternates[1:]]
+        reading = dict(_env(), GIT_ALTERNATE_OBJECT_DIRECTORIES=os.pathsep.join(alt_dirs))
         out = []
         for meta, path in zip(raw[0::2], raw[1::2]):
             if not meta:
