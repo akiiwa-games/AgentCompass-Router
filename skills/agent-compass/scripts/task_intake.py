@@ -91,9 +91,11 @@ SECONDARY_LEVEL_QUESTION = (
     'Depth of secondary_kind: MUST be 0 when secondary_kind is "none"; otherwise 1..3 rating only the secondary part\'s own depth.'
 )
 ACCESS_QUESTION = (
-    'Whether this brief only reads, inspects, reviews, diagnoses, or returns output in its reply without modifying workspace files or state '
-    '("read-only"), or creates, edits, or deletes workspace files or runs mutating commands ("write"). '
-    'code_audit is ALWAYS "read-only" (even when saving a review report file); code_implementation and frontend_ui on a repository\'s files are ALWAYS "write".'
+    'Whether this brief only reads, inspects, reviews, diagnoses, or returns output without modifying repository files or state '
+    '("read-only"), or creates, edits, or deletes repository/workspace files or runs mutating commands ("write"). '
+    'code_audit is ALWAYS "read-only" (even when saving a review report file); saving a review or research report via '
+    '--output or to an output/_tmp/ path without modifying repository files does not by itself make access "write" (it stays '
+    '"read-only"); code_implementation and frontend_ui on a repository\'s files are ALWAYS "write".'
 )
 # Two facts, answered apart. A copy of the repository on another computer satisfies the first and never the second:
 # only local_only keeps work off every runner that has a computer of its own.
@@ -111,14 +113,18 @@ LOCAL_ONLY_QUESTION = (
     'repository or ignored by git read as inputs (local logs, caches, databases, state directories, captures, another local '
     'repository). False when a clean copy of the repository elsewhere suffices: editing tracked files, running the repo\'s '
     'own tests, or inspecting/working on the copied tree (without needing this machine\'s exclusive git history/branches or '
-    'committing directly into the original worktree); naming local absolute/worktree paths, output or _tmp/ report paths, '
-    'or rule/skill docs (boilerplate); merely naming source files of a GUI/daemon component (tray/deploy.py) without using '
+    'committing directly into the original worktree); naming local absolute/worktree paths, --output / output / _tmp/ report paths, '
+    'or rule/skill docs (boilerplate—an output path by itself never creates a local_only dependency; judge local_only by '
+    'inputs and runtime dependencies); merely naming source files of a GUI/daemon component (tray/deploy.py) without using '
     'the running instance; negated/offline/mock constraints (e.g. do not push, offline '
     'mocks only); or tasks whose inputs are inlined or on the public web.'
 )
 NEEDS_VISUAL_QUESTION = (
-    'True when the worker must inspect images, photos, screenshots, mockups, or operate a GUI (always true for visual_analysis and gui_control); '
-    'false for pure text/code work.'
+    'True ONLY when completing the task requires directly viewing, inspecting, or understanding visual content (images, photos, '
+    'screenshots, design mockups, video frames—whether attached, in the repository, or fetched to compare visually) or operating '
+    'a live GUI (always true for visual_analysis and gui_control). '
+    'False when completing the task requires no direct visual inspection—including text-only web research about image style '
+    'libraries, open datasets, video source URLs, or UI/rendering documentation, as well as pure text/code work.'
 )
 WANTS_FAST_QUESTION = (
     'True ONLY when the assignment affirmatively requests fast mode, priority service tier, urgent/ASAP turnaround, '

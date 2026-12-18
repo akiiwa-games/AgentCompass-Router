@@ -82,7 +82,9 @@ SCORER_PROMPT = (
     'a genuinely composite task spanning two distinct atomic domains.\n'
     '2. `primary_level` (1..3) & `secondary_level` (0..3): `1` = routine/localized/coarse, `2` = standard module/page/'
     'analysis, `3` = frontier/coupled/fine-grained (`0` ONLY when `secondary_kind` is `"none"`).\n'
-    '3. `access`, `needs_repo_files`, `local_only`, `needs_visual`: `code_audit` is ALWAYS `access: "read-only"`; '
+    '3. `access`, `needs_repo_files`, `local_only`, `needs_visual`: `code_audit` is ALWAYS `access: "read-only"`; saving a '
+    'review or research report via `--output` or to an output/`_tmp/` path without modifying repository files does not by '
+    'itself make `access` `"write"` or `local_only` `true` (judge `local_only` strictly by inputs and runtime dependencies); '
     '`code_implementation` and `frontend_ui` on a repository\'s files are ALWAYS `access: "write"`. Two separate facts: '
     '`needs_repo_files: true` when the work reads/runs/reviews/changes existing un-inlined files of the project repository '
     '(`false` when inputs are inlined or from the public web, even if an output path is named); `local_only: true` ONLY when '
@@ -93,10 +95,13 @@ SCORER_PROMPT = (
     'the one repository or ignored by git read as inputs (logs, caches, databases, state, another local repo). `local_only: '
     'false` when a clean copy of the repository elsewhere suffices: editing tracked files, running the repo\'s own tests, '
     'or inspecting/working on the copied tree (without needing this machine\'s exclusive git history/branches or committing '
-    'directly into the original worktree); local absolute/worktree paths, output or `_tmp/` report paths, or rule/skill doc '
-    'paths (boilerplate); naming a GUI/daemon source file (`tray/deploy.py`) without using the running instance; or negated/'
-    'offline/mock constraints (`do not push`, `offline mocks only`). `needs_visual: true` whenever inspecting images/photos/'
-    'screenshots/mockups or operating a GUI.\n'
+    'directly into the original worktree); local absolute/worktree paths, `--output` / output / `_tmp/` report paths, or rule/skill doc '
+    'paths (boilerplate—an output path alone never causes `local_only: true`); naming a GUI/daemon source file (`tray/deploy.py`) '
+    'without using the running instance; or negated/offline/mock constraints (`do not push`, `offline mocks only`). '
+    '`needs_visual: true` ONLY when completing the task requires directly viewing, inspecting, or understanding visual content '
+    '(images, photos, screenshots, design mockups, video frames—whether attached, in the repository, or fetched to compare '
+    'visually) or operating a live GUI (`false` when completing the task requires no direct visual inspection, including '
+    'text-only searches about image style libraries, open datasets, video links, or UI documentation).\n'
     '4. `wants_fast`: `true` ONLY when affirmatively requesting fast mode, priority tier, urgent/ASAP turnaround, or a '
     'pre-reset quota sprint (`pre-reset sprint`, `before quota resets`, `重置前冲刺`) without negation (`do not use fast '
     'mode` -> `false`; runtime step adverbs like `click immediately` or ordinary quota mentions -> `false`).\n'
@@ -583,11 +588,16 @@ PROFILE_NOUL_QUESTIONS = {
         'or (4) existing files outside the one repository or ignored by git read as inputs (logs, caches, databases, state, '
         'another local repo)? Answer false when a clean copy of the repository elsewhere suffices: editing tracked files, '
         'running the repo\'s own tests, or inspecting/working on the copied tree (without needing this machine\'s exclusive git '
-        'history/branches or committing directly into the original worktree); local absolute/worktree paths, output/_tmp/ report '
-        'paths, or rule/skill doc paths; naming a GUI/daemon source file without using its running instance; negated/offline/mock '
-        'constraints; or inlined/public-web inputs.'
+        'history/branches or committing directly into the original worktree); local absolute/worktree paths, --output / output / _tmp/ report '
+        'paths (an output path alone never creates a local_only dependency; judge by inputs and runtime dependencies), or rule/skill doc paths; '
+        'naming a GUI/daemon source file without using its running instance; negated/offline/mock constraints; or inlined/public-web inputs.'
     ),
-    'needs_visual': 'Does this task require inspecting images, photos, screenshots, visual design frames, or operating a GUI?',
+    'needs_visual': (
+        'Does completing this task require directly viewing, inspecting, or understanding visual content (images, photos, '
+        'screenshots, design mockups, video frames—whether attached, in the repository, or fetched to compare visually) or '
+        'operating a live GUI? Answer false when completing the task requires no direct visual inspection—including text-only '
+        'web searches about image style libraries, open datasets, video source links, or UI documentation.'
+    ),
 }
 
 
@@ -629,8 +639,8 @@ def profile_questions(capabilities):
         'type': 'choice',
         'instructions': task_intake.ACCESS_QUESTION,
         'criteria': {
-            'read-only': 'Only reads, inspects, reviews, diagnoses, or returns output in its reply without modifying workspace files or state.',
-            'write': 'Creates, edits, or deletes workspace files, or runs mutating commands.',
+            'read-only': 'Only reads, inspects, reviews, diagnoses, or returns output without modifying repository files or state (saving a review or research report via --output or to an output/_tmp/ path alone stays read-only).',
+            'write': 'Creates, edits, or deletes repository/workspace files, or runs mutating commands (saving a review or research report alone does not make access write).',
         },
     }
     questions['task_count'] = {

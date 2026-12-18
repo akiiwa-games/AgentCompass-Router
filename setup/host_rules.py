@@ -66,7 +66,7 @@ OWNERSHIP_RULE = (REPO / "skills/agent-compass/SKILL.md").read_text(encoding="ut
     "## Execution ownership\n", 1
 )[1].split("\n## ", 1)[0].strip().split("\n\n", 1)[0]
 
-LARGE_DATA_POLICY = """For large CSV, JSON, tables or logs, filter columns/rows and compute summaries in the tool invocation before returning output to this conversation. Keep complete research artifacts on disk and report their paths; do not silently truncate or discard source data or persisted user research.
+LARGE_DATA_POLICY = """For large CSV, JSON, tables or logs, filter columns/rows and compute summaries in the tool invocation before returning output to this conversation. Keep complete research artifacts on disk (use `--output <path>` for Gemini Web Task/Dot; never `--local-only` for output/`_tmp/`) and report their paths; do not silently truncate or discard source data or persisted user research.
 """
 
 SKILL_DIR = (REPO / "skills" / "agent-compass").as_posix()
@@ -107,6 +107,7 @@ DEFAULT_DAEMON_APPEND = (
     "(Claude Code's built-in tool agents web-fetch, statusline-setup and claude-code-guide are tool use, not dispatch); "
     "read the result's status and do exactly next_action (if awaiting a notification, end your turn; never poll in a shell); "
     "never pick a model or effort yourself. "
+    "For public web/doc research saved to disk, use --output <path> (Gemini Web Task and Dot write it natively; never add --local-only just to save output). "
     "Before dispatching, load the agent-compass skill and read @@DISPATCH_RULES@@.@@PERSONAL_DISPATCH_SENTENCE@@ "
     "A worker asks its parent through a real message, never a UI question tool; the contract at the end of its brief says how it reports."
 )
