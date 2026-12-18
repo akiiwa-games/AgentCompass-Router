@@ -14,7 +14,7 @@ STAGES = {
     'roll': ('Hand a task to the router: it picks owner, model and effort, launches the worker and says what to do next.',
              'roll (--task TEXT | --task - | --brief FILE)',
              ('task', 'brief'),
-             ('hours', 'local_only', 'can_wait_hours', 'keep_whole', 'file', 'apply_to', 'fast', 'resume', 'new_worker', 'workspace',
+             ('hours', 'local_only', 'can_wait_hours', 'keep_whole', 'output', 'file', 'apply_to', 'fast', 'resume', 'new_worker', 'workspace',
               'provider', 'account', 'model', 'effort', 'basis', 'no_second_opinion')),
     'plan': ('Rank the signed-in model x effort bundles for a task file without launching anything (write no ledger row with --dry-run).',
              'plan --input TASK.json [--dry-run]   |   plan --demo --dry-run',

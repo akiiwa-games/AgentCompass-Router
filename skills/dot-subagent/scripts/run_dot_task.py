@@ -231,6 +231,23 @@ def augment_prompt_with_files(
     return out
 
 
+def _atomic_write_output(output: str | Path, message: str) -> dict:
+    """Atomically write `message` as UTF-8 (LF) to `output` via AgentCompass's validated writer.
+
+    Refuses to fall back to an unvalidated write if `host_placement` cannot be imported.
+    """
+    compass_scripts = str(Path(__file__).resolve().parents[2] / "agent-compass" / "scripts")
+    if compass_scripts not in sys.path:
+        sys.path.insert(0, compass_scripts)
+    try:
+        import host_placement
+    except ImportError as exc:
+        raise RuntimeError(
+            f"AgentCompass host_placement.atomic_write_output is unavailable ({exc}); refusing unvalidated --output write."
+        ) from exc
+    return host_placement.atomic_write_output(output, message)
+
+
 def handle_completed_reply(
     message: str,
     output: str | Path | None = None,
@@ -238,13 +255,32 @@ def handle_completed_reply(
     apply_to: str | Path | None = None,
     apply_manifest: str | Path | None = None,
     task_id: str | None = None,
+    output_meta: dict | None = None,
 ) -> int:
+    output_failed = False
     if output:
-        out_path = Path(output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(message, encoding="utf-8")
+        try:
+            written = _atomic_write_output(output, message)
+            print(f"output_written path={written['output_path']} bytes={written['bytes_written']}", file=sys.stderr)
+            if isinstance(output_meta, dict):
+                output_meta.update(
+                    output_path=written["output_path"],
+                    output_bytes=written["bytes_written"],
+                    output_written=True,
+                )
+        except (OSError, ValueError, RuntimeError) as exc:
+            err = f"{type(exc).__name__}: {exc}"
+            print(f"ERROR: failed to write --output {output}: {err}", file=sys.stderr)
+            if isinstance(output_meta, dict):
+                output_meta.update(
+                    output_path=str(output),
+                    output_written=False,
+                    output_error=err,
+                )
+            output_failed = True
     if apply_manifest:
-        return apply_workspace_reply(message, Path(apply_manifest), task_id)
+        rc = apply_workspace_reply(message, Path(apply_manifest), task_id)
+        return EXIT_FAILED if output_failed else rc
     if unpack_to:
         results = unpack_files.unpack(message, unpack_to, keep_unverified=False, allow_existing=False)
         for name, st in results:
@@ -259,7 +295,7 @@ def handle_completed_reply(
         if not results:
             print("ERROR: reply contained no === FILE: ... === blocks to apply", file=sys.stderr)
             return EXIT_FAILED
-    return EXIT_OK
+    return EXIT_FAILED if output_failed else EXIT_OK
 
 
 # The line an import runner reports the tree it computed on (agent-compass workspace_transfer.import_lines).
@@ -473,6 +509,17 @@ def _record_completed_dispatch(task_id: str | None) -> None:
         pass
 
 
+def _record_failed_dispatch(task_id: str | None, note: str) -> None:
+    if not task_id:
+        return
+    try:
+        registry, db = _registry()
+        if db.exists():
+            registry.settle_host_claim(f"dot:{task_id}", "failed", note, path=db)
+    except Exception:
+        pass
+
+
 def _record_observed_task(task_id: str | None, status) -> None:
     """Tell the registry what was just seen of a task that is not completed: one still open keeps the hold it has on a
     workspace, any other state is a task that ended without a result and ends the hold."""
@@ -507,6 +554,150 @@ def _transfer_collected(apply_manifest, completed=False) -> None:
         pass
 
 
+NOTICE_INLINE = 8000
+NOTICE_SUMMARY = 1500
+NOTICE_PREFIX = "agentcompass-dot-task:"
+NOTICE_RETRY_SECONDS = (15, 60)
+
+
+def _deliver_dot_notice(
+    parent_id: str,
+    task_id: str,
+    status: str,
+    message: str,
+    *,
+    title: str | None = None,
+    output_meta: dict | None = None,
+    result_file: str | Path | None = None,
+    remote_status: str | None = None,
+    delivery_status: str | None = None,
+    recoverable: bool = False,
+    send=None,
+) -> dict:
+    label = title or task_id
+    lines = [f'[AgentCompass Dot] "{label}" (task_id={task_id}): status={status}']
+    if remote_status and remote_status != status:
+        lines.append(f"Remote status: {remote_status}; delivery status: {delivery_status or status}")
+    meta = output_meta if isinstance(output_meta, dict) else {}
+    if meta.get("output_path"):
+        if meta.get("output_written"):
+            lines.append(f"Output file: {meta['output_path']} ({meta.get('output_bytes', 0)} bytes, UTF-8 LF)")
+        elif meta.get("output_error"):
+            lines.append(f"Output write FAILED ({meta['output_path']}): {meta['output_error']}")
+    if recoverable:
+        lines.append("Next: task is still open or recoverable; run continuation_argv to resume waiting/collecting.")
+    if status == "completed":
+        if len(message) <= NOTICE_INLINE and not meta.get("output_written"):
+            lines.append(f"\nAnswer:\n{message}")
+        elif message:
+            snippet = message[:NOTICE_SUMMARY]
+            suffix = "\n..." if len(message) > NOTICE_SUMMARY else ""
+            lines.append(f"\nSummary (first {min(len(message), NOTICE_SUMMARY)} chars):\n{snippet}{suffix}")
+    elif message:
+        lines.append(f"Detail: {message[:NOTICE_SUMMARY]}")
+    text = "\n".join(lines) + "\n"
+    if send is None:
+        compass_scripts = str(Path(__file__).resolve().parents[2] / "agent-compass" / "scripts")
+        if compass_scripts not in sys.path:
+            sys.path.insert(0, compass_scripts)
+        import dispatch_flow
+
+        send = dispatch_flow.host_call
+    key = f"{NOTICE_PREFIX}{task_id}:{status}:{delivery_status or ''}"
+    message_id = hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+    def _once(retry: bool = False) -> dict:
+        try:
+            res = send({
+                "operation": "send_notice",
+                "parent_id": parent_id,
+                "text": text,
+                "message_id": message_id,
+                "timeout_seconds": 60,
+                **({"check_first": True} if retry else {}),
+            })
+        except Exception as exc:  # noqa: BLE001
+            return {"sent": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+        res = res if isinstance(res, dict) else {}
+        return {
+            "sent": bool(res.get("sent") or res.get("already")),
+            "message_id": message_id,
+            **({"error": res["error"]} if res.get("error") else {}),
+        }
+
+    receipt = _once(retry=False)
+    for delay in NOTICE_RETRY_SECONDS:
+        if receipt.get("sent") or receipt.get("error") == "parent_unavailable":
+            break
+        time.sleep(delay)
+        receipt = _once(retry=True)
+    if result_file:
+        try:
+            out_doc = {
+                "task_id": task_id,
+                "status": status,
+                **({"remote_status": remote_status} if remote_status else {}),
+                **({"delivery_status": delivery_status} if delivery_status else {}),
+                **({"recoverable": True} if recoverable else {}),
+                **meta,
+                "notice": receipt,
+            }
+            p = Path(result_file)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(out_doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+        except OSError:
+            pass
+    return receipt
+
+
+def _settle_completed_delivery(
+    task_id: str,
+    message: str,
+    *,
+    output: str | Path | None = None,
+    unpack_to: str | Path | None = None,
+    apply_to: str | Path | None = None,
+    apply_manifest: str | Path | None = None,
+    notify_parent: str | None = None,
+    notify_title: str | None = None,
+    notify_result: str | Path | None = None,
+    output_meta: dict | None = None,
+    send=None,
+) -> int:
+    meta = output_meta if isinstance(output_meta, dict) else {}
+    rc = handle_completed_reply(
+        message,
+        output=output,
+        unpack_to=unpack_to,
+        apply_to=apply_to,
+        apply_manifest=apply_manifest,
+        task_id=task_id,
+        output_meta=meta,
+    )
+    if rc == EXIT_OK:
+        delivery_status = "completed"
+        _record_completed_dispatch(task_id)
+    else:
+        delivery_status = "output_write_failed" if meta.get("output_written") is False else "apply_failed"
+        _record_failed_dispatch(task_id, f"dot_{delivery_status}")
+    _transfer_collected(apply_manifest, completed=True)
+    if notify_parent:
+        _deliver_dot_notice(
+            notify_parent,
+            task_id,
+            delivery_status,
+            message,
+            title=notify_title,
+            output_meta=meta,
+            result_file=notify_result,
+            remote_status="completed",
+            delivery_status=delivery_status,
+            recoverable=(rc != EXIT_OK),
+            send=send,
+        )
+    return rc
+
+
 def status_command(
     config: dict,
     task_id: str,
@@ -515,21 +706,63 @@ def status_command(
     unpack_to: str | Path | None = None,
     apply_to: str | Path | None = None,
     apply_manifest: str | Path | None = None,
+    notify_parent: str | None = None,
+    notify_title: str | None = None,
+    notify_result: str | Path | None = None,
+    send=None,
 ) -> int:
     """Read a task (or wait up to `wait` seconds if > 0): exit 0 completed, 3 still open, 1 failed."""
+    output_meta: dict = {}
     if wait and wait > 0:
-        code, message = wait_task(config, task_id, time.monotonic() + wait)
+        try:
+            code, message = wait_task(config, task_id, time.monotonic() + wait)
+        except Exception as exc:  # noqa: BLE001 - watcher must report unexpected errors to parent
+            err_msg = f"{type(exc).__name__}: {exc}"
+            print(f"FAILED waiting for Dot task {task_id}: {err_msg}", file=sys.stderr)
+            if notify_parent:
+                _deliver_dot_notice(
+                    notify_parent,
+                    task_id,
+                    "watcher_error",
+                    err_msg,
+                    title=notify_title,
+                    output_meta=output_meta,
+                    result_file=notify_result,
+                    recoverable=True,
+                    send=send,
+                )
+            return EXIT_FAILED
         if code == EXIT_OK:
-            print(message)
-            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest, task_id=task_id)
-            if rc == EXIT_OK or apply_manifest:
-                _record_completed_dispatch(task_id)
-            _transfer_collected(apply_manifest, completed=True)
-            return rc
+            if not (output and notify_parent):
+                print(message)
+            return _settle_completed_delivery(
+                task_id,
+                message,
+                output=output,
+                unpack_to=unpack_to,
+                apply_to=apply_to,
+                apply_manifest=apply_manifest,
+                notify_parent=notify_parent,
+                notify_title=notify_title,
+                notify_result=notify_result,
+                output_meta=output_meta,
+                send=send,
+            )
         print(message, file=sys.stderr)
         if code == EXIT_FAILED:
             _transfer_collected(apply_manifest)
+        if notify_parent:
+            _deliver_dot_notice(
+                notify_parent,
+                task_id,
+                "timeout_or_pending" if code == EXIT_PENDING else "failed",
+                message,
+                title=notify_title,
+                output_meta=output_meta,
+                result_file=notify_result,
+                recoverable=(code == EXIT_PENDING),
+                send=send,
+            )
         return code
     try:
         task = task_view(config, task_id)
@@ -538,27 +771,75 @@ def status_command(
         print("OPEN read rate-limited")
         print(READ_LIMITED)
         return EXIT_PENDING
+    except Exception as exc:  # noqa: BLE001
+        err_msg = f"{type(exc).__name__}: {exc}"
+        print(f"FAILED reading Dot task {task_id}: {err_msg}", file=sys.stderr)
+        if notify_parent:
+            _deliver_dot_notice(
+                notify_parent,
+                task_id,
+                "watcher_error",
+                err_msg,
+                title=notify_title,
+                output_meta=output_meta,
+                result_file=notify_result,
+                recoverable=True,
+                send=send,
+            )
+        return EXIT_FAILED
     print(f"task_id={task_id}")
     print(describe(task))
     state = task.get("status")
     if state == "completed":
+        message = reply_text(task.get("result"))
         if output or unpack_to or apply_to or apply_manifest:
-            message = reply_text(task.get("result"))
-            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest, task_id=task_id)
-            if rc == EXIT_OK or apply_manifest:
-                _record_completed_dispatch(task_id)
-            _transfer_collected(apply_manifest, completed=True)
-            return rc
+            return _settle_completed_delivery(
+                task_id,
+                message,
+                output=output,
+                unpack_to=unpack_to,
+                apply_to=apply_to,
+                apply_manifest=apply_manifest,
+                notify_parent=notify_parent,
+                notify_title=notify_title,
+                notify_result=notify_result,
+                output_meta=output_meta,
+                send=send,
+            )
         _record_completed_dispatch(task_id)
+        if notify_parent:
+            _deliver_dot_notice(
+                notify_parent,
+                task_id,
+                "completed",
+                message,
+                title=notify_title,
+                output_meta=output_meta,
+                result_file=notify_result,
+                remote_status="completed",
+                delivery_status="completed",
+                send=send,
+            )
         return EXIT_OK
     if state in ("queued", "running"):
         _record_observed_task(task_id, state)
         print("No heartbeat: running does not prove progress. Dot's reply is the only proof.")
         return EXIT_PENDING
     _record_observed_task(task_id, state)
-    print(str(task.get("error") or f"Dot task {state}"))
+    err_msg = str(task.get("error") or f"Dot task {state}")
+    print(err_msg)
     _transfer_collected(apply_manifest)
+    if notify_parent:
+        _deliver_dot_notice(
+            notify_parent,
+            task_id,
+            "failed",
+            err_msg,
+            title=notify_title,
+            output_meta=output_meta,
+            result_file=notify_result,
+            send=send,
+        )
     return EXIT_FAILED
 
 
@@ -690,6 +971,9 @@ def main() -> int:
     status.add_argument("--task-id", required=True)
     status.add_argument("--wait", type=float, default=0.0,
                         help="Optional seconds to wait for completion before returning.")
+    status.add_argument("--notify-parent", help="Optional Paseo parent agent ID to notify when collection finishes.")
+    status.add_argument("--notify-title", help="Optional task title included in the parent completion notice.")
+    status.add_argument("--notify-result", help="Optional JSON file path to record the collection and notice outcome.")
     add_task_io_args(status, include_prompt=False)
     submit = commands.add_parser("submit", help="Submit a task via POST /v1/tasks, print task_id immediately, and exit 0.")
     add_task_io_args(submit, include_prompt=True)
@@ -708,9 +992,21 @@ def main() -> int:
 
 
 def dispatch(args) -> int:
+    notify_parent = getattr(args, "notify_parent", None) if args.command == "status" else None
     try:
         config = load_config()
-    except (OSError, json.JSONDecodeError, RuntimeError, ValueError) as exc:
+    except (DotUnavailable, OSError, json.JSONDecodeError, RuntimeError, ValueError) as exc:
+        err_msg = f"{type(exc).__name__}: {exc}"
+        if notify_parent:
+            _deliver_dot_notice(
+                notify_parent,
+                args.task_id,
+                "watcher_error",
+                err_msg,
+                title=getattr(args, "notify_title", None),
+                result_file=getattr(args, "notify_result", None),
+                recoverable=True,
+            )
         print(f"Status: blocked\n{exc}", file=sys.stderr)
         return EXIT_USAGE
     if args.command == "doctor":
@@ -725,8 +1021,22 @@ def dispatch(args) -> int:
                 unpack_to=args.unpack_to,
                 apply_to=args.apply_to,
                 apply_manifest=args.apply_manifest,
+                notify_parent=notify_parent,
+                notify_title=getattr(args, "notify_title", None),
+                notify_result=getattr(args, "notify_result", None),
             )
-        except (OSError, RuntimeError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - watcher must notify parent on unexpected errors
+            err_msg = f"{type(exc).__name__}: {exc}"
+            if notify_parent:
+                _deliver_dot_notice(
+                    notify_parent,
+                    args.task_id,
+                    "watcher_error",
+                    err_msg,
+                    title=getattr(args, "notify_title", None),
+                    result_file=getattr(args, "notify_result", None),
+                    recoverable=True,
+                )
             print(f"FAILED reading the task: {exc}", file=sys.stderr)
             return EXIT_FAILED
     task_id = getattr(args, "task_id", None)

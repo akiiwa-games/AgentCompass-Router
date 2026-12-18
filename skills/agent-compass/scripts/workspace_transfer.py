@@ -70,8 +70,9 @@ UNTRACKED = 'git does not track it (`git add` sends it)'
 
 
 def _git(workspace, *args):
+    env = {**os.environ, 'GIT_OPTIONAL_LOCKS': '0'}
     proc = subprocess.run(['git', '-C', workspace, '-c', 'core.quotepath=off', *args], capture_output=True,
-                          timeout=GIT_SECONDS)
+                          timeout=GIT_SECONDS, env=env)
     if proc.returncode != 0:
         raise OSError(proc.stderr.decode('utf-8', 'replace').strip()[:200] or f'git {args[0]} failed')
     return proc.stdout.decode('utf-8', 'replace')

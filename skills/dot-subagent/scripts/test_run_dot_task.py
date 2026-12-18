@@ -235,5 +235,57 @@ class ServiceStateSentenceTests(unittest.TestCase):
         self.assertEqual(code, runner.EXIT_USAGE)
         self.assertIn("rejected the credential", text)
 
+    def test_status_notifies_parent_and_writes_result_when_load_config_fails(self):
+        import sys
+        import tempfile
+
+        compass_scripts = str(runner.Path(__file__).resolve().parents[2] / "agent-compass" / "scripts")
+        if compass_scripts not in sys.path:
+            sys.path.insert(0, compass_scripts)
+        import dispatch_flow
+
+        for label, exc in (
+            ("dot_unavailable", runner.DotUnavailable("missing caller key")),
+            ("runtime_error", RuntimeError("corrupt dot2api config")),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as td:
+                result_file = runner.Path(td) / "watch-result.json"
+                notices = []
+
+                def fake_host_call(payload):
+                    notices.append(payload)
+                    return {"sent": True}
+
+                args = runner.argparse.Namespace(
+                    command="status",
+                    task_id="task_init_fail",
+                    wait=60.0,
+                    output=None,
+                    unpack_to=None,
+                    apply_to=None,
+                    apply_manifest=None,
+                    notify_parent="parent_1",
+                    notify_title="Init Fail Task",
+                    notify_result=str(result_file),
+                )
+                err = io.StringIO()
+                with (
+                    mock.patch.object(runner, "load_config", side_effect=exc),
+                    mock.patch.object(dispatch_flow, "host_call", side_effect=fake_host_call),
+                    contextlib.redirect_stderr(err),
+                ):
+                    code = runner.dispatch(args)
+
+                self.assertEqual(code, runner.EXIT_USAGE)
+                self.assertEqual(len(notices), 1)
+                self.assertEqual(notices[0]["operation"], "send_notice")
+                self.assertEqual(notices[0]["parent_id"], "parent_1")
+                self.assertIn("watcher_error", notices[0]["text"])
+                self.assertTrue(result_file.exists())
+                saved = json.loads(result_file.read_text(encoding="utf-8"))
+                self.assertEqual(saved["status"], "watcher_error")
+                self.assertTrue(saved.get("recoverable"))
+                self.assertTrue((saved.get("notice") or {}).get("sent"))
+
 if __name__ == "__main__":
     unittest.main()

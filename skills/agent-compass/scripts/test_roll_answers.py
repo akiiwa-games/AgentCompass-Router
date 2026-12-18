@@ -1295,7 +1295,8 @@ class DotFailures(HandBuilt):
             return subprocess.CompletedProcess(command, returncode, '', stderr)
         decision = dict(stage='plan', choice='dot_text', selected_bundle={'provider': 'dot', 'account': 'dot', 'model': 'dot'},
                         decision={'action': 'start'})
-        with patch.object(roll.subprocess, 'run', fake_run):
+        with patch.object(roll.subprocess, 'run', fake_run), \
+             patch.object(roll, '_start_dot_watcher', return_value=(43210, self.root / 'dot.log')):
             (result, code), _ = HandBuilt.roll(self, decision, task='x')
         return result, code
 

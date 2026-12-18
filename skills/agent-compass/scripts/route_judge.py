@@ -918,6 +918,71 @@ def _unclassified(task, scorer, hours, started):
             'alerts': []}
 
 
+_P4_MARKERS = ('.p4config', 'p4config', '.p4ignore', '.p4root')
+
+
+def _is_p4_directory(cwd):
+    """True when `cwd` (or an ancestor) carries Perforce workspace markers or sits under P4ROOT."""
+    path = Path(cwd)
+    p4root = (os.environ.get('P4ROOT') or '').strip()
+    if p4root:
+        try:
+            root_norm = os.path.normcase(os.path.normpath(str(Path(p4root).resolve(strict=False))))
+            cwd_norm = os.path.normcase(os.path.normpath(str(path.resolve(strict=False))))
+            if cwd_norm == root_norm or cwd_norm.startswith(root_norm + os.sep):
+                return True
+        except OSError:
+            pass
+    markers = list(_P4_MARKERS)
+    p4cfg = (os.environ.get('P4CONFIG') or '').strip()
+    if p4cfg and p4cfg not in markers:
+        markers.append(p4cfg)
+    for ancestor in (path, *path.parents):
+        for marker in markers:
+            try:
+                if (ancestor / marker).exists():
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def _infer_readonly_git_workspace(task, needs, profile, args):
+    """When the caller omitted `--workspace` and `--local-only` on the trusted `roll` entry, and the classified
+    profile is a read-only task that needs repository files without local-only dependencies, infer `task['cwd']` as a
+    read-only Git workspace if it is a pure Git repository root (never triggers on standalone `plan`, non-Git, or
+    P4/Git-coexisting directories, and never claims a write lock)."""
+    if not (getattr(args, 'stage', None) == 'roll' or getattr(args, '_from_roll', False)):
+        return task, needs, None
+    if not isinstance(profile, dict):
+        return task, needs, None
+    if needs.get('local_only') or needs.get('workspace') or needs.get('file_transfer'):
+        return task, needs, None
+    if getattr(args, 'access', None) == 'write':
+        return task, needs, None
+    if (profile.get('access') != 'read-only'
+            or profile.get('local_only') is not False
+            or profile.get('needs_repo_files') is not True):
+        return task, needs, None
+    import host_placement
+    import workspace_transfer
+    cwd = host_placement.canonical_dir(task.get('cwd'))
+    if not cwd or not (Path(cwd) / '.git').exists() or _is_p4_directory(cwd):
+        return task, needs, None
+    state = workspace_transfer.read(cwd, defer=True)
+    if state.get('unreadable'):
+        return task, needs, None
+    updated_needs = {**needs, 'workspace': workspace_transfer.facts(state, 'read-only')}
+    updated_task = {**task, 'needs': updated_needs}
+    if args is not None:
+        try:
+            args._workspace_state = state
+            args._inferred_workspace = cwd
+        except (AttributeError, TypeError):
+            pass
+    return updated_task, updated_needs, cwd
+
+
 def classify_pinned(task, args):
     """`roll --provider/--account/--model`: only the model choice is pinned. The task gets the same System-One profile
     and hours estimate as an automatic roll, so the pinned bundle is priced and reserved like any other launch.
@@ -931,7 +996,9 @@ def classify_pinned(task, args):
         if hours is None and task.get('hours_source') == 'classifier_estimate':
             given = task['profile'].get('expected_hours')
             estimate = {'hours': given, 'source': 'caller_profile'} if given else None
-        return {'task': task, 'scorer': None, 'hours_estimate': estimate, 'alerts': []}
+        needs = dict(task.get('needs')) if isinstance(task.get('needs'), dict) else {}
+        inferred_task, _, _ = _infer_readonly_git_workspace(task, needs, task['profile'], args)
+        return {'task': inferred_task, 'scorer': None, 'hours_estimate': estimate, 'alerts': []}
     if getattr(args, 'dry_run', False) and not getattr(args, 'score', False):
         # A preview launches and reserves nothing, so it needs no price: the pin is checked, the classifier is not called.
         return {'task': task, 'scorer': None, 'hours_estimate': None, 'alerts': []}
@@ -945,13 +1012,14 @@ def classify_pinned(task, args):
     capabilities = account_fleet.load_capabilities(accounts=loaded)
     policy = loaded['scoring']
     needs = dict(task.get('needs')) if isinstance(task.get('needs'), dict) else {}
-    profile, classified, _, scorer, estimate, alerts = classify_task(
+    profile, classified, needs, scorer, estimate, alerts = classify_task(
         task, needs, capabilities, policy, getattr(args, 'score_timeout', scorer_client.SCORER_TIMEOUT_SECONDS),
         use_model=True)     # a dry run without --score returned above: here the classifier is wanted
     if profile is None:
         return _unclassified(task, scorer, hours, started)
     checked = task_intake.validate_caller_profile(classified['profile'])
     classified = {**classified, 'profile': checked}
+    classified, needs, _ = _infer_readonly_git_workspace(classified, needs, checked, args)
     if checked.get('multi_task') is True:
         keep_whole = (getattr(args, 'keep_whole', None) or '').strip()
         if not keep_whole:
@@ -1050,6 +1118,7 @@ def plan_task(task, args, unavailable=None, bound_task=None):
     task_profile = task_intake.validate_caller_profile(task['profile']) if task.get('profile') else {}
     if task_profile:
         task = {**task, 'profile': task_profile}
+    task, needs, inferred_workspace = _infer_readonly_git_workspace(task, needs, task_profile, args)
     is_ro_review = bool(task_profile.get('read_only_review'))
     if is_ro_review and isinstance(task.get('chain'), dict):
         chain_worker = task['chain'].get('worker')
@@ -1107,6 +1176,8 @@ def plan_task(task, args, unavailable=None, bound_task=None):
     if scorer is not None:
         planned['scorer'], planned['task_profile'] = scorer, task['profile']
     planned['_allocation_task'] = task     # carries the profile, so the launch-time re-plan scores alike
+    if inferred_workspace:
+        planned['_inferred_workspace'] = inferred_workspace
     result = decision_ledger.finalize(planned, started, reviewed_task)
     return result, 0 if result.get('choice') != 'none' else 2
 
@@ -1226,6 +1297,7 @@ def build_parser():
     parser.add_argument('--help-all', action='store_true', help='Show every option the script accepts.')
     parser.add_argument('--brief', type=Path, action='append', help='roll: a Markdown task file (use instead of --task). It is classified and sent to the worker unchanged. Repeat it to roll several one-line briefs: they are classified at the same time, then routed and launched one after another.')
     parser.add_argument('--task', help='roll: the task as inline text, or - to read it from stdin (any length, kept whole); use instead of --brief. --hours is then optional.')
+    parser.add_argument('--output', help='roll: write the worker\'s complete final report to this local file path (UTF-8 LF, atomic write). Relative paths resolve against cwd; does not trigger local_only, file_transfer, or write access.')
     parser.add_argument('--file', type=Path, action='append', default=[], help='roll: a file Dot needs (repeatable), for work without --workspace; a local worker does not receive it, and the result says so.')
     parser.add_argument('--apply-to', type=Path, help='roll: where returned Dot files land (default: cwd, only with --file).')
     parser.add_argument('--local-only', metavar='REASON', help='roll: keep the work on this machine, with the concrete local dependency (also: code of --workspace that must not leave it).')

@@ -9,6 +9,7 @@ native placement (`cwd`, `--cwd`, or native orchestrator instructions) through
 import json
 import os
 from pathlib import Path
+import uuid
 
 import launch_values
 
@@ -288,6 +289,139 @@ def validate_workspace(raw_dir):
                 if raw_text.startswith('wks_') else '')
         raise InvalidWorkspace(raw_dir, f'--workspace directory does not exist: {raw_text}{hint}')
     return canonical_dir(candidate)
+
+
+class InvalidOutputPath(ValueError):
+    """Raised when `--output` is empty, points to a directory, or targets a sensitive/system location."""
+
+    def __init__(self, raw, message):
+        super().__init__(message)
+        self.raw = raw
+
+
+_SENSITIVE_DIR_NAMES = frozenset({
+    '.ssh', '.aws', '.gnupg', '.dot2api', '.kube', '.git', '.docker', '.azure', '.gcloud',
+})
+_SENSITIVE_PATH_PAIRS = (
+    ('.config', 'gcloud'),
+    ('.config', 'gh'),
+    ('.config', 'aws'),
+    ('.config', 'azure'),
+    ('.config', 'docker'),
+)
+_SENSITIVE_FILE_NAMES = frozenset({
+    '.env', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.gitconfig', '.dockerconfigjson',
+    'known_hosts', 'authorized_keys',
+    'credentials.json', 'client.json', 'auth.json', 'token.json', 'secrets.json',
+    'id_rsa', 'id_rsa.pub', 'id_ed25519', 'id_ed25519.pub',
+})
+_SENSITIVE_SUFFIXES = frozenset({'.pem', '.key', '.p12', '.pfx', '.kdbx', '.jks'})
+_POSIX_SYSTEM_ROOTS = ('/etc', '/usr', '/bin', '/sbin', '/boot', '/proc', '/sys', '/dev')
+
+
+def _is_under_system_dir(resolved: Path) -> bool:
+    norm = os.path.normcase(os.path.normpath(str(resolved)))
+    if os.name == 'nt':
+        roots = []
+        for var, fallback in (('SYSTEMROOT', r'C:\Windows'), ('PROGRAMFILES', r'C:\Program Files'),
+                              ('PROGRAMFILES(X86)', r'C:\Program Files (x86)'), ('PROGRAMDATA', r'C:\ProgramData')):
+            raw = os.environ.get(var) or fallback
+            if raw:
+                roots.append(os.path.normcase(os.path.normpath(raw)))
+        return any(norm == root or norm.startswith(root + os.sep) for root in roots)
+    return any(norm == root or norm.startswith(root + '/') for root in _POSIX_SYSTEM_ROOTS)
+
+
+def validate_output_path(raw_path, cwd=None):
+    """Validate and resolve `--output <path>` to an absolute file path, or None when omitted.
+
+    Relative paths resolve against `cwd` (default: current working directory). Allows gitignored local paths such as
+    `_tmp/<task>/report.md`; refuses empty paths, directory paths, sensitive credential/VCS metadata paths and OS
+    system directories.
+    """
+    if raw_path is None:
+        return None
+    if isinstance(raw_path, os.PathLike):
+        raw_text = os.fspath(raw_path)
+    elif isinstance(raw_path, str):
+        raw_text = raw_path
+    else:
+        raise InvalidOutputPath(raw_path, '--output must be a file path string.')
+    if not raw_text.strip():
+        raise InvalidOutputPath(raw_path, '--output requires a non-empty file path.')
+    if '\x00' in raw_text or '\r' in raw_text or '\n' in raw_text:
+        raise InvalidOutputPath(raw_path, '--output path contains an illegal control character.')
+    trimmed = raw_text.strip()
+    if trimmed.endswith(('/', '\\')):
+        raise InvalidOutputPath(raw_path, f'--output must be a file path, not a directory: {trimmed}')
+    candidate = Path(trimmed).expanduser()
+    if not candidate.is_absolute():
+        base = Path(cwd) if cwd else Path.cwd()
+        candidate = base / candidate
+    try:
+        resolved = candidate.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise InvalidOutputPath(raw_path, f'--output path could not be resolved ({trimmed}): {exc}') from exc
+    if resolved == resolved.parent or not resolved.name:
+        raise InvalidOutputPath(raw_path, f'--output must be a file path, not a root directory: {resolved}')
+    try:
+        if resolved.exists() and resolved.is_dir():
+            raise InvalidOutputPath(raw_path, f'--output must be a file path, not an existing directory: {resolved}')
+    except OSError as exc:
+        raise InvalidOutputPath(raw_path, f'--output path could not be accessed ({resolved}): {exc}') from exc
+    all_parts = [part.lower() for part in resolved.parts]
+    for sensitive_dir in _SENSITIVE_DIR_NAMES:
+        if sensitive_dir in all_parts:
+            raise InvalidOutputPath(
+                raw_path,
+                f'--output refuses sensitive path segment {sensitive_dir!r}: {resolved}',
+            )
+    for first, second in _SENSITIVE_PATH_PAIRS:
+        for idx in range(len(all_parts) - 1):
+            if all_parts[idx] == first and all_parts[idx + 1] == second:
+                raise InvalidOutputPath(
+                    raw_path,
+                    f'--output refuses sensitive config directory {first}/{second}: {resolved}',
+                )
+    name_lower = resolved.name.lower()
+    if (name_lower in _SENSITIVE_FILE_NAMES or name_lower.startswith('.env.')
+            or resolved.suffix.lower() in _SENSITIVE_SUFFIXES):
+        raise InvalidOutputPath(
+            raw_path,
+            f'--output refuses sensitive credential/secret filename {resolved.name!r}: {resolved}',
+        )
+    if _is_under_system_dir(resolved):
+        raise InvalidOutputPath(raw_path, f'--output refuses system directory path: {resolved}')
+    return str(resolved)
+
+
+def atomic_write_output(path, text):
+    """Atomically write `text` as UTF-8 (LF) to validated `path`, creating parent directories as needed.
+
+    Raises InvalidOutputPath or OSError on failure (never swallows write errors).
+    """
+    validated = validate_output_path(path)
+    if not validated:
+        raise InvalidOutputPath(path, '--output requires a non-empty file path.')
+    target = Path(validated)
+    if target.is_symlink():
+        validate_output_path(target.resolve(strict=False))
+    normalized = ('' if text is None else str(text)).replace('\r\n', '\n').replace('\r', '\n')
+    payload = normalized.encode('utf-8')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.parent / f'.{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp'
+    try:
+        with open(tmp, 'wb') as handle:
+            handle.write(payload)
+            handle.flush()
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return {'output_path': str(target), 'bytes_written': len(payload)}
 
 
 def claude_agent_effort_note():
