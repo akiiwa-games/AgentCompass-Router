@@ -49,6 +49,8 @@ STATE_DIR = Path(os.environ.get('ROUTER_STATE_DIR') or Path.home() / '.agent-com
 CLI_RUNS_DIR = STATE_DIR / 'cli-workers'
 WORKER_PROMPTS_DIR = STATE_DIR / 'worker-prompts'
 RESULTS_DIR = STATE_DIR / 'roll-results'
+DOT_WATCH_DIR = STATE_DIR / 'dot-watches'
+DOT_WATCH_SECONDS = 3600
 WORKSPACE_TRANSFERS_DIR = STATE_DIR / 'workspace-transfers'
 WORKER_COMMUNICATION = SKILLS / 'agent-compass' / 'references' / 'worker-communication.md'
 # Without Paseo, each CLI family runs one routed bundle unattended with full tool access, as Paseo would launch it:
@@ -695,11 +697,23 @@ def communication_contract(watched=False):
     return shared + '\n' + section.strip() + '\n'
 
 
-def prepare_worker_prompt(text, parent, host='paseo', address=None, watched=False):
+def output_contract(output_path):
+    """Contract appended to local worker prompts when `--output <path>` was requested."""
+    if not output_path:
+        return ''
+    return (
+        '\n\n## Output file (required by `--output`)\n'
+        f'Write your complete final report as UTF-8 (LF) to `{output_path}` (creating parent directories if needed) '
+        'before finishing, and confirm the written path in your final reply.\n'
+    )
+
+
+def prepare_worker_prompt(text, parent, host='paseo', address=None, watched=False, output_path=None):
     """One channel for this launch; retain the source brief and a durable native-fallback prompt."""
     base = strip_injected_contract(text)
     recipient = recipient_footer(parent, host, address)
-    prompt = base + '\n\n---\n\n' + communication_contract(watched) + '\n' + recipient + '\n'
+    out_block = output_contract(output_path) if output_path and '## Output file (required by `--output`)' not in base else ''
+    prompt = base + out_block + '\n\n---\n\n' + communication_contract(watched) + '\n' + recipient + '\n'
     if host == 'herdr':
         prompt += ('\nHerdr core return channel: send questions and [Worker final report] with the argument vector '
                    f'`hc send {parent} <message>`; check the send result. Finish this turn after reporting. '
@@ -720,11 +734,22 @@ def prepare_consult_prompt(text):
     return prompt, path
 
 
-def prepare_resume_prompt(text, parent, host='paseo', address=None):
+def prepare_resume_prompt(text, parent, host='paseo', address=None, output_path=None):
     """Resumed turns already received worker-communication.md in turn 1; send only the brief and parent address footer."""
     base = strip_injected_contract(text)
     recipient = recipient_footer(parent, host, address)
-    return base + '\n\n---\n\n' + recipient + '\n'
+    out_block = output_contract(output_path) if output_path and '## Output file (required by `--output`)' not in base else ''
+    return base + out_block + '\n\n---\n\n' + recipient + '\n'
+
+
+def effective_remote_workspace(args, decision, canonical_ws):
+    """(workspace, inferred): explicit --workspace when given, else an auto-inferred read-only Git cwd from planning."""
+    if canonical_ws:
+        return canonical_ws, False
+    inferred = getattr(args, '_inferred_workspace', None) or (decision or {}).get('_inferred_workspace')
+    if inferred:
+        return inferred, True
+    return None, False
 
 
 def dry_run_answer(out, args, decision, workspace):
@@ -732,9 +757,15 @@ def dry_run_answer(out, args, decision, workspace):
     (workspace_transfer.preview): what would be pushed to the transfer repository and in which form, or why it is
     refused."""
     bundle = decision.get('selected_bundle') or {}
+    effective_ws, inferred = effective_remote_workspace(args, decision, workspace)
     if bundle.get('provider') in host_placement.REMOTE_SURFACES and (
-            remote := remote_workspace(args, decision, bundle, workspace)):
+            remote := remote_workspace(args, decision, bundle, effective_ws, inferred=inferred)):
         out = dict(out, remote_workspace=workspace_transfer.preview(remote['state'], remote['chosen']))
+        if inferred:
+            out = dict(out, assumptions=[
+                *out.get('assumptions', []),
+                f'Inferred current Git repository {effective_ws} as a read-only workspace for remote transfer (no --workspace was passed).',
+            ])
     declined = getattr(args, 'no_second_opinion', False)
     try:
         found = second_opinion.route(decision)
@@ -751,16 +782,21 @@ def dry_run_answer(out, args, decision, workspace):
                 next='Dry run: nothing recorded, pushed or launched.')
 
 
-def remote_workspace(args, decision, bundle, workspace):
+def remote_workspace(args, decision, bundle, workspace, *, inferred=False):
     """How the `--workspace` work reaches the remote runner the route chose: the rule the plan read
     (workspace_transfer.transfer), on the same reading of the workspace (build_task). None without that reading:
     no `--workspace`, or `--local-only`."""
     state = getattr(args, '_workspace_state', None)
-    if not workspace or state is None:
+    if not workspace:
         return None
+    if state is None:
+        state = workspace_transfer._DEFERRED.get(workspace)
+        if state is None:
+            return None
     abilities = account_fleet.model_spec(account_fleet.load_accounts(), bundle.get('model')).get('workspace_access')
-    found = workspace_transfer.facts(state, getattr(args, 'access', None))
-    writing = workspace_transfer.writes(found, decision.get('task_profile'))
+    access = 'read-only' if inferred else getattr(args, 'access', None)
+    found = workspace_transfer.facts(state, access)
+    writing = False if inferred else workspace_transfer.writes(found, decision.get('task_profile'))
     return {'state': state, 'abilities': abilities or {}, 'writing': writing,
             'label': bundle.get('model') or bundle.get('provider'),
             'chosen': workspace_transfer.transfer(abilities, found, writing)}
@@ -789,11 +825,32 @@ def push_transfer(out, remote, provider):
     return None
 
 
+def _start_dot_watcher(argv, task_id):
+    """Start `agentcompass dot status --wait ...` detached with no console window; return (pid, log_path)."""
+    DOT_WATCH_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = DOT_WATCH_DIR / f'{launch_values.path_part(task_id)}.log'
+    flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else 0
+    with open(log_path, 'ab') as log_handle:
+        process = subprocess.Popen(
+            [str(a) for a in argv],
+            stdin=subprocess.DEVNULL,
+            stdout=log_handle,
+            stderr=log_handle,
+            creationflags=flags,
+            start_new_session=os.name != 'nt',
+        )
+    return process.pid, log_path
+
+
 def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     files = [str(f) for f in args.file]
     target_cwd = str(args.apply_to or Path.cwd()) if files else None
     apply_to = ['--apply-to', target_cwd] if target_cwd else []
     sending = [x for f in files for x in ('--file', f)]
+    output_path = getattr(args, '_validated_output', None)
+    if output_path is None and getattr(args, 'output', None) is not None:
+        output_path = host_placement.validate_output_path(args.output)
+    output_argv = ['--output', output_path] if output_path else []
     claim = pushed = None
     if remote:
         state, writing = remote['state'], remote['writing']
@@ -889,8 +946,10 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     result = dict(out, launched=launched, dispatch_mode='dot',
                   caller_action=('already_launched_do_not_respawn' if launched else
                                  'check_delivery_do_not_resend' if launched is None else 'check_error'),
+                  **({'output_path': output_path} if output_path else {}),
                   worker={'provider': 'dot', 'task_id': found.group(1) if found else None, 'exit': code,
-                          'reply': None, 'stderr': said[-1500:] or None})
+                          'reply': None, 'stderr': said[-1500:] or None,
+                          **({'output_path': output_path} if output_path else {})})
     if launched is None:
         result.update(error='dot_runner_timeout', next=(
             f'The Dot runner did not answer within {DOT_SUBMIT_SECONDS} s and printed no task id, so it is not known '
@@ -900,11 +959,38 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
             + (' The workspace is not held for it.' if remote and remote['writing'] else '')))
     elif not launched:
         result.update(error=f'dot_runner_exit_{code}', next=dot_failure_next(code))
-    if launched:
-        result['next'] = ('Worker is ALREADY launched on Dot by roll. Do NOT call create_agent, Agent, '
-                          'spawn_agent, or invoke_subagent; use continuation_argv or read worker.reply.')
     if found:
-        result['continuation_argv'] = entry.argv('dot', 'status', '--task-id', found.group(1), '--wait', '120', *apply_to)
+        tid = found.group(1)
+        result['continuation_argv'] = entry.argv('dot', 'status', '--task-id', tid, '--wait', '120', *apply_to, *output_argv)
+        notify = out.get('parent_host') == 'paseo' and bool(out.get('parent_id'))
+        if launched and notify and not host_job.ends_children():
+            title = getattr(args, 'title', None) or title_of((task or {}).get('objective') or '')
+            result_file = DOT_WATCH_DIR / f'{launch_values.path_part(tid)}.result.json'
+            watch_argv = entry.argv(
+                'dot', 'status', '--task-id', tid, '--wait', str(DOT_WATCH_SECONDS),
+                *apply_to, *output_argv,
+                '--notify-parent', out['parent_id'], '--notify-title', title, '--notify-result', str(result_file),
+            )
+            try:
+                pid, log_path = _start_dot_watcher(watch_argv, tid)
+            except OSError as exc:
+                result['warnings'] = [*result.get('warnings', []),
+                                      f'Dot background watcher did not start ({exc}); run next_argv to collect the result.']
+            else:
+                result['worker']['completion_notification'] = {
+                    'status': 'watching', 'pid': pid, 'log': str(log_path), 'result': str(result_file),
+                }
+                out_note = f' and atomically write the complete reply to {output_path}' if output_path else ''
+                result['next'] = (
+                    f'Worker is ALREADY launched on Dot (task_id={tid}) and watched in the background (PID {pid}). '
+                    f'Do NOT call create_agent, Agent, spawn_agent, invoke_subagent, or run next_argv; AgentCompass '
+                    f'will notify the parent automatically on completion{out_note}. '
+                    'Use continuation_argv only to recover if the watcher stops.'
+                )
+    if launched and 'next' not in result:
+        out_note = f' (running continuation_argv writes the completed reply to {output_path})' if output_path else ''
+        result['next'] = ('Worker is ALREADY launched on Dot by roll. Do NOT call create_agent, Agent, '
+                          f'spawn_agent, or invoke_subagent; use continuation_argv or read worker.reply{out_note}.')
     return result, 0 if launched is None or (launched and code in (0, 3)) else 1
 
 
@@ -982,12 +1068,18 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
                     label=getattr(args, 'title', None))
             except registry.WorkspaceBusy as busy:
                 return workspace_blocked(out, busy.workspace, busy.holders, dispatch_mode='gemini-app')
+    output_path = getattr(args, '_validated_output', None)
+    if output_path is None and getattr(args, 'output', None) is not None:
+        output_path = host_placement.validate_output_path(args.output)
+    notify = out.get('parent_host') == 'paseo' and bool(out.get('parent_id'))
+    title = getattr(args, 'title', None) or title_of((task or {}).get('objective') or text)
     try:
         composed = gemini_task.compose(text, names, base_dir, expect_files=writing)
         run_id, run_dir = gemini_task.prepare(bundle.get('account'), composed, manifest=manifest,
                                               runs_on=(remote or {}).get('abilities', {}).get('runs_on'),
                                               decision_id=decision.get('decision_id'), writes=writing,
-                                              transfer_plan=transfer_plan)
+                                              transfer_plan=transfer_plan, output_path=output_path,
+                                              parent_id=out.get('parent_id'), notify=notify, title=title)
     except BaseException:
         if claim:
             registry.release_external_claim(claim)      # nothing was prepared, so nothing can be sent
@@ -1009,10 +1101,36 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
         except OSError:
             pass
     command = entry.argv('gemini-task', 'run', '--run', str(run_dir))
-    return dict(out, launched=False, dispatch_mode='gemini-app', caller_action='run_next_argv', next_argv=command,
-                worker={'provider': 'gemini-app', 'account': bundle.get('account'), 'run': str(run_dir)},
+    worker = {'provider': 'gemini-app', 'account': bundle.get('account'), 'run': str(run_dir),
+              **({'output_path': output_path} if output_path else {})}
+    base_out = dict(out, **({'output_path': output_path} if output_path else {}))
+    if notify and not host_job.ends_children():
+        try:
+            pid = gemini_task.start_background(command, run_dir)
+        except OSError as exc:
+            base_out = dict(base_out, warnings=[
+                *base_out.get('warnings', []),
+                f'Gemini Task background runner did not start ({exc}); run next_argv to send and collect it.',
+            ])
+        else:
+            worker.update(
+                pid=pid,
+                continuation_argv=command,
+                completion_notification={'status': 'watching', 'pid': pid, 'log': str(run_dir / 'background.log')},
+            )
+            out_note = f' and atomically write the complete reply to {output_path}' if output_path else ''
+            return dict(
+                base_out, launched=True, dispatch_mode='gemini-app', caller_action='already_launched_do_not_respawn',
+                worker=worker,
+                next=(f'Worker is ALREADY launched on Gemini Task in the background (PID {pid}). Do NOT run next_argv '
+                      f'or launch another worker; AgentCompass will notify the parent automatically on completion{out_note}. '
+                      'Use worker.continuation_argv only to recover if the background runner stops.'),
+            ), 0
+    out_note = f' and atomically writes the completed reply to {output_path}' if output_path else ''
+    return dict(base_out, launched=False, dispatch_mode='gemini-app', caller_action='run_next_argv', next_argv=command,
+                worker=worker,
                 next=('Run next_argv once, in the background: it sends the brief to the Gemini Task once, waits up to '
-                      f'{gemini_task.WAIT_SECONDS // 60} min for the task and prints what became of it (exit 0 done, 3 still '
+                      f'{gemini_task.WAIT_SECONDS // 60} min for the task{out_note} and prints what became of it (exit 0 done, 3 still '
                       'running: run it again to collect, 4 needs the owner: tell the user its owner_action, 1 failed). '
                       'Running it again never sends the brief twice. Do NOT also launch another worker for this brief.')), 0
 
@@ -1111,7 +1229,8 @@ def send_second_opinion(args, found, decision, task, text, parent, parent_host, 
     workspace as a consultation reads it), record the seat it takes and start, or hand over, the one command that sends
     it (second_opinion.run)."""
     bundle = found['bundle']
-    remote = remote_workspace(args, decision, bundle, workspace)
+    effective_ws, inferred_ws = effective_remote_workspace(args, decision, workspace)
+    remote = remote_workspace(args, decision, bundle, effective_ws, inferred=inferred_ws)
     _, prompt_file = prepare_consult_prompt(text)
     job_id = uuid.uuid4().hex[:16]
     # Its own folder, also for two rolls of one brief in the same second: the seat row and the answer are matched to it.
@@ -1392,7 +1511,9 @@ def paseo(args, out, decision, task, text, parent, usage, judge=None):
     landing = placed['cwd']
     if not workspace and landing and access == 'write':
         out = same_cwd_warning(out, landing, parent)
-    prompt_for_launch = (prepare_resume_prompt(text, parent, out.get('parent_host') or 'paseo', out.get('parent_address'))
+    output_path = getattr(args, '_validated_output', None)
+    prompt_for_launch = (prepare_resume_prompt(text, parent, out.get('parent_host') or 'paseo', out.get('parent_address'),
+                                               output_path=output_path)
                          if resume_agent_id else text)
     launch = {'title': args.title or title_of(text), 'initialPrompt': prompt_for_launch, **placed['launch']}
     try:
@@ -2064,6 +2185,8 @@ def compact(result, status, detail_path):
         out['retry_at'] = result['retry_at']
     if result.get('workspace'):
         out['workspace'] = result['workspace']
+    if result.get('output_path'):
+        out['output_path'] = result['output_path']
     if status == 'dry_run' and result.get('remote_workspace'):
         out['remote_workspace'] = result['remote_workspace']     # what the launch would carry (dry_run_answer)
     if result.get('blocked_by'):
@@ -2087,7 +2210,7 @@ def compact(result, status, detail_path):
 
 
 # Flags that describe one brief; a batch takes only the shared ones and each brief is rolled as written.
-BATCH_ONLY_ALONE = ('task_id', 'title', 'hours', 'can_wait_hours', 'local_only', 'keep_whole', 'file', 'apply_to', 'provider', 'account',
+BATCH_ONLY_ALONE = ('task_id', 'title', 'hours', 'can_wait_hours', 'local_only', 'keep_whole', 'output', 'file', 'apply_to', 'provider', 'account',
                     'model', 'effort', 'basis', 'resume')
 
 
@@ -2332,6 +2455,19 @@ def _run(args, judge):
             'workspace': getattr(args, 'workspace', None),
             'next': f'Nothing was launched: {exc}',
         }, 1)
+    try:
+        output_path = host_placement.validate_output_path(getattr(args, 'output', None))
+    except host_placement.InvalidOutputPath as exc:
+        return ({
+            'stage': 'roll',
+            'launched': False,
+            'dispatch_mode': 'none',
+            'caller_action': 'check_error',
+            'error': 'invalid_output_path',
+            'output_path': getattr(args, 'output', None),
+            'next': f'Nothing was launched: {exc}',
+        }, 1)
+    args._validated_output = output_path
     explicit_id = (getattr(args, 'resume', None) or '').strip()
     if explicit_id and getattr(args, 'new_worker', False):
         return _resume_refusal({'stage': 'roll'}, explicit_id, 'conflicting_flags',
@@ -2494,7 +2630,8 @@ def _run(args, judge):
         return refused.answer(base, for_roll=True), 2
     out = {'stage': 'roll', 'route': summary(decision), 'parent_id': parent,
            'parent_host': parent_host, 'parent_address': parent_address,
-           **({'workspace': canonical_ws} if canonical_ws else {})}
+           **({'workspace': canonical_ws} if canonical_ws else {}),
+           **({'output_path': output_path} if output_path else {})}
     if (notes := ignored_flag_notes(args, decision, explicit_id)):
         out['warnings'] = notes
     if reads.readings:
@@ -2537,12 +2674,19 @@ def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_
     """The worker's launch on the route `decision` chose (`_run` decided that it launches)."""
     bundle = decision.get('selected_bundle') or {}
     provider = bundle.get('provider')
+    output_path = getattr(args, '_validated_output', None)
     remote = None
     if provider in host_placement.REMOTE_SURFACES:
-        remote = remote_workspace(args, decision, bundle, canonical_ws)
-        placed = host_placement.place(provider, canonical_ws, transfer=remote and remote['chosen'])
+        effective_ws, inferred_ws = effective_remote_workspace(args, decision, canonical_ws)
+        remote = remote_workspace(args, decision, bundle, effective_ws, inferred=inferred_ws)
+        placed = host_placement.place(provider, effective_ws, transfer=remote and remote['chosen'])
         if not placed['ok']:
             return placement_refused(out, provider, placed)
+        if inferred_ws and remote:
+            out = dict(out, assumptions=[
+                *out.get('assumptions', []),
+                f'Inferred current Git repository {effective_ws} as a read-only workspace for remote transfer (no --workspace was passed).',
+            ])
     out = files_not_sent(out, args, provider)
     if provider in ('dot', 'chatgpt-web', 'grok-bot', 'gemini-app'):
         text, prompt_file = (prepare_consult_prompt(text) if provider == 'chatgpt-web'
@@ -2577,7 +2721,8 @@ def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_
     )
     # Watched only when a watcher will run after this command: otherwise the worker reports to the parent itself.
     text, prompt_file = prepare_worker_prompt(text, parent, parent_host, parent_address,
-                                              watched=bool(use_paseo) and dispatch_flow.watcher_outlives_command())
+                                              watched=bool(use_paseo) and dispatch_flow.watcher_outlives_command(),
+                                              output_path=output_path)
     out['worker_prompt_file'] = str(prompt_file)
     decision_profile = (
         decision.get('task_profile')

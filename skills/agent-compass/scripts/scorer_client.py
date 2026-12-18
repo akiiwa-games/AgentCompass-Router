@@ -83,6 +83,8 @@ SCORER_PROMPT = (
     '2. `primary_level` (1..3) & `secondary_level` (0..3): `1` = routine/localized/coarse, `2` = standard module/page/'
     'analysis, `3` = frontier/coupled/fine-grained (`0` ONLY when `secondary_kind` is `"none"`).\n'
     '3. `access`, `needs_repo_files`, `local_only`, `needs_visual`: `code_audit` is ALWAYS `access: "read-only"`; '
+    'research/audit/diagnosis tasks remain `access: "read-only"` and `local_only: false` even when saving a report file or '
+    'passing `--output`; '
     '`code_implementation` and `frontend_ui` on a repository\'s files are ALWAYS `access: "write"`. Two separate facts: '
     '`needs_repo_files: true` when the work reads/runs/reviews/changes existing un-inlined files of the project repository '
     '(`false` when inputs are inlined or from the public web, even if an output path is named); `local_only: true` ONLY when '
