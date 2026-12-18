@@ -646,9 +646,10 @@ def without_paseo(out, why):
                                f'Paseo was not used: {why}. This worker runs through its own CLI, and nothing calls back.'])
 
 
-def _prepare_cli_launch(source_text, parent, out, why=None):
+def _prepare_cli_launch(source_text, parent, out, why=None, output_path=None):
     """One owner for every CLI worker launch: unwatched `cli` contract with no parent mailbox, plus any Paseo warning."""
-    cli_text, prompt_file = prepare_worker_prompt(source_text, parent, 'cli', None, watched=False)
+    cli_text, prompt_file = prepare_worker_prompt(
+        source_text, parent, 'cli', None, watched=False, output_path=output_path)
     updated = dict(out, worker_prompt_file=str(prompt_file))
     return cli_text, (without_paseo(updated, why) if why else updated)
 
@@ -659,6 +660,7 @@ def python(script, *argv):
 
 _INJECTED_FOOTER_RE = re.compile(
     r'\n+---\n+(?:# Worker(?:-to-parent communication contract| 通信与汇报契约)\b[\s\S]*|'
+    r'## Output file \(required by `--output`\)\b[\s\S]*|'
     r'Parent session agent ID: `[^`\n]+`\.\s*(?:Parent host:[^\n]*\n?)?)\Z'
 )
 
@@ -712,8 +714,8 @@ def prepare_worker_prompt(text, parent, host='paseo', address=None, watched=Fals
     """One channel for this launch; retain the source brief and a durable native-fallback prompt."""
     base = strip_injected_contract(text)
     recipient = recipient_footer(parent, host, address)
-    out_block = output_contract(output_path) if output_path and '## Output file (required by `--output`)' not in base else ''
-    prompt = base + out_block + '\n\n---\n\n' + communication_contract(watched) + '\n' + recipient + '\n'
+    out_block = output_contract(output_path)
+    prompt = base + '\n\n---\n\n' + communication_contract(watched) + out_block + '\n' + recipient + '\n'
     if host == 'herdr':
         prompt += ('\nHerdr core return channel: send questions and [Worker final report] with the argument vector '
                    f'`hc send {parent} <message>`; check the send result. Finish this turn after reporting. '
@@ -738,8 +740,8 @@ def prepare_resume_prompt(text, parent, host='paseo', address=None, output_path=
     """Resumed turns already received worker-communication.md in turn 1; send only the brief and parent address footer."""
     base = strip_injected_contract(text)
     recipient = recipient_footer(parent, host, address)
-    out_block = output_contract(output_path) if output_path and '## Output file (required by `--output`)' not in base else ''
-    return base + out_block + '\n\n---\n\n' + recipient + '\n'
+    out_block = output_contract(output_path)
+    return base + '\n\n---\n\n' + (out_block.lstrip('\n') + '\n' if out_block else '') + recipient + '\n'
 
 
 def effective_remote_workspace(args, decision, canonical_ws):
@@ -825,8 +827,12 @@ def push_transfer(out, remote, provider):
     return None
 
 
+DOT_WATCHER_CHECK_SECONDS = 0.15
+
+
 def _start_dot_watcher(argv, task_id):
-    """Start `agentcompass dot status --wait ...` detached with no console window; return (pid, log_path)."""
+    """Start `agentcompass dot status --wait ...` detached with no console window; verify it did not exit
+    immediately with an error before returning (pid, log_path)."""
     DOT_WATCH_DIR.mkdir(parents=True, exist_ok=True)
     log_path = DOT_WATCH_DIR / f'{launch_values.path_part(task_id)}.log'
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else 0
@@ -839,6 +845,16 @@ def _start_dot_watcher(argv, task_id):
             creationflags=flags,
             start_new_session=os.name != 'nt',
         )
+    deadline = time.monotonic() + DOT_WATCHER_CHECK_SECONDS
+    while True:
+        rc = process.poll()
+        if rc is not None:
+            if rc != 0:
+                raise OSError(f'Dot watcher exited immediately with code {rc}')
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.02)
     return process.pid, log_path
 
 
@@ -900,11 +916,16 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
         try:
             proc = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace',
                                   timeout=DOT_SUBMIT_SECONDS)
-            code, said = proc.returncode, proc.stderr
+            code = proc.returncode
+            stdout_text = getattr(proc, 'stdout', None) or ''
+            said = getattr(proc, 'stderr', None) or ''
         except subprocess.TimeoutExpired as late:
             # The runner was stopped unanswered. What it printed before that still says whether a task exists.
-            code, said = None, late.stderr or ''
-            said = said.decode('utf-8', 'replace') if isinstance(said, bytes) else said
+            code = None
+            raw_out = late.stdout or ''
+            stdout_text = raw_out.decode('utf-8', 'replace') if isinstance(raw_out, bytes) else raw_out
+            raw_err = late.stderr or ''
+            said = raw_err.decode('utf-8', 'replace') if isinstance(raw_err, bytes) else raw_err
     except BaseException:
         if pushed:
             transfer_repo.remove(pushed['repo'], pushed['branch'])     # nothing was launched to read it
@@ -943,13 +964,16 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
             registry.release_external_claim(claim)
         except OSError:
             pass
+    sync_reply = (stdout_text if (launched and not found and code == 0 and stdout_text) else None)
     result = dict(out, launched=launched, dispatch_mode='dot',
                   caller_action=('already_launched_do_not_respawn' if launched else
                                  'check_delivery_do_not_resend' if launched is None else 'check_error'),
                   **({'output_path': output_path} if output_path else {}),
                   worker={'provider': 'dot', 'task_id': found.group(1) if found else None, 'exit': code,
-                          'reply': None, 'stderr': said[-1500:] or None,
+                          'reply': sync_reply, 'stderr': said[-1500:] or None,
                           **({'output_path': output_path} if output_path else {})})
+    has_next = False
+    output_failed = False
     if launched is None:
         result.update(error='dot_runner_timeout', next=(
             f'The Dot runner did not answer within {DOT_SUBMIT_SECONDS} s and printed no task id, so it is not known '
@@ -957,8 +981,10 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
             'before checking: run the doctor command of the dot-subagent skill (scripts/dot-subagent.cmd doctor) and '
             'look at the tasks the Dot service lists.'
             + (' The workspace is not held for it.' if remote and remote['writing'] else '')))
+        has_next = True
     elif not launched:
         result.update(error=f'dot_runner_exit_{code}', next=dot_failure_next(code))
+        has_next = True
     if found:
         tid = found.group(1)
         result['continuation_argv'] = entry.argv('dot', 'status', '--task-id', tid, '--wait', '120', *apply_to, *output_argv)
@@ -969,13 +995,13 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
             watch_argv = entry.argv(
                 'dot', 'status', '--task-id', tid, '--wait', str(DOT_WATCH_SECONDS),
                 *apply_to, *output_argv,
-                '--notify-parent', out['parent_id'], '--notify-title', title, '--notify-result', str(result_file),
+                '--notify-parent', out['parent_id'], f'--notify-title={title}', '--notify-result', str(result_file),
             )
             try:
                 pid, log_path = _start_dot_watcher(watch_argv, tid)
             except OSError as exc:
                 result['warnings'] = [*result.get('warnings', []),
-                                      f'Dot background watcher did not start ({exc}); run next_argv to collect the result.']
+                                      f'Dot background watcher did not start ({exc}); run continuation_argv to collect the result.']
             else:
                 result['worker']['completion_notification'] = {
                     'status': 'watching', 'pid': pid, 'log': str(log_path), 'result': str(result_file),
@@ -987,11 +1013,36 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
                     f'will notify the parent automatically on completion{out_note}. '
                     'Use continuation_argv only to recover if the watcher stops.'
                 )
-    if launched and 'next' not in result:
+                has_next = True
+    elif launched and code == 0 and output_path:
+        if sync_reply:
+            try:
+                written = host_placement.atomic_write_output(output_path, sync_reply)
+            except (OSError, ValueError) as exc:
+                err = f'{type(exc).__name__}: {exc}'
+                output_failed = True
+                result.update(output_written=False, output_error=err, error='output_write_failed',
+                              next=f'Dot returned a synchronous reply (kept in worker.reply), but writing --output {output_path} failed: {err}.')
+                result['worker'].update(output_written=False, output_error=err)
+                has_next = True
+            else:
+                result.update(output_path=written['output_path'], output_bytes=written['bytes_written'],
+                              output_written=True,
+                              next=f"Dot completed synchronously and atomically wrote the reply to {written['output_path']} ({written['bytes_written']} bytes).")
+                result['worker'].update(output_path=written['output_path'], output_bytes=written['bytes_written'],
+                                        output_written=True)
+                has_next = True
+        else:
+            output_failed = True
+            result.update(output_written=False, output_error='empty_sync_reply', error='dot_empty_sync_reply',
+                          next=f'Dot exited 0 without a task_id or reply text; nothing could be written to --output {output_path}.')
+            result['worker'].update(output_written=False, output_error='empty_sync_reply')
+            has_next = True
+    if launched and not has_next:
         out_note = f' (running continuation_argv writes the completed reply to {output_path})' if output_path else ''
         result['next'] = ('Worker is ALREADY launched on Dot by roll. Do NOT call create_agent, Agent, '
                           f'spawn_agent, or invoke_subagent; use continuation_argv or read worker.reply{out_note}.')
-    return result, 0 if launched is None or (launched and code in (0, 3)) else 1
+    return result, 1 if output_failed else (0 if launched is None or (launched and code in (0, 3)) else 1)
 
 
 DOT_SUBMIT_SECONDS = 180    # the runner submits and returns (--no-wait); unanswered after this it is stopped
@@ -1198,8 +1249,19 @@ def consult(args, out, prompt_file, *, task=None, decision=None, remote=None):
         except OSError:
             pass
     # A browser consultation blocks for up to 30 minutes; hand over the one command instead of backgrounding it.
-    return dict(out, launched=False, dispatch_mode='chatgpt-web', caller_action='run_next_argv', next_argv=command,
-                next='Run next_argv (blocks until the answer is in <out>/response.md).'), 0
+    unsupported_out = getattr(args, '_validated_output', None) or out.get('output_path')
+    clean_out = {k: v for k, v in out.items() if k != 'output_path'}
+    if unsupported_out:
+        clean_out['warnings'] = [
+            *clean_out.get('warnings', []),
+            f'--output ({unsupported_out}) is not supported by chatgpt-web; read <out>/response.md or copy it after collection.',
+        ]
+        clean_out['output_unsupported'] = True
+    next_msg = 'Run next_argv (blocks until the answer is in <out>/response.md).'
+    if unsupported_out:
+        next_msg += f' Note: chatgpt-web does not support --output ({unsupported_out}); copy <out>/response.md manually.'
+    return dict(clean_out, launched=False, dispatch_mode='chatgpt-web', caller_action='run_next_argv', next_argv=command,
+                next=next_msg), 0
 
 
 def with_second_opinion(args, res, code, decision, task, text, parent, parent_host, workspace):
@@ -1318,13 +1380,25 @@ def grok_bot(args, out, prompt_file, task, bundle, *, decision=None):
             )
         except OSError:
             pass
-    result = dict(out, launched=True if completed or delivery == 'accepted' else False if delivery == 'rejected' else None,
+    unsupported_out = getattr(args, '_validated_output', None) or out.get('output_path')
+    clean_out = {k: v for k, v in out.items() if k != 'output_path'}
+    if unsupported_out:
+        clean_out['warnings'] = [
+            *clean_out.get('warnings', []),
+            f'--output ({unsupported_out}) is not supported by grok-bot; read the reply directly or write it after collection.',
+        ]
+        clean_out['output_unsupported'] = True
+    result = dict(clean_out, launched=True if completed or delivery == 'accepted' else False if delivery == 'rejected' else None,
                   dispatch_mode='grok-bot', completed=completed, worker=receipt,
                   caller_action='completed' if completed else 'already_launched_do_not_respawn' if delivery == 'accepted' else
                   'check_delivery_do_not_resend' if delivery == 'unknown' else 'check_error')
     if receipt['state'] not in ('completed', 'failed'):
         result['continuation_argv'] = entry.argv('grok-bot', 'status', '--task-id', receipt['task_id'], '--wait', '30')
         result['next'] = 'Read continuation_argv; never repeat an uncertain send. Relay needs_input to the parent; resolve cards in the official app.'
+        if unsupported_out:
+            result['next'] += f' Note: grok-bot does not support --output ({unsupported_out}).'
+    elif unsupported_out:
+        result['next'] = f'Grok Bot finished without --output support ({unsupported_out}); read worker directly.'
     return result, 1 if receipt['state'] == 'failed' else 0
 
 
@@ -2371,7 +2445,8 @@ def _launchable(decision):
 
 def _replan_args(args):
     """The arguments of a re-plan of a stored task: nothing is classified again (no_score), the rest is as the roll gave."""
-    return argparse.Namespace(stage='plan', dry_run=False, no_score=True, score=False, demo=False, fast=False,
+    return argparse.Namespace(stage='roll', _from_roll=True, dry_run=False, no_score=True, score=False, demo=False, fast=False,
+                              access=getattr(args, 'access', None),
                               score_timeout=getattr(args, 'score_timeout', None),
                               usage_cache=getattr(args, 'usage_cache', None), hours=None,
                               keep_whole=getattr(args, 'keep_whole', None))
@@ -2689,8 +2764,14 @@ def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_
             ])
     out = files_not_sent(out, args, provider)
     if provider in ('dot', 'chatgpt-web', 'grok-bot', 'gemini-app'):
+        remote_watched = (
+            provider in ('dot', 'gemini-app')
+            and parent_host == 'paseo'
+            and bool(parent)
+            and not host_job.ends_children()
+        )
         text, prompt_file = (prepare_consult_prompt(text) if provider == 'chatgpt-web'
-                             else prepare_worker_prompt(text, parent, parent_host, parent_address, watched=False))
+                             else prepare_worker_prompt(text, parent, parent_host, parent_address, watched=remote_watched))
         out['worker_prompt_file'] = str(prompt_file)
         if provider == 'dot':
             return dot(args, out, prompt_file, task=task, decision=decision, remote=remote)
@@ -2772,10 +2853,12 @@ def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_
                     next=placed['next']), 0
     cli_text, cli_out = _prepare_cli_launch(
         text, parent, out, no_paseo_because if (no_paseo_because and parent_host not in NATIVE_HOSTS) else None,
+        output_path=output_path,
     )
     res, code = cli(args, cli_out, bundle, cli_text, native_spec=native_spec, why_not_native=why_not_native)
     if res.get('caller_action') == 'launch_with_native_host_tool' and native_spec is not None:
-        _, native_pf = prepare_worker_prompt(text, parent, native_spec['host'], parent_address, watched=False)
+        _, native_pf = prepare_worker_prompt(
+            text, parent, native_spec['host'], parent_address, watched=False, output_path=output_path)
         res = dict(res, worker_prompt_file=str(native_pf))
     settle_claim(claim_row, res, 'cli_not_launched', new_worker=new_worker_flag)
     return res, code

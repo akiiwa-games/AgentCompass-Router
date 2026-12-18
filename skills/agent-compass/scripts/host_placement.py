@@ -299,9 +299,19 @@ class InvalidOutputPath(ValueError):
         self.raw = raw
 
 
-_SENSITIVE_DIR_NAMES = frozenset({'.ssh', '.aws', '.gnupg', '.dot2api', '.kube', '.git'})
+_SENSITIVE_DIR_NAMES = frozenset({
+    '.ssh', '.aws', '.gnupg', '.dot2api', '.kube', '.git', '.docker', '.azure', '.gcloud',
+})
+_SENSITIVE_PATH_PAIRS = (
+    ('.config', 'gcloud'),
+    ('.config', 'gh'),
+    ('.config', 'aws'),
+    ('.config', 'azure'),
+    ('.config', 'docker'),
+)
 _SENSITIVE_FILE_NAMES = frozenset({
-    '.env', '.netrc', '.npmrc', '.pypirc', 'known_hosts', 'authorized_keys',
+    '.env', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.gitconfig', '.dockerconfigjson',
+    'known_hosts', 'authorized_keys',
     'credentials.json', 'client.json', 'auth.json', 'token.json', 'secrets.json',
     'id_rsa', 'id_rsa.pub', 'id_ed25519', 'id_ed25519.pub',
 })
@@ -359,13 +369,20 @@ def validate_output_path(raw_path, cwd=None):
             raise InvalidOutputPath(raw_path, f'--output must be a file path, not an existing directory: {resolved}')
     except OSError as exc:
         raise InvalidOutputPath(raw_path, f'--output path could not be accessed ({resolved}): {exc}') from exc
-    lower_parts = [part.lower() for part in resolved.parts[:-1]]
+    all_parts = [part.lower() for part in resolved.parts]
     for sensitive_dir in _SENSITIVE_DIR_NAMES:
-        if sensitive_dir in lower_parts:
+        if sensitive_dir in all_parts:
             raise InvalidOutputPath(
                 raw_path,
-                f'--output refuses sensitive directory {sensitive_dir!r}: {resolved}',
+                f'--output refuses sensitive path segment {sensitive_dir!r}: {resolved}',
             )
+    for first, second in _SENSITIVE_PATH_PAIRS:
+        for idx in range(len(all_parts) - 1):
+            if all_parts[idx] == first and all_parts[idx + 1] == second:
+                raise InvalidOutputPath(
+                    raw_path,
+                    f'--output refuses sensitive config directory {first}/{second}: {resolved}',
+                )
     name_lower = resolved.name.lower()
     if (name_lower in _SENSITIVE_FILE_NAMES or name_lower.startswith('.env.')
             or resolved.suffix.lower() in _SENSITIVE_SUFFIXES):

@@ -91,11 +91,9 @@ SECONDARY_LEVEL_QUESTION = (
     'Depth of secondary_kind: MUST be 0 when secondary_kind is "none"; otherwise 1..3 rating only the secondary part\'s own depth.'
 )
 ACCESS_QUESTION = (
-    'Whether this brief only reads, inspects, reviews, diagnoses, or returns output in its reply (or via `--output` / a '
-    'saved report file) without modifying workspace code or state ("read-only"), or creates, edits, or deletes workspace '
-    'files or runs mutating commands ("write"). '
-    'code_audit, web_research, and read-only exploration_forensics are "read-only" even when saving a report file or '
-    'using `--output`; code_implementation and frontend_ui on a repository\'s files are ALWAYS "write".'
+    'Whether this brief only reads, inspects, reviews, diagnoses, or returns output in its reply without modifying workspace files or state '
+    '("read-only"), or creates, edits, or deletes workspace files or runs mutating commands ("write"). '
+    'code_audit is ALWAYS "read-only" (even when saving a review report file); code_implementation and frontend_ui on a repository\'s files are ALWAYS "write".'
 )
 # Two facts, answered apart. A copy of the repository on another computer satisfies the first and never the second:
 # only local_only keeps work off every runner that has a computer of its own.

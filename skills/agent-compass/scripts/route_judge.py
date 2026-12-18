@@ -918,10 +918,42 @@ def _unclassified(task, scorer, hours, started):
             'alerts': []}
 
 
+_P4_MARKERS = ('.p4config', 'p4config', '.p4ignore', '.p4root')
+
+
+def _is_p4_directory(cwd):
+    """True when `cwd` (or an ancestor) carries Perforce workspace markers or sits under P4ROOT."""
+    path = Path(cwd)
+    p4root = (os.environ.get('P4ROOT') or '').strip()
+    if p4root:
+        try:
+            root_norm = os.path.normcase(os.path.normpath(str(Path(p4root).resolve(strict=False))))
+            cwd_norm = os.path.normcase(os.path.normpath(str(path.resolve(strict=False))))
+            if cwd_norm == root_norm or cwd_norm.startswith(root_norm + os.sep):
+                return True
+        except OSError:
+            pass
+    markers = list(_P4_MARKERS)
+    p4cfg = (os.environ.get('P4CONFIG') or '').strip()
+    if p4cfg and p4cfg not in markers:
+        markers.append(p4cfg)
+    for ancestor in (path, *path.parents):
+        for marker in markers:
+            try:
+                if (ancestor / marker).exists():
+                    return True
+            except OSError:
+                continue
+    return False
+
+
 def _infer_readonly_git_workspace(task, needs, profile, args):
-    """When the caller omitted `--workspace` and `--local-only`, and the classified profile is a read-only task that
-    needs repository files without local-only dependencies, infer `task['cwd']` as a read-only Git workspace if it is
-    a Git repository root (never triggers on non-Git or P4 directories, and never claims a write lock)."""
+    """When the caller omitted `--workspace` and `--local-only` on the trusted `roll` entry, and the classified
+    profile is a read-only task that needs repository files without local-only dependencies, infer `task['cwd']` as a
+    read-only Git workspace if it is a pure Git repository root (never triggers on standalone `plan`, non-Git, or
+    P4/Git-coexisting directories, and never claims a write lock)."""
+    if not (getattr(args, 'stage', None) == 'roll' or getattr(args, '_from_roll', False)):
+        return task, needs, None
     if not isinstance(profile, dict):
         return task, needs, None
     if needs.get('local_only') or needs.get('workspace') or needs.get('file_transfer'):
@@ -935,7 +967,7 @@ def _infer_readonly_git_workspace(task, needs, profile, args):
     import host_placement
     import workspace_transfer
     cwd = host_placement.canonical_dir(task.get('cwd'))
-    if not cwd or not (Path(cwd) / '.git').exists():
+    if not cwd or not (Path(cwd) / '.git').exists() or _is_p4_directory(cwd):
         return task, needs, None
     state = workspace_transfer.read(cwd, defer=True)
     if state.get('unreadable'):

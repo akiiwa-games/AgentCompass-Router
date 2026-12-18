@@ -411,8 +411,12 @@ def prepare(account, text, *, manifest=None, runs_on=None, decision_id=None, wri
     return run_id, run_dir
 
 
+BACKGROUND_CHECK_SECONDS = 0.15
+
+
 def start_background(argv, run_dir):
-    """Start `agentcompass gemini-task run --run <dir>` detached with no console window; return its PID."""
+    """Start `agentcompass gemini-task run --run <dir>` detached with no console window; verify it did not exit
+    immediately with an error before returning its PID."""
     log_path = Path(run_dir) / 'background.log'
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else 0
     with open(log_path, 'ab') as log_handle:
@@ -424,6 +428,16 @@ def start_background(argv, run_dir):
             creationflags=flags,
             start_new_session=os.name != 'nt',
         )
+    deadline = time.monotonic() + BACKGROUND_CHECK_SECONDS
+    while True:
+        rc = process.poll()
+        if rc is not None:
+            if rc != 0:
+                raise OSError(f'Gemini Task background runner exited immediately with code {rc}')
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.02)
     return process.pid
 
 
@@ -431,6 +445,23 @@ NOTICE_INLINE = 8000
 NOTICE_SUMMARY = 1500
 NOTICE_PREFIX = 'agentcompass-gemini-task:'
 NOTICE_RETRY_SECONDS = (15, 60)
+NOTICE_RECEIPTS_FILE = 'notice-receipts.json'
+OUTPUT_RECEIPT_FILE = 'output-written.json'
+
+
+def _read_json_file(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json_file(path, data):
+    try:
+        Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
+    except OSError:
+        pass
 
 
 def _notice_text(facts, answer, run_dir):
@@ -475,8 +506,17 @@ def _deliver_notice(facts, answer, run_dir, send=None):
         import dispatch_flow
         send = dispatch_flow.host_call
     text = _notice_text(facts, answer, run_dir)
-    key = f"{NOTICE_PREFIX}{facts.get('run_id') or run_dir}:{answer.get('status')}:{answer.get('attempt') or ''}"
+    key = (f"{NOTICE_PREFIX}{facts.get('run_id') or run_dir}:{answer.get('status')}:"
+           f"{answer.get('delivery_status') or ''}:{answer.get('attempt') or ''}")
     message_id = hashlib.sha256(key.encode('utf-8')).hexdigest()
+    receipts_path = Path(run_dir) / NOTICE_RECEIPTS_FILE
+    receipts = _read_json_file(receipts_path)
+    prior = receipts.get(message_id) if isinstance(receipts.get(message_id), dict) else None
+    if prior and prior.get('sent'):
+        return dict(prior, already_recorded=True)
+    previously_attempted = bool(prior and prior.get('attempted'))
+    receipts[message_id] = {**(prior or {}), 'attempted': True, 'message_id': message_id}
+    _write_json_file(receipts_path, receipts)
 
     def _once(retry=False):
         try:
@@ -494,12 +534,14 @@ def _deliver_notice(facts, answer, run_dir, send=None):
         return {'sent': bool(res.get('sent') or res.get('already')), 'message_id': message_id,
                 **({'error': res['error']} if res.get('error') else {})}
 
-    receipt = _once(retry=False)
+    receipt = _once(retry=previously_attempted)
     for delay in NOTICE_RETRY_SECONDS:
         if receipt.get('sent') or receipt.get('error') == 'parent_unavailable':
             break
         time.sleep(delay)
         receipt = _once(retry=True)
+    receipts[message_id] = {**receipt, 'attempted': True}
+    _write_json_file(receipts_path, receipts)
     return receipt
 
 
@@ -706,7 +748,17 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None, *, output_path=None, send=None
                  'next': 'Another start of this run is running now; nothing was pushed, removed or sent. Wait for it.'},
                 EXIT_PENDING)
     try:
-        answer, code = _run(run_dir, wait, environ, output_path=output_path)
+        try:
+            answer, code = _run(run_dir, wait, environ, output_path=output_path)
+        except Exception as exc:  # noqa: BLE001 - background watcher must report errors instead of dying silently
+            answer = {
+                'status': 'watcher_error',
+                'run': str(run_dir),
+                'do_not_resend': True,
+                'error': f'{type(exc).__name__}: {exc}'[:300],
+                'next': 'Gemini Task watcher encountered an error. Run continuation_argv to inspect or collect the task.',
+            }
+            code = EXIT_FAILED
         try:
             facts = json.loads((run_dir / 'run.json').read_text(encoding='utf-8'))
         except (OSError, ValueError):
@@ -715,12 +767,7 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None, *, output_path=None, send=None
             notice = _deliver_notice(facts, answer, run_dir, send=send)
             if notice is not None:
                 answer = dict(answer, notice=notice)
-            try:
-                (run_dir / 'result.json').write_text(
-                    json.dumps(answer, ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n',
-                )
-            except OSError:
-                pass
+        _write_json_file(run_dir / 'result.json', answer)
         return answer, code
     finally:
         hold.__exit__(None, None, None)
@@ -834,24 +881,48 @@ def _run(run_dir, wait, environ, *, output_path=None):
     if status == 'completed':
         response = (last / 'response.md').read_text(encoding='utf-8')
         answer['response_file'] = str(last / 'response.md')
+        answer['remote_status'] = 'completed'
         code = EXIT_OK
         target_output = output_path if output_path is not None else facts.get('output_path')
+        output_failed = False
         if target_output:
             import host_placement
+            receipt_path = last / OUTPUT_RECEIPT_FILE
+            resp_sha = hashlib.sha256(response.encode('utf-8')).hexdigest()
             try:
-                written = host_placement.atomic_write_output(target_output, response)
-                answer['output_path'] = written['output_path']
-                answer['output_bytes'] = written['bytes_written']
-                answer['output_written'] = True
+                validated_target = host_placement.validate_output_path(target_output)
+                prior_out = _read_json_file(receipt_path)
+                if (prior_out.get('written') is True
+                        and prior_out.get('output_path') == validated_target
+                        and prior_out.get('response_sha256') == resp_sha):
+                    answer['output_path'] = prior_out['output_path']
+                    answer['output_bytes'] = prior_out.get('output_bytes', 0)
+                    answer['output_written'] = True
+                    answer['output_already_written'] = True
+                else:
+                    written = host_placement.atomic_write_output(validated_target, response)
+                    answer['output_path'] = written['output_path']
+                    answer['output_bytes'] = written['bytes_written']
+                    answer['output_written'] = True
+                    _write_json_file(receipt_path, {
+                        'written': True,
+                        'output_path': written['output_path'],
+                        'output_bytes': written['bytes_written'],
+                        'attempt': last.name,
+                        'response_sha256': resp_sha,
+                    })
             except (OSError, ValueError) as exc:
+                output_failed = True
                 answer['output_path'] = str(target_output)
                 answer['output_written'] = False
                 answer['output_error'] = f'{type(exc).__name__}: {exc}'
                 answer['next'] = (
                     f"Task completed (response kept at {answer['response_file']}), but writing --output "
-                    f"{target_output} failed: {type(exc).__name__}: {exc}"
+                    f"{target_output} failed: {type(exc).__name__}: {exc}. Fix the path/permissions and run "
+                    'continuation_argv again to retry writing --output without resending.'
                 )
                 code = EXIT_FAILED
+        apply_code = EXIT_OK
         if facts.get('manifest'):
             apply_code = _apply(facts, response, run_id)
             (last / 'applied.json').write_text(json.dumps({'code': apply_code}) + '\n', encoding='utf-8', newline='\n')
@@ -859,6 +930,12 @@ def _run(run_dir, wait, environ, *, output_path=None):
                                'this command again to read the answer once more from the conversation (never resent)')
             if apply_code != EXIT_OK:
                 code = apply_code
+        delivery_status = ('output_write_failed' if output_failed
+                           else 'apply_failed' if (facts.get('manifest') and apply_code != EXIT_OK)
+                           else 'completed')
+        answer['delivery_status'] = delivery_status
+        if output_failed:
+            answer['status'] = 'output_write_failed'
         said = [line.split(':', 1)[1].strip() for line in response.splitlines()
                 if line.strip().lower().startswith('verified on:')]
         answer['verified_on'] = said[-1] if said else None
@@ -866,7 +943,10 @@ def _run(run_dir, wait, environ, *, output_path=None):
         answer['not_verified_here'] = ('Nothing of this result was run on this machine: the task worked on its own '
                                        'computer (verified_on, as its reply says). Read the code and run its tests here '
                                        'before relying on it.')
-        _registry_note('completed', run_id)
+        if output_failed:
+            _registry_note('failed', run_id, 'gemini_task_output_write_failed')
+        else:
+            _registry_note('completed', run_id)
         _settle_transfer(facts)
         return answer, code
     if status in OWNER_ACTIONS:

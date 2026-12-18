@@ -57,11 +57,22 @@ class OutputPathValidationTests(unittest.TestCase):
 
         existing_dir = self.root / 'sub'
         existing_dir.mkdir()
+        # Real Git worktree `.git` pointer file (`is_file() == True`) must also be refused.
+        repo = _init_git_repo(self.root / 'main-repo')
+        wt_dir = self.root / 'wt-repo'
+        _git(repo, 'worktree', 'add', '-b', 'wt-check', str(wt_dir))
+        self.assertTrue((wt_dir / '.git').is_file())
         for bad in (
             '',
             '   ',
             str(existing_dir),
             '_tmp/dir/',
+            str(wt_dir / '.git'),
+            str(self.root / '_tmp' / '.git'),
+            str(self.root / '.git-credentials'),
+            str(self.root / '.docker' / 'config.json'),
+            str(self.root / '.config' / 'gcloud' / 'credentials.db'),
+            str(self.root / '.azure' / 'accessTokens.json'),
             str(self.root / '.env'),
             str(self.root / '.env.local'),
             str(self.root / '.ssh' / 'report.md'),
@@ -73,6 +84,19 @@ class OutputPathValidationTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(host_placement.InvalidOutputPath):
                     host_placement.validate_output_path(bad, cwd=self.root)
+
+    def test_dot_atomic_write_refuses_silent_fallback_when_host_placement_unavailable(self):
+        real_import = __import__
+
+        def block_host_placement(name, *args, **kwargs):
+            if name == 'host_placement':
+                raise ImportError('blocked for test')
+            return real_import(name, *args, **kwargs)
+
+        with mock.patch.dict(sys.modules, {'host_placement': None}), \
+             mock.patch('builtins.__import__', side_effect=block_host_placement):
+            with self.assertRaises(RuntimeError):
+                run_dot_task._atomic_write_output(self.root / '_tmp' / 'blocked.md', 'hello')
 
     def test_atomic_write_output_normalizes_lf_creates_parents_and_surfaces_errors(self):
         target = self.root / '_tmp' / 'nested' / 'out.md'
@@ -190,24 +214,79 @@ class GeminiNativeOutputAndOneClickTests(unittest.TestCase):
         self.assertEqual(len(notices), 1)
         self.assertIn(str(out_file.resolve()), notices[0]['text'])
 
-        # Write failure must fail loudly (EXIT_FAILED + output_error + notice error), never silently swallow.
+        # Repeated run() must not overwrite user edits to --output and must not re-send an already-delivered notice.
+        out_file.write_bytes(b'User edited report\n')
+        with mock.patch.object(gemini_task, 'missing', return_value=None), \
+             mock.patch.object(gemini_task, '_tool', side_effect=AssertionError('must not re-run tool')), \
+             mock.patch.object(gemini_task, '_registry_note'):
+            answer2, code2 = gemini_task.run(
+                run_dir, wait=60, send=lambda payload: (notices.append(payload), {'sent': True})[1],
+            )
+        self.assertEqual(code2, gemini_task.EXIT_OK)
+        self.assertTrue(answer2.get('output_already_written'))
+        self.assertEqual(out_file.read_bytes(), b'User edited report\n')
+        self.assertEqual(len(notices), 1)
+
+        # Write failure must fail loudly (EXIT_FAILED + status=output_write_failed + failed registry settle + distinct notice key).
         _, run_dir_fail = gemini_task.prepare(
             'gemini-app-a', 'Do research\n', runs_dir=self.root / 'runs',
             output_path=self.root / '_tmp' / 'gem-fail' / 'final.md', parent_id='parent-1', notify=True, title='Fail',
         )
         fail_notices = []
+        reg_calls = []
         with mock.patch.object(gemini_task, 'missing', return_value=None), \
              mock.patch.object(gemini_task, '_tool', side_effect=fake_tool), \
-             mock.patch.object(gemini_task, '_registry_note'), \
+             mock.patch.object(gemini_task, '_registry_note', side_effect=lambda *a: reg_calls.append(a)), \
              mock.patch.object(host_placement, 'atomic_write_output', side_effect=OSError('permission denied')):
             ans_fail, code_fail = gemini_task.run(
                 run_dir_fail, wait=60, send=lambda payload: (fail_notices.append(payload), {'sent': True})[1],
             )
         self.assertEqual(code_fail, gemini_task.EXIT_FAILED)
+        self.assertEqual(ans_fail['status'], 'output_write_failed')
+        self.assertEqual(ans_fail['remote_status'], 'completed')
+        self.assertEqual(ans_fail['delivery_status'], 'output_write_failed')
         self.assertFalse(ans_fail['output_written'])
         self.assertIn('permission denied', ans_fail['output_error'])
+        self.assertEqual(reg_calls[-1][0], 'failed')
         self.assertEqual(len(fail_notices), 1)
         self.assertIn('Output write FAILED', fail_notices[0]['text'])
+
+        # Retrying once write succeeds uses a distinct message_id and writes the file.
+        retry_notices = []
+        with mock.patch.object(gemini_task, 'missing', return_value=None), \
+             mock.patch.object(gemini_task, '_registry_note'):
+            ans_ok, code_ok = gemini_task.run(
+                run_dir_fail, wait=60, send=lambda payload: (retry_notices.append(payload), {'sent': True})[1],
+            )
+        self.assertEqual(code_ok, gemini_task.EXIT_OK)
+        self.assertEqual(ans_ok['status'], 'completed')
+        self.assertEqual(len(retry_notices), 1)
+        self.assertNotEqual(retry_notices[0]['message_id'], fail_notices[0]['message_id'])
+
+    def test_gemini_notice_recovery_sets_check_first_and_background_startup_rejects_early_exit(self):
+        _, run_dir = gemini_task.prepare(
+            'gemini-app-a', 'Do research\n', runs_dir=self.root / 'runs',
+            parent_id='parent-1', notify=True, title='Recover',
+        )
+        facts = json.loads((run_dir / 'run.json').read_text(encoding='utf-8'))
+        answer = {'status': 'completed', 'delivery_status': 'completed', 'attempt': 'attempt-1'}
+        seen = []
+        with mock.patch.object(gemini_task, 'NOTICE_RETRY_SECONDS', ()):
+            r1 = gemini_task._deliver_notice(
+                facts, answer, run_dir, send=lambda p: (seen.append(p), {'sent': False, 'error': 'timeout'})[1],
+            )
+            self.assertFalse(r1['sent'])
+            self.assertFalse(seen[0].get('check_first', False))
+            r2 = gemini_task._deliver_notice(
+                facts, answer, run_dir, send=lambda p: (seen.append(p), {'sent': True})[1],
+            )
+            self.assertTrue(r2['sent'])
+            self.assertTrue(seen[1].get('check_first'))
+
+        dead = mock.Mock(pid=999, poll=mock.Mock(return_value=2), returncode=2)
+        with mock.patch.object(gemini_task.subprocess, 'Popen', return_value=dead):
+            with self.assertRaises(OSError):
+                gemini_task.start_background(['python', '-c', ''], run_dir)
 
 
 class DotNativeOutputAndOneClickTests(unittest.TestCase):
@@ -222,9 +301,9 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
         prompt = self.root / 'prompt.md'
         prompt.write_text('Research on Dot\n', encoding='utf-8', newline='\n')
         out_file = self.root / '_tmp' / 'dot' / 'report.md'
-        args = argparse.Namespace(file=[], apply_to=None, title='Dot Research',
+        args = argparse.Namespace(file=[], apply_to=None, title='---Heading Title',
                                   output=str(out_file), _validated_output=str(out_file))
-        fake_proc = mock.Mock(returncode=0, stderr='task_id=dot-task-99\n')
+        fake_proc = mock.Mock(returncode=0, stdout='', stderr='task_id=dot-task-99\n')
 
         with mock.patch.object(roll.subprocess, 'run', return_value=fake_proc), \
              mock.patch.object(roll, '_start_dot_watcher', return_value=(7777, self.root / 'dot.log')) as start_watch, \
@@ -246,6 +325,27 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
         self.assertIn('--output', watch_argv)
         self.assertIn('--notify-parent', watch_argv)
         self.assertIn('parent-1', watch_argv)
+        # Leading-dash title is passed safely with `--notify-title=<val>` so argparse never exits 2.
+        self.assertIn('--notify-title=---Heading Title', watch_argv)
+
+    def test_roll_dot_sync_reply_without_task_id_writes_output_atomically_and_rejects_empty(self):
+        prompt = self.root / 'prompt.md'
+        prompt.write_text('Sync query\n', encoding='utf-8', newline='\n')
+        out_file = self.root / '_tmp' / 'dot-sync' / 'reply.md'
+        args = argparse.Namespace(file=[], apply_to=None, title='Sync',
+                                  output=str(out_file), _validated_output=str(out_file))
+        fake_sync = mock.Mock(returncode=0, stdout='Sync answer\r\nLine 2\r\n', stderr='')
+        with mock.patch.object(roll.subprocess, 'run', return_value=fake_sync):
+            res, code = roll.dot(args, {'parent_id': 'parent-1', 'parent_host': 'paseo'}, prompt)
+        self.assertEqual(code, 0)
+        self.assertTrue(res['output_written'])
+        self.assertEqual(out_file.read_bytes(), b'Sync answer\nLine 2\n')
+
+        fake_empty = mock.Mock(returncode=0, stdout='', stderr='')
+        with mock.patch.object(roll.subprocess, 'run', return_value=fake_empty):
+            res_empty, code_empty = roll.dot(args, {'parent_id': 'parent-1', 'parent_host': 'paseo'}, prompt)
+        self.assertEqual(code_empty, 1)
+        self.assertEqual(res_empty['error'], 'dot_empty_sync_reply')
 
     def test_dot_status_command_writes_output_atomically_notifies_parent_and_fails_loudly_on_error(self):
         out_file = self.root / '_tmp' / 'dot-out' / 'reply.md'
@@ -266,10 +366,11 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
         self.assertTrue(saved['output_written'])
         self.assertEqual(saved['output_bytes'], len(b'Dot reply\nDone\n'))
 
-        # Write failure surfaces EXIT_FAILED and notifies parent with failure details.
+        # Write failure without manifest settles registry as failed and notifies parent with output_write_failed.
         fail_notices = []
+        failed_settled = []
         with mock.patch.object(run_dot_task, 'wait_task', return_value=(run_dot_task.EXIT_OK, 'Dot reply\n')), \
-             mock.patch.object(run_dot_task, '_record_completed_dispatch'), \
+             mock.patch.object(run_dot_task, '_record_failed_dispatch', side_effect=lambda tid, note: failed_settled.append((tid, note))), \
              mock.patch.object(run_dot_task, '_atomic_write_output', side_effect=OSError('read-only fs')):
             rc_fail = run_dot_task.status_command(
                 {'base_url': 'http://127.0.0.1:1', 'api_key': 'k'}, 'dot-2',
@@ -278,8 +379,47 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
                 send=lambda payload: (fail_notices.append(payload), {'sent': True})[1],
             )
         self.assertEqual(rc_fail, run_dot_task.EXIT_FAILED)
+        self.assertEqual(failed_settled, [('dot-2', 'dot_output_write_failed')])
         self.assertEqual(len(fail_notices), 1)
+        self.assertIn('status=output_write_failed', fail_notices[0]['text'])
         self.assertIn('Output write FAILED', fail_notices[0]['text'])
+
+        # wait_task exception and timeout both notify parent (never silent exit).
+        err_notices = []
+        with mock.patch.object(run_dot_task, 'wait_task', side_effect=RuntimeError('socket reset')):
+            rc_err = run_dot_task.status_command(
+                {'base_url': 'http://127.0.0.1:1', 'api_key': 'k'}, 'dot-3',
+                wait=10.0, notify_parent='parent-1', notify_title='Dot Err',
+                send=lambda payload: (err_notices.append(payload), {'sent': True})[1],
+            )
+        self.assertEqual(rc_err, run_dot_task.EXIT_FAILED)
+        self.assertEqual(len(err_notices), 1)
+        self.assertIn('status=watcher_error', err_notices[0]['text'])
+
+        timeout_notices = []
+        timeout_res = self.root / '_tmp' / 'dot-timeout' / 'result.json'
+        with mock.patch.object(run_dot_task, 'wait_task', return_value=(run_dot_task.EXIT_PENDING, 'still running')):
+            rc_to = run_dot_task.status_command(
+                {'base_url': 'http://127.0.0.1:1', 'api_key': 'k'}, 'dot-4',
+                wait=10.0, notify_parent='parent-1', notify_title='Dot Timeout',
+                notify_result=timeout_res, send=lambda payload: (timeout_notices.append(payload), {'sent': True})[1],
+            )
+        self.assertEqual(rc_to, run_dot_task.EXIT_PENDING)
+        self.assertEqual(len(timeout_notices), 1)
+        self.assertIn('status=timeout_or_pending', timeout_notices[0]['text'])
+        self.assertTrue(json.loads(timeout_res.read_text(encoding='utf-8')).get('recoverable'))
+
+    def test_unsupported_output_routes_do_not_silently_echo_output_path(self):
+        prompt = self.root / 'prompt.md'
+        prompt.write_text('Consult\n', encoding='utf-8', newline='\n')
+        out_file = str(self.root / '_tmp' / 'unsupported.md')
+        args = argparse.Namespace(brief=None, file=[], apply_to=None, local_only=None, workspace=None,
+                                  output=out_file, _validated_output=out_file)
+        res, code = roll.consult(args, {'parent_id': 'p1', 'output_path': out_file}, prompt)
+        self.assertEqual(code, 0)
+        self.assertNotIn('output_path', res)
+        self.assertTrue(res.get('output_unsupported'))
+        self.assertTrue(any('not supported by chatgpt-web' in w for w in res.get('warnings', [])))
 
 
 class LocalOutputContractTests(unittest.TestCase):
@@ -303,7 +443,7 @@ class ReadonlyGitCwdInferenceTests(unittest.TestCase):
 
     def test_infers_readonly_git_cwd_when_no_workspace_and_no_local_only(self):
         repo = _init_git_repo(self.root / 'repo')
-        args = argparse.Namespace(access=None)
+        args = argparse.Namespace(stage='roll', access=None)
         profile = {'access': 'read-only', 'local_only': False, 'needs_repo_files': True}
         task = {'objective': 'Audit this repo', 'cwd': str(repo)}
 
@@ -315,26 +455,35 @@ class ReadonlyGitCwdInferenceTests(unittest.TestCase):
         self.assertIsNotNone(getattr(args, '_workspace_state', None))
         self.assertEqual(updated_task['needs']['workspace']['dir'], inferred)
 
-    def test_does_not_infer_for_non_git_or_write_or_local_only_or_explicit_write_access(self):
+    def test_does_not_infer_for_non_git_p4_plan_stage_write_or_local_only(self):
         non_git = self.root / 'p4_or_plain'
         non_git.mkdir()
         repo = _init_git_repo(self.root / 'repo2')
+        p4_git = _init_git_repo(self.root / 'p4_git')
+        (p4_git / '.p4config').write_text('P4CLIENT=demo\n', encoding='utf-8', newline='\n')
         ro_profile = {'access': 'read-only', 'local_only': False, 'needs_repo_files': True}
 
         cases = [
-            ('non_git_dir', {'cwd': str(non_git)}, {}, ro_profile, argparse.Namespace(access=None)),
-            ('write_profile', {'cwd': str(repo)}, {}, {'access': 'write', 'local_only': False, 'needs_repo_files': True}, argparse.Namespace(access=None)),
-            ('local_only_profile', {'cwd': str(repo)}, {}, {'access': 'read-only', 'local_only': True, 'needs_repo_files': True}, argparse.Namespace(access=None)),
-            ('local_only_flag', {'cwd': str(repo)}, {'local_only': True}, ro_profile, argparse.Namespace(access=None)),
-            ('no_repo_files', {'cwd': str(repo)}, {}, {'access': 'read-only', 'local_only': False, 'needs_repo_files': False}, argparse.Namespace(access=None)),
-            ('explicit_access_write', {'cwd': str(repo)}, {}, ro_profile, argparse.Namespace(access='write')),
-            ('explicit_file_transfer', {'cwd': str(repo)}, {'file_transfer': True}, ro_profile, argparse.Namespace(access=None)),
+            ('non_git_dir', {'cwd': str(non_git)}, {}, ro_profile, argparse.Namespace(stage='roll', access=None)),
+            ('p4_coexisting_git', {'cwd': str(p4_git)}, {}, ro_profile, argparse.Namespace(stage='roll', access=None)),
+            ('standalone_plan_stage', {'cwd': str(repo)}, {}, ro_profile, argparse.Namespace(stage='plan', access=None)),
+            ('write_profile', {'cwd': str(repo)}, {}, {'access': 'write', 'local_only': False, 'needs_repo_files': True}, argparse.Namespace(stage='roll', access=None)),
+            ('local_only_profile', {'cwd': str(repo)}, {}, {'access': 'read-only', 'local_only': True, 'needs_repo_files': True}, argparse.Namespace(stage='roll', access=None)),
+            ('local_only_flag', {'cwd': str(repo)}, {'local_only': True}, ro_profile, argparse.Namespace(stage='roll', access=None)),
+            ('no_repo_files', {'cwd': str(repo)}, {}, {'access': 'read-only', 'local_only': False, 'needs_repo_files': False}, argparse.Namespace(stage='roll', access=None)),
+            ('explicit_access_write', {'cwd': str(repo)}, {}, ro_profile, argparse.Namespace(stage='roll', access='write')),
+            ('explicit_file_transfer', {'cwd': str(repo)}, {'file_transfer': True}, ro_profile, argparse.Namespace(stage='roll', access=None)),
         ]
         for label, task, needs, profile, args in cases:
             with self.subTest(case=label):
                 _, out_needs, inferred = route_judge._infer_readonly_git_workspace(task, dict(needs), profile, args)
                 self.assertIsNone(inferred)
                 self.assertNotIn('workspace', out_needs)
+
+        # _replan_args preserves `--access write` across quota rereads.
+        replanned = roll._replan_args(argparse.Namespace(access='write', score_timeout=30, usage_cache=None, keep_whole=None))
+        self.assertEqual(replanned.access, 'write')
+        self.assertEqual(replanned.stage, 'roll')
 
 
 if __name__ == '__main__':
