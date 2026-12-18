@@ -82,8 +82,9 @@ SCORER_PROMPT = (
     'a genuinely composite task spanning two distinct atomic domains.\n'
     '2. `primary_level` (1..3) & `secondary_level` (0..3): `1` = routine/localized/coarse, `2` = standard module/page/'
     'analysis, `3` = frontier/coupled/fine-grained (`0` ONLY when `secondary_kind` is `"none"`).\n'
-    '3. `access`, `needs_repo_files`, `local_only`, `needs_visual`: `code_audit` is ALWAYS `access: "read-only"`; '
-    '`code_implementation` and `frontend_ui` on a repository\'s files are ALWAYS `access: "write"`. Two separate facts: '
+    '3. `access`, `needs_repo_files`, `local_only`, `needs_visual`: `code_audit` is ALWAYS `access: "read-only"`; saving a '
+    'review or research report to an `--output` / output / `_tmp/` path without modifying repository files is also `access: '
+    '"read-only"`; `code_implementation` and `frontend_ui` on a repository\'s files are ALWAYS `access: "write"`. Two separate facts: '
     '`needs_repo_files: true` when the work reads/runs/reviews/changes existing un-inlined files of the project repository '
     '(`false` when inputs are inlined or from the public web, even if an output path is named); `local_only: true` ONLY when '
     'a clean copy of the repository elsewhere cannot do the work because it needs this machine\'s: (1) running processes/'
@@ -93,10 +94,12 @@ SCORER_PROMPT = (
     'the one repository or ignored by git read as inputs (logs, caches, databases, state, another local repo). `local_only: '
     'false` when a clean copy of the repository elsewhere suffices: editing tracked files, running the repo\'s own tests, '
     'or inspecting/working on the copied tree (without needing this machine\'s exclusive git history/branches or committing '
-    'directly into the original worktree); local absolute/worktree paths, output or `_tmp/` report paths, or rule/skill doc '
+    'directly into the original worktree); local absolute/worktree paths, `--output` / output / `_tmp/` report paths, or rule/skill doc '
     'paths (boilerplate); naming a GUI/daemon source file (`tray/deploy.py`) without using the running instance; or negated/'
-    'offline/mock constraints (`do not push`, `offline mocks only`). `needs_visual: true` whenever inspecting images/photos/'
-    'screenshots/mockups or operating a GUI.\n'
+    'offline/mock constraints (`do not push`, `offline mocks only`). `needs_visual: true` ONLY when the model must directly '
+    'view, inspect, or understand images, photos, screenshots, design mockups, video frames, or operate a live GUI (`false` '
+    'when no visual media is passed to the model, including text-only searches about image style libraries, open datasets, '
+    'video links, or UI documentation).\n'
     '4. `wants_fast`: `true` ONLY when affirmatively requesting fast mode, priority tier, urgent/ASAP turnaround, or a '
     'pre-reset quota sprint (`pre-reset sprint`, `before quota resets`, `重置前冲刺`) without negation (`do not use fast '
     'mode` -> `false`; runtime step adverbs like `click immediately` or ordinary quota mentions -> `false`).\n'
@@ -583,11 +586,15 @@ PROFILE_NOUL_QUESTIONS = {
         'or (4) existing files outside the one repository or ignored by git read as inputs (logs, caches, databases, state, '
         'another local repo)? Answer false when a clean copy of the repository elsewhere suffices: editing tracked files, '
         'running the repo\'s own tests, or inspecting/working on the copied tree (without needing this machine\'s exclusive git '
-        'history/branches or committing directly into the original worktree); local absolute/worktree paths, output/_tmp/ report '
+        'history/branches or committing directly into the original worktree); local absolute/worktree paths, --output / output / _tmp/ report '
         'paths, or rule/skill doc paths; naming a GUI/daemon source file without using its running instance; negated/offline/mock '
         'constraints; or inlined/public-web inputs.'
     ),
-    'needs_visual': 'Does this task require inspecting images, photos, screenshots, visual design frames, or operating a GUI?',
+    'needs_visual': (
+        'Must the model directly view, inspect, or understand images, photos, screenshots, design mockups, video frames, '
+        'or operate a live GUI? Answer false when no visual media is passed for the model to view—including text-only web '
+        'searches about image style libraries, open datasets, video source links, or UI documentation.'
+    ),
 }
 
 

@@ -31,11 +31,11 @@ Standard `task.json`:
 ```json
 {
   "task": {
-    "objective": "Fix race condition in token refresh lock and run unit tests",
+    "objective": "Reproduce the stale-lock timeout against the local daemon on 127.0.0.1 and fix the lock recovery path",
     "expected_hours": 0.5,
     "needs": {
       "local_only": true,
-      "local_only_reason": "Runs local unit tests against the workspace"
+      "local_only_reason": "Needs the local daemon process running on 127.0.0.1"
     }
   }
 }
@@ -49,7 +49,7 @@ Standard `task.json`:
   - `objective` (required): Concrete description of what the worker must accomplish and how it will be verified.
   - `context` / `environment` (optional): Factual files, modules, or runtime context.
   - `expected_hours` (required): Estimated active worker-hours (positive number, or pass `--hours <n>`).
-  - `needs` (optional): `{ "local_only": bool, "local_only_reason": "<concrete local dependency: ssh/vps/pytest/daemon/gui/credentials>", "outbound_ok": bool, "fast": bool }`.
+  - `needs` (optional): `{ "local_only": bool, "local_only_reason": "<concrete local dependency: ssh/vps/daemon/gui/credentials/perforce/git-ignored-inputs>", "outbound_ok": bool, "fast": bool }`.
   - `chain` (optional): `{ "id": "<chain-id>", "coupling": "low|medium|high", "total_hours": 4, "worker": { "agent_id": "<paseo-id>", "bundle": "sol_high" } }`. A quota window must cover the whole chain (`total_hours`, scaled by the bundle's duration) when `coupling` is `high`, only the step (`expected_hours`) otherwise; a window left short of that spend plus the safety margin defers the bundle to its reset (or excludes it when the full window cannot cover a period's spend).
   - `can_wait_hours` (optional): Hours the task may wait for a quota window reset; the sole limit on waiting.
 - Fields only AgentCompass sets (`task_intake.NOT_CALLER_INPUT`) are refused by name in a caller's task (`invalid_task_input: <field> is set by AgentCompass itself, never by the caller's task`), never dropped: `pinned_bundle`, `user_named_bundle`, `unclassified`, `force_fast` (also as `needs.force_fast`) are the route fields a recorded decision passes to its plan (`allocator.plan(route=...)`); `metered_fallback`, `worker` and `constraint_raw_model` are state the allocator and `task_intake.normalize_task` derive (a caller names its worker in `chain.worker`); `listed_rows` are kept on a record; `include_unverified` would lift the launch-evidence check. Lifting the two routing preferences for a bundle follows only from a `user_override` or explicit-resume decision naming it.

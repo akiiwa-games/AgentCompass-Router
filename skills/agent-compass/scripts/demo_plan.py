@@ -14,13 +14,12 @@ import allocator
 # classifier would answer, including the four category demands the router scores on.
 SAMPLE_DOCUMENT = {'task': {
     'objective': 'Add a missing timeout option to a Python command-line tool, update its help text, and run the existing pytest suite.',
-    'context': 'A bounded coding task in an existing checkout, estimated at 1.5 active worker-hours. '
-               'The local test fixtures are needed to verify the change.',
+    'context': 'A bounded coding task in an existing repository checkout, estimated at 1.5 active worker-hours.',
     'expected_hours': 1.5,
-    'needs': {'local_only': True, 'local_only_reason': 'Runs pytest against local repository fixtures on this machine.'},
+    'needs': {'local_only': False},
     'profile': {
         'work_kind': 'code_implementation', 'primary_level': 2, 'secondary_kind': 'none', 'secondary_level': 0,
-        'access': 'write', 'needs_repo_files': True, 'local_only': True, 'needs_visual': False, 'wants_fast': False,
+        'access': 'write', 'needs_repo_files': True, 'local_only': False, 'needs_visual': False, 'wants_fast': False,
         'expected_hours': 1.5, 'task_count': '1',
     },
 }}
