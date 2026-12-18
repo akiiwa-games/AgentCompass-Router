@@ -378,7 +378,11 @@ def plan_task(task: dict) -> dict:
     policy = accounts["scoring"]
     kind = task_intake.task_kind(task, capabilities)
     unavailable = []
-    if task_intake.dot_may_take(kind, task.get("needs") or {}, capabilities) and router.dot_unreachable():
+    if task_intake.dot_may_take(
+        kind, task.get("needs") or {}, capabilities,
+        task.get("profile") if isinstance(task.get("profile"), dict) else None,
+        accounts=accounts,
+    ) and router.dot_unreachable():
         unavailable.append("dot_text")
     result = allocator.plan(task, usage, now, unavailable, records)
     import ledger_snapshot

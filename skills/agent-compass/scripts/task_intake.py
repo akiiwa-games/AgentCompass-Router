@@ -399,30 +399,35 @@ def resolve_modality_needs(needs, profile, implies):
     return {'visual': visual, 'local_only': local_only}
 
 
-def _dot_accepts_visual(accounts=None):
-    """Whether Dot can take visual work, using the same harness and model image_input facts as candidate_eval."""
+def _dot_accepts_visual(accounts=None, *, named=False):
+    """Whether Dot can take visual work, using the same harness and public `image_input` status as `candidate_eval`."""
     if not account_fleet.harness_accepts_visual('dot', 'dot'):
         return False
-    if isinstance(accounts, dict):
-        spec = (accounts.get('models') or {}).get('dot') or {}
-        if spec.get('image_input') is False:
-            return False
-        img_status = ((spec.get('five_axis') or {}).get('image_input') or {}).get('status')
-        if img_status == 'no':
-            return False
-    return True
+    img_status = (axis_scores.model_image_input('dot', accounts=accounts) or {}).get('status')
+    if img_status == 'yes':
+        return True
+    if img_status == 'no':
+        return False
+    # Mode B (`missing` / uncited): excluded from automatic routing; still reachable when explicitly named.
+    return bool(named)
 
 
-def dot_may_take(kind, needs, capabilities, profile=None, accounts=None):
+def dot_may_take(kind, needs, capabilities, profile=None, accounts=None, *, named=False):
     """Whether Dot is a candidate. It has its own computer and several ways to receive data and return files, so every
     route admits it except work the caller or classifier marks needs.local_only (it must run on this machine), or
-    visual work when Dot's harness or model catalogue rejects image input. Explicit false is kept. Route implies fill a
-    flag only when the caller and the profile left it unset."""
+    visual work when Dot's harness or effective `image_input` modality rejects it (matching `candidate_eval`, including
+    mode B on missing modality unless Dot is explicitly named). Explicit false is kept. Route implies fill a flag only
+    when the caller and the profile left it unset."""
     route = capabilities['routes'].get(kind) or {}
     resolved = resolve_modality_needs(needs, profile, route.get('implies') or {})
     if resolved.get('local_only'):
         return False
-    if resolved.get('visual') and not _dot_accepts_visual(accounts):
+    needs_image = bool(resolved.get('visual'))
+    if not needs_image and isinstance(profile, dict):
+        demand = profile.get('axis_demand') if isinstance(profile.get('axis_demand'), dict) else None
+        if demand is not None and (demand.get('tool_operation') or 0) >= axis_scores.IMAGE_INPUT_LEVEL:
+            needs_image = True
+    if needs_image and not _dot_accepts_visual(accounts, named=named):
         return False
     return True
 

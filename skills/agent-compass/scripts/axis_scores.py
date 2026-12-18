@@ -80,6 +80,22 @@ def load_five_axis(path=None):
     return public_data.document(account_fleet.REFERENCES / 'five-axis-scores.json')
 
 
+def model_image_input(model, accounts=None, data=None):
+    """Effective `image_input` modality fact for `model`, from the same source as `five_axis_overlay` / `candidate_eval`.
+
+    Reads `models[model].five_axis.image_input` when `accounts` has already been overlaid; otherwise reads
+    `five-axis-scores.json` (honoring `accounts.scoring.five_axis.path` when present). Returns `{'status': 'missing'}`
+    when the model or its modality fact is absent."""
+    if isinstance(accounts, dict):
+        spec = (accounts.get('models') or {}).get(model)
+        if isinstance(spec, dict) and isinstance(spec.get('five_axis'), dict):
+            return spec['five_axis'].get('image_input') or {'status': 'missing'}
+    cfg_path = five_axis_config(accounts.get('scoring') if isinstance(accounts, dict) else None).get('path')
+    doc = data if data is not None else load_five_axis(cfg_path)
+    row = (doc.get('models') or {}).get(model)
+    return (row or {}).get('image_input') or {'status': 'missing'}
+
+
 FIVE_AXIS_SCHEMA = 'agent-compass.five-axis-scores/12'
 
 

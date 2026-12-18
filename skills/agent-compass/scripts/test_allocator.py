@@ -271,14 +271,19 @@ class AllocatorTests(unittest.TestCase):
         self.assertFalse(task_intake.dot_may_take('exploration_forensics', {}, capabilities, {'local_only': True}))
         self.assertTrue(task_intake.dot_may_take('exploration_forensics', {'local_only': False}, capabilities, {'local_only': True}))
         self.assertFalse(task_intake.dot_may_take('exploration_forensics', {}, capabilities))
-        # Dot declares image_input support in accounts.json and its harness accepts visual work, so non-local visual
-        # work admits Dot (matching candidate_eval) unless local_only is set or the catalogue/harness rejects images.
+        # Dot's image_input modality comes from the same five_axis source as candidate_eval: 'yes' admits non-local
+        # visual work, 'no' excludes it, and 'missing' excludes automatic routing (mode B) while still admitting a
+        # named Dot route.
         self.assertTrue(task_intake.dot_may_take('visual_analysis', {}, capabilities))
         self.assertTrue(task_intake.dot_may_take('code_implementation', {'visual': True}, capabilities))
         self.assertFalse(task_intake.dot_may_take('visual_analysis', {'local_only': True}, capabilities))
-        no_image_accounts = {'models': {'dot': {'image_input': False}}}
+        no_image_accounts = {'models': {'dot': {'five_axis': {'image_input': {'status': 'no'}}}}}
+        missing_image_accounts = {'models': {'dot': {'five_axis': {'image_input': {'status': 'missing'}}}}}
         self.assertFalse(task_intake.dot_may_take('visual_analysis', {}, capabilities, accounts=no_image_accounts))
         self.assertFalse(task_intake.dot_may_take('code_implementation', {'visual': True}, capabilities, accounts=no_image_accounts))
+        self.assertFalse(task_intake.dot_may_take('visual_analysis', {}, capabilities, accounts=no_image_accounts, named=True))
+        self.assertFalse(task_intake.dot_may_take('visual_analysis', {}, capabilities, accounts=missing_image_accounts))
+        self.assertTrue(task_intake.dot_may_take('visual_analysis', {}, capabilities, accounts=missing_image_accounts, named=True))
         for kind in ('web_research', 'exploration_forensics'):
             opened = self.plan({'work_kind': kind, 'difficulty': 'hard', 'needs': {'local_only': False},
                                 'profile': self.profile(work_kind=kind, local_only=False)})
@@ -296,31 +301,71 @@ class AllocatorTests(unittest.TestCase):
             self.assertFalse(self.rows(self.plan({'work_kind': 'web_research', 'difficulty': difficulty}))['dot_text']['excluded'], difficulty)
 
     def test_visual_task_probes_dot_health_before_planning(self):
-        # Rule (route_judge.plan_task, task_intake.dot_may_take): any non-local visual task that Dot can enter in
-        # candidate_eval must run the Dot /readyz probe first, so an unreachable Dot is excluded instead of selected.
+        # Rule (route_judge.plan_task, task_intake.dot_may_take, axis_scores.model_image_input): plan_task reads the
+        # same public five-axis image_input modality fact as candidate_eval from raw reference accounts (without
+        # pre-populated five_axis). 'yes' probes /readyz; 'no' skips the probe; 'missing' skips on automatic routing
+        # (mode B) and still probes when Dot is explicitly named.
         import account_fleet
+        import axis_scores
+        import copy
         import route_judge
         import usage_reading
-        probed = []
 
-        def fake_dot_down():
-            probed.append('probed')
-            return 'http://127.0.0.1:18100/readyz unreachable'
+        args = argparse.Namespace(no_score=True, score=False, dry_run=True, usage_cache=None,
+                                  keep_whole=None, score_timeout=5)
+        base_task = {'objective': 'inspect public screenshots', 'work_kind': 'visual_analysis', 'expected_hours': 0.5,
+                     'needs': {'visual': True, 'local_only': False},
+                     'profile': self.profile(work_kind='visual_analysis', needs_visual=True, local_only=False)}
+        base_five_axis = axis_scores.load_five_axis()
 
-        task = {'objective': 'inspect public screenshots', 'work_kind': 'visual_analysis', 'expected_hours': 0.5,
-                'needs': {'visual': True, 'local_only': False},
-                'profile': self.profile(work_kind='visual_analysis', needs_visual=True, local_only=False)}
-        with patch.object(route_judge, 'dot_unreachable', side_effect=fake_dot_down), \
-                patch.object(usage_reading, 'usage_snapshot', return_value=self.usage()), \
-                patch.object(account_fleet, 'load_accounts', return_value=account_fleet.reference_fleet_document()):
-            res, _ = route_judge.plan_task(
-                task,
-                argparse.Namespace(no_score=True, score=False, dry_run=True, usage_cache=None,
-                                   keep_whole=None, score_timeout=5),
-            )
-        self.assertEqual(probed, ['probed'])
-        self.assertTrue(self.rows(res)['dot_text']['excluded'])
-        self.assertNotEqual(res.get('choice'), 'dot_text')
+        def run_case(img_status, *, named=False):
+            probed = []
+
+            def fake_dot_down():
+                probed.append('probed')
+                return 'http://127.0.0.1:18100/readyz unreachable'
+
+            five_doc = copy.deepcopy(base_five_axis)
+            if img_status == 'missing':
+                five_doc['models']['dot']['image_input'] = {'status': 'missing'}
+            elif img_status == 'no':
+                five_doc['models']['dot']['image_input'] = {'status': 'no', 'source': 'vendor'}
+            else:
+                five_doc['models']['dot']['image_input'] = {'status': 'yes', 'source': 'vendor'}
+
+            task = dict(base_task)
+            if named:
+                task['constraints'] = {'model': 'dot'}
+
+            raw_accounts = account_fleet.reference_fleet_document()
+            self.assertNotIn('five_axis', (raw_accounts.get('models') or {}).get('dot') or {})
+            with patch.object(route_judge, 'dot_unreachable', side_effect=fake_dot_down), \
+                    patch.object(usage_reading, 'usage_snapshot', return_value=self.usage()), \
+                    patch.object(account_fleet, 'load_accounts', return_value=raw_accounts), \
+                    patch.object(axis_scores, 'load_five_axis', return_value=five_doc):
+                res, _ = route_judge.plan_task(task, args)
+            return probed, res
+
+        # 1. 'yes': probes Dot and excludes dot_text when /readyz is unreachable.
+        probed_yes, res_yes = run_case('yes')
+        self.assertEqual(probed_yes, ['probed'])
+        self.assertTrue(self.rows(res_yes)['dot_text']['excluded'])
+
+        # 2. 'no': skips /readyz probe; candidate_eval excludes dot_text for image_input == 'no'.
+        probed_no, res_no = run_case('no')
+        self.assertEqual(probed_no, [])
+        self.assertTrue(any('does not accept image input' in r for r in self.rows(res_no)['dot_text']['excluded']))
+
+        # 3. 'missing' (automatic): mode B excludes Dot, so plan_task skips /readyz probe.
+        probed_missing, res_missing = run_case('missing')
+        self.assertEqual(probed_missing, [])
+        self.assertTrue(any('image_input modality has no cited source' in r
+                            for r in self.rows(res_missing)['dot_text']['excluded']))
+
+        # 4. 'missing' (named --model dot): candidate_eval admits named Dot past mode B, so plan_task probes /readyz.
+        probed_named, res_named = run_case('missing', named=True)
+        self.assertEqual(probed_named, ['probed'])
+        self.assertTrue(self.rows(res_named)['dot_text']['excluded'])
 
     def test_short_window_deferral_and_wait_limits(self):
         usage = self.usage(claude=[('five_hour', 3, 1.0), ('seven_day', 60, 100), ('weekly_fable', 100, 100)], codex=[('usage', 1, 121)])
