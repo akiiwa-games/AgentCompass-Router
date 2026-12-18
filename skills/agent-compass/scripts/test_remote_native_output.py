@@ -485,6 +485,52 @@ class ReadonlyGitCwdInferenceTests(unittest.TestCase):
         self.assertEqual(replanned.access, 'write')
         self.assertEqual(replanned.stage, 'roll')
 
+    def test_paseo_parent_not_found_cli_fallback_preserves_output_contract(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_file = (Path(td) / '_tmp' / 'fallback-report.md').resolve()
+            captured = {}
+
+            def fake_cli(args, cli_out, bundle, cli_text):
+                captured['cli_text'] = cli_text
+                captured['cli_out'] = cli_out
+                return dict(cli_out, launched=True, dispatch_mode='cli'), 0
+
+            args = argparse.Namespace(
+                workspace=None,
+                access='read-only',
+                resume=None,
+                new_worker=False,
+                _exclude_agents=None,
+                usage_cache=None,
+                title='Fallback test',
+                _validated_output=str(out_file),
+            )
+            decision = {
+                'decision_id': 'dec_fallback_1',
+                'selected_bundle': {'provider': 'codex', 'model': 'gpt-5.3-codex', 'bundle_id': 'codex/gpt-5.3-codex'},
+                'task_profile': {'access': 'read-only', 'local_only': False},
+            }
+            task = {'objective': 'Check fallback', 'profile': {'access': 'read-only'}}
+            base_out = {'parent_host': 'paseo', 'parent_address': 'parent_missing', 'assumptions': [], 'warnings': []}
+            env_clean = {k: v for k, v in os.environ.items() if k != 'PASEO_AGENT_ID'}
+            with (
+                mock.patch.dict(os.environ, env_clean, clear=True),
+                mock.patch.object(roll.dispatch_flow, 'reconcile'),
+                mock.patch.object(roll.registry, 'reusable_workers', return_value=[]),
+                mock.patch.object(roll.registry, 'prepare', return_value={'dispatch_id': 'disp_paseo_1'}),
+                mock.patch.object(roll.dispatch_flow, 'launch', return_value={'state': 'failed', 'error': 'parent_agent_not_found'}),
+                mock.patch.object(roll.registry, 'record_host_claim', return_value={'dispatch_id': 'disp_cli_1'}),
+                mock.patch.object(roll.registry, 'supersede_preflight'),
+                mock.patch.object(roll, 'settle_claim'),
+                mock.patch.object(roll, 'cli', side_effect=fake_cli),
+            ):
+                res, code = roll.paseo(args, base_out, decision, task, 'Original brief', 'parent_missing', {}, judge=object())
+
+            self.assertEqual(code, 0)
+            self.assertTrue(res.get('launched'))
+            self.assertIn('## Output file (required by `--output`)', captured['cli_text'])
+            self.assertIn(str(out_file), captured['cli_text'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -992,9 +992,21 @@ def main() -> int:
 
 
 def dispatch(args) -> int:
+    notify_parent = getattr(args, "notify_parent", None) if args.command == "status" else None
     try:
         config = load_config()
-    except (OSError, json.JSONDecodeError, RuntimeError, ValueError) as exc:
+    except (DotUnavailable, OSError, json.JSONDecodeError, RuntimeError, ValueError) as exc:
+        err_msg = f"{type(exc).__name__}: {exc}"
+        if notify_parent:
+            _deliver_dot_notice(
+                notify_parent,
+                args.task_id,
+                "watcher_error",
+                err_msg,
+                title=getattr(args, "notify_title", None),
+                result_file=getattr(args, "notify_result", None),
+                recoverable=True,
+            )
         print(f"Status: blocked\n{exc}", file=sys.stderr)
         return EXIT_USAGE
     if args.command == "doctor":
@@ -1009,11 +1021,22 @@ def dispatch(args) -> int:
                 unpack_to=args.unpack_to,
                 apply_to=args.apply_to,
                 apply_manifest=args.apply_manifest,
-                notify_parent=getattr(args, "notify_parent", None),
+                notify_parent=notify_parent,
                 notify_title=getattr(args, "notify_title", None),
                 notify_result=getattr(args, "notify_result", None),
             )
-        except (OSError, RuntimeError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - watcher must notify parent on unexpected errors
+            err_msg = f"{type(exc).__name__}: {exc}"
+            if notify_parent:
+                _deliver_dot_notice(
+                    notify_parent,
+                    args.task_id,
+                    "watcher_error",
+                    err_msg,
+                    title=getattr(args, "notify_title", None),
+                    result_file=getattr(args, "notify_result", None),
+                    recoverable=True,
+                )
             print(f"FAILED reading the task: {exc}", file=sys.stderr)
             return EXIT_FAILED
     task_id = getattr(args, "task_id", None)

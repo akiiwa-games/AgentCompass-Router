@@ -1674,6 +1674,7 @@ def paseo(args, out, decision, task, text, parent, usage, judge=None):
         # The Paseo parent was not on the host, so this launch has no completion watcher. Rebuild the unwatched contract.
         cli_text, cli_out = _prepare_cli_launch(
             text, parent, out, 'Paseo does not know the parent agent (parent_agent_not_found)',
+            output_path=output_path,
         )
         res, code = cli(args, cli_out, decision['selected_bundle'], cli_text)
         settle_claim(claim_row, res, 'cli_not_launched', new_worker=bool(getattr(args, 'new_worker', False)))
