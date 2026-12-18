@@ -149,7 +149,7 @@ class StageTableTests(RecordCli):
                        '--can-wait-hours', '1', '--fast', '--task-id', 'id-1', '--score-timeout', '5', '--usage-cache', c,
                        '--file', T, '--apply-to', w, '--local-only', 'secrets', '--verbose', '--parent-id', PARENT,
                        '--parent-host', 'paseo'], None),
-                     (['roll', '--task', 'x', '--dry-run', '--no-score', '--workspace', w, '--apply-to', w], None),
+                     (['roll', '--task', 'x', '--dry-run', '--no-score', '--workspace', w], None),
                      (['roll', '--task', 'x', '--resume', 'agent-1', '--new-worker'], None),
                      (['roll', '--brief', T, '--dry-run', '--no-second-opinion'] + named + ['--trigger', 'workflow', '--specialty', 's',
                                                                        '--reason-category', 'other', '--accounts', 'codex'],

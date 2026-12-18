@@ -53,11 +53,15 @@ class CatalogueTests(unittest.TestCase):
         row = next(line for line in md.splitlines() if '`custom-model`' in line)
         self.assertIn('0.70~ | 0.80 | 0.60! | missing |', row)
 
-    def test_dot_takes_every_route_unless_the_work_is_local_or_visual(self):
+    def test_dot_takes_every_route_unless_local_or_visual_is_unsupported(self):
         policy = {'routes': {'custom-route': {}}}
         self.assertTrue(task_intake.dot_may_take('custom-route', {}, policy))
         self.assertFalse(task_intake.dot_may_take('custom-route', {'local_only': True}, policy))
-        self.assertFalse(task_intake.dot_may_take('custom-route', {'visual': True}, policy))
+        self.assertTrue(task_intake.dot_may_take('custom-route', {'visual': True}, policy))
+        self.assertFalse(task_intake.dot_may_take(
+            'custom-route', {'visual': True}, policy,
+            accounts={'models': {'dot': {'five_axis': {'image_input': {'status': 'no'}}}}},
+        ))
 
     def test_dispatch_cadence_uses_configured_account_and_threshold(self):
         now = datetime(2026, 10, 29, tzinfo=timezone.utc)
