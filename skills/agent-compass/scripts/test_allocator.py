@@ -271,8 +271,14 @@ class AllocatorTests(unittest.TestCase):
         self.assertFalse(task_intake.dot_may_take('exploration_forensics', {}, capabilities, {'local_only': True}))
         self.assertTrue(task_intake.dot_may_take('exploration_forensics', {'local_only': False}, capabilities, {'local_only': True}))
         self.assertFalse(task_intake.dot_may_take('exploration_forensics', {}, capabilities))
-        self.assertFalse(task_intake.dot_may_take('visual_analysis', {}, capabilities))
-        self.assertFalse(task_intake.dot_may_take('code_implementation', {'visual': True}, capabilities))
+        # Dot declares image_input support in accounts.json and its harness accepts visual work, so non-local visual
+        # work admits Dot (matching candidate_eval) unless local_only is set or the catalogue/harness rejects images.
+        self.assertTrue(task_intake.dot_may_take('visual_analysis', {}, capabilities))
+        self.assertTrue(task_intake.dot_may_take('code_implementation', {'visual': True}, capabilities))
+        self.assertFalse(task_intake.dot_may_take('visual_analysis', {'local_only': True}, capabilities))
+        no_image_accounts = {'models': {'dot': {'image_input': False}}}
+        self.assertFalse(task_intake.dot_may_take('visual_analysis', {}, capabilities, accounts=no_image_accounts))
+        self.assertFalse(task_intake.dot_may_take('code_implementation', {'visual': True}, capabilities, accounts=no_image_accounts))
         for kind in ('web_research', 'exploration_forensics'):
             opened = self.plan({'work_kind': kind, 'difficulty': 'hard', 'needs': {'local_only': False},
                                 'profile': self.profile(work_kind=kind, local_only=False)})
@@ -288,6 +294,33 @@ class AllocatorTests(unittest.TestCase):
             self.assertNotEqual(local['choice'], 'dot_text', kind)
         for difficulty in ('hard', 'coupled'):
             self.assertFalse(self.rows(self.plan({'work_kind': 'web_research', 'difficulty': difficulty}))['dot_text']['excluded'], difficulty)
+
+    def test_visual_task_probes_dot_health_before_planning(self):
+        # Rule (route_judge.plan_task, task_intake.dot_may_take): any non-local visual task that Dot can enter in
+        # candidate_eval must run the Dot /readyz probe first, so an unreachable Dot is excluded instead of selected.
+        import account_fleet
+        import route_judge
+        import usage_reading
+        probed = []
+
+        def fake_dot_down():
+            probed.append('probed')
+            return 'http://127.0.0.1:18100/readyz unreachable'
+
+        task = {'objective': 'inspect public screenshots', 'work_kind': 'visual_analysis', 'expected_hours': 0.5,
+                'needs': {'visual': True, 'local_only': False},
+                'profile': self.profile(work_kind='visual_analysis', needs_visual=True, local_only=False)}
+        with patch.object(route_judge, 'dot_unreachable', side_effect=fake_dot_down), \
+                patch.object(usage_reading, 'usage_snapshot', return_value=self.usage()), \
+                patch.object(account_fleet, 'load_accounts', return_value=account_fleet.reference_fleet_document()):
+            res, _ = route_judge.plan_task(
+                task,
+                argparse.Namespace(no_score=True, score=False, dry_run=True, usage_cache=None,
+                                   keep_whole=None, score_timeout=5),
+            )
+        self.assertEqual(probed, ['probed'])
+        self.assertTrue(self.rows(res)['dot_text']['excluded'])
+        self.assertNotEqual(res.get('choice'), 'dot_text')
 
     def test_short_window_deferral_and_wait_limits(self):
         usage = self.usage(claude=[('five_hour', 3, 1.0), ('seven_day', 60, 100), ('weekly_fable', 100, 100)], codex=[('usage', 1, 121)])

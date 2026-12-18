@@ -236,6 +236,34 @@ class FlagsAreNeverDropped(Plain):
         self.assertIn('chatgpt-web', out['warnings'][0])
         self.assertNotIn('this machine', out['warnings'][0])
 
+    def test_file_transfer_reflects_effective_transport_and_rejects_orphan_apply_to(self):
+        # Rule (roll.build_task): `--apply-to` without `--file` is rejected up front instead of setting
+        # `file_transfer=True`, and `--workspace` uses workspace transfer rather than `--file`, so combining
+        # `--workspace` with `--file` must not set `file_transfer=True` (which would wrongly exclude gemini-app).
+        import roll
+
+        def make_args(**overrides):
+            base = dict(hours=0.5, task_id='t-ft', brief=None, local_only=None, workspace=None,
+                        access=None, file=[], apply_to=None, fast=False, can_wait_hours=None)
+            base.update(overrides)
+            return argparse.Namespace(**base)
+
+        # Standalone `--apply-to` without `--file` raises a clear ValueError.
+        with self.assertRaises(ValueError) as caught:
+            roll.build_task(make_args(apply_to=str(self.root)), 'work', None)
+        self.assertIn('--file', str(caught.exception))
+
+        # `--file` without `--workspace` sets `needs.file_transfer = True`.
+        with_file = roll.build_task(make_args(file=[str(self.root / 'a.py')], apply_to=str(self.root)), 'work', None)
+        self.assertTrue((with_file.get('needs') or {}).get('file_transfer'))
+
+        # `--workspace` + `--file` uses workspace transfer, never sets `needs.file_transfer = True`.
+        with patch.object(roll.host_placement, 'canonical_dir', return_value=self.root), \
+                patch.object(roll.workspace_transfer, 'read', return_value={'dir': str(self.root)}), \
+                patch.object(roll.workspace_transfer, 'facts', return_value={'dir': str(self.root)}):
+            with_ws = roll.build_task(make_args(workspace=str(self.root), file=[str(self.root / 'a.py')]), 'work', None)
+        self.assertFalse((with_ws.get('needs') or {}).get('file_transfer'))
+
 
 class ExitCodes(Plain):
     """Finding 8: what `roll-reference.md` says about the exit code of each kind of answer is what the code does."""

@@ -136,7 +136,12 @@ def build_task(args, text, parent, said=None):
         # says is read once; the launch sends from the same reading (args._workspace_state).
         args._workspace_state = workspace_transfer.read(ws, defer=True)
         task['needs'] = {'workspace': workspace_transfer.facts(args._workspace_state, getattr(args, 'access', None))}
-    if getattr(args, 'file', None) or getattr(args, 'apply_to', None):
+    has_files = bool(getattr(args, 'file', None))
+    has_apply_to = bool(getattr(args, 'apply_to', None))
+    has_workspace = bool(getattr(args, 'workspace', None))
+    if has_apply_to and not has_files:
+        raise ValueError('--apply-to requires at least one --file (for work on a repository, use --workspace instead).')
+    if has_files and not has_workspace:
         task.setdefault('needs', {})['file_transfer'] = True
     if getattr(args, 'fast', False):
         task.setdefault('needs', {})['fast'] = True

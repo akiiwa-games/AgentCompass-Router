@@ -1079,7 +1079,11 @@ def plan_task(task, args, unavailable=None, bound_task=None):
                 'message': f'The effective local reroute policy retains the recent {guarded_bundle} route '
                            'while its adapter is healthy. Provide concrete local-runtime evidence or '
                            'continue the recorded route.'})
-    wants_dot = task_intake.dot_may_take(kind, needs, capabilities, task.get('profile') if isinstance(task.get('profile'), dict) else None)
+    wants_dot = task_intake.dot_may_take(
+        kind, needs, capabilities,
+        task.get('profile') if isinstance(task.get('profile'), dict) else None,
+        accounts=loaded_accounts,
+    )
     dot_down = dot_unreachable() if wants_dot and 'dot_text' not in unavailable else None
     if dot_down:
         unavailable.append('dot_text')
