@@ -132,11 +132,12 @@ def build_task(args, text, parent, said=None):
         if not local_only_reason:
             raise ValueError('--local-only requires a non-empty reason.')
         task['needs'] = {'local_only': True, 'local_only_reason': local_only_reason, 'local_only_by': '--local-only'}
-    elif getattr(args, 'workspace', None) and (ws := host_placement.canonical_dir(args.workspace)):
+    elif (ws := host_placement.canonical_dir(getattr(args, '_effective_workspace', None) or getattr(args, 'workspace', None))):
         # --workspace says where the work is, not that it must run here: a runner on a computer of its own may take it
         # when the workspace can reach it (workspace_transfer.transfer reads these facts in candidate_eval). What git
         # says is read once; the launch sends from the same reading (args._workspace_state).
-        args._workspace_state = workspace_transfer.read(ws, defer=True)
+        ref_workspaces = getattr(args, '_validated_ref_workspaces', None) or ()
+        args._workspace_state = workspace_transfer.read(ws, defer=True, ref_workspaces=ref_workspaces)
         task['needs'] = {'workspace': workspace_transfer.facts(args._workspace_state, getattr(args, 'access', None))}
     has_files = bool(getattr(args, 'file', None))
     has_apply_to = bool(getattr(args, 'apply_to', None))
@@ -809,16 +810,28 @@ def remote_workspace(args, decision, bundle, workspace, *, inferred=False):
             'chosen': workspace_transfer.transfer(abilities, found, writing)}
 
 
+def _transfer_ref_repos(state, working_tree=False):
+    """Build the `ref_repos` payload for `transfer_repo.push` / `write_plan` when `state` holds reference repos."""
+    if not state.get('ref_repos'):
+        return None
+    return [{'alias': r['alias'], 'workspace': r['dir'], 'commit': r['commit'],
+             'held_back': r['held_back'], 'working_tree': working_tree} for r in state['ref_repos']]
+
+
 def push_transfer(out, remote, provider):
     """For a `transfer` (workspace_transfer.transfer): push the commit's files that may leave this machine to the user's
     private transfer repository (transfer_repo.push) before the launch, and add what was pushed to the chosen transfer
     the launcher reads. Returns None, or the answer when nothing was pushed (and so nothing is launched)."""
     state, reads = remote['state'], remote['abilities']['transfer_repository']
     public_data.effect('transfer repository push')     # a branch on GitHub: a re-run would push another
+    working_tree = bool((remote.get('chosen') or {}).get('working_tree'))
+    include_diff = working_tree and not remote['writing']
     try:
         pushed = transfer_repo.push(state['dir'], state['commit'], state['held_back'], state['transfer']['repo'], reads,
                                     uuid.uuid4().hex[:16], returns=remote['writing'],
-                                    working_tree=bool((remote.get('chosen') or {}).get('working_tree')))
+                                    working_tree=working_tree, include_diff=include_diff,
+                                    ref_repos=_transfer_ref_repos(state, working_tree=working_tree),
+                                    alias=state.get('alias'))
     except transfer_repo.NoReturnBranch as exc:
         return dict(out, launched=False, dispatch_mode=provider, caller_action='check_error',
                     error='return_branch_missing', next=f'Nothing was launched or pushed: {exc}.')
@@ -1094,10 +1107,24 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
                        if working_tree else None)
             base_left = wt_left if isinstance(wt_left, dict) else state['transfer']['left_out']
             skipped = {**base_left, **workspace_transfer.form_set(state, reads['form'])}
-            entries = (transfer_repo.working_tree_listing(state['dir']) if working_tree
-                       else transfer_repo.listing(state['dir'], state['commit']))
-            executable = sorted(path for path, mode, *_ in entries
-                                if mode == '100755' and path in state['files'] and path not in skipped)
+            if state.get('ref_repos'):
+                executable = []
+                all_repos = [{'alias': state['alias'], 'dir': state['dir'], 'commit': state['commit'], 'files': state['files']},
+                             *state['ref_repos']]
+                for r in all_repos:
+                    r_entries = (transfer_repo.working_tree_listing(r['dir']) if working_tree
+                                 else transfer_repo.listing(r['dir'], r['commit']))
+                    prefix = f"{r['alias']}/"
+                    for path, mode, *_ in r_entries:
+                        mounted = f'{prefix}{path}'
+                        if mode == '100755' and path in r['files'] and mounted not in skipped:
+                            executable.append(mounted)
+                executable.sort()
+            else:
+                entries = (transfer_repo.working_tree_listing(state['dir']) if working_tree
+                           else transfer_repo.listing(state['dir'], state['commit']))
+                executable = sorted(path for path, mode, *_ in entries
+                                    if mode == '100755' and path in state['files'] and path not in skipped)
             remote['chosen'] = dict(remote['chosen'], planned={'repo': state['transfer']['repo'],
                                                                'branch': transfer_repo.BRANCH_PREFIX + job,
                                                                'executable': executable})
@@ -1109,7 +1136,10 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
             transfer_plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
                                                      state['dir'], state['commit'], state['held_back'],
                                                      state['transfer']['repo'], reads, job, working_tree=working_tree,
-                                                     expected_digests=expected_digests)
+                                                     expected_digests=expected_digests,
+                                                     include_diff=(working_tree and not writing),
+                                                     ref_repos=_transfer_ref_repos(state, working_tree=working_tree),
+                                                     alias=state.get('alias'))
         text = text.rstrip() + '\n\n' + workspace_transfer.section(state, *plan)
         names, base_dir = workspace_transfer.packet(state, remote['chosen']), state['dir']
         out = dict(out, assumptions=[*out.get('assumptions', []), *workspace_transfer.said(state, *plan, remote['label'])],
@@ -1203,10 +1233,13 @@ def consult_reading(prompt_file, remote, before=''):
         # The push happens in the consultation's own command, right before it sends (transfer_repo.push_planned):
         # a consultation that is never run pushes nothing.
         job = uuid.uuid4().hex[:16]
+        working_tree = bool(chosen.get('working_tree'))
         plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
                                         state['dir'], state['commit'], state['held_back'], state['transfer']['repo'],
                                         abilities['transfer_repository'], job,
-                                        working_tree=bool(chosen.get('working_tree')))
+                                        working_tree=working_tree, include_diff=working_tree,
+                                        ref_repos=_transfer_ref_repos(state, working_tree=working_tree),
+                                        alias=state.get('alias'))
         chosen = dict(chosen, planned={'repo': state['transfer']['repo'],
                                        'branch': transfer_repo.BRANCH_PREFIX + job})
         given += ['--transfer-plan', str(plan)]
@@ -1306,7 +1339,7 @@ def send_second_opinion(args, found, decision, task, text, parent, parent_host, 
     before = second_opinion.SECTION
     given = ['--prompt', str(prompt_file), '--out', str(target)]
     if remote:
-        if (change := workspace_transfer.review_change(remote['state'])) is not None:
+        if not remote['state'].get('ref_repos') and (change := workspace_transfer.review_change(remote['state'])) is not None:
             before += '\n' + workspace_transfer.review_section(change, remote['chosen'])
         reading, chosen = consult_reading(prompt_file, remote, before)
         given += reading
@@ -2290,7 +2323,7 @@ def compact(result, status, detail_path):
 
 
 # Flags that describe one brief; a batch takes only the shared ones and each brief is rolled as written.
-BATCH_ONLY_ALONE = ('task_id', 'title', 'hours', 'can_wait_hours', 'local_only', 'keep_whole', 'output', 'file', 'apply_to', 'provider', 'account',
+BATCH_ONLY_ALONE = ('task_id', 'title', 'hours', 'can_wait_hours', 'local_only', 'keep_whole', 'output', 'file', 'apply_to', 'ref_workspace', 'provider', 'account',
                     'model', 'effort', 'basis', 'resume')
 
 
@@ -2537,6 +2570,68 @@ def _run(args, judge):
             'next': f'Nothing was launched: {exc}',
         }, 1)
     try:
+        ref_workspaces = host_placement.validate_ref_workspaces(getattr(args, 'ref_workspace', None))
+    except host_placement.InvalidWorkspace as exc:
+        return ({
+            'stage': 'roll',
+            'launched': False,
+            'dispatch_mode': 'none',
+            'caller_action': 'check_error',
+            'error': 'invalid_ref_workspace',
+            'ref_workspace': list(getattr(args, 'ref_workspace', None) or []),
+            'next': f'Nothing was launched: {exc}',
+        }, 1)
+    if ref_workspaces:
+        if getattr(args, 'access', None) == 'write':
+            return ({
+                'stage': 'roll',
+                'launched': False,
+                'dispatch_mode': 'none',
+                'caller_action': 'check_error',
+                'error': 'ref_workspace_requires_readonly',
+                'ref_workspace': ref_workspaces,
+                'next': 'Nothing was launched: --ref-workspace is for read-only tasks only and cannot be combined with --access write.',
+            }, 1)
+        for ref_dir in ref_workspaces:
+            if host_placement.is_p4_directory(ref_dir):
+                return ({
+                    'stage': 'roll',
+                    'launched': False,
+                    'dispatch_mode': 'none',
+                    'caller_action': 'check_error',
+                    'error': 'invalid_ref_workspace',
+                    'ref_workspace': ref_workspaces,
+                    'next': f'Nothing was launched: --ref-workspace {ref_dir} is inside a Perforce workspace; only pure Git repositories are supported.',
+                }, 1)
+            ref_top, _ = workspace_transfer.resolve_git_toplevel(ref_dir)
+            if not ref_top or host_placement.is_p4_directory(ref_top):
+                return ({
+                    'stage': 'roll',
+                    'launched': False,
+                    'dispatch_mode': 'none',
+                    'caller_action': 'check_error',
+                    'error': 'invalid_ref_workspace',
+                    'ref_workspace': ref_workspaces,
+                    'next': f'Nothing was launched: --ref-workspace {ref_dir} is not a pure Git repository.',
+                }, 1)
+        if not canonical_ws:
+            cwd_canon = host_placement.canonical_dir(host_placement.parent_cwd())
+            cwd_top, _ = (workspace_transfer.resolve_git_toplevel(cwd_canon)
+                          if cwd_canon and not host_placement.is_p4_directory(cwd_canon) else (None, None))
+            if not cwd_top or host_placement.is_p4_directory(cwd_top):
+                return ({
+                    'stage': 'roll',
+                    'launched': False,
+                    'dispatch_mode': 'none',
+                    'caller_action': 'check_error',
+                    'error': 'invalid_ref_workspace',
+                    'ref_workspace': ref_workspaces,
+                    'next': 'Nothing was launched: --ref-workspace requires --workspace <dir> (or running inside a pure Git repository).',
+                }, 1)
+            canonical_ws = cwd_canon
+            args._effective_workspace = cwd_canon
+    args._validated_ref_workspaces = ref_workspaces
+    try:
         output_path = host_placement.validate_output_path(getattr(args, 'output', None))
     except host_placement.InvalidOutputPath as exc:
         return ({
@@ -2736,6 +2831,12 @@ def _run(args, judge):
         out.setdefault('assumptions', []).append(
             'The task profile notes high urgency without wants_fast: fast mode uses task_profile.wants_fast or --fast, '
             'and is enabled only when quota allows.')
+    if ref_workspaces and workspace_transfer.writes({'access': getattr(args, 'access', None)}, decision.get('task_profile')):
+        return dict(out, launched=False, dispatch_mode='none', caller_action='check_error',
+                    error='ref_workspace_requires_readonly', ref_workspace=ref_workspaces,
+                    next='Nothing was launched: --ref-workspace is only supported for read-only tasks, but this task '
+                         'was classified as write access. Omit --ref-workspace for write tasks, or pass --access '
+                         'read-only if it only inspects files.'), 1
     if args.dry_run:
         return dry_run_answer(out, args, decision, canonical_ws), 0
     bundle = decision.get('selected_bundle') or {}

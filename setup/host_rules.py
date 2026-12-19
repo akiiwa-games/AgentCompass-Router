@@ -91,8 +91,9 @@ Cross-project rules for agents that can delegate work through the AgentCompass r
 2. Dispatch only with `@@AGENTCOMPASS@@ roll --task "<assignment>"` (or `--brief <file>`, one brief per independent task). Never call `create_agent`, `Agent`/`Task`, `spawn_agent` or `invoke_subagent` directly. A host's built-in tool agent is tool use, not a dispatch: in Claude Code `web-fetch` (reads a web page), `statusline-setup` (what `/statusline` runs) and `claude-code-guide` (answers questions about Claude Code). Codex and Antigravity have none; `Explore`, `Plan`, `general-purpose` and every other agent type are dispatches.
 3. Read the result's `status` and do exactly `next_action` (if awaiting a notification, end your turn; never poll in a shell).
 4. Never pick a model or effort yourself; the router does.
-5. Before dispatching, load the `agent-compass` skill and read its dispatch rules (`@@DISPATCH_RULES@@`): named models, re-rolls, worker continuation, permission modes, the gate, parent messaging.
-6. A worker asks its parent through a real message, never a UI question tool; the contract at the end of its brief says how it reports.
+5. Single- or multi-repo Git code reviews and edits (including uncommitted changes) go through `--workspace <dir>` (and repeatable `--ref-workspace <dir>` for extra read-only Git repos), packaged over the private transfer repository for remote runners — never add `--local-only` for ordinary Git repo work or for saving reports via `--output` / `_tmp/`.
+6. Before dispatching, load the `agent-compass` skill and read its dispatch rules (`@@DISPATCH_RULES@@`): named models, re-rolls, worker continuation, permission modes, the gate, parent messaging.
+7. A worker asks its parent through a real message, never a UI question tool; the contract at the end of its brief says how it reports.
 @@PERSONAL_DISPATCH_LINE@@
 
 ## 3. Large files, tables and logs
@@ -107,7 +108,9 @@ DEFAULT_DAEMON_APPEND = (
     "(Claude Code's built-in tool agents web-fetch, statusline-setup and claude-code-guide are tool use, not dispatch); "
     "read the result's status and do exactly next_action (if awaiting a notification, end your turn; never poll in a shell); "
     "never pick a model or effort yourself. "
-    "For public web/doc research saved to disk, use --output <path> (Gemini Web Task and Dot write it natively; never add --local-only just to save output). "
+    "For public web/doc research saved to disk, use --output <path> (Gemini Web Task and Dot write it natively); "
+    "for single- or multi-repo Git code reviews/edits (including uncommitted changes), pass --workspace <dir> "
+    "(and --ref-workspace <dir> for extra read-only Git repos) so remote runners receive the packaged snapshot — never add --local-only for Git repo work or --output/_tmp/. "
     "Before dispatching, load the agent-compass skill and read @@DISPATCH_RULES@@.@@PERSONAL_DISPATCH_SENTENCE@@ "
     "A worker asks its parent through a real message, never a UI question tool; the contract at the end of its brief says how it reports."
 )

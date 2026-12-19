@@ -151,6 +151,7 @@ class StageTableTests(RecordCli):
                        '--parent-host', 'paseo'], None),
                      (['roll', '--task', 'x', '--dry-run', '--no-score', '--workspace', w,
                        '--output', str(self.directory / 'report.md')], None),
+                     (['roll', '--task', 'x', '--dry-run', '--ref-workspace', w], None),
                      (['roll', '--task', 'x', '--resume', 'agent-1', '--new-worker'], None),
                      (['roll', '--brief', T, '--dry-run', '--no-second-opinion'] + named + ['--trigger', 'workflow', '--specialty', 's',
                                                                        '--reason-category', 'other', '--accounts', 'codex'],

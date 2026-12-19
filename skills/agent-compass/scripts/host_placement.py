@@ -269,26 +269,70 @@ def canonical_dir(raw_dir):
     return os.path.normcase(os.path.normpath(str(resolved)))
 
 
-def validate_workspace(raw_dir):
-    """Validate `--workspace` once before classification, allocation or launch; return canonical_dir."""
+_P4_MARKERS = ('.p4config', 'p4config', '.p4ignore', '.p4root')
+
+
+def is_p4_directory(cwd):
+    """True when `cwd` (or an ancestor) carries Perforce workspace markers or sits under P4ROOT."""
+    if not cwd:
+        return False
+    path = Path(cwd)
+    p4root = (os.environ.get('P4ROOT') or '').strip()
+    if p4root:
+        try:
+            root_norm = os.path.normcase(os.path.normpath(str(Path(p4root).resolve(strict=False))))
+            cwd_norm = os.path.normcase(os.path.normpath(str(path.resolve(strict=False))))
+            if cwd_norm == root_norm or cwd_norm.startswith(root_norm + os.sep):
+                return True
+        except OSError:
+            pass
+    markers = list(_P4_MARKERS)
+    p4cfg = (os.environ.get('P4CONFIG') or '').strip()
+    if p4cfg and p4cfg not in markers:
+        markers.append(p4cfg)
+    for ancestor in (path, *path.parents):
+        for marker in markers:
+            try:
+                if (ancestor / marker).exists():
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def validate_workspace(raw_dir, flag='--workspace'):
+    """Validate `--workspace` (or `--ref-workspace`) once before classification, allocation or launch; return canonical_dir."""
     if raw_dir is None:
         return None
     if not isinstance(raw_dir, str) or not raw_dir.strip():
-        raise InvalidWorkspace(raw_dir, '--workspace requires an existing directory path.')
+        raise InvalidWorkspace(raw_dir, f'{flag} requires an existing directory path.')
     raw_text = raw_dir.strip()
     candidate = Path(raw_text).expanduser()
     try:
         exists = candidate.exists()
         is_dir = candidate.is_dir()
     except OSError as exc:
-        raise InvalidWorkspace(raw_dir, f'--workspace path could not be accessed ({raw_text}): {exc}') from exc
+        raise InvalidWorkspace(raw_dir, f'{flag} path could not be accessed ({raw_text}): {exc}') from exc
     if not is_dir:
         if exists:
-            raise InvalidWorkspace(raw_dir, f'--workspace must be an existing directory, not a file: {raw_text}')
-        hint = (' (--workspace takes a directory path, never a host workspace ID such as wks_...)'
+            raise InvalidWorkspace(raw_dir, f'{flag} must be an existing directory, not a file: {raw_text}')
+        hint = (f' ({flag} takes a directory path, never a host workspace ID such as wks_...)'
                 if raw_text.startswith('wks_') else '')
-        raise InvalidWorkspace(raw_dir, f'--workspace directory does not exist: {raw_text}{hint}')
+        raise InvalidWorkspace(raw_dir, f'{flag} directory does not exist: {raw_text}{hint}')
     return canonical_dir(candidate)
+
+
+def validate_ref_workspaces(raw_dirs):
+    """Validate repeatable `--ref-workspace <dir>` values; return deduplicated canonical directory list."""
+    if not raw_dirs:
+        return []
+    out, seen = [], set()
+    for raw in raw_dirs:
+        canon = validate_workspace(raw, flag='--ref-workspace')
+        if canon and canon not in seen:
+            seen.add(canon)
+            out.append(canon)
+    return out
 
 
 class InvalidOutputPath(ValueError):
