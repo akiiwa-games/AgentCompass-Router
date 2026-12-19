@@ -32,7 +32,8 @@ fit        = sum_a w_a * (min(z_a, c_a) - t1_a) / sum_a w_a   (in panel standard
 targets    = t1: panel minimum, t2: panel median, t3: panel maximum (measured or interpolated High values of the panel's members; the anchor claude-opus-5-5 at High is z = 0.0, the origin)
 cap c_a    = t_a at demand levels 1 and 2; ceiling_a at level 3 (the highest measured or interpolated High value of any
              catalogued model, never an estimate, converted or manual value)
-continuity = max positive (t3 - t2) among highest-demand categories when coupling in ("medium", "high") and resuming its worker, else 0
+D          = sum_a w_a * (t3_a - t2_a) / sum_a w_a  (same active categories as fit)
+continuity = D when coupling in ("medium", "high") and resuming its worker, else 0
 score N    = fit + continuity + boost - quota_cost
 ```
 
@@ -49,7 +50,7 @@ maximum measured or interpolated High value (owner, 2026-11-18; a category value
 that does not give `t1 < t2 < t3` is a build error). The anchor is the origin of `z`, not a level: it is level 3 only on a facet where it
 is the panel's best. A value above `t3` is a level above 3, extrapolated by `t3 - t2` and shown as that number; the manual scores
 (`agentcompass score set`, the Scoring page) speak this scale. `tool_operation.responsiveness` at demand level 3 asks what level 2
-asks, the panel median: a level-3 task adds image recognition, not more responsiveness. `continuity` is `t3 - t2`. A model's category scores are panel standard scores (`z`)
+asks, the panel median: a level-3 task adds image recognition, not more responsiveness. Each category's `continuity` supplies its own `t3 - t2` to D. A model's category scores are panel standard scores (`z`)
 from public cited boards; a facet a model lacks is estimated from its same-series sibling (same declared size) or its
 `arena.ai` Overall tier fit, and a small row's facet that has neither from its larger model (its own gap for the same
 version, else the fleet's size step, used only where the measured pairs agree in direction; an ability value never above the
@@ -78,8 +79,26 @@ that provider (the rule in [router-internals.md](../skills/agent-compass/referen
 every `provider_names` declaration must agree with the saved models.dev listings, and a listing of a maker's default name
 on a provider that declares nothing must be the default's row or repeat the name, and a `community` declaration of
 another row on a listing that only repeats the name is refused (`declaration_violations`), counted on each run as listings
-under a default, under a provider's declaration and under neither. `quota_cost` is the pace-based quota economy (owner decision `d-c1524c5aa2`): each window's cost is `max(0, u_end - e_end) * step_sd`, where `u_end` is the window's used share after this task's spend, `e_end` is the recovery line's elapsed fraction at task end (`elapsed / period`; `0` for non-resetting allowances), and `step_sd` is one demand level (`t3 - t2`, demand-weighted on the same weights as `fit`, in panel SDs). A window is priced on its own clock and used share alone: at or below the recovery line (`u_end <= e_end`) its cost is `0`, and above the line cost rises linearly up to at most one demand level (`step_sd`). A multi-window candidate pays its most expensive window once. Equal net scores
-`N` go to the candidate that starts sooner (shorter wait before reset), then the one whose account is declared
+under a default, under a provider's declaration and under neither.
+
+**Quota economy** (decision `d-be893564ab`). Each window charges `Q = D × H × B` in the same panel SDs as fit.
+Only the largest Q counts. The task pays for its own resource use, not an outstanding debt shared by every model.
+
+- At the start of a segment let `t` be the fraction of the period left and `a` the fraction of quota left
+  (after in-flight reservations). Pressure `H = (t / (t + a))²` is 1 at exhaustion. At steady pace it is 1/4;
+  at fixed positive t it rises strictly and convexly with usage. Even unused room below the line has a price.
+  A clock starting on first use ignores prior waits. Non-resetting balances and free rolling seats have t = 1.
+- `B = S / (S + S0)`, where S is the candidate's task spend after effort duration, context, fast mode and the
+  window's quota weight, before display rounding. S0 is the task's **base** hours times the public panel anchor's
+  `usd_per_hour` at unit weight. Both are quota-equivalent dollars. When a rolling cadence is the only quota,
+  both are instead one dispatch, charged instantly. Zero draw costs nothing; no finite draw costs more than D.
+- For uniform burn across a reset, split S and S0 by the same time fractions. B stays fixed; H is the
+  time-weighted mean of the first segment and all fresh segments. Account pools average member pressure
+  before multiplying by B (see [Account pools](../skills/agent-compass/references/router-internals.md#2-how-the-allocator-scores-candidates)).
+  `step_sd`, `health_factor`, `burn_factor` and `reference_spend` explain the window cost. `quota_price` is
+  Q per unit of draw, quoted at the zero-draw limit in the live overview. Pace excess remains diagnostic.
+
+Equal net scores `N` go to the candidate that starts sooner (shorter wait before reset), then the one whose account is declared
 `unmetered` or `unlimited` (a `cadence` such an account carries is already priced in `N`; a metered API account is not one),
 then the larger pace slack (`e_start - u_start` before the task starts, so lagging windows under the recovery line are spent before they reset),
 then finishes sooner, then spends fewer list-price USD,
@@ -283,7 +302,7 @@ The tray icon displays a status dot: **green** when core usage collection and al
   - **Dry-Run Simulator**: Test any task description or preset with custom hours, `local_only`, and `needs_visual` flags using `allocator.plan` without writing to the ledger.
   - **Ledger Replay**: Browse the last 30 router decisions and click any entry to replay its historical parameters against current live quota windows.
   - **Decision film** (`decision_theatre.py`): Replays a decision step by step (`task → kind → routes → ranking → five-axis radar`) comparing the winner against the best-ranked other model (routes of the same model share axis scores).
-  - **Quota line** (`quota_line.py`): Plots up to four windows on their own reset clocks (the chosen window first, then sibling and remaining windows): the straight recovery line `C × elapsed / period`, actual usage up to now (**Used first** under the line, **Held back** over it; solid where readings were recorded in the current period, dotted when fitted; display-only and never read by the router's economics), the chosen task's projected spend up to the reset edge, and the closing pace line to reset. Simulations and snapshots without a saved block derive it via `ledger_snapshot.with_quota_line` from `decision.system.quota_windows` and candidate `economy`; malformed fields degrade gracefully without blocking the rest of the decision.
+  - **Quota line** (`quota_line.py`): Plots up to four windows on their own reset clocks (the chosen window first, then sibling and remaining windows): the straight recovery line `C × elapsed / period`, actual usage up to now (**On or below pace** at or under the line, **Ahead of pace** over it; solid where readings were recorded in the current period, dotted when fitted; display-only and never read by the router's economics), the chosen task's projected spend up to the reset edge, and the closing pace line to reset. Simulations and snapshots without a saved block derive it via `ledger_snapshot.with_quota_line` from `decision.system.quota_windows` and candidate `economy`; malformed fields degrade gracefully without blocking the rest of the decision.
   - **Radar Comparison**: Switch between **Decision Score (5D)** (the winner against the best-ranked other model on creativity (`creativity`), coding, aesthetics, tool operation, and quota economy, mapped to `0..1` shares `(min(z, t3) - t1) / (t3 - t1)`) and **Model DNA (5D)** (any two models on the same five axes from their static profiles; quota economy there is price economy `1 − usd_per_hour / max_usd_per_hour`, not live quota). Each model is a sheet of tinted glass inside a hairline frame of full scale, and the chart shows the two models' five values and nothing else. Hovering any vertex shows the formula and raw values; in a decision, a category the task demands at level 3 also shows its score above the anchor and the level-3 cap (the ceiling, with the model that sets it), since the spoke stops at the panel's best.
 - **Account Quotas & In-Flight Tasks**:
   - Live status badges (`Ready`, `Paused`, `Plugin Disabled`, `Out of auto routing`), remaining percentage and API-equivalent USD per window, 3h/24h burn rates, reset countdowns, one-click quota refresh (the affected card shows **Refreshing…**, then **Refresh failed** when the read was tried and did not succeed, or the collector's own state when it is waiting, such as a rate-limit cooldown or a Gemini app bridge that is not running; hover for the reason and the next step), and active worker sessions with their cumulative uncompressed context against the configured context rotation threshold (`rotate_after_carried_tokens`, set in the tray).

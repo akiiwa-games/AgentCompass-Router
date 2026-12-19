@@ -5,8 +5,7 @@ The rules these tests assert (router-internals.md, Account pools):
   R1 each counted member is one subscription's window with its own used share and reset;
   R2 balanced: the work is split evenly over the serving members (known, quota left; all known ones when none has),
      an owner assumption and not a measurement;
-  R3 no new formula: each member's term is quota_economy's own on its C, U, e, reset and share; the pool's term is their
-     sum, its price and need the members' mean;
+  R3 the fixed population's mean health multiplies the task's burn once; actual draws still split by room;
   R4 gates read the members: the pool is exhausted only when every member is, its wait is the earliest member reset
      that restores capacity for the work, its full capacity the members' sum; members in step give today's figures;
   R5 what is not known is not capacity: an unread member, or one with no reset, adds nothing and takes no share.
@@ -87,18 +86,16 @@ def economy(step_sd=STEP_SD):
     """Pace-based economy with a fixed one-level step scale."""
     econ = object.__new__(quota_economy.FiveAxisEconomy)
     econ.step_sd = step_sd
+    econ.reference_spend = 40.0
     return econ
 
 
 def term(state, spend=40.0, hours=2.0, econ=None):
-    """(cost, price, need) of `spend` on a window state, as apply_five_axis_economy's eval_windows composes them:
-    each serving member's pace cost at its share, share-weighted (R3)."""
+    """Read the production aggregator, not a second implementation of it."""
     econ = econ or economy()
     recs = econ.member_records(W, state, CAP, spend)
-    gots = [econ.window_cost(W, rec, spend * share, hours) for _, rec, share in recs]
-    return (sum(g['cost'] * r[2] for g, r in zip(gots, recs)),
-            sum(g['quota_price'] * r[2] for g, r in zip(gots, recs)),
-            sum(g['over_start'] * r[2] for g, r in zip(gots, recs)))
+    price, _ = econ.price_window(W[1], recs, spend, hours)
+    return price['cost'], price['quota_price'], price['need_start']
 
 
 GATE_FIELDS = ('known', 'full', 'remaining', 'target_remaining', 'reset_hours', 'end_hours', 'stale')
@@ -203,21 +200,19 @@ class OrderTests(unittest.TestCase):
 
 
 class MonotoneTests(unittest.TestCase):
+    def test_spending_more_cannot_dilute_a_nearly_empty_members_cost(self):
+        # 10 and 80 left per 100. The first member hits its limit; the second takes all extra work.
+        pool = pool_state([(90, .6 * 168), (20, .6 * 168)])
+        small, large = (term(pool, pct * CAP, hours=.25)[0] for pct in (.20, .30))
+        self.assertGreater(large, small)
+
     SPEND = 40.0        # $40 of a $1000 window: an equal share is 2% of one account
     USED = [*range(0, 98, 2), 98, 98.5, 99, 99.5, 99.9, 99.99, 100]
     OTHERS = ((0.0, 146.0), (40.0, 60.0), (90.0, 30.0), (99.0, 100.0), (100.0, 146.0))
 
-    def test_cost_is_non_decreasing_in_each_members_used_share_while_it_has_room_for_its_equal_share(self):
-        # Quota cost non-decreasing in used share (AGENTS.md), member by member, the other fixed, for several states of
-        # the other member and several resets (review round 3 (4)), for as long as the member has room for its equal
-        # share of the work (quota_pools.shares: by room). Past that point it carries only its last dollars, and each
-        # member's need is read from its own window, not from the pool's demand the split moves onto the others, so
-        # the cost may fall (router-internals.md, Account pools: the limit the owner left open, report Round 3).
+    def test_member_use_cannot_reduce_cost_even_past_the_equal_share_limit(self):
         for other in self.OTHERS:
-            other_room = max(0.0, 100.0 - other[0])
-            req_pct = 100.0 * self.SPEND / CAP
-            member_need = max(req_pct / 2, req_pct - other_room)
-            used = [u for u in self.USED if u <= 100.0 - member_need + 1e-9]
+            used = self.USED
             for hours in (10.0, 30.0, 146.0):
                 with self.subTest(other=other, hours=hours):
                     costs = [term(pool_state([(u, hours), other]), self.SPEND)[0] for u in used]
@@ -225,9 +220,7 @@ class MonotoneTests(unittest.TestCase):
                         self.assertGreaterEqual(high, low - 1e-12)
 
     def test_a_member_at_100_percent_is_the_limit_of_one_near_it_and_takes_no_share(self):
-        # (b) no jump at 100%: as a member's room shrinks to 0 it carries only that room, so the pool's term tends to
-        # its term at 100% (the gap shrinks with the room: at most the top price times the room); (c) a member at 100%
-        # takes no share and the pool is the others (shares: none above a member's room).
+        # Empty members take no work, but their lost capacity stays in the pool's pressure.
         for other in ((40.0, 60.0), (0.0, 146.0)):
             with self.subTest(other=other):
                 full = term(pool_state([(100.0, 30.0), other]), self.SPEND)[0]
@@ -254,10 +247,7 @@ class MonotoneTests(unittest.TestCase):
         self.assertEqual({m['position']: round(share, 9) for m, _, share in recs}, {k: round(s, 9) for k, s in split.items()})
 
     def test_unused_quota_nearer_its_reset_makes_the_term_no_larger(self):
-        # Derived from quota_economy: at the same use, a later point of the period (larger elapsed fraction e) gives a
-        # need tail that is no larger (five_axis_need_tail falls toward the reset), the price is a positive combination
-        # of tails and the cost its integral over the same spend; the other member's term is unchanged. So of two pools
-        # that differ only in one member's reset (the task ends before it), the nearer one's term is not larger.
+        # At fixed remaining quota, less time to reset reduces H; B and the other member are unchanged.
         other = (55.0, 80.0)
         for used in (0.0, 20.0, 60.0):
             with self.subTest(used=used):
@@ -282,10 +272,10 @@ class UnknownAndEmptyMemberTests(unittest.TestCase):
     def test_a_member_at_zero_takes_no_share(self):
         # R2: a member with nothing left serves none of the work; the others carry all of it.
         pool = pool_state([(100.0, 30.0), (40.0, 90.0)])
+        recs = economy().member_records(W, pool, CAP, 40.0)
+        self.assertEqual([share for _, _, share in recs], [0.0, 1.0])
+        self.assertGreater(term(pool)[0], term(single_state(40.0, 90.0))[0])
         self.assertEqual([m['position'] for m, _ in quota_pools.shares(pool, 4.0)], [2])
-        _, rec, share = economy().member_records(W, pool, CAP, 40.0)[0]
-        self.assertEqual(share, 1.0)
-        self.assertAlmostEqual(term(pool)[0], term(single_state(40.0, 90.0))[0], places=12)
         drawn = quota_pools._draw(pool, 20.0, CAP)
         self.assertEqual([m['remaining'] for m in drawn], [0.0, 40.0])
 

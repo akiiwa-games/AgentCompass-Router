@@ -154,10 +154,10 @@ class BalanceEconomy(unittest.TestCase):
     def test_need_rises_as_remaining_room_shrinks(self):
         _state, tight = self._recovery(20)
         _state, open_ = self._recovery(80)
-        tight_cost = quota_economy.five_axis_pace_cost(tight, 10.0, 1.0, 0.5)['cost']
-        open_cost = quota_economy.five_axis_pace_cost(open_, 10.0, 1.0, 0.5)['cost']
+        tight_cost = quota_economy.five_axis_pace_cost(tight, 10.0, 1.0, 0.5, reference_spend=10.0)['cost']
+        open_cost = quota_economy.five_axis_pace_cost(open_, 10.0, 1.0, 0.5, reference_spend=10.0)['cost']
         self.assertGreater(tight_cost, 0.0)
-        self.assertGreaterEqual(tight_cost, open_cost)
+        self.assertGreater(tight_cost, open_cost)
 
 
 class UncappedRouting(unittest.TestCase):

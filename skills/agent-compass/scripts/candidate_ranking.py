@@ -13,13 +13,12 @@ import quota_economy
 
 
 def five_axis_order(candidate):
-    """Lexicographic order on the five-axis path (owner decisions d-e990011be6, d-c1524c5aa2), in tuple order:
-    1. Net score N = F + continuity + boost - pace_cost descending (exact float, never rounded)
+    """Lexicographic order on the five-axis path (owner decisions d-e990011be6, d-be893564ab), in tuple order:
+    1. Net score N = F + continuity + boost - quota_cost descending (exact float, never rounded)
     2. Wait before the start ascending (a candidate that waits for a reset trails one that starts now at equal N)
     3. A route whose account is declared `unmetered` or `unlimited` before any other (owner decision d-e990011be6,
        2026-12-07: at equal N and wait a subscription quota window is the allowance to keep).
-    4. Larger pace slack (`e_start - u_start` before the task starts) descending: among equal-N windows at or below the
-       recovery line, spend the window furthest behind pace first before it resets.
+    4. Larger binding-window pace slack (elapsed minus used share at start) descending.
     5. Faster completion time (wait_hours + expected_hours) ascending
     6. Fewer list-price USD spent ascending
     7. Demand-weighted category level descending (five_axis_level), then sibling harness place ascending."""

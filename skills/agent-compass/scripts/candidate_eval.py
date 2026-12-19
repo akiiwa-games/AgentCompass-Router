@@ -960,6 +960,7 @@ def evaluate_bundle(bundle, task, ctx):
             else:
                 exclude(f'data error: {err} (out of automatic routing; name the model to dispatch it)')
         result['_five_window_states'] = five_window_states
+        result['_five_window_spend'] = step_usd  # price before display rounding, as for fast variants
         result['_five_econ_hours'] = econ_hours
         result['_five_chain_hours'] = econ_chain_hours
         result['_five_context_burn'] = context_burn
@@ -1229,5 +1230,5 @@ def evaluate_bundle(bundle, task, ctx):
     result['components'].update({'fit': round(fit, 3), 'continuity': 0.0})
     if action == 'resume' and task['coupling'] in ('medium', 'high'):
         # a related task (--resume or an auto-matched continuation of the same chain) continues its worker: one demand level's worth
-        result['components']['continuity'] = round(task['five_axis_continuity'], 4)
+        result['components']['continuity'] = task['five_axis_continuity']
     return result

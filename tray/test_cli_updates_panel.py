@@ -368,7 +368,7 @@ class PanelTests(unittest.TestCase):
         with mock.patch.dict('os.environ', {user_scores.ENV_VAR: str(local_scores)}), \
                 mock.patch.object(router_data, 'live_economy_windows', return_value=[
                     {'label': 'claude/weekly', 'used_usd': 80.0, 'capacity_usd': 400.0,
-                     'recovery_line_usd': 150.0, 'need_probability': 0.35, 'quota_price': 0.0085}]):
+                     'recovery_line_usd': 150.0, 'need_probability': 0.35, 'health_factor': 0.35}]):
             panel = self.open()
             panel.show_setting('strategy')
             panel.toggle_reference()
@@ -383,7 +383,7 @@ class PanelTests(unittest.TestCase):
             z_header = next(w for w in panel.categories_grid.grid_slaves(row=0) if w.cget('text') == '面板目标 (z)')
             self.assertIn('面板标准分 z', z_header._tooltip_text)
             self.assertIn('claude/weekly', panel.economy_label.cget('text'))
-            self.assertIn('max(0, u_end − e_end)', panel.economy_label._tooltip_text)
+            self.assertIn('D × H × B', panel.economy_label._tooltip_text)
 
             # Table cells carry plain levels only (no ✎ ◆ ~ markers).
             for iid in panel.scores_table.get_children():

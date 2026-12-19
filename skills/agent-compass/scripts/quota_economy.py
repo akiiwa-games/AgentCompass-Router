@@ -1,9 +1,11 @@
-"""Quota economy and pace pricing: usd rates, window recovery progress, and bounded pace cost."""
+"""Quota economy: window health × relative task burn on the same demand step as continuity."""
 
+import math
+
+import axis_scores
 import fast_modes
 import provider_inventory
 import quota_pools
-import axis_scores
 import worker_sessions
 
 
@@ -110,84 +112,49 @@ def five_axis_window_recovery(state, cap_usd):
             'period_hours': L, 'reset_hours': tau, 'unstarted': False}
 
 
-def five_axis_pace_cost(rec, spend_usd, task_hours, step_sd, *, start_offset_hours=0.0):
-    """Pace-based quota cost for one window record (owner decision d-c1524c5aa2):
-    cost = over * step_sd, where `over = max(0, u_end - e_end)` is how far the window's used share `u_end` runs ahead
-    of its recovery-line elapsed fraction `e_end` once this task's spend lands, and `step_sd` is one demand level
-    (`t3 - t2` in panel SDs, `task['five_axis_continuity']`).
+def health_factor(time_left, room):
+    """Convex pressure in used share at a fixed time: square the time share of (time + quota) left.
+    Both inputs are fractions, not hours or money. A spent window waiting for renewal is exhausted."""
+    return (time_left / (time_left + room)) ** 2 if room > 0 else 1.0
 
-    At or below the recovery line (`u_end <= e_end`), cost is 0 and `pace_slack = e_start - u_start` measures how far
-    behind pace the window sits (used as a tie-break so lagging windows are spent before they expire). Above the
-    recovery line, `over` rises linearly in used share up to 1.0 (cost capped at one demand level `step_sd`).
-    A task that crosses the window reset is split by time: the pre-reset segment ends at the reset (`e_end = 1.0`),
-    and each subsequent period starts fresh (`U = 0, e = 0`), weighted by time share.
 
-    Returns {'cost', 'over', 'over_start', 'over_end', 'pace_slack', 'quota_price', 'spend_before', 'spend_after'}."""
-    cap = float(rec['capacity_usd'])
-    used = max(0.0, float(rec['used_usd']))
-    spend = max(0.0, float(spend_usd))
-    step = max(0.0, float(step_sd or 0.0))
-    raw_hours = max(0.0, float(task_hours or 0.0))
-    hours = max(1e-9, raw_hours)
-    period = rec.get('period_hours')
-    tau = rec.get('reset_hours')
-    unstarted = bool(rec.get('unstarted'))
-    delay = 0.0 if unstarted else max(0.0, float(start_offset_hours or 0.0))
-    tau_at_start = None if tau is None or tau == float('inf') else max(0.0, float(tau) - delay)
-    if cap <= 0:
-        return {'cost': 0.0, 'over': 0.0, 'over_start': 0.0, 'over_end': 0.0, 'pace_slack': 0.0,
-                'quota_price': 0.0, 'spend_before': spend, 'spend_after': 0.0}
-
-    if period is None or tau_at_start is None or period <= 0:
-        e_start = 0.0
-        e_end_now = 0.0
-        crossing = False
-        before, after = spend, 0.0
+def five_axis_pace_cost(rec, spend_usd, task_hours, step_sd, *, reference_spend, start_offset_hours=0.0,
+                        share=1.0):
+    """Price the whole task at this member's health (d-be893564ab). Only the physical draw uses
+    `share`. The burn factor is common to the window. Clock and draw diagnostics retain their units."""
+    if reference_spend <= 0:
+        raise ValueError('Quota pricing requires a positive reference spend.')
+    spend = max(0.0, spend_usd)
+    draw = spend * share
+    hours = max(0.0, task_hours)
+    period = rec['period_hours']
+    used = min(1.0, rec['used_usd'] / rec['capacity_usd'])
+    delay = 0.0 if rec['unstarted'] else max(0.0, start_offset_hours)
+    # Non-resetting balances have no expiry discount. A rolling seat consumes one count instantly.
+    left = min(period, max(0.0, rec['reset_hours'] - delay)) if period else None
+    time_left = left / period if period else 1.0
+    pressure = health_factor(time_left, 1 - used)
+    slack = 1 - time_left - used
+    before = draw
+    if period and hours > left:
+        # Uniform burn: both S and S0 split in the same proportion. Every later segment starts
+        # with full quota and a full period, so even many resets need only a single weighted term.
+        first = left / hours
+        before = draw * first
+        pressure = pressure * first + health_factor(1.0, 1.0) * (1 - first)
+        tail = (hours - left) % period or period
+        end_used = draw * (tail / hours) / rec['capacity_usd']
+        end_elapsed = tail / period
     else:
-        e_start = 0.0 if unstarted else max(0.0, min(1.0, (period - tau_at_start) / period))
-        crossing = raw_hours > 0 and tau_at_start < hours - 1e-12
-        before = spend * (tau_at_start / hours) if crossing else spend
-        after = spend - before
-        run_now = tau_at_start if crossing else raw_hours
-        e_end_now = min(1.0, e_start + run_now / period)
-
-    u_start = min(1.0, used / cap)
-    u_end_now = min(1.0, (used + before) / cap)
-    over_start = max(0.0, u_start - e_start)
-    over_now = max(0.0, u_end_now - e_end_now)
-    # Window's current pace slack (before this candidate's own burn) so equal-N variants on the same window
-    # (e.g. plain vs +fast under the recovery line) tie on pace_slack and fall through to completion_hours.
-    pace_slack = e_start - u_start
-
-    if crossing and after > 0 and period and period > 0:
-        full_periods, tail_hours = divmod(hours - tau_at_start, period)
-        full_spend = spend * (period / hours)
-        tail_spend = spend * (tail_hours / hours)
-        # In a full renewed period, elapsed reaches 1.0 at the period end, so u_full - 1.0 <= 0 unless spend exceeds cap.
-        over_full = max(0.0, min(1.0, full_spend / cap) - 1.0)
-        e_tail = min(1.0, tail_hours / period)
-        u_tail = min(1.0, tail_spend / cap)
-        over_tail = max(0.0, u_tail - e_tail)
-        w_now = tau_at_start / hours
-        w_full = (full_periods * period) / hours
-        w_tail = tail_hours / hours
-        over = w_now * over_now + w_full * over_full + w_tail * over_tail
-        over_end = over_full if full_periods and tail_hours <= 1e-12 else over_tail
-    else:
-        over = over_now
-        over_end = over_now
-
-    cost = over * step
-    quota_price = (step / cap) if (over > 0.0 and cap > 0.0) else 0.0
+        end_used = used + draw / rec['capacity_usd']
+        end_elapsed = 1 - time_left + hours / period if period else 0.0
+    burn = spend / (spend + reference_spend)
     return {
-        'cost': cost,
-        'over': over,
-        'over_start': over_start,
-        'over_end': over_end,
-        'pace_slack': pace_slack,
-        'quota_price': quota_price,
-        'spend_before': before,
-        'spend_after': after,
+        'health_factor': pressure, 'burn_factor': burn,
+        'cost': step_sd * pressure * burn, 'quota_price': step_sd * pressure / (spend + reference_spend),
+        'pace_slack': slack, 'over_start': max(0.0, -slack),
+        'over_end': max(0.0, min(1.0, end_used) - end_elapsed),
+        'spend_before': before, 'spend_after': draw - before,
     }
 
 
@@ -198,31 +165,12 @@ FIVE_AXIS_DEMAND_GRID = tuple(
 )
 
 
-def five_axis_step_scale(demand, targets):
-    """One demand level (t3 - t2) on the task's own demand-weighted `fit` scale, in panel standard deviations."""
-    active = axis_scores.five_axis_targets(demand or {}, targets or {})
-    num, den = 0.0, 0
-    for axis, weight in (demand or {}).items():
-        if not weight or weight <= 0 or axis not in active:
-            continue
-        gap = ((targets or {}).get(axis) or {}).get('continuity')
-        if isinstance(gap, (int, float)) and gap > 0:
-            num += weight * float(gap)
-            den += weight
-    return num / den if den else 0.0
-
-
 class FiveAxisEconomy:
-    """Pace-based quota economy for one plan (owner decision d-c1524c5aa2).
-
-    Every window w = (quota source, window id) is priced solely on its own recovery clock and used share:
-    `cost = max(0, u_end - e_end) * step_sd`, where `step_sd` is one demand level (`t3 - t2`, demand-weighted to match
-    `five_axis_fit`). No other account's candidates, demand grid, value ladder, or arrival tail enters a window's cost."""
+    """A window's own health and the cost of one standard task, independent of the competing routes."""
 
     def __init__(self, pool, accounts, policy, task, extra=()):
-        targets = ((accounts or {}).get('_five_axis') or {}).get('targets') or {}
-        demand = (task or {}).get('five_axis_demand') or {}
-        self.step_sd = five_axis_step_scale(demand, targets) or max(0.0, float((task or {}).get('five_axis_continuity') or 0.0))
+        self.step_sd = task['five_axis_continuity']
+        self.reference_spend = task['hours'] * accounts['_five_axis']['anchor_usd_per_hour']
         self.entries = []
         self.points = {}
         for c in [*pool, *extra]:
@@ -250,27 +198,38 @@ class FiveAxisEconomy:
         st, cap = entry['states'][wid]
         return self.member_records((entry['qsrc'], wid), st, cap, entry['window_spend'][wid])
 
-    def record(self, wkey, st, cap, share=1.0):
-        """The window's recovery record (None when the window is unreadable)."""
-        return five_axis_window_recovery(st, cap)
-
     def member_records(self, wkey, st, cap, spend):
-        """[(state, record, share)] of the windows that serve `spend` of window `wkey`: the window itself (share 1), or
-        for a pool (`members`, quota_pools.pool_row) each member on its own window with its share of that spend by the
-        pool's balanced split (`quota_pools.shares`)."""
+        """Health has a fixed population, not a spend-dependent denominator. A depleted but
+        counted member still reflects lost capacity; its draw can be zero. Held members stay out."""
         if not st.get('members'):
-            rec = self.record(wkey, st, cap)
+            rec = five_axis_window_recovery(st, cap)
             return [] if rec is None else [(st, rec, 1.0)]
-        out = []
-        for m, share in quota_pools.shares(st, 100.0 * spend / cap if cap else None):
-            rec = self.record(wkey, m, cap, share)
-            if rec is not None:
-                out.append((m, rec, share))
-        return out
+        known = [m for m in st['members'] if m.get('known')]
+        serving = [m for m in known if not m.get('held')] or known
+        shares = {id(m): share for m, share in quota_pools.shares(st, 100.0 * spend / cap)}
+        return [(m, five_axis_window_recovery(m, cap), shares.get(id(m), 0.0)) for m in serving]
 
-    def window_cost(self, wkey, rec, spend, econ_hours, start_offset_hours=0.0):
-        """Pace cost of `spend` on window record `rec`."""
-        return five_axis_pace_cost(rec, spend, econ_hours, self.step_sd, start_offset_hours=start_offset_hours)
+    def price_window(self, wid, recs, spend, hours, offset=0.0):
+        """By construction H is independent of spend and B is strictly increasing. Averaging by
+        actual draw instead would dilute the most depleted members as the requested amount grows."""
+        reference = 1.0 if wid == 'cadence' else self.reference_spend
+        terms = [five_axis_pace_cost(rec, spend, hours, self.step_sd, reference_spend=reference,
+                                     start_offset_hours=max(offset, m.get('start_offset_hours', 0.0)), share=share)
+                 for m, rec, share in recs]
+
+        def mean(key):
+            return math.fsum(t[key] for t in terms) / len(terms)
+
+        pressure = mean('health_factor')
+        burn = terms[0]['burn_factor']
+        cost = self.step_sd * pressure * burn
+        row = dict(cost=cost, opportunity_cost=cost, step_sd=self.step_sd,
+                   reference_spend=reference, health_factor=pressure, burn_factor=burn,
+                   quota_price=mean('quota_price'), pace_slack=mean('pace_slack'),
+                   need_start=mean('over_start'), need_end=mean('over_end'),
+                   spend_before_reset=math.fsum(t['spend_before'] for t in terms),
+                   spend_after_reset=math.fsum(t['spend_after'] for t in terms))
+        return row, terms
 
     def report(self):
         """One block per priced window for the plan's `system.quota_windows` (and the quota-line view): its state and
@@ -283,13 +242,10 @@ class FiveAxisEconomy:
             if not recs:
                 continue
             best = max((p['fit'] for p in self.points[wkey] if p['window_spend'][wkey[1]] > 0), default=0.0)
-            terms = []
-            for _, rec, _ in recs:
-                c_usd = float(rec['capacity_usd'])
-                u_frac = min(1.0, float(rec['used_usd']) / c_usd) if c_usd > 0 else 0.0
-                over = max(0.0, u_frac - float(rec.get('elapsed_frac') or 0.0))
-                qprice = (self.step_sd / c_usd) if (over > 0.0 and c_usd > 0.0) else 0.0
-                terms.append({'need_probability': over, 'quota_price': qprice})
+            # Window-level quote at zero draw, before any candidate's duration or reset split.
+            quote, raw = self.price_window(wkey[1], recs, 0.0, 0.0)
+            terms = [{'need_probability': t['over_start'], 'quota_price': t['quota_price'],
+                      'health_factor': t['health_factor']} for t in raw]
             agg = pool_record(st, cap, recs)
             period = agg['period_hours']
             out.append({
@@ -299,8 +255,9 @@ class FiveAxisEconomy:
                 'period_hours': None if period is None else round(period, 2),
                 'elapsed_hours': None if period is None else round(period - agg['reset_hours'], 2),
                 'reset_in_hours': None if agg['reset_hours'] == float('inf') else round(agg['reset_hours'], 2),
-                'need_probability': round(sum(t['need_probability'] * r[2] for t, r in zip(terms, recs)), 4),
-                'quota_price': round(sum(t['quota_price'] * r[2] for t, r in zip(terms, recs)), 6),
+                'need_probability': round(quote['need_start'], 4),
+                'health_factor': round(quote['health_factor'], 6),
+                'quota_price': round(quote['quota_price'], 6),
                 'best_fit': round(best, 4), 'candidates': len(self.points[wkey]),
                 **({'members': [member_view(m, rec, t) for (m, rec, _), t in zip(recs, terms)]}
                    if st.get('members') else {}),
@@ -356,14 +313,8 @@ def five_axis_make_fast(c, fast_cand, reason):
 
 
 def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=None):
-    """Pace-based quota economy (owner decision d-c1524c5aa2):
-    cost_i = max(0, u_end - e_end) * step_sd, N = F + continuity + boost - cost, where `u_end` is the window's used
-    share after this task, `e_end` is the recovery line's elapsed fraction at task end, and `step_sd` is one demand
-    level (`t3 - t2`). Every window (long and 5-hour alike) prices on its own clock. A multi-window candidate pays its
-    most expensive window (never both); when all windows are at or below pace (cost == 0), `pace_slack` records the
-    largest lagging margin `e_start - u_start` so ties favour spending windows furthest behind pace before reset.
-    Fast-mode variants are separate candidates appended to `candidates` and `eligible` at their real spend (a forced fast
-    replaces the base). Returns the per-window report for the plan's `system.quota_windows`."""
+    """Charge the largest window cost once. Fast variants are priced separately at their real burn;
+    a forced fast replaces the base. Return the per-window quotes for the quota-line view."""
     econ = FiveAxisEconomy(eligible if pool is None else pool, accounts, policy, task)
     base_hours = max(1e-6, float(task['hours'] or 0.0))
 
@@ -392,7 +343,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
                 'remaining': rem, 'full': st['full'], 'after': rem - step_pct, 'step_pct': step_pct, 'chain_pct': chain_pct,
                 'capacity_usd': round(cap_usd_w, 2), 'remaining_usd': round(rem_usd, 2),
                 'reserved_usd': round(st.get('reserved_usd', 0.0), 2),
-                'expected_quota_usd': round(spend, 2), 'chain_quota_usd': round(chain_usd, 2), 'after_usd': round(rem_usd - spend, 2),
+                'expected_quota_usd': spend, 'chain_quota_usd': round(chain_usd, 2), 'after_usd': round(rem_usd - spend, 2),
                 'used_usd': round(rec['used_usd'], 2), 'line_now_usd': round(rec['line_now_usd'], 2),
                 'period_hours': None if period is None else round(period, 2),
                 'elapsed_hours': None if period is None else round(period - reset_h, 2),
@@ -402,21 +353,12 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
                 **({k: st[k] for k in ('natural_reset_hours', 'expected_reset_at') if k in st}),
             }
             if spend > 0:
-                gots = [econ.window_cost((own_qsrc, wid), m_rec, spend * share, econ_h,
-                                         start_offset_hours=max(float(m.get('start_offset_hours') or 0.0),
-                                                                float(st.get('start_offset_hours') or 0.0)))
-                        for m, m_rec, share in recs]
-                unit_cost = float((1.0 + sum(float(g['cost']) * r[2] for g, r in zip(gots, recs))) - 1.0)
-                pace_slack = sum(float(g['pace_slack']) * r[2] for g, r in zip(gots, recs))
-                row.update(priced=True, cost=unit_cost, opportunity_cost=unit_cost, pace_slack=pace_slack,
-                           quota_price=round(sum(g['quota_price'] * r[2] for g, r in zip(gots, recs)), 6),
-                           need_start=round(sum(g['over_start'] * r[2] for g, r in zip(gots, recs)), 4),
-                           need_end=round(sum(g['over_end'] * r[2] for g, r in zip(gots, recs)), 4),
-                           spend_before_reset=round(sum(g['spend_before'] for g in gots), 2),
-                           spend_after_reset=round(sum(g['spend_after'] for g in gots), 2))
+                terms, gots = econ.price_window(wid, recs, spend, econ_h, st.get('start_offset_hours', 0.0))
+                row.update(priced=True, **terms)
                 if st.get('members'):
                     row['members'] = [member_view(m, m_rec, {'quota_price': g['quota_price'], 'need_start': g['over_start'],
-                                                             'cost': g['cost'], 'spend_quota_usd': spend * share})
+                                                             'health_factor': g['health_factor'],
+                                                             'cost': g['cost'] / len(gots), 'spend_quota_usd': spend * share})
                                       for (m, m_rec, share), g in zip(recs, gots)]
             rows.append(row)
         if not rows:
@@ -429,9 +371,10 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
             candidate_slack = max((r['pace_slack'] for r in priced), default=0.0)
         return binding, {
             'windows': [{k: r[k] for k in ('quota_source', 'window', 'capacity_usd', 'used_usd', 'period_hours',
-                                           'elapsed_hours', 'cost', 'quota_price', 'need_start',
+                                           'elapsed_hours', 'cost', 'quota_price', 'step_sd', 'reference_spend',
+                                           'health_factor', 'burn_factor', 'need_start',
                                            'need_end', 'spend_before_reset', 'spend_after_reset')}
-                        | {'spend_usd': r['expected_quota_usd'], 'spend_unit': 'quota_equivalent_usd',
+                        | {'spend_usd': r['expected_quota_usd'], 'spend_unit': 'dispatch' if r['window'] == 'cadence' else 'quota_equivalent_usd',
                            'reset_in_hours': None if r['reset_hours'] is None else round(r['reset_hours'], 2)}
                         | ({'members': r['members']} if 'members' in r else {})
                         for r in priced],
@@ -470,7 +413,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
         cad_instant = bool(c.get('_five_cadence_instant'))
         econ_h = 0.0 if cad_instant else float(c.get('_five_econ_hours') or base_hours)
         step_usd = float(w_spend_override) if w_spend_override is not None else float(c.get('expected_usd') or 0.0)
-        chain_usd = float(w_spend_override) if w_spend_override is not None else float(c.get('chain_usd') or step_usd)
+        chain_usd = step_usd if cad_instant else float(c.get('chain_usd') or step_usd)
         fast_cand = c.get('_five_fast_candidate')
         if fast_cand and task.get('force_fast'):
             five_axis_make_fast(c, fast_cand, 'user_override')
@@ -480,7 +423,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
                 f_resumes = w_ok and (wb == c['id'] or (wb == c.get('base_id') and bool(task['worker'].get('fast'))))
                 c['action'] = 'resume' if f_resumes else 'switch'
                 c['components']['continuity'] = (
-                    round(task['five_axis_continuity'], 4) if f_resumes and task['coupling'] in ('medium', 'high') else 0.0
+                    task['five_axis_continuity'] if f_resumes and task['coupling'] in ('medium', 'high') else 0.0
                 )
             price(c, w_states, own_qsrc, fast_cand['step_usd'], fast_cand['chain_usd'], fast_cand['econ_hours'])
             continue
@@ -495,7 +438,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
                 f_resumes = w_ok and (wb == twin['id'] or (wb == twin.get('base_id') and bool(task['worker'].get('fast'))))
                 twin['action'] = 'resume' if f_resumes else 'switch'
                 twin['components']['continuity'] = (
-                    round(task['five_axis_continuity'], 4) if f_resumes and task['coupling'] in ('medium', 'high') else 0.0
+                    task['five_axis_continuity'] if f_resumes and task['coupling'] in ('medium', 'high') else 0.0
                 )
             price(twin, w_states, own_qsrc, fast_cand['step_usd'], fast_cand['chain_usd'], fast_cand['econ_hours'])
             variants.append(twin)

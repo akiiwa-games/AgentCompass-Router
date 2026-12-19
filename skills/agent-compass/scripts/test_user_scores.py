@@ -375,7 +375,7 @@ class FixRoundRegressionTests(unittest.TestCase):
         cont = axis_scores.five_axis_continuity_value(
             {'creativity': 0, 'coding': 2, 'aesthetics': 2, 'tool_operation': 3}, targets
         )
-        self.assertGreater(cont, 1.0)
+        self.assertGreater(cont, 0.0)
 
         accounts = account_fleet.load_accounts(account_fleet.reference_fleet_path())
         usage = usage_windows(self.now, {'claude': [('five_hour', 10, 3), ('seven_day', 10, 84)],
@@ -402,7 +402,8 @@ class FixRoundRegressionTests(unittest.TestCase):
         )
         sol_resume = next(c for c in auto_resume['ranking'] if c['id'] == 'sol_high')
         sol_unrelated = next(c for c in unrelated['ranking'] if c['id'] == 'sol_high')
-        self.assertGreater(sol_resume['components']['continuity'], 1.0)
+        self.assertEqual(sol_resume['components']['continuity'],
+                         axis_scores.five_axis_continuity_value(sol_resume['five_axis_demand'], targets))
         self.assertEqual(sol_unrelated['components']['continuity'], 0.0)
 
     def test_f7_f8_f9_hygiene_invariants(self):

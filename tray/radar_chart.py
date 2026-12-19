@@ -35,7 +35,7 @@ SCORE_AXES = (
     ("coding", "编码能力", "编码能力：本档位的标准分在面板最弱（0）到面板最强（1）之间的位置"),
     ("aesthetics", "审美能力", "审美能力：设计与读图中较弱者，在面板最弱（0）到三级目标（1）之间的位置"),
     ("tool_operation", "工具操作", "工具操作：响应速度与读图中较弱者，在面板最弱（0）到三级目标（1）之间的位置"),
-    ("economy", "额度经济", "clamp(1 − opportunity_cost + boost)：本次进度制额度成本与临时加成"),
+    ("economy", "额度经济", "clamp(1 − opportunity_cost + boost)：本次额度成本与临时加成"),
 )
 SCORE_AXES = LocalizedSequence(SCORE_AXES)
 

@@ -130,7 +130,7 @@ def test_an_empty_view_says_whether_nothing_was_priced_or_the_record_predates_th
     priced_nothing = quota_line.empty_text({"decision": {"system": {"quota_windows": []}}, "ranking": []})
     legacy = quota_line.empty_text({"ranking": []})
     assert priced_nothing != legacy
-    assert "0" in priced_nothing
+    assert priced_nothing == quota_line._tr("这次决策没有可显示的计价窗口")
     _, drawn_words = words_of(monkeypatch, None, (400, 300, 1.), empty_text=priced_nothing)
     assert priced_nothing in drawn_words
 
@@ -523,7 +523,16 @@ def test_the_picture_carries_only_window_names_and_their_state(monkeypatch):
     for step in range(0, 100, 4):
         renderer.advance(step / 10)
     labels = {window["label"] for window in renderer.data["windows"]}
-    assert set(words) == labels | {quota_line._tr("优先使用"), quota_line._tr("降权")}
+    assert set(words) == labels | {quota_line._tr("未超前"), quota_line._tr("已超前")}
+
+
+def test_rolling_cadence_is_an_instant_draw_in_seats_not_dollars():
+    snap = earlier()
+    key = next(row["quota_line"]["window"] for row in snap["ranking"] if row["id"] == snap["choice"])
+    snap["quota_line"]["windows"][key]["window_id"] = "cadence"
+    renderer, _ = settled(snap, (486, 425, 1.15))
+    cell = next(c for c in renderer.cells if c["task"])
+    assert cell["task"]["hours"] == 0 and "$" not in tip_of(renderer, cell)
 
 
 def test_hover_text_says_what_the_chart_under_the_pointer_stands_for():
@@ -531,9 +540,9 @@ def test_hover_text_says_what_the_chart_under_the_pointer_stands_for():
     s = renderer.s
     at = lambda cell: ((cell["px0"] + cell["px1"]) / 2 * s, (cell["py0"] + cell["py1"]) / 2 * s)
     over, under = renderer.tip_at(*at(renderer.cells[0])), renderer.tip_at(*at(renderer.cells[1]))
-    assert over.startswith("Claude A") and quota_line._tr("这个窗口被降权") in over
+    assert over.startswith("Claude A") and quota_line._tr("用量超前") in over
     assert quota_line._tr("实际用量线来自 {0} 个读数").format(renderer.cells[0]["window"]["readings"]) in over
-    assert under.startswith("Claude B") and quota_line._tr("这个窗口被优先使用") in under
+    assert under.startswith("Claude B") and quota_line._tr("用量未超前") in under
     # The window the task draws from also says which candidate that is and what it spends.
     task = renderer.cells[1]["task"]
     assert task["label"] in under and quota_line.usd(task["spend"]) in under and task["label"] not in over
@@ -638,7 +647,7 @@ def test_the_state_is_the_one_the_decision_saw_and_the_task_s_own_spend_does_not
     image = renderer.frame(decision_theatre.DURATION)
     # The hover text agrees with the word above the chart.
     tip = tip_of(renderer, cell)
-    assert (quota_line._tr("这个窗口被降权") in tip) is over and (quota_line._tr("这个窗口被优先使用") in tip) is not over
+    assert (quota_line._tr("用量超前") in tip) is over and (quota_line._tr("用量未超前") in tip) is not over
     # The spend itself is the accent segment, and the line's end belongs to it once the task has run.
     assert accent(spot(renderer, image, cell, (window["at"] + cell["end"][0]) / 2, (window["used"] + cell["end"][1]) / 2))
     x, y = renderer.at(cell, *cell["end"])
@@ -805,7 +814,7 @@ def test_a_window_without_a_known_capacity_has_no_state_and_no_ratio(monkeypatch
     tip = tip_of(renderer, cell)
     assert tip.startswith(quota_line._tr("{0}：本期已用 {1}，容量未知，{2}").format("W", quota_line.usd(5), quota_line.reset_text(10)))
     assert quota_line.usd(0) not in tip and " / " not in tip
-    assert quota_line._tr("这个窗口被降权") not in tip and quota_line._tr("这个窗口被优先使用") not in tip
+    assert quota_line._tr("用量超前") not in tip and quota_line._tr("用量未超前") not in tip
     assert data["winner"]["label"] in tip
 
 
@@ -823,7 +832,7 @@ def test_the_line_s_colour_the_state_word_and_the_hover_text_are_one_comparison(
     assert tone(state_pixel(renderer, image, cell)) and tone(pixel(renderer, image, x + 3.2, y))
     assert tone(spot(renderer, image, cell, .25, used / 2))                     # the fitted line itself
     tip = tip_of(renderer, cell)
-    assert (quota_line._tr("这个窗口被降权") in tip) is over and (quota_line._tr("这个窗口被优先使用") in tip) is not over
+    assert (quota_line._tr("用量超前") in tip) is over and (quota_line._tr("用量未超前") in tip) is not over
     gap = quota_line.usd(abs(50 - used))
     assert (quota_line._tr("比恢复线多用了 {0}").format(gap) in tip) is over
     assert (quota_line._tr("恢复线下还有 {0} 未用").format(gap) in tip) is not over
@@ -846,7 +855,7 @@ def test_with_readings_the_three_still_agree_wherever_the_line_ends():
         over = cell["over"]
         assert over is quota_line.over_line(cell["window"]["at"], used, capacity), (capacity, at, used)
         assert renderer.state(decision_theatre.DURATION)["cells"][0]["over"] is over
-        assert (quota_line._tr("这个窗口被降权") in tip_of(renderer, cell)) is over
+        assert (quota_line._tr("用量超前") in tip_of(renderer, cell)) is over
         stretch = lambda moment: next(run for run in cell["runs"] if moment <= run["ts"][-1])["over"]
         clear = lambda moment, amount: abs(amount - capacity * moment) > 1e-6 * capacity
         # The stretch the line ends on wears that state's colour, unless it ends on the quota line itself.
