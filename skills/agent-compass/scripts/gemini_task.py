@@ -417,10 +417,11 @@ BACKGROUND_CHECK_SECONDS = 0.15
 def start_background(argv, run_dir):
     """Start `agentcompass gemini-task run --run <dir>` detached with no console window; verify it did not exit
     immediately with an error before returning its PID."""
+    import host_job
     log_path = Path(run_dir) / 'background.log'
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else 0
     with open(log_path, 'ab') as log_handle:
-        process = subprocess.Popen(
+        process = host_job.popen_breakaway(
             [str(a) for a in argv],
             stdin=subprocess.DEVNULL,
             stdout=log_handle,
