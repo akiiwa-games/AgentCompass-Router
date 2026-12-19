@@ -1,5 +1,6 @@
 // Narrow local SDK adapter. stdin JSON only; stdout contains metadata, never prompts or credentials.
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -2011,7 +2012,52 @@ export async function execute(client, input, notify = ensureNotification, emitOb
 // daemon gates behaviour on that (session.js `isAppVersionAtLeast`), so it moves with the pin.
 export const PASEO_CLIENT_VERSION = '0.20.0';
 
+function readJsonObject(filePath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch { return null; }
+}
+
+function isLiveStampedProcess(record) {
+  const pid = record?.pid;
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
+  if (typeof record.startedAt === 'string') {
+    const started = Date.parse(record.startedAt);
+    if (!Number.isNaN(started) && started < Date.now() - os.uptime() * 1000 - 5000) return false;
+  }
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return error?.code === 'EPERM'; }
+}
+
+function resolveLocalDaemonEndpoint(home) {
+  const lock = readJsonObject(path.join(home, 'paseo.pid'));
+  if (lock && isLiveStampedProcess(lock)) {
+    const direct = typeof lock.ownerEndpoint === 'string' ? lock.ownerEndpoint.trim() : '';
+    if (direct) return {ownerEndpoint: direct};
+    const lockListen = typeof lock.listen === 'string' ? lock.listen.trim() : '';
+    const serverId = typeof lock.serverId === 'string' ? lock.serverId.trim() : '';
+    if (lockListen && serverId) {
+      const worker = readJsonObject(path.join(home, 'worker-owner-endpoint.json'));
+      const workerEndpoint = typeof worker?.ownerEndpoint === 'string' ? worker.ownerEndpoint.trim() : '';
+      if (worker && workerEndpoint && worker.supervisorPid === lock.pid
+          && worker.serverId === serverId && isLiveStampedProcess(worker)) {
+        return {ownerEndpoint: workerEndpoint};
+      }
+      return {listen: lockListen};
+    }
+    if (lockListen) return {listen: lockListen};
+  }
+  let listen = '127.0.0.1:6767';
+  const cfg = readJsonObject(path.join(home, 'config.json'));
+  if (typeof cfg?.daemon?.listen === 'string' && cfg.daemon.listen.trim()) {
+    listen = cfg.daemon.listen.trim();
+  }
+  return {listen};
+}
+
 // `credential.unreadable` is set when the local credential file cannot be read (the SDK reports that as a plain Error),
+// `credential.ownerIpc` when connecting through Paseo 0.22+'s local owner pipe/socket instead of TCP+local-credential,
 // and `credential.opened` when the socket's upgrade completed (a daemon answered), for `hostFailureClass`.
 export async function createClient(credential = {}) {
   const setup = path.dirname(fileURLToPath(import.meta.url));
@@ -2030,15 +2076,25 @@ export async function createClient(credential = {}) {
     throw new Error('Paseo bridge dependencies are missing in ' + candidates.join(' and ') + '. Run: agentcompass setup (or npm --prefix setup/paseo-bridge ci in a checkout), or set ROUTER_PASEO_SDK_ROOT.', {cause});
   }
   const {DaemonClient} = await import(pathToFileURL(daemonClientModule).href);
-  // Local credential stays inside the adapter. No remote URL/credential forwarding.
+  // Local credential / owner IPC stays inside the adapter. No remote URL/credential forwarding.
   const home = process.env.PASEO_HOME ?? path.join(os.homedir(), '.paseo');
-  let listen = '127.0.0.1:6767';
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8'));
-    if (typeof cfg?.daemon?.listen === 'string' && cfg.daemon.listen.trim()) {
-      listen = cfg.daemon.listen.trim();
-    }
-  } catch {}
+  const {ownerEndpoint, listen} = resolveLocalDaemonEndpoint(home);
+  if (ownerEndpoint) {
+    credential.ownerIpc = true;
+    return new DaemonClient({url: 'ws://localhost/ws', clientId: randomUUID(),
+      clientType: 'cli', appVersion: PASEO_CLIENT_VERSION, connectTimeoutMs: 10000,
+      webSocketFactory: (url, config) => {
+        const socket = new WebSocket(url, {
+          headers: config?.headers,
+          protocols: config?.protocols,
+          createConnection: () => net.connect(ownerEndpoint),
+        });
+        // The upgrade completed: a daemon answered. What closes after this is the daemon's, not the network's.
+        socket.on('open', () => { credential.opened = true; });
+        return socket;
+      },
+      reconnect: {enabled: false}});
+  }
   return new DaemonClient({url: `ws://${listen}/ws`, clientId: randomUUID(),
     clientType: 'cli', appVersion: PASEO_CLIENT_VERSION, connectTimeoutMs: 10000,
     localCredential: () => {
@@ -2090,7 +2146,9 @@ export function hostFailureClass(error, connected, credential = {}) {
     // `credential.opened` is set when the upgrade completed, and a connect that fails after it was refused by a daemon.
     if (credential.opened) return 'rejected';
     // Otherwise only the network layer spoke: `connect ECONNREFUSED host:port` is Node's own system error, relayed
-    // by describeTransportError; the SDK keeps no code on it.
+    // by describeTransportError; the SDK keeps no code on it. For Owner IPC, a missing/closed named pipe or Unix
+    // socket reports ENOENT rather than ECONNREFUSED.
+    if (credential.ownerIpc && /\bENOENT\b/.test(message)) return 'refused';
     return /\bECONNREFUSED\b/.test(message) ? 'refused' : 'unreachable';
   }
   // `DaemonConnectionError` (daemon-client.js) carries the SDK's own code for a request that waited too long.
