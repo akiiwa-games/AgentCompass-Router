@@ -1275,17 +1275,23 @@ async function watchFollowup(dispatchId, agentId, parentId, baseline) {
   let client, subscription;
   const watched = {dispatchId, agentId, parentId, baseline};
   try {
-    client = await createClient();
     const stream = {};
     let candidate, ending, started = false, firstPrompt;
-    subscription = client.subscribeAgentTimeline(agentId, message => {
-      if (!candidate && !ending) candidate = followupStreamEnding(message, watched, stream) ?? undefined;
-    });
+    const bindClient = async () => {
+      const next = await createClient();
+      const nextSub = next.subscribeAgentTimeline(agentId, message => {
+        if (!candidate && !ending) candidate = followupStreamEnding(message, watched, stream) ?? undefined;
+      });
+      client = next;
+      subscription = nextSub;
+    };
+    await bindClient();
     const startBy = Date.now() + CREATE_LIMIT_MS;
     // A later turn is observed for at most the existing lease, not a week after missed terminal evidence.
     const finishBy = Date.now() + RUN_LEASE_MS;
     while (!ending && Date.now() < (started ? finishBy : startBy)) {
       try {
+        if (!client) await bindClient();
         if (!client.isConnected) await client.connect();
         const agent = (await client.fetchAgent({agentId, timeout: POLL_MS}))?.agent;
         if (!agent || agent.archivedAt || agent.labels?.['router.dispatch_id'] !== dispatchId
@@ -1308,7 +1314,15 @@ async function watchFollowup(dispatchId, agentId, parentId, baseline) {
           const snapshot = followupEnding(agent, watched);
           if (snapshot.done) ending = snapshot;
         }
-      } catch { /* A transport outage is not a provider failure. Retry inside the observer's deadline. */ }
+      } catch {
+        /* A transport outage is not a provider failure. Drop the old client so reconnect rediscovers rotated owner pipes. */
+        try { subscription?.(); } catch {}
+        subscription = undefined;
+        if (client) {
+          await client.close().catch(() => {});
+          client = undefined;
+        }
+      }
       if (!ending) await pause(POLL_MS);
     }
     if (ending?.receipt) saveFollowupFailure(watched, ending.receipt);
@@ -1391,6 +1405,7 @@ async function watch(dispatchId, parentId, agentId, createDeadline) {
         if (fs.existsSync(`${file}.creation-failed`)) {
           record.status = 'creation_failed'; persist(); return;
         }
+        if (!client) client = await createClient();
         if (!client.isConnected) await client.connect();
         if (await notificationStep(client, record, persist)) return;
         if (fs.existsSync(`${file}.creation-failed`)) {
@@ -1398,8 +1413,10 @@ async function watch(dispatchId, parentId, agentId, createDeadline) {
         }
       } catch {
         // Do not persist SDK errors: they may contain prompts or credentials.
-        await client.close().catch(() => {});
-        client = await createClient();
+        if (client) {
+          await client.close().catch(() => {});
+          client = undefined;
+        }
       }
       await pause(POLL_MS);
     }
@@ -2012,6 +2029,15 @@ export async function execute(client, input, notify = ensureNotification, emitOb
 // daemon gates behaviour on that (session.js `isAppVersionAtLeast`), so it moves with the pin.
 export const PASEO_CLIENT_VERSION = '0.20.0';
 
+let cachedBootId;
+function currentBootId() {
+  if (cachedBootId === undefined) {
+    try { cachedBootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null; }
+    catch { cachedBootId = null; }
+  }
+  return cachedBootId;
+}
+
 function readJsonObject(filePath) {
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -2019,39 +2045,104 @@ function readJsonObject(filePath) {
   } catch { return null; }
 }
 
-function isLiveStampedProcess(record) {
-  const pid = record?.pid;
-  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
-  if (typeof record.startedAt === 'string') {
-    const started = Date.parse(record.startedAt);
-    if (!Number.isNaN(started) && started < Date.now() - os.uptime() * 1000 - 5000) return false;
+function isValidOwnerEndpoint(value) {
+  if (typeof value !== 'string' || !value || value.trim() !== value) return false;
+  if (/[\x00-\x1f\x7f]/.test(value)) return false;
+  if (process.platform === 'win32') {
+    if (!value.startsWith('\\\\.\\pipe\\')) return false;
+    const name = value.slice('\\\\.\\pipe\\'.length);
+    if (!name || /[\\/]/.test(name) || name === '.' || name === '..' || name.includes('..')) return false;
+    if (/^\d+$/.test(name)) return false;
+    return true;
   }
-  try { process.kill(pid, 0); return true; }
+  if (!path.posix.isAbsolute(value) || value.length <= 1) return false;
+  if (value.split('/').some((seg) => seg === '.' || seg === '..')) return false;
+  return true;
+}
+
+function normalizeLoopbackListen(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || /[\s\x00-\x1f\x7f/@?#]/.test(trimmed)) return null;
+  let parsed;
+  try { parsed = new URL(`ws://${trimmed}/ws`); }
+  catch { return null; }
+  if (parsed.pathname !== '/ws' || parsed.search || parsed.hash || parsed.username || parsed.password) return null;
+  const port = Number(parsed.port);
+  if (!parsed.port || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '[::1]'
+    || /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(host);
+  if (!isLoopback) return null;
+  return `${host}:${port}`;
+}
+
+function parsePidLock(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (typeof raw.pid !== 'number' || !Number.isInteger(raw.pid) || raw.pid <= 0) return null;
+  if (typeof raw.startedAt !== 'string' || typeof raw.hostname !== 'string') return null;
+  const startedMs = Date.parse(raw.startedAt);
+  if (!Number.isFinite(startedMs)) return null;
+  if (typeof raw.uid !== 'number' || !Number.isFinite(raw.uid)) return null;
+  if (raw.listen !== null && typeof raw.listen !== 'string') return null;
+  if (raw.serverId !== undefined && raw.serverId !== null && typeof raw.serverId !== 'string') return null;
+  if (raw.desktopManaged !== undefined && typeof raw.desktopManaged !== 'boolean') return null;
+  if (raw.heartbeat !== undefined && raw.heartbeat !== true) return null;
+  if (raw.ownerEndpoint !== undefined && typeof raw.ownerEndpoint !== 'string') return null;
+  if (raw.bootId !== undefined && typeof raw.bootId !== 'string') return null;
+  return {...raw, startedMs};
+}
+
+function parseWorkerOwnerEndpoint(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (typeof raw.pid !== 'number' || !Number.isInteger(raw.pid) || raw.pid <= 0) return null;
+  if (typeof raw.supervisorPid !== 'number' || !Number.isInteger(raw.supervisorPid) || raw.supervisorPid <= 0) return null;
+  if (typeof raw.serverId !== 'string' || !raw.serverId.trim()) return null;
+  if (typeof raw.ownerEndpoint !== 'string' || !raw.ownerEndpoint.trim()) return null;
+  if (typeof raw.startedAt !== 'string') return null;
+  const startedMs = Date.parse(raw.startedAt);
+  if (!Number.isFinite(startedMs)) return null;
+  if (raw.bootId !== undefined && typeof raw.bootId !== 'string') return null;
+  return {...raw, startedMs};
+}
+
+function isLiveStampedProcess(record) {
+  if (!record || !Number.isFinite(record.startedMs)) return false;
+  const thisBoot = currentBootId();
+  if (record.bootId && thisBoot) {
+    if (record.bootId !== thisBoot) return false;
+  } else if (record.startedMs < Date.now() - os.uptime() * 1000 - 5000) {
+    return false;
+  }
+  try { process.kill(record.pid, 0); return true; }
   catch (error) { return error?.code === 'EPERM'; }
 }
 
 function resolveLocalDaemonEndpoint(home) {
-  const lock = readJsonObject(path.join(home, 'paseo.pid'));
+  const lock = parsePidLock(readJsonObject(path.join(home, 'paseo.pid')));
   if (lock && isLiveStampedProcess(lock)) {
-    const direct = typeof lock.ownerEndpoint === 'string' ? lock.ownerEndpoint.trim() : '';
-    if (direct) return {ownerEndpoint: direct};
+    if (typeof lock.ownerEndpoint === 'string' && lock.ownerEndpoint.length > 0) {
+      if (!isValidOwnerEndpoint(lock.ownerEndpoint)) throw new BridgeError('invalid_owner_endpoint');
+      return {ownerEndpoint: lock.ownerEndpoint};
+    }
     const lockListen = typeof lock.listen === 'string' ? lock.listen.trim() : '';
     const serverId = typeof lock.serverId === 'string' ? lock.serverId.trim() : '';
     if (lockListen && serverId) {
-      const worker = readJsonObject(path.join(home, 'worker-owner-endpoint.json'));
-      const workerEndpoint = typeof worker?.ownerEndpoint === 'string' ? worker.ownerEndpoint.trim() : '';
-      if (worker && workerEndpoint && worker.supervisorPid === lock.pid
-          && worker.serverId === serverId && isLiveStampedProcess(worker)) {
-        return {ownerEndpoint: workerEndpoint};
+      const worker = parseWorkerOwnerEndpoint(readJsonObject(path.join(home, 'worker-owner-endpoint.json')));
+      if (worker && worker.supervisorPid === lock.pid && worker.serverId === serverId
+          && worker.startedMs >= lock.startedMs && isLiveStampedProcess(worker)) {
+        if (!isValidOwnerEndpoint(worker.ownerEndpoint)) throw new BridgeError('invalid_owner_endpoint');
+        return {ownerEndpoint: worker.ownerEndpoint};
       }
-      return {listen: lockListen};
     }
-    if (lockListen) return {listen: lockListen};
   }
+  // Legacy TCP fallback reads only config.json (defaulting to loopback 127.0.0.1:6767) and refuses non-loopback hosts.
   let listen = '127.0.0.1:6767';
   const cfg = readJsonObject(path.join(home, 'config.json'));
   if (typeof cfg?.daemon?.listen === 'string' && cfg.daemon.listen.trim()) {
-    listen = cfg.daemon.listen.trim();
+    const normalized = normalizeLoopbackListen(cfg.daemon.listen);
+    if (!normalized) throw new BridgeError('invalid_local_daemon_listen');
+    listen = normalized;
   }
   return {listen};
 }
@@ -2081,13 +2172,17 @@ export async function createClient(credential = {}) {
   const {ownerEndpoint, listen} = resolveLocalDaemonEndpoint(home);
   if (ownerEndpoint) {
     credential.ownerIpc = true;
+    let activeEndpoint = ownerEndpoint;
     return new DaemonClient({url: 'ws://localhost/ws', clientId: randomUUID(),
       clientType: 'cli', appVersion: PASEO_CLIENT_VERSION, connectTimeoutMs: 10000,
       webSocketFactory: (url, config) => {
+        const refreshed = resolveLocalDaemonEndpoint(home);
+        if (refreshed.ownerEndpoint) activeEndpoint = refreshed.ownerEndpoint;
+        const targetEndpoint = activeEndpoint;
         const socket = new WebSocket(url, {
           headers: config?.headers,
           protocols: config?.protocols,
-          createConnection: () => net.connect(ownerEndpoint),
+          createConnection: () => net.connect(targetEndpoint),
         });
         // The upgrade completed: a daemon answered. What closes after this is the daemon's, not the network's.
         socket.on('open', () => { credential.opened = true; });
