@@ -13,6 +13,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import dispatch_flow
 import gemini_task
 import host_job
+import public_data
 import roll
 import second_opinion
 
@@ -105,6 +106,7 @@ class EndsChildrenRulesTests(unittest.TestCase):
             return mock.Mock(stdout='False\n')
 
         with mock.patch.object(host_job.os, 'name', 'nt'), \
+                mock.patch.object(host_job.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
                 mock.patch.object(host_job, '_own_limits', return_value=0x2800), \
                 mock.patch.object(host_job.subprocess, 'run', side_effect=fake_run):
             self.assertFalse(_REAL_ENDS_CHILDREN())
@@ -114,6 +116,7 @@ class EndsChildrenRulesTests(unittest.TestCase):
 
     def test_kill_with_breakaway_ok_returns_true_when_outer_job_denies_breakaway(self):
         with mock.patch.object(host_job.os, 'name', 'nt'), \
+                mock.patch.object(host_job.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
                 mock.patch.object(host_job, '_own_limits', return_value=0x2800), \
                 mock.patch.object(host_job.subprocess, 'run', side_effect=PermissionError(13, 'denied')):
             self.assertTrue(_REAL_ENDS_CHILDREN())
@@ -180,6 +183,7 @@ class EndsChildrenRulesTests(unittest.TestCase):
         self.assertEqual(child.communicate('go\n', timeout=60)[0].strip(), '42')
 
 
+@unittest.skipUnless(os.name == 'nt', 'Windows creationflags')
 class CallerBreakawayWiringTests(unittest.TestCase):
     def test_background_launchers_pass_create_breakaway_on_windows(self):
         expected_win = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP | host_job.CREATE_BREAKAWAY_FROM_JOB
@@ -251,6 +255,49 @@ class CallerBreakawayWiringTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertTrue(res['launched'])
             self.assertEqual(seen[0]['creationflags'], expected_win)
+
+    def test_host_call_uses_breakaway_for_observe_without_expanding_launch_operations(self):
+        self.assertEqual(dispatch_flow.LAUNCH_OPERATIONS, ('create', 'resume'))
+        self.assertIn('observe', dispatch_flow.WATCHER_SPAWN_OPERATIONS)
+        self.assertIn('observe_failed', dispatch_flow.WATCHER_SPAWN_OPERATIONS)
+
+        for op, expect_breakaway in (('observe', True), ('observe_failed', True), ('send_notice', False)):
+            with self.subTest(operation=op):
+                seen = []
+
+                def fake_popen(argv, **kwargs):
+                    seen.append(kwargs.get('creationflags', 0))
+                    stdout = kwargs.get('stdout')
+                    if stdout is not None:
+                        stdout.write(b'{"ok": true}\n')
+                    proc = mock.Mock()
+                    proc.wait.return_value = 0
+                    return proc
+
+                with mock.patch.object(dispatch_flow.public_data, 'effect') as effect_mock, \
+                        mock.patch.object(host_job.subprocess, 'Popen', side_effect=fake_popen):
+                    dispatch_flow.host_call({'operation': op})
+
+                effect_mock.assert_not_called()
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(bool(seen[0] & host_job.CREATE_BREAKAWAY_FROM_JOB), expect_breakaway)
+
+    def test_public_data_refresh_in_background_uses_breakaway_on_windows(self):
+        seen = []
+        fake_proc = mock.Mock(pid=202)
+        with mock.patch.object(public_data, 'config', return_value={'enabled': True, 'url': 'https://example.invalid'}), \
+                mock.patch.object(public_data, 'read_state', return_value={}), \
+                mock.patch.object(public_data, 'due', return_value=True), \
+                mock.patch.object(public_data, '_update_state', return_value=False), \
+                mock.patch.object(host_job.subprocess, 'Popen', side_effect=lambda a, **kw: (seen.append(kw), fake_proc)[1]):
+            proc = public_data.refresh_in_background({})
+
+        self.assertIs(proc, fake_proc)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(
+            seen[0]['creationflags'],
+            0x00000008 | 0x00000200 | 0x08000000 | host_job.CREATE_BREAKAWAY_FROM_JOB,
+        )
 
 
 if __name__ == '__main__':

@@ -1047,11 +1047,14 @@ def refresh_in_background(environ=None):
             return None
         if _update_state(environ, _claim(cfg, _now(), False)):
             return None                         # another process claimed it first
+        import host_job
         flags = 0x00000008 | 0x00000200 | 0x08000000 if os.name == 'nt' else 0  # detached, own group, no window
-        return subprocess.Popen([sys.executable, '-I', '-X', 'utf8', str(Path(__file__).resolve()), '--refresh', '--claimed'],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                env=dict(_env(environ)), creationflags=flags, close_fds=True,
-                                start_new_session=os.name != 'nt')
+        return host_job.popen_breakaway(
+            [sys.executable, '-I', '-X', 'utf8', str(Path(__file__).resolve()), '--refresh', '--claimed'],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=dict(_env(environ)), creationflags=flags, close_fds=True,
+            start_new_session=os.name != 'nt',
+        )
     except Exception:
         return None
 

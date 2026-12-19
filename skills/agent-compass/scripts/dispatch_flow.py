@@ -344,6 +344,8 @@ def unconfirmed_what(code, condition=None):
 
 
 LAUNCH_OPERATIONS = ('create', 'resume')     # bridge operations that start or continue a worker (effects)
+# Bridge operations that may spawn or revive a detached watcher via ensureNotification().
+WATCHER_SPAWN_OPERATIONS = ('create', 'resume', 'observe', 'observe_failed')
 
 
 def _failed_replies(output, timed_out):
@@ -377,7 +379,7 @@ def host_call(payload):
         with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stdout:
             stdin.write(json.dumps(payload).encode('utf-8'))
             stdin.seek(0)
-            popen = host_job.popen_breakaway if payload.get('operation') in LAUNCH_OPERATIONS else subprocess.Popen
+            popen = host_job.popen_breakaway if payload.get('operation') in WATCHER_SPAWN_OPERATIONS else subprocess.Popen
             process = popen(['node', str(bridge)], stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL,
                             env=bridge_env(),
                             creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
