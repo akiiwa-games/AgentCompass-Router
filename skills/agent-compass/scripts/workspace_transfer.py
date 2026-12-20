@@ -32,6 +32,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
+import host_placement
 import transfer_repo
 
 # Names by which credentials and keys are conventionally kept. A file so named is not sent even when git tracks it: git
@@ -218,32 +219,42 @@ def _fetchable(workspace, commit, probe):
     return None, why
 
 
-def read(workspace, probe=None, reach=None, *, defer=False):
-    """What git says the canonical `workspace` holds. `{'dir', 'unreadable': why}` when git cannot say; else the commit,
-    whether a runner can fetch it (`fetch`, else `no_fetch`: why not), `files` ({name: bytes}: what may be sent),
-    `held_back` ({name: why}: tracked but never sent, or not tracked yet), `changed` (names that differ from the commit and
-    exist), `deleted` (names of the commit that are gone) and, for a commit no stranger can fetch, `transfer`: whether
-    the configured transfer repository can carry it (transfer_repo.reach; None when none is configured)."""
-    probe = probe or answers_a_stranger
-    state = {'dir': workspace}
+def resolve_git_toplevel(directory):
+    """Resolve `directory` to `(canonical_repo_root, rel_subdir_posix_or_None)`, or `(None, None)` if not a Git repo."""
+    if not directory:
+        return None, None
     try:
-        top = _git(workspace, 'rev-parse', '--show-toplevel').strip()
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return dict(state, unreadable=f'git reads no repository there ({exc}), and which files may leave this machine '
-                                      'is read from git')
-    if os.path.normcase(os.path.normpath(str(Path(top).resolve()))) != os.path.normcase(os.path.normpath(workspace)):
-        return dict(state, unreadable=f'it is a directory inside the repository {top}, not the repository itself')
+        top = _git(directory, 'rev-parse', '--show-toplevel').strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None, None
+    if not top:
+        return None, None
     try:
-        listed = [n for n in _git(workspace, 'ls-files', '-z', '--cached').split('\0') if n]
-        staged = [e.split('\t', 1) for e in _git(workspace, 'ls-files', '-z', '--stage').split('\0') if '\t' in e]
-        status = [e for e in _git(workspace, 'status', '--porcelain=v1', '-z', '--no-renames',
-                                  '--untracked-files=all').split('\0') if e]
-        try:
-            commit = _git(workspace, 'rev-parse', '--verify', 'HEAD').strip()
-        except OSError:
-            commit = None       # no commit yet
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return dict(state, unreadable=f'git could not read it ({exc})')
+        top_resolved = Path(top).resolve()
+        dir_resolved = Path(directory).resolve()
+    except OSError:
+        return None, None
+    top_canon = os.path.normcase(os.path.normpath(str(top_resolved)))
+    dir_canon = os.path.normcase(os.path.normpath(str(dir_resolved)))
+    if top_canon == dir_canon:
+        return top_canon, None
+    try:
+        rel = dir_resolved.relative_to(top_resolved).as_posix()
+    except ValueError:
+        return None, None
+    return top_canon, rel
+
+
+def _read_single_repo(workspace):
+    """Read git commit, tracked files, held_back, changed, deleted for a verified repo root `workspace`."""
+    listed = [n for n in _git(workspace, 'ls-files', '-z', '--cached').split('\0') if n]
+    staged = [e.split('\t', 1) for e in _git(workspace, 'ls-files', '-z', '--stage').split('\0') if '\t' in e]
+    status = [e for e in _git(workspace, 'status', '--porcelain=v1', '-z', '--no-renames',
+                              '--untracked-files=all').split('\0') if e]
+    try:
+        commit = _git(workspace, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}').strip() or None
+    except OSError:
+        commit = None       # no commit yet
     root, real_root = Path(workspace), Path(workspace).resolve()
     submodules = {name for entry, name in staged if entry.startswith('160000 ')}
     files, held_back = {}, {}
@@ -259,11 +270,101 @@ def read(workspace, probe=None, reach=None, *, defer=False):
     # A file git does not track yet is the user's own until they add it: named, never sent.
     held_back.update({entry[3:]: UNTRACKED for entry in status if entry.startswith('?? ')})
     differs = [entry[3:] for entry in status]
+    return {
+        'commit': commit,
+        'files': files,
+        'held_back': held_back,
+        'changed': [n for n in differs if n in files or n in held_back],
+        'deleted': [n for n in differs if n not in files and n not in held_back],
+    }
+
+
+def read(workspace, probe=None, reach=None, *, defer=False, ref_workspaces=()):
+    """What git says the canonical `workspace` holds (and optional read-only `ref_workspaces`). `{'dir', 'unreadable': why}`
+    when git cannot say; else the commit, whether a runner can fetch it (`fetch`, else `no_fetch`: why not), `files`
+    ({name: bytes}: what may be sent), `held_back` ({name: why}: tracked but never sent, or not tracked yet), `changed`
+    (names that differ from the commit and exist), `deleted` (names of the commit that are gone) and, for a commit no
+    stranger can fetch, `transfer`: whether the configured transfer repository can carry it (transfer_repo.reach /
+    reach_multi; None when none is configured)."""
+    probe = probe or answers_a_stranger
+    state = {'dir': workspace}
+    try:
+        top = _git(workspace, 'rev-parse', '--show-toplevel').strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return dict(state, unreadable=f'git reads no repository there ({exc}), and which files may leave this machine '
+                                      'is read from git')
+    top_canon = os.path.normcase(os.path.normpath(str(Path(top).resolve())))
+    ws_canon = os.path.normcase(os.path.normpath(workspace))
+    focus_subdir = None
+    requested_dir = None
+    if top_canon != ws_canon:
+        if host_placement.is_p4_directory(workspace) or host_placement.is_p4_directory(top_canon):
+            return dict(state, unreadable=f'it is a directory inside the repository {top}, not the repository itself')
+        try:
+            focus_subdir = Path(workspace).resolve().relative_to(Path(top).resolve()).as_posix()
+        except ValueError:
+            return dict(state, unreadable=f'it is a directory inside the repository {top}, not the repository itself')
+        requested_dir = ws_canon
+        workspace = top_canon
+        state['dir'] = workspace
+        state['focus_subdir'] = focus_subdir
+        state['requested_dir'] = requested_dir
+    elif ref_workspaces and (host_placement.is_p4_directory(workspace) or host_placement.is_p4_directory(top_canon)):
+        return dict(state, unreadable=f'workspace {workspace} is inside a Perforce workspace; --ref-workspace supports pure Git repositories only')
+    try:
+        primary_data = _read_single_repo(workspace)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return dict(state, unreadable=f'git could not read it ({exc})')
+    commit = primary_data['commit']
+    files = primary_data['files']
+    held_back = primary_data['held_back']
+    if ref_workspaces and not commit:
+        return dict(state, unreadable=f'workspace {workspace} has no commit yet')
     state.update(commit=commit, fetch=None, no_fetch=None, files=files, held_back=held_back, transfer=None,
-                 changed=[n for n in differs if n in files or n in held_back],
-                 deleted=[n for n in differs if n not in files and n not in held_back])
+                 changed=primary_data['changed'], deleted=primary_data['deleted'])
+
+    # Normalize and read any additional read-only reference Git repositories.
+    ref_list = []
+    seen_roots = {workspace}
+    for ref_raw in (ref_workspaces or ()):
+        if host_placement.is_p4_directory(ref_raw):
+            return dict(state, unreadable=f'reference workspace {ref_raw} is inside a Perforce workspace')
+        ref_top, ref_sub = resolve_git_toplevel(ref_raw)
+        if not ref_top or host_placement.is_p4_directory(ref_top):
+            return dict(state, unreadable=f'reference workspace {ref_raw} is not a pure Git repository')
+        if ref_top in seen_roots:
+            if ref_top == workspace and ref_sub and not state.get('focus_subdir'):
+                state['focus_subdir'] = ref_sub
+            continue
+        seen_roots.add(ref_top)
+        try:
+            rdata = _read_single_repo(ref_top)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return dict(state, unreadable=f'git could not read reference workspace {ref_top} ({exc})')
+        if not rdata['commit']:
+            return dict(state, unreadable=f'reference workspace {ref_top} has no commit yet')
+        ref_list.append({'dir': ref_top, 'focus_subdir': ref_sub, **rdata})
+
+    if ref_list:
+        aliases = transfer_repo.mount_aliases([workspace, *[r['dir'] for r in ref_list]])
+        state['alias'] = aliases[0]
+        for r, alias in zip(ref_list, aliases[1:]):
+            r['alias'] = alias
+        state['ref_repos'] = ref_list
 
     def resolve():
+        if ref_list:
+            if not commit:
+                state.update(fetch=None, no_fetch='the workspace has no commit yet', transfer=None)
+                return
+            all_repos = [{'alias': state['alias'], 'workspace': workspace, 'commit': commit, 'held_back': held_back},
+                         *[{'alias': r['alias'], 'workspace': r['dir'], 'commit': r['commit'],
+                            'held_back': r['held_back']} for r in ref_list]]
+            carried = (reach or transfer_repo.reach_multi)(all_repos)
+            state.update(fetch=None,
+                         no_fetch='multiple repositories (--ref-workspace) are packaged together through the transfer repository',
+                         transfer=carried)
+            return
         try:
             fetch, no_fetch = _fetchable(workspace, commit, probe) if commit else (
                 None, 'the workspace has no commit yet')
@@ -276,7 +377,14 @@ def read(workspace, probe=None, reach=None, *, defer=False):
 
     if defer:
         state['_resolve_reach'] = resolve
-        _DEFERRED[workspace] = state
+        ref_key = tuple(r['dir'] for r in ref_list)
+        _DEFERRED[(workspace, ref_key)] = state
+        if not ref_key:
+            _DEFERRED[workspace] = state
+        if requested_dir:
+            _DEFERRED[(requested_dir, ref_key)] = state
+            if not ref_key:
+                _DEFERRED[requested_dir] = state
     else:
         resolve()
     return state
@@ -298,9 +406,10 @@ def resolved(found):
     if isinstance(found, WorkspaceFacts):
         found.resolve()
         return dict(found)
-    state = _DEFERRED.get(found['dir'])
+    ref_dirs = tuple(found.get('ref_workspace_dirs') or ())
+    state = _DEFERRED.get((found['dir'], ref_dirs)) or (None if ref_dirs else _DEFERRED.get(found['dir']))
     if state is None or state.get('commit') != found.get('commit'):
-        state = read(found['dir'], defer=True)
+        state = read(found['dir'], defer=True, ref_workspaces=ref_dirs)
     if resolve := state.pop('_resolve_reach', None):
         resolve()
     return facts(state, found.get('access'))
@@ -338,26 +447,46 @@ def facts(state, access=None):
     """The compact facts of `state` a plan reads (`needs.workspace`): counts and sizes, never file names. `access` is the
     caller's own `--access`, when given."""
     out = {'dir': state['dir'], **({'access': access} if access else {})}
+    if state.get('focus_subdir'):
+        out['focus_subdir'] = state['focus_subdir']
+        if state.get('requested_dir'):
+            out['requested_dir'] = state['requested_dir']
     if state.get('unreadable'):
         return dict(out, unreadable=state['unreadable'])
+    ref_repos = state.get('ref_repos') or []
+    if ref_repos:
+        out['ref_workspaces'] = [r['alias'] for r in ref_repos]
+        out['ref_workspace_dirs'] = [r['dir'] for r in ref_repos]
     sent_changes = [n for n in state['changed'] if n in state['files']]
     carried = state.get('transfer')
+    total_files = len(state['files']) + sum(len(r['files']) for r in ref_repos)
+    total_bytes = _packed(state, state['files']) + sum(_packed(r, r['files']) for r in ref_repos)
+    total_changed = len(sent_changes) + sum(len([n for n in r['changed'] if n in r['files']]) for r in ref_repos)
+    total_changed_bytes = _packed(state, sent_changes) + sum(
+        _packed(r, [n for n in r['changed'] if n in r['files']]) for r in ref_repos)
+    total_deleted = len(state['deleted']) + sum(len(r['deleted']) for r in ref_repos)
+    total_held_back = len(state['held_back']) + sum(len(r['held_back']) for r in ref_repos)
+    total_held_back_changed = (len([n for n in state['changed'] if n in state['held_back']])
+                               + sum(len([n for n in r['changed'] if n in r['held_back']]) for r in ref_repos))
     if carried:     # what the rule reads of the transfer repository: never its archive, never its name
         forms = {}
         for form, sizes in (carried.get('forms') or {}).items():
-            out_of = form_set(state, form)
-            own = [n for n in sent_changes if n not in out_of]
-            forms[form] = dict(sizes, changed=len(own), changed_bytes=_packed(state, own))
+            if ref_repos:
+                forms[form] = dict(sizes, changed=total_changed, changed_bytes=total_changed_bytes)
+            else:
+                out_of = form_set(state, form)
+                own = [n for n in sent_changes if n not in out_of]
+                forms[form] = dict(sizes, changed=len(own), changed_bytes=_packed(state, own))
         out = dict(out, **({'no_transfer': carried['why']} if carried.get('why') else
                            {'transfer': {'files': carried['files'], 'bytes': carried['bytes'], 'forms': forms,
                                          **({'working_tree': {'files': carried['working_tree']['files'],
                                                               'bytes': carried['working_tree']['bytes']}}
                                             if carried.get('working_tree') else {})}}))
     value = dict(out, commit=state['commit'], fetch=state['fetch'], no_fetch=state['no_fetch'],
-                files=len(state['files']), bytes=_packed(state, state['files']),
-                changed=len(sent_changes), changed_bytes=_packed(state, sent_changes),
-                deleted=len(state['deleted']), held_back=len(state['held_back']),
-                held_back_changed=len([n for n in state['changed'] if n in state['held_back']]))
+                files=total_files, bytes=total_bytes,
+                changed=total_changed, changed_bytes=total_changed_bytes,
+                deleted=total_deleted, held_back=total_held_back,
+                held_back_changed=total_held_back_changed)
     if '_resolve_reach' not in state:
         return value
     return WorkspaceFacts(state, access, dict(value, reach=REACH_DEFERRED))
@@ -368,6 +497,19 @@ def writes(found, profile):
     writes (as roll.task_access reads them)."""
     stated = found.get('access') or (profile or {}).get('access')
     return stated not in ('read-only', 'read_only')
+
+
+def ref_workspace_writes(explicit_access, profile):
+    """Strict read-only check for `--ref-workspace`: refuse if either the caller's `--access` or the classifier's
+    `profile.access` is `write`, or if neither explicitly states `read-only`."""
+    if explicit_access == 'write':
+        return True
+    prof_access = (profile or {}).get('access')
+    if prof_access == 'write':
+        return True
+    if explicit_access in ('read-only', 'read_only') or prof_access in ('read-only', 'read_only'):
+        return False
+    return True
 
 
 def transfer(abilities, found, writing):
@@ -384,35 +526,44 @@ def transfer(abilities, found, writing):
                            'its own'}
     if writing and not abilities.get('returns_files'):
         return {'refused': 'the work changes the workspace, and this worker cannot return files'}
+    if writing and found.get('ref_workspaces'):
+        return {'refused': 'multi-repository transfer (--ref-workspace) is only supported for read-only tasks'}
+    if writing and found.get('focus_subdir'):
+        return {'refused': f"the work is on {found.get('requested_dir') or found['dir']}, which is a subdirectory "
+                           f"inside the repository {found['dir']}; write transfers require the repository root"}
     if deferred(found):
         return transfer(abilities, resolved(found), writing)
+    is_multi = bool(found.get('ref_workspaces'))
     limit = abilities.get('packet_bytes') if abilities.get('receives_files') else None
     fits = lambda size: limit is not None and size <= limit       # noqa: E731
     why = []
-    if not abilities.get('fetches_public_repository'):
-        why.append('this worker cannot fetch a repository by itself')
-    elif not found.get('fetch'):
-        why.append(found['no_fetch'])
-    elif not found['changed']:
-        return {'mode': 'fetch', 'overlay': False}      # deletions are told, not sent
-    elif fits(found['changed_bytes']):
-        return {'mode': 'fetch', 'overlay': True}
+    if is_multi:
+        why.append('multiple repositories (--ref-workspace) require the private transfer repository')
     else:
-        why.append(f"the commit can be fetched, but the {found['changed']} locally changed file(s) "
-                   f"({found['changed_bytes']} bytes as a packet) do not fit beside it")
-    if fits(found['bytes']):
-        return {'mode': 'packet'}
-    why.append(f"its {found['files']} file(s) ({found['bytes']} bytes as a packet) do not fit one packet"
-               + (f' (at most {limit} bytes: {abilities.get("packet_bytes_reason") or "the declared bound of this worker"})'
-                  if limit is not None else ': this worker receives no files'))
-    # The user's private transfer repository (transfer_repo): used when the commit is not public, or when local
-    # uncommitted changes on a public or private commit do not fit beside it in one packet. The runner must declare how
-    # it reads that repository and how much.
+        if not abilities.get('fetches_public_repository'):
+            why.append('this worker cannot fetch a repository by itself')
+        elif not found.get('fetch'):
+            why.append(found['no_fetch'])
+        elif not found['changed']:
+            return {'mode': 'fetch', 'overlay': False}      # deletions are told, not sent
+        elif fits(found['changed_bytes']):
+            return {'mode': 'fetch', 'overlay': True}
+        else:
+            why.append(f"the commit can be fetched, but the {found['changed']} locally changed file(s) "
+                       f"({found['changed_bytes']} bytes as a packet) do not fit beside it")
+        if fits(found['bytes']):
+            return {'mode': 'packet'}
+        why.append(f"its {found['files']} file(s) ({found['bytes']} bytes as a packet) do not fit one packet"
+                   + (f' (at most {limit} bytes: {abilities.get("packet_bytes_reason") or "the declared bound of this worker"})'
+                      if limit is not None else ': this worker receives no files'))
+    # The user's private transfer repository (transfer_repo): used when the commit is not public, when multiple
+    # read-only repositories are packaged together, or when local uncommitted changes on a public or private commit do
+    # not fit beside it in one packet. The runner must declare how it reads that repository and how much.
     reads, carried = abilities.get('transfer_repository'), found.get('transfer')
-    needs_transfer = (not found.get('fetch')) or (bool(found['changed']) and not fits(found['changed_bytes']))
+    needs_transfer = is_multi or (not found.get('fetch')) or (bool(found['changed']) and not fits(found['changed_bytes']))
     if isinstance(reads, dict) and needs_transfer and not carried and not found.get('no_transfer'):
         why.append("no transfer repository is set (the tray's private transfer repository, or DOT_TRANSFER_REPO), so the "
-                   f"{'working tree' if found.get('fetch') else 'commit'} cannot reach it through one")
+                   f"{'repositories' if is_multi else ('working tree' if found.get('fetch') else 'commit')} cannot reach it through one")
     elif carried or found.get('no_transfer'):
         if not isinstance(reads, dict):
             why.append('this worker declares no way to read the transfer repository (transfer_repository)')
@@ -420,13 +571,15 @@ def transfer(abilities, found, writing):
             why.append(found['no_transfer'])
         else:
             # What this form carries (form_set): the commit's files with an inline overlay when local changes fit the
-            # packet, or the tracked working-tree snapshot when uncommitted changes exceed packet_bytes.
+            # packet, or the tracked working-tree snapshot when uncommitted changes exceed packet_bytes (or for
+            # multi-repository read-only transfers).
             own = {'files': carried['files'], 'bytes': carried['bytes'], 'changed': found['changed'],
                    'changed_bytes': found['changed_bytes'], **(carried.get('forms') or {}).get(reads.get('form'), {})}
             wt_sizes = own.get('working_tree') or carried.get('working_tree')
-            use_wt = bool(own['changed'] and not fits(own['changed_bytes']) and isinstance(wt_sizes, dict))
+            use_wt = (bool((found['changed'] or found['deleted']) and isinstance(wt_sizes, dict)) if is_multi
+                      else bool(own['changed'] and not fits(own['changed_bytes']) and isinstance(wt_sizes, dict)))
             target = wt_sizes if use_wt else own
-            scope = 'working tree' if use_wt else 'commit'
+            scope = 'combined repositories' if is_multi else ('working tree' if use_wt else 'commit')
             if reads.get('files_bytes') and target['bytes'] > reads['files_bytes']:
                 why.append(f"the {scope}'s {target['files']} file(s) that may leave hold {target['bytes']} bytes, more than "
                            f"this worker is declared to read through the transfer repository (at most "
@@ -437,6 +590,8 @@ def transfer(abilities, found, writing):
                            f"{reads['files_count_reason']})")
             elif use_wt:
                 return {'mode': 'transfer', 'overlay': False, 'working_tree': True, 'form': reads['form']}
+            elif is_multi:
+                return {'mode': 'transfer', 'overlay': False, 'working_tree': False, 'form': reads['form']}
             elif own['changed'] and not fits(own['changed_bytes']):
                 why.append(f"the commit can go through the transfer repository, but the {own['changed']} locally "
                            f"changed file(s) ({own['changed_bytes']} bytes as a packet) do not fit beside it")
@@ -460,6 +615,20 @@ def form_set(state, form):
     of local changes, what the runner is told (not_seen), the manifest and its `left_out`, and so by what a reply may
     write (none of them)."""
     carried = state.get('transfer') or {}
+    if state.get('ref_repos'):
+        all_repos = [{'alias': state['alias'], 'files': state.get('files', {}), 'held_back': state.get('held_back', {}),
+                      'deleted': state.get('deleted', [])}, *state['ref_repos']]
+        out = {}
+        mounted_names = []
+        for r in all_repos:
+            raw_names = list(dict.fromkeys([*r.get('files', {}), *r.get('held_back', {}), *r.get('deleted', [])]))
+            prefix = f"{r['alias']}/"
+            for p, why in transfer_repo.form_left_out(form, raw_names).items():
+                out[f'{prefix}{p}'] = why
+            mounted_names.extend(f'{prefix}{p}' for p in raw_names)
+        mounted_names.extend([*carried.get('workflows', {}), *carried.get('left_out', {})])
+        out.update(transfer_repo.form_left_out(form, list(dict.fromkeys(mounted_names))))
+        return out
     names = [*state.get('files', {}), *state.get('held_back', {}), *state.get('deleted', []),
              *carried.get('workflows', {}), *carried.get('left_out', {})]
     return transfer_repo.form_left_out(form, list(dict.fromkeys(names)))
@@ -543,6 +712,32 @@ def manifest(state, chosen, abilities, writing, *, base_objects=None):
         # Use the exact digests computed when the working-tree snapshot was pushed rather than re-reading disk, so
         # local edits made between push and manifest creation are never misrecorded as what the runner saw.
         files_digests = dict(sorted(pushed_digests.items()))
+    elif chosen['mode'] == 'transfer' and state.get('ref_repos'):
+        # Multi-repo transfer manifest (both working-tree and clean commit modes): compute mounted `{alias}/{path}`
+        # digests across all repositories using the exact same form and transfer exclusions as `snapshot_multi`.
+        files_digests = {}
+        all_repos = [{'alias': state['alias'], 'dir': state['dir'], 'files': state['files'],
+                      'changed': state.get('changed', []), 'deleted': state['deleted']},
+                     *state['ref_repos']]
+        form_excluded = set(form_set(state, chosen.get('form')))
+        transfer_excluded = set(_transfer_left_out(state, chosen))
+        is_wt = bool(chosen.get('working_tree'))
+        for r in all_repos:
+            rroot = Path(r['dir'])
+            prefix = f"{r['alias']}/"
+            r_differs = set(r['deleted']) if is_wt else (set(r.get('changed', [])) | set(r['deleted']))
+            for n in sorted(r['files']):
+                mounted = f'{prefix}{n}'
+                if n in r_differs or mounted in form_excluded or mounted in transfer_excluded:
+                    continue
+                p = rroot / n
+                if not p.is_file() or p.is_symlink():
+                    continue
+                data = p.read_bytes()
+                if is_wt and _not_text(data, strict=True):
+                    left_out_set.add(mounted)
+                else:
+                    files_digests[mounted] = digest(data)
     elif chosen['mode'] == 'transfer' and chosen.get('working_tree'):
         # Align deferred working-tree manifest filtering with transfer_repo.snapshot(working_tree=True, strict=True):
         # files failing full NUL/UTF-8 checks go to left_out instead of files / expected_digests.
@@ -581,7 +776,12 @@ def _names(names, limit=8):
 def not_seen(state, chosen):
     """What the runner does not see of the workspace, in sentences: the difference the answer names."""
     out = ['files git ignores (never sent)']
-    held = state['held_back']
+    if state.get('ref_repos'):
+        held = {f"{state['alias']}/{n}": why for n, why in state['held_back'].items()}
+        for r in state['ref_repos']:
+            held.update({f"{r['alias']}/{n}": why for n, why in r['held_back'].items()})
+    else:
+        held = state['held_back']
     if chosen['mode'] == 'transfer':     # and what the commit itself holds that never leaves, unless it rode the packet
         sent = set(packet(state, chosen))
         held = {n: why for n, why in {**held, **_transfer_left_out(state, chosen),
@@ -645,6 +845,32 @@ def section(state, chosen, abilities, writing):
     else:
         lines.append(f'- Get it: the {len(sent)} file(s) under "Input Files" below are the whole workspace as you '
                      'receive it. Write each to its relative path.')
+    pushed_info = chosen.get('pushed') if isinstance(chosen.get('pushed'), dict) else None
+    actual_diffs = list(pushed_info.get('diff_files') or []) if pushed_info is not None else None
+    if state.get('ref_repos'):
+        all_repos = [{'alias': state['alias'], 'commit': state['commit'], 'focus_subdir': state.get('focus_subdir'),
+                      'changed': state.get('changed') or [], 'deleted': state.get('deleted') or [], 'role': 'primary'},
+                     *[{'alias': r['alias'], 'commit': r['commit'], 'focus_subdir': r.get('focus_subdir'),
+                        'changed': r.get('changed') or [], 'deleted': r.get('deleted') or [], 'role': 'reference'}
+                       for r in state['ref_repos']]]
+        lines.append('- Multiple Git repositories are mounted as separate top-level directories in this snapshot:')
+        for r in all_repos:
+            sub = f", focus subdir `{r['focus_subdir']}/`" if r.get('focus_subdir') else ''
+            prefix = f"{r['alias']}/"
+            if actual_diffs is not None:
+                matched = [df for df in actual_diffs if df.startswith(prefix)]
+                diff_hint = f', uncommitted diff in `{matched[0]}`' if matched else ''
+            else:
+                diff_hint = ''
+            lines.append(f"  - `{r['alias']}/` ({r['role']}, commit {r['commit'][:10]}{sub}{diff_hint})")
+    else:
+        if state.get('focus_subdir'):
+            lines.append(f"- Focus directory: the brief targets subdirectory `{state['focus_subdir']}/` inside the "
+                         'repository (the full repository is provided for context).')
+        if actual_diffs is not None and actual_diffs:
+            lines.append(f"- Uncommitted changes summary: `{actual_diffs[0]}` in the snapshot root "
+                         'holds the unified diff against HEAD of the tracked text files that may leave this machine — '
+                         'start there to review local uncommitted edits.')
     lines.append('- You do not have: ' + '; '.join(not_seen(state, chosen)) + '. Say so where the work needs one of them; '
                  'do not guess its content.')
     if writing and (chosen.get('pushed') or {}).get('returns'):
@@ -849,6 +1075,32 @@ def consult_section(state, chosen, abilities):
     else:
         lines.append(f'- The {len(sent)} file(s) under "Files" below are the whole workspace as git tracks '
                      'it. Nothing else of it reaches you: do not read a repository, a web page or your memory in its place.')
+    pushed_info = chosen.get('pushed') if isinstance(chosen.get('pushed'), dict) else None
+    actual_diffs = list(pushed_info.get('diff_files') or []) if pushed_info is not None else None
+    if state.get('ref_repos'):
+        all_repos = [{'alias': state['alias'], 'commit': state['commit'], 'focus_subdir': state.get('focus_subdir'),
+                      'changed': state.get('changed') or [], 'deleted': state.get('deleted') or [], 'role': 'primary'},
+                     *[{'alias': r['alias'], 'commit': r['commit'], 'focus_subdir': r.get('focus_subdir'),
+                        'changed': r.get('changed') or [], 'deleted': r.get('deleted') or [], 'role': 'reference'}
+                       for r in state['ref_repos']]]
+        lines.append('- Multiple Git repositories are mounted as separate top-level directories in this branch:')
+        for r in all_repos:
+            sub = f", focus subdir `{r['focus_subdir']}/`" if r.get('focus_subdir') else ''
+            prefix = f"{r['alias']}/"
+            if actual_diffs is not None:
+                matched = [df for df in actual_diffs if df.startswith(prefix)]
+                diff_hint = f', uncommitted diff in `{matched[0]}`' if matched else ''
+            else:
+                diff_hint = ''
+            lines.append(f"  - `{r['alias']}/` ({r['role']}, commit {r['commit'][:10]}{sub}{diff_hint})")
+    else:
+        if state.get('focus_subdir'):
+            lines.append(f"- Focus directory: the brief targets subdirectory `{state['focus_subdir']}/` inside the "
+                         'repository (the full repository is provided for context).')
+        if actual_diffs is not None and actual_diffs:
+            lines.append(f"- Uncommitted changes summary: `{actual_diffs[0]}` in the branch root holds "
+                         'the unified diff against HEAD of the tracked text files that may leave this machine — start '
+                         'there to review local uncommitted edits.')
     lines += ['- You cannot see: ' + '; '.join(not_seen(state, chosen)) + '. Say so where the review needs one of them; '
               'do not guess its content.',
               '- For each finding or statement about the code say which access you used: the commit read through your '

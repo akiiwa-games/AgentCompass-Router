@@ -918,40 +918,18 @@ def _unclassified(task, scorer, hours, started):
             'alerts': []}
 
 
-_P4_MARKERS = ('.p4config', 'p4config', '.p4ignore', '.p4root')
-
-
 def _is_p4_directory(cwd):
     """True when `cwd` (or an ancestor) carries Perforce workspace markers or sits under P4ROOT."""
-    path = Path(cwd)
-    p4root = (os.environ.get('P4ROOT') or '').strip()
-    if p4root:
-        try:
-            root_norm = os.path.normcase(os.path.normpath(str(Path(p4root).resolve(strict=False))))
-            cwd_norm = os.path.normcase(os.path.normpath(str(path.resolve(strict=False))))
-            if cwd_norm == root_norm or cwd_norm.startswith(root_norm + os.sep):
-                return True
-        except OSError:
-            pass
-    markers = list(_P4_MARKERS)
-    p4cfg = (os.environ.get('P4CONFIG') or '').strip()
-    if p4cfg and p4cfg not in markers:
-        markers.append(p4cfg)
-    for ancestor in (path, *path.parents):
-        for marker in markers:
-            try:
-                if (ancestor / marker).exists():
-                    return True
-            except OSError:
-                continue
-    return False
+    import host_placement
+    return host_placement.is_p4_directory(cwd)
 
 
 def _infer_readonly_git_workspace(task, needs, profile, args):
     """When the caller omitted `--workspace` and `--local-only` on the trusted `roll` entry, and the classified
     profile is a read-only task that needs repository files without local-only dependencies, infer `task['cwd']` as a
-    read-only Git workspace if it is a pure Git repository root (never triggers on standalone `plan`, non-Git, or
-    P4/Git-coexisting directories, and never claims a write lock)."""
+    read-only Git workspace if it is a pure Git repository root or subdirectory (normalized to `git rev-parse
+    --show-toplevel`; never triggers on standalone `plan`, non-Git, or P4/Git-coexisting directories, and never claims
+    a write lock)."""
     if not (getattr(args, 'stage', None) == 'roll' or getattr(args, '_from_roll', False)):
         return task, needs, None
     if not isinstance(profile, dict):
@@ -967,7 +945,10 @@ def _infer_readonly_git_workspace(task, needs, profile, args):
     import host_placement
     import workspace_transfer
     cwd = host_placement.canonical_dir(task.get('cwd'))
-    if not cwd or not (Path(cwd) / '.git').exists() or _is_p4_directory(cwd):
+    if not cwd or host_placement.is_p4_directory(cwd):
+        return task, needs, None
+    top, _ = workspace_transfer.resolve_git_toplevel(cwd)
+    if not top or host_placement.is_p4_directory(top):
         return task, needs, None
     state = workspace_transfer.read(cwd, defer=True)
     if state.get('unreadable'):
@@ -977,10 +958,10 @@ def _infer_readonly_git_workspace(task, needs, profile, args):
     if args is not None:
         try:
             args._workspace_state = state
-            args._inferred_workspace = cwd
+            args._inferred_workspace = state['dir']
         except (AttributeError, TypeError):
             pass
-    return updated_task, updated_needs, cwd
+    return updated_task, updated_needs, state['dir']
 
 
 def classify_pinned(task, args):
@@ -1300,14 +1281,15 @@ def build_parser():
     parser.add_argument('--output', help='roll: write the worker\'s complete final report to this local file path (UTF-8 LF, atomic write). Relative paths resolve against cwd; does not trigger local_only, file_transfer, or write access.')
     parser.add_argument('--file', type=Path, action='append', default=[], help='roll: a file Dot needs (repeatable), for work without --workspace; a local worker does not receive it, and the result says so.')
     parser.add_argument('--apply-to', type=Path, help='roll: where returned Dot files land (default: cwd, only with --file).')
-    parser.add_argument('--local-only', metavar='REASON', help='roll: keep the work on this machine, with the concrete local dependency (also: code of --workspace that must not leave it).')
+    parser.add_argument('--local-only', metavar='REASON', help='roll: keep the work on this machine, with the concrete host-bound dependency (daemon/GUI/credentials/Perforce/git-ignored inputs, or material that must not leave this machine; never merely for ordinary single-repo Git edits/reviews, read-only multi-repo Git reviews, or --output/_tmp/).')
     parser.add_argument('--keep-whole', metavar='REASON', help='roll/plan: send a brief the classifier split into several lines of work to one worker anyway, with the concrete reason.')
     parser.add_argument('--hours', type=float, help='roll/plan: expected active worker-hours (positive number). Optional: when omitted, the classifier estimates it and says so under assumptions.')
     parser.add_argument('--can-wait-hours', type=float, metavar='HOURS', help='roll/plan: Optional. Hours this non-urgent task may wait for a stronger model\'s quota window to reset and, on roll, for a transient provider failure to clear before AgentCompass relaunches the brief on the next candidate (default 0: launch the best model available now).')
     parser.add_argument('--fast', action='store_true', help='roll/plan/record: prefer fast mode when quota is plentiful or during a pre-reset sprint; a result that did not apply it says why.')
     parser.add_argument('--verbose', action='store_true', help='roll: print the full result instead of the short one (status, next_action, pointers). The full result is saved to disk either way.')
     parser.add_argument('--title', help='roll: worker title (default: first line of the brief).')
-    parser.add_argument('--workspace', help='roll: existing directory this worker writes in and claims exclusively (default: parent cwd, warning only). A remote runner may take the work with the files git tracks there (the answer says what it sees); --local-only keeps it on this machine.')
+    parser.add_argument('--workspace', help='roll: existing project directory this worker reads or writes (writers claim it exclusively; read-only code audits/forensics also pass it — including Git subdirectories — so remote runners receive the tracked tree, plus .agentcompass-diff.patch when packaged via the transfer repo within limits). A remote runner may take the work via fetch or private transfer repository; never add --local-only merely for ordinary Git repo work.')
+    parser.add_argument('--ref-workspace', action='append', default=[], metavar='DIR', help='roll: additional read-only Git repository directory to package alongside --workspace (repeatable; read-only tasks only; rejects write tasks, non-Git, Perforce, and repos without a valid HEAD commit).')
     parser.add_argument('--task-id', help='roll: stable id for this task (default: derived from the brief).')
     parser.add_argument('--resume', metavar='AGENT_ID', help='roll: resume this specific idle worker owned by the parent session, on its own route and in its own directory; when it cannot take the turn, nothing else is started.')
     parser.add_argument('--new-worker', action='store_true', help='roll: always create a new dispatch and worker: no resume, and no handing back an open dispatch of the same brief.')
