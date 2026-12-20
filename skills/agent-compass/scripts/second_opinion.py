@@ -129,9 +129,10 @@ def release_seat(dispatch_id, parent_id, reason):
 def start(argv):
     """Start the runner in the background with no window (its children inherit a hidden console) and return its pid.
     Called only where the host leaves a command's processes running (host_job.ends_children is false)."""
+    import host_job
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else 0
-    process = subprocess.Popen([str(a) for a in argv], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, creationflags=flags, start_new_session=os.name != 'nt')
+    process = host_job.popen_breakaway([str(a) for a in argv], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, creationflags=flags, start_new_session=os.name != 'nt')
     return process.pid
 
 

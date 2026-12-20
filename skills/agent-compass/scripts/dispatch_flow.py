@@ -344,6 +344,8 @@ def unconfirmed_what(code, condition=None):
 
 
 LAUNCH_OPERATIONS = ('create', 'resume')     # bridge operations that start or continue a worker (effects)
+# Bridge operations that may spawn or revive a detached watcher via ensureNotification().
+WATCHER_SPAWN_OPERATIONS = ('create', 'resume', 'observe', 'observe_failed')
 
 
 def _failed_replies(output, timed_out):
@@ -377,9 +379,10 @@ def host_call(payload):
         with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stdout:
             stdin.write(json.dumps(payload).encode('utf-8'))
             stdin.seek(0)
-            process = subprocess.Popen(['node', str(bridge)], stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL,
-                                       env=bridge_env(),
-                                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            popen = host_job.popen_breakaway if payload.get('operation') in WATCHER_SPAWN_OPERATIONS else subprocess.Popen
+            process = popen(['node', str(bridge)], stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL,
+                            env=bridge_env(),
+                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
             timed_out = False
             try:
                 process.wait(timeout)
@@ -448,9 +451,9 @@ def ensure_watcher(row, *, host=None, retry_at=None):
         args += ['retrying', str(retry_at)]
     try:
         with tempfile.TemporaryFile() as stdout:
-            process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL,
-                                       env=bridge_env(),
-                                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            process = host_job.popen_breakaway(args, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL,
+                                               env=bridge_env(),
+                                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
             try:
                 process.wait(12)
             except subprocess.TimeoutExpired:
@@ -478,11 +481,11 @@ def start_followup_watch(dispatch_id, agent_id, parent_id, baseline):
     if bridge.resolve() != _DEFAULT_BRIDGE.resolve():
         return False
     # Spawn only; the detached observer owns connection, subscription and its deadline. The gate never waits.
-    subprocess.Popen(['node', str(bridge), '--watch-followup', dispatch_id, agent_id, parent_id, baseline],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=os.name != 'nt',
-                     creationflags=(subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-                                    if os.name == 'nt' else 0))
+    host_job.popen_breakaway(['node', str(bridge), '--watch-followup', dispatch_id, agent_id, parent_id, baseline],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=os.name != 'nt',
+                             creationflags=(subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                                            if os.name == 'nt' else 0))
     return True
 
 

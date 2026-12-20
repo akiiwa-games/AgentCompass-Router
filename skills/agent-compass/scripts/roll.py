@@ -842,7 +842,7 @@ def _start_dot_watcher(argv, task_id):
     log_path = DOT_WATCH_DIR / f'{launch_values.path_part(task_id)}.log'
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else 0
     with open(log_path, 'ab') as log_handle:
-        process = subprocess.Popen(
+        process = host_job.popen_breakaway(
             [str(a) for a in argv],
             stdin=subprocess.DEVNULL,
             stdout=log_handle,
@@ -2058,10 +2058,12 @@ def cli(args, out, bundle, text, *, native_spec=None, why_not_native=''):
                 open(run / 'stderr.txt', 'wb') as stderr:
             public_data.effect('cli worker launch')
             # Through cli_worker_exit, so the worker's exit code outlives this process and the registry reads it back.
-            process = subprocess.Popen(python(Path(__file__).with_name('cli_worker_exit.py'), run / 'exit.json',
-                                              *(argv + [text] if prompt_argument else argv)), cwd=cwd, env=env,
-                                       stdin=subprocess.DEVNULL if prompt_argument or family in PROMPT_FILE else brief,
-                                       stdout=stdout, stderr=stderr, **options)
+            process = host_job.popen_breakaway(
+                python(Path(__file__).with_name('cli_worker_exit.py'), run / 'exit.json',
+                       *(argv + [text] if prompt_argument else argv)),
+                cwd=cwd, env=env,
+                stdin=subprocess.DEVNULL if prompt_argument or family in PROMPT_FILE else brief,
+                stdout=stdout, stderr=stderr, **options)
     except (RuntimeError, OSError, launch_values.UnreadableLauncher) as exc:
         return _cli_native_or_blocked(
             out, bundle, workspace, 'cli_launch_failed',
