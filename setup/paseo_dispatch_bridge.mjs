@@ -2064,12 +2064,16 @@ function normalizeLoopbackListen(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed || /[\s\x00-\x1f\x7f/@?#]/.test(trimmed)) return null;
+  const portMatch = /:(\d+)$/.exec(trimmed);
+  if (!portMatch) return null;
+  const port = Number(portMatch[1]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   let parsed;
   try { parsed = new URL(`ws://${trimmed}/ws`); }
   catch { return null; }
   if (parsed.pathname !== '/ws' || parsed.search || parsed.hash || parsed.username || parsed.password) return null;
-  const port = Number(parsed.port);
-  if (!parsed.port || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  // WHATWG URL strips the default ws: port 80 to an empty string; verify the parsed port matches the explicit one.
+  if (parsed.port ? Number(parsed.port) !== port : port !== 80) return null;
   const host = parsed.hostname.toLowerCase();
   const isLoopback = host === 'localhost' || host === '[::1]'
     || /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(host);
@@ -2176,6 +2180,7 @@ export async function createClient(credential = {}) {
     return new DaemonClient({url: 'ws://localhost/ws', clientId: randomUUID(),
       clientType: 'cli', appVersion: PASEO_CLIENT_VERSION, connectTimeoutMs: 10000,
       webSocketFactory: (url, config) => {
+        credential.opened = false;
         const refreshed = resolveLocalDaemonEndpoint(home);
         if (refreshed.ownerEndpoint) activeEndpoint = refreshed.ownerEndpoint;
         const targetEndpoint = activeEndpoint;
@@ -2197,6 +2202,7 @@ export async function createClient(credential = {}) {
       catch (error) { credential.unreadable = true; throw error; }
     },
     webSocketFactory: (url, config) => {
+      credential.opened = false;
       const socket = new WebSocket(url, {headers: config?.headers, protocols: config?.protocols});
       // The upgrade completed: a daemon answered. What closes after this is the daemon's, not the network's.
       socket.on('open', () => { credential.opened = true; });
@@ -2288,9 +2294,10 @@ async function main() {
   }
   const input = JSON.parse(fs.readFileSync(0, 'utf8'));
   const credential = {};
-  const client = await createClient(credential);
+  let client = null;
   let connected = false;
   try {
+    client = await createClient(credential);
     await client.connect();
     connected = true;
     if (input.operation === 'observe_failed') {
@@ -2299,6 +2306,7 @@ async function main() {
       console.log(JSON.stringify(await execute(client, input)));
     }
   } catch (error) {
+    if (!client && !(error instanceof BridgeError)) throw error;
     const failure = hostFailure(error, connected, input, credential);
     if (failure.sent && typeof input?.dispatch_id === 'string' && typeof input?.parent_id === 'string'
         && input.parent_id.trim() && input.parent_id !== 'top-level') {
@@ -2306,7 +2314,9 @@ async function main() {
       if (note) failure.completion_notification = note;
     }
     console.log(JSON.stringify(failure));
-  } finally { await client.close(); }
+  } finally {
+    if (client) await client.close();
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

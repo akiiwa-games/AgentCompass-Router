@@ -3608,12 +3608,21 @@ test('createClient rejects invalid ownerEndpoint and non-loopback TCP listen, re
       await assert.rejects(() => createClient({}), (err) => err instanceof BridgeError);
     }
 
-    // B1b: Non-loopback config.json daemon.listen is rejected before attaching localCredential;
+    // B1b: Non-loopback or portless config.json daemon.listen is rejected before attaching localCredential;
+    // explicit loopback port 80 (which WHATWG URL normalizes to empty .port) is accepted;
     // paseo.pid.listen cannot override config.json with a non-loopback address.
     fs.rmSync(path.join(home, 'paseo.pid'), {force: true});
-    for (const badListen of ['evil.example.com:6767', '0.0.0.0:6767', '192.168.1.10:6767', '127.0.0.1:6767/evil']) {
+    for (const badListen of [
+      'evil.example.com:6767', '0.0.0.0:6767', '192.168.1.10:6767', '127.0.0.1:6767/evil',
+      '127.0.0.1', '[::1]', 'localhost', '127.0.0.1:',
+    ]) {
       fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({daemon: {listen: badListen}}));
       await assert.rejects(() => createClient({}), (err) => err instanceof BridgeError);
+    }
+    for (const port80Listen of ['127.0.0.1:80', '[::1]:80']) {
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({daemon: {listen: port80Listen}}));
+      const port80Client = await createClient({});
+      await port80Client.close();
     }
     fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({daemon: {listen: `127.0.0.1:${closedLegacyPort}`}}));
     fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
@@ -3689,6 +3698,24 @@ test('createClient rejects invalid ownerEndpoint and non-loopback TCP listen, re
     assert.equal(hostFailure(errA, false, input, rotState).condition, 'rejected');
 
     pipeA.close();
+    const missingPipe = process.platform === 'win32'
+      ? `\\\\.\\pipe\\agentcompass-rotate-missing-${randomUUID()}`
+      : path.join(home, 'rotate-missing.sock');
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: `127.0.0.1:${closedLegacyPort}`,
+      serverId: 'srv-rotate',
+      ownerEndpoint: missingPipe,
+    }));
+    let errMissing;
+    try { await rotClient.connect(); } catch (error) { errMissing = error; }
+    assert.ok(errMissing, 'connect to missing pipe did not fail');
+    assert.equal(rotState.opened, false);
+    assert.equal(hostFailure(errMissing, false, input, rotState).condition, 'refused');
+
     fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
       pid: process.pid,
       startedAt: new Date().toISOString(),
@@ -3698,7 +3725,6 @@ test('createClient rejects invalid ownerEndpoint and non-loopback TCP listen, re
       serverId: 'srv-rotate',
       ownerEndpoint: pipeB.endpoint,
     }));
-    rotState.opened = false;
     const errB = await connectFailure(rotClient);
     assert.equal(pipeB.hits.count, 1);
     assert.equal(rotState.opened, true);
@@ -3707,5 +3733,66 @@ test('createClient rejects invalid ownerEndpoint and non-loopback TCP listen, re
     for (const server of servers) server.close();
     if (old === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = old;
     fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('main() classifies endpoint validation BridgeError as bridge_error while preserving sdk_setup_failed', async () => {
+  const {spawnSync} = await import('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-main-endpoint-err-'));
+  const home = path.join(root, '.paseo');
+  fs.mkdirSync(home, {recursive: true});
+  const bridgePath = fileURLToPath(new URL('./paseo_dispatch_bridge.mjs', import.meta.url));
+  const payload = JSON.stringify({operation: 'provider_models'});
+  try {
+    // Invalid ownerEndpoint -> host_connection_failed / bridge_error (not sdk_setup_failed)
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: '127.0.0.1:6767',
+      serverId: 'srv-bad',
+      ownerEndpoint: '6767',
+    }));
+    const badOwner = spawnSync(process.execPath, [bridgePath], {
+      env: {...process.env, PASEO_HOME: home, ROUTER_PASEO_SDK_ROOT: sdkRoot},
+      input: payload,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    assert.equal(badOwner.status, 0, badOwner.stderr);
+    assert.deepEqual(JSON.parse(badOwner.stdout), {
+      ok: false, sent: false, error: 'host_connection_failed', condition: 'bridge_error',
+    });
+
+    // Invalid config.json daemon.listen -> host_connection_failed / bridge_error (not sdk_setup_failed)
+    fs.rmSync(path.join(home, 'paseo.pid'), {force: true});
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({daemon: {listen: 'evil.example.com:6767'}}));
+    const badListen = spawnSync(process.execPath, [bridgePath], {
+      env: {...process.env, PASEO_HOME: home, ROUTER_PASEO_SDK_ROOT: sdkRoot},
+      input: payload,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    assert.equal(badListen.status, 0, badListen.stderr);
+    assert.deepEqual(JSON.parse(badListen.stdout), {
+      ok: false, sent: false, error: 'host_connection_failed', condition: 'bridge_error',
+    });
+
+    // Missing SDK dependencies still report sdk_setup_failed with exit code 1
+    const emptySdk = path.join(root, 'empty-sdk');
+    fs.mkdirSync(emptySdk, {recursive: true});
+    const missingSdk = spawnSync(process.execPath, [bridgePath], {
+      env: {...process.env, PASEO_HOME: home, ROUTER_PASEO_SDK_ROOT: emptySdk},
+      input: payload,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    assert.equal(missingSdk.status, 1);
+    const missingOut = JSON.parse(missingSdk.stdout);
+    assert.equal(missingOut.error, 'sdk_setup_failed');
+    assert.match(missingOut.setupHint ?? '', /^Paseo bridge dependencies are missing/);
+  } finally {
+    fs.rmSync(root, {recursive: true, force: true});
   }
 });
