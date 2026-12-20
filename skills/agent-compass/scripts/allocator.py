@@ -387,10 +387,13 @@ def explain(top, system):
     parts = [f"{top['id']} ({top['action']}) scored {top['score']:.4f}"]
     cap = top.get('capacity')
     if cap:
-        rem_usd_str = f" (${cap['remaining_usd']:.2f})" if cap.get('remaining_usd') is not None else ""
-        exp_usd_str = f" (~${top['expected_usd']:.2f})" if top.get('expected_usd') is not None else ""
-        priced = (f"pace over {cap['need_start']:.0%} -> {cap['need_end']:.0%}"
-                  if cap.get('priced') else 'a short window: feasibility only, not priced')
+        count = cap['window'] == 'cadence'
+        rem_usd_str = f" ({cap['remaining_usd']:g} seats)" if count else (
+            f" (${cap['remaining_usd']:.2f})" if cap.get('remaining_usd') is not None else "")
+        exp_usd_str = " (1 dispatch)" if count else (
+            f" (~${top['expected_usd']:.2f})" if top.get('expected_usd') is not None else "")
+        priced = (f"quota D={cap['step_sd']:.4f} x H={cap['health_factor']:.4f} x B={cap['burn_factor']:.4f}"
+                  if cap.get('priced') else 'not priced')
         members = round(cap['full'] / 100.0)
         left = (f"{cap['remaining']:.0f}% left" if members == 1
                 else f"{cap['remaining']:.0f}% of one account left in a pool of {members} (full = {cap['full']:.0f}%)")
@@ -398,7 +401,7 @@ def explain(top, system):
                      f"(chain ~{top['chain_pct']}%), {priced}, "
                      + (f"before its {'expiry' if cap['expires_first'] else 'reset'} in {cap['end_hours']:.0f}h, "
                         if cap.get('end_hours') is not None else 'with no reset, ')
-                     + f"pace cost {top['components']['opportunity_cost']:.4f}")
+                     + f"quota cost {top['components']['opportunity_cost']:.4f}")
     if top['bundle'].get('fast'):
         parts.append(f"fast mode enabled ({top['components'].get('fast_reason') or 'priced as its own candidate'})")
     if top['components'].get('boost'):

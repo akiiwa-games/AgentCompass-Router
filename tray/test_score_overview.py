@@ -221,11 +221,11 @@ def test_demand_grid_n_and_live_economy_text_are_derived_from_router_data():
     n = so.demand_grid_n()
     assert n == len(quota_economy.FIVE_AXIS_DEMAND_GRID)
     tip = so.economy_tip([{'label': 'claude/weekly', 'used_usd': 120.0, 'capacity_usd': 400.0,
-                           'recovery_line_usd': 180.0, 'need_probability': 0.42, 'quota_price': 0.0123}], n)
-    assert 'max(0, u_end − e_end)' in tip
+                           'recovery_line_usd': 180.0, 'need_probability': 0.42, 'health_factor': 0.42}], n)
+    assert 'D × H × B' in tip
     assert 'claude/weekly' in tip
     text = so.economy_text([{'label': 'claude/weekly', 'used_usd': 120.0, 'capacity_usd': 400.0,
-                             'recovery_line_usd': 180.0, 'quota_price': 0.0123}], n)
+                             'recovery_line_usd': 180.0, 'health_factor': 0.42}], n)
     assert 'claude/weekly' in text and '$120/$400' in text
 
 

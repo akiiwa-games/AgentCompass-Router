@@ -182,25 +182,30 @@ def targets_tip(facet: dict) -> str:
     return "\n".join([z_targets_note(), *rows])
 
 
+def _window_terms(w):
+    # Old ledger entries do not store H. A cadence counts dispatches, not dollars.
+    def value(key):
+        n = w.get(key)
+        return f"{n:g}" if w.get("window") == "cadence" and _number(n) else _usd(n)
+    h = w.get("health_factor")
+    return (w["label"], value("used_usd"), value("capacity_usd"), value("recovery_line_usd"),
+            f"{h:.4f}" if _number(h) else "—")
+
+
 def economy_text(windows: list[dict] | None, grid_n: int | None = None) -> str:
     rows = [w for w in (windows or ()) if isinstance(w, dict) and w.get("label")]
     if not rows:
         return _tr("额度经济：暂无已计价的窗口读数")
-    shown = [_tr("{0} {1}/{2}（线 {3} · λ {4:.4f}）").format(
-        w["label"], _usd(w.get("used_usd")), _usd(w.get("capacity_usd")),
-        _usd(w.get("recovery_line_usd")), float(w.get("quota_price") or 0.0)) for w in rows[:4]]
+    shown = [_tr("{0} {1}/{2}（线 {3} · H {4}）").format(*_window_terms(w)) for w in rows[:4]]
     tail = _tr(" 等 {0} 个窗口").format(len(rows)) if len(rows) > 4 else ""
     return _tr("额度经济（实时窗口）：{0}").format(" · ".join(shown)) + tail
 
 
 def economy_tip(windows: list[dict] | None, grid_n: int | None = None) -> str:
-    lines = [_tr("{0}：已用 {1} / {2} · 恢复线 {3} · λ {4:.5f}").format(
-        w["label"], _usd(w.get("used_usd")), _usd(w.get("capacity_usd")),
-        _usd(w.get("recovery_line_usd")), float(w.get("quota_price") or 0.0))
-        for w in (windows or ()) if isinstance(w, dict) and w.get("label")]
+    lines = [_tr("{0}：已用 {1} / {2} · 恢复线 {3} · H {4}").format(*_window_terms(w))
+             for w in (windows or ()) if isinstance(w, dict) and w.get("label")]
     lines.append(_tr(
-        "候选成本 = 在约束窗口上超出恢复线的比例 max(0, u_end − e_end) × 1 档位（step_sd）；"
-        "所有重置窗口均按进度计价，进度线以下成本为 0。净分 N = 契合 + 连续性 + 临时加成 − 成本。"))
+        "候选成本 = D × H × B。D 是需求加权的一档；H 是窗口压力，B 是本次消耗相对标准任务的扣分比例。多个窗口只扣最高项，低于恢复线仍计价。"))
     return "\n".join(lines)
 
 

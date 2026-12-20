@@ -789,8 +789,11 @@ def five_axis_overlay(accounts, data=None, *, read_local_state=True, public_scor
         require_current_schema(data)
     except ValueError as exc:
         raise public_data.ReferenceDataError(str(exc)) from None
+    anchor_rate = ((rows.get(anchor['model']) or {}).get('usd_per_hour') or {}).get('value')
+    if not isinstance(anchor_rate, (int, float)) or isinstance(anchor_rate, bool) or not 0 < anchor_rate < float('inf'):
+        raise public_data.ReferenceDataError('five-axis-scores.json: quota pricing requires a positive anchor usd_per_hour')
     out['_five_axis'] = {'generated_at': data.get('generated_at'), 'anchor': anchor['model'], 'targets': targets,
-                         'panel_n': anchor.get('panel_n')}
+                         'anchor_usd_per_hour': anchor_rate, 'panel_n': anchor.get('panel_n')}
     pub_manual = public_scores if public_scores is not None else (
         None if explicit_data else user_scores.load_public()
     )
@@ -981,8 +984,8 @@ def five_axis_level(rows):
 
 
 def five_axis_continuity_value(demand, targets):
-    """The worth of continuing a related worker, in panel standard deviations (user, 2026-11-11): one demand level, the
-    largest positive t3 - t2 among all demanded categories (five-axis-scores.json `anchor.targets.<category>.continuity`),
-    else 0. A zero-gap category such as `tool_operation` never wipes out a demanded thinking category's continuity."""
-    gaps = [(targets.get(a) or {}).get('continuity') for a, w in demand.items() if w >= 1]
-    return max([g for g in gaps if isinstance(g, (int, float)) and g > 0], default=0.0)
+    """One demand level in panel SDs, shared by continuity and quota pricing (d-be893564ab).
+    Use exactly fit's active categories and denominator, even for a category whose gap is zero."""
+    active = five_axis_targets(demand, targets)
+    total = sum(demand[a] for a in active)
+    return sum(demand[a] * targets[a]['continuity'] for a in active) / total if total else 0.0

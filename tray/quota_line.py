@@ -4,9 +4,8 @@ Each window is a small chart on its own clock: left to right is this period, fro
 bottom to top is quota, from none to the period's whole capacity. The quota line is the subscription's
 recovery line ℓ(t) = C·(t − t0)/L, straight from corner to corner. The usage line is what the period has
 consumed; the view draws it rising from the period's start to now. While it runs under the quota line it is
-green and the window is "used first": quota that has recovered and is unspent costs nothing and is lost at
-the reset. Where it runs over the quota line it is red and the window is "held back": spending more there
-costs. A window's state is the one the decision saw, before this task; the colour of the line, the colour
+green; above the line it is red. Both states have a price.
+A window's state is the one the decision saw, before this task; the colour of the line, the colour
 of its end, the word above the chart and the hover text all come from one comparison. The window the chosen
 candidate draws from is lit and the task's own spend is added to its line in the accent colour; a task that
 runs past the reset spends only the share of its hours before it here, and a mark on the reset edge says the
@@ -147,7 +146,7 @@ def read_window(key, window):
     path, fitted, readings = usage_path(window, at, used, period)
     account = window.get("account")
     return dict(key=key, label=str(window.get("label") or key), account=account if isinstance(account, str) and account else None,
-                at=at, line=capacity * at if lined else 0., capacity=capacity, lined=lined, used=used, reset=reset,
+                cadence=window.get("window_id") == "cadence", at=at, line=capacity * at if lined else 0., capacity=capacity, lined=lined, used=used, reset=reset,
                 period=period, path=path, fitted=fitted, readings=readings)
 
 
@@ -195,7 +194,7 @@ def period_samples(series, reset_at, decided_at, elapsed_hours, capacity_usd, sl
 
 
 def empty_text(result):
-    """Why a decision has no chart: no candidate spent from a priced long window (the economy term is 0), or a record
+    """Why a decision has no chart: no priced window to display, or a record
     older than the quota economy. The page derives the block from `decision.system.quota_windows` when it can
     (ledger_snapshot.with_quota_line), so only these two remain."""
     system = ((result or {}).get("decision") or {}).get("system") if isinstance(result, dict) else None
@@ -204,7 +203,7 @@ def empty_text(result):
                 if isinstance(c, dict) and not c.get("excluded")]
     has_economy = not eligible or any(isinstance(c.get("economy"), dict) for c in eligible)
     if isinstance(system, dict) and isinstance(system.get("quota_windows"), list) and has_economy:
-        return _tr("这次决策没有候选触发超前额度计价：额度经济项为 0")
+        return _tr("这次决策没有可显示的计价窗口")
     return _tr("此决策没有额度恢复线记录（记录早于额度经济）")
 
 
@@ -231,7 +230,7 @@ def model(result):
             continue
         window = good[key]
         hours, spend = number(line.get("hours"), 0.), number(line.get("spend_usd"))
-        hours = 0. if hours is BAD or hours <= 0 else hours
+        hours = 0. if window["cadence"] or hours is BAD or hours <= 0 else hours
         try:
             label = display_names.candidate_label({"id": item.get("id"), **(bundle if isinstance(bundle, dict) else {})})
         except Exception:       # a bundle recorded with fields of another type still names its candidate
@@ -605,7 +604,7 @@ class QuotaLineRenderer:
         # In the steps of the tile's key: the tile is the same picture whenever it is painted.
         shown = round(clamp(live["pace"] * 6) * STEPS) / STEPS
         over = live["over"]
-        word = "" if over is None else _tr("降权") if over else _tr("优先使用")
+        word = "" if over is None else _tr("已超前") if over else _tr("未超前")
         f = font(round(CHIP * self.s * self.k), True)
         width = f.getlength(word) / (self.s * self.k) + 14 if word else 0.
         self.text(window["label"], cell["x0"] + 13, y, SMALL, mix(theme.TEXT, theme.ACCENT, live["lit"]), True,
@@ -699,26 +698,27 @@ class QuotaLineRenderer:
             if not (cell["x0"] <= x <= cell["x1"] and cell["y0"] <= y <= cell["y1"]):
                 continue
             window, over, task = cell["window"], cell["over"], cell["task"]
+            amount = (lambda n: _tr("{0} 次").format(f"{n:g}")) if window["cadence"] else usd
             if window["capacity"] is None:
-                text = _tr("{0}：本期已用 {1}，容量未知，{2}").format(window["label"], usd(window["used"]), reset_text(window["reset"]))
+                text = _tr("{0}：本期已用 {1}，容量未知，{2}").format(window["label"], amount(window["used"]), reset_text(window["reset"]))
             else:
                 gap = window["line"] - window["used"]
                 if window["lined"]:
                     # The same comparison as the line's colour and the word above the chart.
-                    state = ((_tr("比恢复线多用了 {0}") if over else _tr("恢复线下还有 {0} 未用")).format(usd(abs(gap)))
-                             + _tr("；") + (_tr("这个窗口被降权") if over else _tr("这个窗口被优先使用")))
+                    state = ((_tr("比恢复线多用了 {0}") if over else _tr("恢复线下还有 {0} 未用")).format(amount(abs(gap)))
+                             + _tr("；") + (_tr("用量超前") if over else _tr("用量未超前")))
                 else:
-                    state = (_tr("恢复线下还有 {0} 未用").format(usd(gap)) if gap >= 0
-                             else _tr("比恢复线多用了 {0}").format(usd(-gap)))
+                    state = (_tr("恢复线下还有 {0} 未用").format(amount(gap)) if gap >= 0
+                             else _tr("比恢复线多用了 {0}").format(amount(-gap)))
                 text = _tr("{0}：本期已用 {1} / {2}，{3}；{4}").format(
-                    window["label"], usd(window["used"]), usd(window["capacity"]), reset_text(window["reset"]), state)
+                    window["label"], amount(window["used"]), amount(window["capacity"]), reset_text(window["reset"]), state)
             text += _tr("；") + (_tr("实际用量线来自 {0} 个读数").format(window["readings"]) if window["readings"]
                                 else _tr("本期没有读数，实际用量线按期初到当前拟合"))
             if task:
                 text += _tr("；") + (_tr("本次任务用这个窗口：{0}，花费未知").format(task["label"]) if task["spend"] is None
-                                    else _tr("本次任务用这个窗口：{0}，花费 {1}").format(task["label"], usd(task["spend"])))
+                                    else _tr("本次任务用这个窗口：{0}，花费 {1}").format(task["label"], amount(task["spend"])))
                 if cell["after"] > 0:
-                    text += _tr("；") + _tr("其中 {0} 在重置之后，计入下一周期").format(usd(cell["after"]))
+                    text += _tr("；") + _tr("其中 {0} 在重置之后，计入下一周期").format(amount(cell["after"]))
             return text
         if self.note and y >= self.bottom - self.foot - 2:
             hidden = self.data.get("hidden")

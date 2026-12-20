@@ -170,7 +170,7 @@ class ScoringPage:
         self.quota_line.canvas.pack(fill="both", expand=True)
         self.attach_quota_tooltip(self.quota_line, _tr(
             "每个小图是一个额度窗口：从左到右是本周期（右端是重置），从下到上是额度。浅色直线是额度线：按订阅的节奏应该用到哪里。"
-            "粗线是实际用量：在额度线下面是绿色，这个窗口被优先使用；超过额度线变红，这个窗口被降权。"
+            "粗线是实际用量：绿色表示未超前，红色表示已超前。两者都参与计价。"
             "点线是在重置前把剩余额度用完所需的节奏。高亮的窗口是本次任务用的。点击画面重播。"))
         self.theatre.on_frame = self.quota_line.follow
         self.show_list("ledger")

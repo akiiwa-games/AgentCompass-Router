@@ -366,9 +366,25 @@ class FiveAxisTests(unittest.TestCase):
             self.assertEqual(axis_scores.five_axis_headroom(rows_z, targets)['creativity']['above_anchor'], shown)
 
 
-    def test_continuity_is_one_demand_level_of_the_highest_demanded_categories(self):
+    def test_quota_anchor_is_the_panels_current_model_and_must_be_priced(self):
+        import public_data
+        doc = document(self.accounts['models'])
+        other = next(name for name in doc['models'] if name != doc['anchor']['model'])
+        doc['anchor'] = {**doc['anchor'], 'model': other}
+        rate = doc['models'][other]['usd_per_hour']
+        rate['value'] = 7.5
+        result = axis_scores.five_axis_overlay(self.accounts, doc, read_local_state=False)
+        self.assertEqual(result['_five_axis']['anchor_usd_per_hour'], rate['value'])
+        rate['value'] = None
+        with self.assertRaisesRegex(public_data.ReferenceDataError, 'anchor'):
+            axis_scores.five_axis_overlay(self.accounts, doc, read_local_state=False)
+
+    def test_continuity_uses_fit_weights_not_the_largest_gap(self):
         targets = {**TARGETS, 'coding': level_targets(-2.0, -1.4, 0.0), 'tool_operation': tool_targets(-1.7, 0.14, 0.0)}
-        self.assertEqual(axis_scores.five_axis_continuity_value(demand(1, 3, 0, 3), targets), 1.4)
+        # A requested facet with a zero step still contributes its demand to fit's denominator.
+        mixed = demand(1, 3, 0, 3)
+        expected = sum(w * targets[a]['continuity'] for a, w in mixed.items()) / sum(mixed.values())
+        self.assertAlmostEqual(axis_scores.five_axis_continuity_value(mixed, targets), expected)
         self.assertEqual(axis_scores.five_axis_continuity_value(demand(0, 0, 0, 3), targets), 0.0)    # t3 - t2 = 0
         self.assertEqual(axis_scores.five_axis_continuity_value(demand(0, 0, 0, 0), targets), 0.0)
 
@@ -505,7 +521,7 @@ class FiveAxisTests(unittest.TestCase):
         self.assertAlmostEqual(starter['used_usd'], 10.0)
         self.assertIsNone(quota_economy.five_axis_window_recovery({'known': False}, 100.0))
         # The starter allowance's clock never runs: its pace cost depends on used share only.
-        self.assertGreater(quota_economy.five_axis_pace_cost(starter, 5.0, 1.0, 1.0)['cost'], 0.0)
+        self.assertGreater(quota_economy.five_axis_pace_cost(starter, 5.0, 1.0, 1.0, reference_spend=5.0)['cost'], 0.0)
 
     def test_nested_and_five_hour_windows_charge_the_most_expensive_window_once(self):
         """Quota economy v3 prices every applicable window and charges the greatest of those costs once."""
@@ -616,7 +632,7 @@ class FiveAxisTests(unittest.TestCase):
             pool_a, pool_b = pools(d)
             self.assertAlmostEqual(pool_a['components']['fit'], pool_b['components']['fit'])
             w_a, w_b = weekly(pool_a), weekly(pool_b)
-            self.assertGreater(pool_a['components']['pace_slack'], pool_b['components']['pace_slack'])
+            self.assertLess(w_a['health_factor'], w_b['health_factor'])
             self.assertLess(w_a['cost'], w_b['cost'])
             self.assertEqual(w_a['elapsed_hours'], w_a['period_hours'] - w_a['reset_in_hours'])
             self.assertEqual(w_a['spend_after_reset'], 0.0)
