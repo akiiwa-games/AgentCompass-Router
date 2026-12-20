@@ -139,12 +139,16 @@ class MultiRepoAndDiffTests(unittest.TestCase):
         self.assertNotIn(f'service/{transfer_repo.DIFF_PATCH_NAME}', built['digests'])
         self.assertIn('service/app.py', built['digests'])
 
-        # Section text tells the remote reviewer about mounted directories and diff patches.
+        # Section text lists mounted directories; when deferred (`planned`, no pushed `diff_files` yet),
+        # it must not emit a guessed diff patch path that could mispoint to a same-named file or omitted patch.
         chosen['planned'] = {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/job1', 'executable': []}
         sec = workspace_transfer.section(state, chosen, IMPORT_ABILITIES, writing=False)
         self.assertIn('`service/`', sec)
         self.assertIn('`service-2/`', sec)
-        self.assertIn(f'service/{transfer_repo.DIFF_PATCH_NAME}', sec)
+        self.assertNotIn(transfer_repo.DIFF_PATCH_NAME, sec)
+        consult_sec = workspace_transfer.consult_section(state, chosen, IMPORT_ABILITIES)
+        self.assertIn('`service/`', consult_sec)
+        self.assertNotIn(transfer_repo.DIFF_PATCH_NAME, consult_sec)
 
     def test_readonly_working_tree_diff_respects_bound_and_excludes_secrets(self):
         repo = self.tmp / 'single'
@@ -277,6 +281,10 @@ class MultiRepoAndDiffTests(unittest.TestCase):
             res, code = roll._run(make_args(workspace=str(repo_a), ref_workspace=[str(empty_git)]), route_judge)
         self.assertEqual(code, 1)
         self.assertEqual(res['error'], 'invalid_ref_workspace')
+        # workspace_transfer.read() symmetrically rejects a no-HEAD primary repo with unreadable (even under defer=True).
+        for defer in (False, True):
+            st_no_head = workspace_transfer.read(str(empty_git), defer=defer, ref_workspaces=[str(repo_b)])
+            self.assertIn('unreadable', st_no_head, defer)
 
     def test_in_memory_diff_prevents_pathspec_globbing_and_filters_deleted_workflows(self):
         repo = self.tmp / 'glob_repo'
@@ -302,6 +310,33 @@ class MultiRepoAndDiffTests(unittest.TestCase):
         self.assertNotIn('orig_roll', diff_text)
         self.assertNotIn('name: CI', diff_text)
         self.assertNotIn('SECRET=1', diff_text)
+
+    def test_working_tree_diff_skips_gitlink_old_mode_replaced_by_regular_file(self):
+        repo = self.tmp / 'gitlink_repo'
+        sub = self.tmp / 'sub_repo'
+        sub_commit = _init_repo(sub, {'s.txt': 'sub\n'})
+        repo.mkdir(parents=True, exist_ok=True)
+        _git(repo, 'init', '-q')
+        _git(repo, 'config', 'user.email', 'test@example.invalid')
+        _git(repo, 'config', 'user.name', 'Test User')
+        (repo / 'keep.py').write_text('k = 1\n', encoding='utf-8', newline='\n')
+        _git(repo, 'add', 'keep.py')
+        # Record a gitlink (mode 160000) whose commit OID is absent from `repo`'s object database.
+        _git(repo, 'update-index', '--add', '--cacheinfo', f'160000,{sub_commit},submod')
+        _git(repo, 'commit', '-q', '-m', 'init with gitlink')
+        head = _git(repo, 'rev-parse', 'HEAD')
+        # Replace the gitlink in the index/working tree with a regular file and edit keep.py.
+        _git(repo, 'rm', '-q', '--cached', 'submod')
+        (repo / 'submod').write_text('now a regular file\n', encoding='utf-8', newline='\n')
+        (repo / 'keep.py').write_text('k = 2\n', encoding='utf-8', newline='\n')
+        _git(repo, 'add', 'submod')
+
+        built = transfer_repo.snapshot(str(repo), head, {}, 'import',
+                                       bound=100_000, count=100, working_tree=True, include_diff=True)
+        diff_blob = next(b for p, _, b in built['entries'] if p == transfer_repo.DIFF_PATCH_NAME)
+        diff_text = built['extra_blobs'][diff_blob].decode('utf-8')
+        self.assertIn('+k = 2', diff_text)
+        self.assertNotIn('submod', diff_text)
 
     def test_multi_repo_manifest_and_deferred_push_align_on_workflows_and_clean_repos(self):
         repo_a = self.tmp / 'wf_a'
@@ -388,6 +423,21 @@ class MultiRepoAndDiffTests(unittest.TestCase):
         )
         self.assertNotIn(transfer_repo.DIFF_PATCH_NAME, sec_omitted)
         self.assertNotIn('.agentcompass-diff-2.patch', sec_omitted)
+
+        # 4. Unconfirmed deferred push (planned, no pushed diff_files) must never guess `.agentcompass-diff.patch`,
+        # preventing a false pointer when a real file occupies that name or the patch is omitted.
+        sec_planned = workspace_transfer.section(
+            d_state, {'mode': 'transfer', 'working_tree': True, 'form': 'import',
+                      'planned': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j', 'executable': []}},
+            IMPORT_ABILITIES, writing=False,
+        )
+        self.assertNotIn(transfer_repo.DIFF_PATCH_NAME, sec_planned)
+        consult_planned = workspace_transfer.consult_section(
+            d_state, {'mode': 'transfer', 'working_tree': True, 'form': 'import',
+                      'planned': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j', 'executable': []}},
+            IMPORT_ABILITIES,
+        )
+        self.assertNotIn(transfer_repo.DIFF_PATCH_NAME, consult_planned)
 
     def test_deferred_resolved_preserves_ref_repos_and_local_only_passes_ref_contract(self):
         repo_a = self.tmp / 'res_a'

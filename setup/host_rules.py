@@ -66,7 +66,7 @@ OWNERSHIP_RULE = (REPO / "skills/agent-compass/SKILL.md").read_text(encoding="ut
     "## Execution ownership\n", 1
 )[1].split("\n## ", 1)[0].strip().split("\n\n", 1)[0]
 
-LARGE_DATA_POLICY = """For large CSV, JSON, tables or logs, filter columns/rows and compute summaries in the tool invocation before returning output to this conversation. Keep complete research artifacts on disk (use `--output <path>` for Gemini Web Task/Dot; never `--local-only` for output/`_tmp/`) and report their paths; do not silently truncate or discard source data or persisted user research.
+LARGE_DATA_POLICY = """For large CSV/JSON/tables/logs, filter and summarize inside the tool call before replying. Keep full research on disk (`--output <path>` for Gemini Web Task/Dot; never `--local-only` for output/`_tmp/`) and report paths; never silently truncate source data.
 """
 
 SKILL_DIR = (REPO / "skills" / "agent-compass").as_posix()
@@ -78,22 +78,20 @@ PERSONAL_DISPATCH_FILE = "dispatch.md"
 # docs path names this install's own copy of the skill, so the pointer and the docs it names always ship together.
 DEFAULT_SHARED = """# Agent routing rules (AgentCompass)
 
-Cross-project rules for agents that can delegate work through the AgentCompass router. Project facts, strategy and business rules belong in each repository's own AGENTS.md / CLAUDE.md.
+Cross-project delegation rules. Project facts and business rules belong in each repo's AGENTS.md / CLAUDE.md.
 
 ## 1. Background processes
 
-1. A tool or command timing out only means *you* got the output back; a child process may still be running. Once you have enough output, clean up.
-2. Before ending a turn, every long task you started is in exactly one state: finished, killed by you, or named in your report (PID and purpose) and handed to the user. Never leave an unclaimed background process behind.
+1. A command timeout only returns output to you; clean up any still-running child process once you have enough output.
+2. Before ending a turn, every long task you started is finished, killed, or handed to the user with PID and purpose.
 
 ## 2. Delegation goes through AgentCompass
 
-1. """ + OWNERSHIP_RULE + """ A delegated worker (`AGENTCOMPASS_WORKER=1` or a `Parent session agent ID:` contract) does its assignment without delegating again. Follow-up or related work goes back to the worker that already holds its context, not to a fresh worker (dispatch rules, section 3).
-2. Dispatch only with `@@AGENTCOMPASS@@ roll --task "<assignment>"` (or `--brief <file>`, one brief per independent task). Never call `create_agent`, `Agent`/`Task`, `spawn_agent` or `invoke_subagent` directly. A host's built-in tool agent is tool use, not a dispatch: in Claude Code `web-fetch` (reads a web page), `statusline-setup` (what `/statusline` runs) and `claude-code-guide` (answers questions about Claude Code). Codex and Antigravity have none; `Explore`, `Plan`, `general-purpose` and every other agent type are dispatches.
-3. Read the result's `status` and do exactly `next_action` (if awaiting a notification, end your turn; never poll in a shell).
-4. Never pick a model or effort yourself; the router does.
-5. For single-repo Git code edits or reviews (including uncommitted changes), pass `--workspace <dir>`; for read-only multi-repo Git code reviews, also pass repeatable `--ref-workspace <dir>` (read-only only — never for write tasks) so remote runners receive the packaged snapshot over the private transfer repository. Never add `--local-only` merely for ordinary Git repo work or for saving reports via `--output` / `_tmp/` (use `--local-only` only for concrete host-bound dependencies or material that must not leave this machine).
-6. Before dispatching, load the `agent-compass` skill and read its dispatch rules (`@@DISPATCH_RULES@@`): named models, re-rolls, worker continuation, permission modes, the gate, parent messaging.
-7. A worker asks its parent through a real message, never a UI question tool; the contract at the end of its brief says how it reports.
+1. """ + OWNERSHIP_RULE + """ Delegated workers (`AGENTCOMPASS_WORKER=1` or `Parent session agent ID:`) do not delegate again. Send follow-up work back to the worker holding its context (dispatch rules §3).
+2. Dispatch only via `@@AGENTCOMPASS@@ roll --task "<assignment>"` (or `--brief <file>`, one per independent task). Never call `create_agent`, `Agent`/`Task`, `spawn_agent`, or `invoke_subagent` directly (Claude Code's `web-fetch`, `statusline-setup`, `claude-code-guide` are tool use; `Explore`/`Plan`/`general-purpose` and all Codex/Antigravity agents are dispatches).
+3. Follow the result's `status` and `next_action` (if awaiting notification, end your turn; never poll). Never pick model or effort yourself.
+4. For single-repo Git edits/reviews (including uncommitted changes), pass `--workspace <dir>`; for read-only multi-repo Git reviews, also pass `--ref-workspace <dir>` (read-only only — never for write tasks). Never add `--local-only` for ordinary Git work or `--output`/`_tmp/` (use `--local-only` only for host-bound dependencies or material that must not leave this machine).
+5. Before dispatching, load `agent-compass` and read `@@DISPATCH_RULES@@`. A worker messages its parent directly (never a UI question tool) and follows its brief's reporting contract.
 @@PERSONAL_DISPATCH_LINE@@
 
 ## 3. Large files, tables and logs
@@ -103,15 +101,12 @@ Cross-project rules for agents that can delegate work through the AgentCompass r
 DEFAULT_CODEX = DEFAULT_SHARED
 
 DEFAULT_DAEMON_APPEND = (
-    "AgentCompass: delegate a unit of work when it does not depend on the conversation and delegating pays for the handoff, and do the rest yourself; a delegated worker (AGENTCOMPASS_WORKER=1 or a Parent session agent ID contract) does not delegate again. "
-    "Dispatch only with `@@AGENTCOMPASS@@ roll --task \"<assignment>\"`, never create_agent / Agent / spawn_agent / invoke_subagent directly "
-    "(Claude Code's built-in tool agents web-fetch, statusline-setup and claude-code-guide are tool use, not dispatch); "
-    "read the result's status and do exactly next_action (if awaiting a notification, end your turn; never poll in a shell); "
-    "never pick a model or effort yourself. "
-    "For public web/doc research saved to disk, use --output <path> (Gemini Web Task and Dot write it natively); "
-    "for single-repo Git code edits or reviews (including uncommitted changes), pass --workspace <dir>, and for read-only multi-repo Git reviews also pass --ref-workspace <dir> (read-only only) so remote runners receive the packaged snapshot — never add --local-only merely for ordinary Git repo work or --output/_tmp/ (keep --local-only for host-bound dependencies or material that must not leave this machine). "
-    "Before dispatching, load the agent-compass skill and read @@DISPATCH_RULES@@.@@PERSONAL_DISPATCH_SENTENCE@@ "
-    "A worker asks its parent through a real message, never a UI question tool; the contract at the end of its brief says how it reports."
+    "AgentCompass: delegate independent work when delegating pays for handoff, else do it yourself; delegated workers (AGENTCOMPASS_WORKER=1 or Parent session agent ID) do not delegate again. "
+    "Dispatch only via `@@AGENTCOMPASS@@ roll --task \"<assignment>\"` — never create_agent/Agent/spawn_agent/invoke_subagent (Claude Code web-fetch/statusline-setup/claude-code-guide are tool use). "
+    "Do exactly next_action (never poll; never pick model/effort). "
+    "Use --output <path> for reports, --workspace <dir> for single-repo Git edits/reviews (incl. uncommitted), and --ref-workspace <dir> for read-only multi-repo reviews; never add --local-only for Git work or --output/_tmp/ (only for host-bound deps or non-exportable material). "
+    "Read @@DISPATCH_RULES@@ before dispatching.@@PERSONAL_DISPATCH_SENTENCE@@ "
+    "Workers message parents directly (no UI question tools) per brief contract."
 )
 
 
@@ -128,7 +123,7 @@ def _personal_dispatch_lines(home: Path) -> tuple[str, str]:
         present = False
     if not present:
         return "", ""
-    return (f"7. Before dispatching, also read `{path.as_posix()}` (your own dispatch workflow).\n",
+    return (f"6. Before dispatching, also read `{path.as_posix()}` (your own dispatch workflow).\n",
             f" Also read {path.as_posix()} before dispatching.")
 
 

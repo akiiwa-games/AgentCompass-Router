@@ -754,6 +754,8 @@ def working_tree_diff_patch(workspace, commit, entries, contents, head_entries, 
             mod_items.append((path, None, None, contents[blob]))
         elif head_map[path][1] != blob:
             old_mode, old_blob = head_map[path]
+            if old_mode not in ('100644', '100755'):
+                continue
             mod_items.append((path, old_mode, old_blob, contents[blob]))
             need_head_blobs.add(old_blob)
     # 2. Deleted paths: apply the full `_candidates` + mounted `form_left_out` filter before reading HEAD blobs.

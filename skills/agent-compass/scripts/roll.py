@@ -2619,7 +2619,7 @@ def _run(args, judge):
             if not top or host_placement.is_p4_directory(top):
                 return f'{flag_name} {directory} is not a pure Git repository.'
             try:
-                head = workspace_transfer._git(top, 'rev-parse', '--verify', 'HEAD').strip()
+                head = workspace_transfer._git(top, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}').strip()
             except (OSError, subprocess.TimeoutExpired):
                 head = ''
             if not head:

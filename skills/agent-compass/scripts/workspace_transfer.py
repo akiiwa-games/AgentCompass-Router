@@ -252,7 +252,7 @@ def _read_single_repo(workspace):
     status = [e for e in _git(workspace, 'status', '--porcelain=v1', '-z', '--no-renames',
                               '--untracked-files=all').split('\0') if e]
     try:
-        commit = _git(workspace, 'rev-parse', '--verify', 'HEAD').strip()
+        commit = _git(workspace, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}').strip() or None
     except OSError:
         commit = None       # no commit yet
     root, real_root = Path(workspace), Path(workspace).resolve()
@@ -318,6 +318,8 @@ def read(workspace, probe=None, reach=None, *, defer=False, ref_workspaces=()):
     commit = primary_data['commit']
     files = primary_data['files']
     held_back = primary_data['held_back']
+    if ref_workspaces and not commit:
+        return dict(state, unreadable=f'workspace {workspace} has no commit yet')
     state.update(commit=commit, fetch=None, no_fetch=None, files=files, held_back=held_back, transfer=None,
                  changed=primary_data['changed'], deleted=primary_data['deleted'])
 
@@ -858,9 +860,6 @@ def section(state, chosen, abilities, writing):
             if actual_diffs is not None:
                 matched = [df for df in actual_diffs if df.startswith(prefix)]
                 diff_hint = f', uncommitted diff in `{matched[0]}`' if matched else ''
-            elif chosen.get('working_tree') and not writing and (r['changed'] or r['deleted']):
-                diff_hint = (f", uncommitted diff (when within transfer limits) in `{prefix}{transfer_repo.DIFF_PATCH_NAME}` "
-                             '(or `.agentcompass-diff-N.patch` if that name is occupied)')
             else:
                 diff_hint = ''
             lines.append(f"  - `{r['alias']}/` ({r['role']}, commit {r['commit'][:10]}{sub}{diff_hint})")
@@ -868,15 +867,10 @@ def section(state, chosen, abilities, writing):
         if state.get('focus_subdir'):
             lines.append(f"- Focus directory: the brief targets subdirectory `{state['focus_subdir']}/` inside the "
                          'repository (the full repository is provided for context).')
-        if actual_diffs is not None:
-            if actual_diffs:
-                lines.append(f"- Uncommitted changes summary: `{actual_diffs[0]}` in the snapshot root "
-                             'holds the unified diff against HEAD of the tracked text files that may leave this machine — '
-                             'start there to review local uncommitted edits.')
-        elif chosen.get('working_tree') and not writing and (state.get('changed') or state.get('deleted')):
-            lines.append(f"- Uncommitted changes summary: when within transfer limits, `{transfer_repo.DIFF_PATCH_NAME}` "
-                         '(or `.agentcompass-diff-N.patch` if that name is occupied) in the snapshot root holds the '
-                         'unified diff against HEAD of the tracked text files that may leave this machine.')
+        if actual_diffs is not None and actual_diffs:
+            lines.append(f"- Uncommitted changes summary: `{actual_diffs[0]}` in the snapshot root "
+                         'holds the unified diff against HEAD of the tracked text files that may leave this machine — '
+                         'start there to review local uncommitted edits.')
     lines.append('- You do not have: ' + '; '.join(not_seen(state, chosen)) + '. Say so where the work needs one of them; '
                  'do not guess its content.')
     if writing and (chosen.get('pushed') or {}).get('returns'):
@@ -1096,9 +1090,6 @@ def consult_section(state, chosen, abilities):
             if actual_diffs is not None:
                 matched = [df for df in actual_diffs if df.startswith(prefix)]
                 diff_hint = f', uncommitted diff in `{matched[0]}`' if matched else ''
-            elif chosen.get('working_tree') and (r['changed'] or r['deleted']):
-                diff_hint = (f", uncommitted diff (when within transfer limits) in `{prefix}{transfer_repo.DIFF_PATCH_NAME}` "
-                             '(or `.agentcompass-diff-N.patch` if that name is occupied)')
             else:
                 diff_hint = ''
             lines.append(f"  - `{r['alias']}/` ({r['role']}, commit {r['commit'][:10]}{sub}{diff_hint})")
@@ -1106,15 +1097,10 @@ def consult_section(state, chosen, abilities):
         if state.get('focus_subdir'):
             lines.append(f"- Focus directory: the brief targets subdirectory `{state['focus_subdir']}/` inside the "
                          'repository (the full repository is provided for context).')
-        if actual_diffs is not None:
-            if actual_diffs:
-                lines.append(f"- Uncommitted changes summary: `{actual_diffs[0]}` in the branch root holds "
-                             'the unified diff against HEAD of the tracked text files that may leave this machine — start '
-                             'there to review local uncommitted edits.')
-        elif chosen.get('working_tree') and (state.get('changed') or state.get('deleted')):
-            lines.append(f"- Uncommitted changes summary: when within transfer limits, `{transfer_repo.DIFF_PATCH_NAME}` "
-                         '(or `.agentcompass-diff-N.patch` if that name is occupied) in the branch root holds the '
-                         'unified diff against HEAD of the tracked text files that may leave this machine.')
+        if actual_diffs is not None and actual_diffs:
+            lines.append(f"- Uncommitted changes summary: `{actual_diffs[0]}` in the branch root holds "
+                         'the unified diff against HEAD of the tracked text files that may leave this machine — start '
+                         'there to review local uncommitted edits.')
     lines += ['- You cannot see: ' + '; '.join(not_seen(state, chosen)) + '. Say so where the review needs one of them; '
               'do not guess its content.',
               '- For each finding or statement about the code say which access you used: the commit read through your '
