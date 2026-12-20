@@ -5,6 +5,7 @@ import {pathToFileURL, fileURLToPath} from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
+import http from 'node:http';
 import net from 'node:net';
 import {randomUUID, createHash} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
@@ -3446,4 +3447,352 @@ test('the follow-up watcher hands off a durable deduplicated receipt without sta
     assert.equal(names.length, 1);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, names[0]), 'utf8')), {...receipt, dispatch_id: 'd1'});
   } finally { fs.rmSync(root, {recursive: true, force: true}); }
+});
+
+test('createClient prefers live ownerEndpoint over local-credential, supports worker-owner-endpoint fallback, and classes owner IPC ENOENT as refused', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-owner-ipc-'));
+  const old = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  const servers = [];
+  const startOwnerSocket = async (label) => {
+    const endpoint = process.platform === 'win32'
+      ? `\\\\.\\pipe\\agentcompass-test-${label}-${randomUUID()}`
+      : path.join(home, `${label}.sock`);
+    const wss = new SdkWebSocketServer({noServer: true});
+    const httpServer = http.createServer();
+    httpServer.on('upgrade', (req, socket, head) => {
+      wss.handleUpgrade(req, socket, head, ws => {
+        ws.close(1008, 'owner-ipc-handshake-reached');
+      });
+    });
+    await new Promise((resolve, reject) => {
+      httpServer.once('error', reject);
+      httpServer.listen(endpoint, resolve);
+    });
+    servers.push({close: () => { wss.close(); httpServer.close(); }});
+    return endpoint;
+  };
+  const input = {operation: 'create'};
+  try {
+    // 1. Live paseo.pid with ownerEndpoint and NO local-credential file uses Owner IPC
+    const directEndpoint = await startOwnerSocket('direct');
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: `127.0.0.1:${await closedPort()}`,
+      serverId: 'srv-direct',
+      ownerEndpoint: directEndpoint,
+    }));
+    const directState = {};
+    const directErr = await connectFailure(await createClient(directState));
+    assert.equal(directState.unreadable, undefined);
+    assert.equal(directState.opened, true);
+    assert.equal(hostFailure(directErr, false, input, directState).condition, 'rejected');
+
+    // 2. Live paseo.pid without ownerEndpoint falls back to matching live worker-owner-endpoint.json
+    const workerEndpoint = await startOwnerSocket('worker');
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: `127.0.0.1:${await closedPort()}`,
+      serverId: 'srv-upgrade',
+    }));
+    fs.writeFileSync(path.join(home, 'worker-owner-endpoint.json'), JSON.stringify({
+      pid: process.pid,
+      supervisorPid: process.pid,
+      serverId: 'srv-upgrade',
+      ownerEndpoint: workerEndpoint,
+      startedAt: new Date().toISOString(),
+    }));
+    const workerState = {};
+    const workerErr = await connectFailure(await createClient(workerState));
+    assert.equal(workerState.unreadable, undefined);
+    assert.equal(workerState.opened, true);
+    assert.equal(hostFailure(workerErr, false, input, workerState).condition, 'rejected');
+
+    // 3. Owner IPC ENOENT (dead/missing pipe or socket) is classed as refused, not credential_unreadable or unreachable
+    const missingEndpoint = process.platform === 'win32'
+      ? `\\\\.\\pipe\\agentcompass-missing-${randomUUID()}`
+      : path.join(home, 'missing.sock');
+    fs.rmSync(path.join(home, 'worker-owner-endpoint.json'), {force: true});
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: `127.0.0.1:${await closedPort()}`,
+      serverId: 'srv-missing',
+      ownerEndpoint: missingEndpoint,
+    }));
+    const missingState = {};
+    const missingErr = await connectFailure(await createClient(missingState));
+    const missingAnswer = hostFailure(missingErr, false, input, missingState);
+    assert.equal(missingState.unreadable, undefined);
+    assert.equal(missingAnswer.condition, 'refused');
+    assert.equal(JSON.stringify(missingAnswer).includes('agentcompass-missing'), false);
+
+    // 4. Legacy Paseo (no ownerEndpoint in paseo.pid or worker-owner-endpoint.json) keeps TCP + local-credential
+    const legacyPort = await closedPort();
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({daemon: {listen: `127.0.0.1:${legacyPort}`}}));
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: `127.0.0.1:${legacyPort}`,
+      serverId: 'srv-legacy',
+    }));
+    const legacyMissingCred = {};
+    const legacyUnreadErr = await connectFailure(await createClient(legacyMissingCred));
+    assert.equal(hostFailure(legacyUnreadErr, false, input, legacyMissingCred).condition, 'credential_unreadable');
+
+    fs.writeFileSync(path.join(home, 'local-credential'), 'legacy-fixture-token');
+    const legacyWithCred = {};
+    const legacyRefusedErr = await connectFailure(await createClient(legacyWithCred));
+    assert.equal(hostFailure(legacyRefusedErr, false, input, legacyWithCred).condition, 'refused');
+  } finally {
+    for (const server of servers) server.close();
+    if (old === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = old;
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('createClient rejects invalid ownerEndpoint and non-loopback TCP listen, rejects incomplete locks or stale workers, and rediscovers rotated owner pipes on reconnect', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-owner-guard-'));
+  const old = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  const servers = [];
+  const startCountingOwnerSocket = async (label) => {
+    const endpoint = process.platform === 'win32'
+      ? `\\\\.\\pipe\\agentcompass-rotate-${label}-${randomUUID()}`
+      : path.join(home, `rotate-${label}.sock`);
+    const hits = {count: 0};
+    const httpServer = http.createServer();
+    const wss = new SdkWebSocketServer({noServer: true});
+    httpServer.on('upgrade', (req, socket, head) => {
+      hits.count++;
+      wss.handleUpgrade(req, socket, head, (ws) => ws.close(1008, 'fixture-reject'));
+    });
+    await new Promise((resolve, reject) => {
+      httpServer.once('error', reject);
+      httpServer.listen(endpoint, () => resolve());
+    });
+    const handle = {endpoint, hits, close: () => { wss.close(); httpServer.close(); }};
+    servers.push(handle);
+    return handle;
+  };
+  const input = {operation: 'create'};
+  try {
+    const closedLegacyPort = await closedPort();
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({daemon: {listen: `127.0.0.1:${closedLegacyPort}`}}));
+    fs.writeFileSync(path.join(home, 'local-credential'), 'legacy-fixture-token');
+
+    // B1a: Invalid ownerEndpoint values are rejected with BridgeError before net.connect()
+    const badEndpoints = process.platform === 'win32'
+      ? ['6767', '\\\\evil\\pipe\\paseo', '\\\\.\\pipe\\..\\escape', '\\\\.\\pipe\\12345', '\\\\.\\pipe\\bad\nname']
+      : ['6767', 'relative.sock', '/tmp/../escape.sock', '/tmp/bad\nname.sock'];
+    for (const bad of badEndpoints) {
+      fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        hostname: 'fixture',
+        uid: 0,
+        listen: `127.0.0.1:${closedLegacyPort}`,
+        serverId: 'srv-bad',
+        ownerEndpoint: bad,
+      }));
+      await assert.rejects(() => createClient({}), (err) => err instanceof BridgeError);
+    }
+
+    // B1b: Non-loopback or portless config.json daemon.listen is rejected before attaching localCredential;
+    // explicit loopback port 80 (which WHATWG URL normalizes to empty .port) is accepted;
+    // paseo.pid.listen cannot override config.json with a non-loopback address.
+    fs.rmSync(path.join(home, 'paseo.pid'), {force: true});
+    for (const badListen of [
+      'evil.example.com:6767', '0.0.0.0:6767', '192.168.1.10:6767', '127.0.0.1:6767/evil',
+      '127.0.0.1', '[::1]', 'localhost', '127.0.0.1:',
+    ]) {
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({daemon: {listen: badListen}}));
+      await assert.rejects(() => createClient({}), (err) => err instanceof BridgeError);
+    }
+    for (const port80Listen of ['127.0.0.1:80', '[::1]:80']) {
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({daemon: {listen: port80Listen}}));
+      const port80Client = await createClient({});
+      await port80Client.close();
+    }
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({daemon: {listen: `127.0.0.1:${closedLegacyPort}`}}));
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: 'evil.example.com:6767',
+      serverId: 'srv-nonlocal-pid',
+    }));
+    const legacyFallbackState = {};
+    const legacyFallbackErr = await connectFailure(await createClient(legacyFallbackState));
+    assert.equal(hostFailure(legacyFallbackErr, false, input, legacyFallbackState).condition, 'refused');
+
+    // B2a: Incomplete paseo.pid lock (missing or unparseable startedAt) is ignored, not trusted for ownerEndpoint
+    const ignoredSocket = await startCountingOwnerSocket('ignored');
+    for (const badLock of [
+      {pid: process.pid, hostname: 'fixture', uid: 0, listen: null, ownerEndpoint: ignoredSocket.endpoint},
+      {pid: process.pid, startedAt: 'not-a-timestamp', hostname: 'fixture', uid: 0, listen: null, ownerEndpoint: ignoredSocket.endpoint},
+      {pid: process.pid, startedAt: new Date().toISOString(), ownerEndpoint: ignoredSocket.endpoint},
+    ]) {
+      fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify(badLock));
+      const st = {};
+      const err = await connectFailure(await createClient(st));
+      assert.equal(st.ownerIpc, undefined);
+      assert.equal(ignoredSocket.hits.count, 0);
+      assert.equal(hostFailure(err, false, input, st).condition, 'refused');
+    }
+
+    // B2b: Stale worker-owner-endpoint.json (startedAt earlier than paseo.pid.startedAt) is rejected
+    const now = Date.now();
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date(now).toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: `127.0.0.1:${closedLegacyPort}`,
+      serverId: 'srv-stale-worker',
+    }));
+    fs.writeFileSync(path.join(home, 'worker-owner-endpoint.json'), JSON.stringify({
+      pid: process.pid,
+      supervisorPid: process.pid,
+      serverId: 'srv-stale-worker',
+      ownerEndpoint: ignoredSocket.endpoint,
+      startedAt: new Date(now - 10_000).toISOString(),
+    }));
+    const staleWorkerState = {};
+    const staleWorkerErr = await connectFailure(await createClient(staleWorkerState));
+    assert.equal(staleWorkerState.ownerIpc, undefined);
+    assert.equal(ignoredSocket.hits.count, 0);
+    assert.equal(hostFailure(staleWorkerErr, false, input, staleWorkerState).condition, 'refused');
+
+    // B3: Reconnecting the same client after pipe rotation A -> B discovers pipe B
+    fs.rmSync(path.join(home, 'worker-owner-endpoint.json'), {force: true});
+    const pipeA = await startCountingOwnerSocket('a');
+    const pipeB = await startCountingOwnerSocket('b');
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: `127.0.0.1:${closedLegacyPort}`,
+      serverId: 'srv-rotate',
+      ownerEndpoint: pipeA.endpoint,
+    }));
+    const rotState = {};
+    const rotClient = await createClient(rotState);
+    let errA;
+    try { await rotClient.connect(); } catch (error) { errA = error; }
+    assert.ok(errA, 'first connect did not fail');
+    assert.equal(pipeA.hits.count, 1);
+    assert.equal(pipeB.hits.count, 0);
+    assert.equal(hostFailure(errA, false, input, rotState).condition, 'rejected');
+
+    pipeA.close();
+    const missingPipe = process.platform === 'win32'
+      ? `\\\\.\\pipe\\agentcompass-rotate-missing-${randomUUID()}`
+      : path.join(home, 'rotate-missing.sock');
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: `127.0.0.1:${closedLegacyPort}`,
+      serverId: 'srv-rotate',
+      ownerEndpoint: missingPipe,
+    }));
+    let errMissing;
+    try { await rotClient.connect(); } catch (error) { errMissing = error; }
+    assert.ok(errMissing, 'connect to missing pipe did not fail');
+    assert.equal(rotState.opened, false);
+    assert.equal(hostFailure(errMissing, false, input, rotState).condition, 'refused');
+
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: `127.0.0.1:${closedLegacyPort}`,
+      serverId: 'srv-rotate',
+      ownerEndpoint: pipeB.endpoint,
+    }));
+    const errB = await connectFailure(rotClient);
+    assert.equal(pipeB.hits.count, 1);
+    assert.equal(rotState.opened, true);
+    assert.equal(hostFailure(errB, false, input, rotState).condition, 'rejected');
+  } finally {
+    for (const server of servers) server.close();
+    if (old === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = old;
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('main() classifies endpoint validation BridgeError as bridge_error while preserving sdk_setup_failed', async () => {
+  const {spawnSync} = await import('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-main-endpoint-err-'));
+  const home = path.join(root, '.paseo');
+  fs.mkdirSync(home, {recursive: true});
+  const bridgePath = fileURLToPath(new URL('./paseo_dispatch_bridge.mjs', import.meta.url));
+  const payload = JSON.stringify({operation: 'provider_models'});
+  try {
+    // Invalid ownerEndpoint -> host_connection_failed / bridge_error (not sdk_setup_failed)
+    fs.writeFileSync(path.join(home, 'paseo.pid'), JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: 'fixture',
+      uid: 0,
+      listen: '127.0.0.1:6767',
+      serverId: 'srv-bad',
+      ownerEndpoint: '6767',
+    }));
+    const badOwner = spawnSync(process.execPath, [bridgePath], {
+      env: {...process.env, PASEO_HOME: home, ROUTER_PASEO_SDK_ROOT: sdkRoot},
+      input: payload,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    assert.equal(badOwner.status, 0, badOwner.stderr);
+    assert.deepEqual(JSON.parse(badOwner.stdout), {
+      ok: false, sent: false, error: 'host_connection_failed', condition: 'bridge_error',
+    });
+
+    // Invalid config.json daemon.listen -> host_connection_failed / bridge_error (not sdk_setup_failed)
+    fs.rmSync(path.join(home, 'paseo.pid'), {force: true});
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({daemon: {listen: 'evil.example.com:6767'}}));
+    const badListen = spawnSync(process.execPath, [bridgePath], {
+      env: {...process.env, PASEO_HOME: home, ROUTER_PASEO_SDK_ROOT: sdkRoot},
+      input: payload,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    assert.equal(badListen.status, 0, badListen.stderr);
+    assert.deepEqual(JSON.parse(badListen.stdout), {
+      ok: false, sent: false, error: 'host_connection_failed', condition: 'bridge_error',
+    });
+
+    // Missing SDK dependencies still report sdk_setup_failed with exit code 1
+    const emptySdk = path.join(root, 'empty-sdk');
+    fs.mkdirSync(emptySdk, {recursive: true});
+    const missingSdk = spawnSync(process.execPath, [bridgePath], {
+      env: {...process.env, PASEO_HOME: home, ROUTER_PASEO_SDK_ROOT: emptySdk},
+      input: payload,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    assert.equal(missingSdk.status, 1);
+    const missingOut = JSON.parse(missingSdk.stdout);
+    assert.equal(missingOut.error, 'sdk_setup_failed');
+    assert.match(missingOut.setupHint ?? '', /^Paseo bridge dependencies are missing/);
+  } finally {
+    fs.rmSync(root, {recursive: true, force: true});
+  }
 });
