@@ -32,6 +32,7 @@ here runs. With it, a commit that no stranger can fetch reaches a runner whose d
   tick (tray/usage_collect.py), so a branch whose task nobody collects ends by its age without another transfer.
 """
 import base64
+import difflib
 import gzip
 import hashlib
 import io
@@ -719,57 +720,84 @@ def mount_aliases(roots):
 
 
 def _pick_diff_path(existing_paths, prefix=''):
-    """Return a non-colliding path for the synthetic read-only diff patch."""
+    """Return a non-colliding path for the synthetic read-only diff patch (avoiding both files and directories)."""
+    occupied = set(existing_paths)
+    for p in existing_paths:
+        parts = p.split('/')
+        for i in range(1, len(parts)):
+            occupied.add('/'.join(parts[:i]))
     base = f'{prefix}{DIFF_PATCH_NAME}'
-    if base not in existing_paths:
+    if base not in occupied:
         return base
     idx = 2
-    while f'{prefix}.agentcompass-diff-{idx}.patch' in existing_paths:
+    while f'{prefix}.agentcompass-diff-{idx}.patch' in occupied:
         idx += 1
     return f'{prefix}.agentcompass-diff-{idx}.patch'
 
 
-def working_tree_diff_patch(workspace, commit, allowed_paths, deleted_paths, dirty_paths=None):
-    """Build a read-only unified `git diff HEAD` patch over controlled tracked files only.
+def working_tree_diff_patch(workspace, commit, entries, contents, head_entries, deleted_head_entries,
+                            merged_held, form, prefix=''):
+    """Build a read-only unified diff patch in memory from already-validated HEAD and working-tree snapshot contents.
 
-    Only paths in `allowed_paths` (already filtered through sensitive, symlink, boundary, and strict UTF-8 checks)
-    and safe deleted HEAD text paths are passed to `git diff`. Returns None if empty or if the resulting patch fails
-    strict UTF-8/NUL validation.
+    Never invokes `git diff -- <paths>` against the live working tree (preventing pathspec globbing, filter bypass,
+    and second-read drift). Every modified, added, or deleted path passes the exact same `held_back`, `form_left_out`,
+    and strict UTF-8/NUL checks as the snapshot itself.
     """
     if not commit:
         return None
-    dirty = dirty_paths if dirty_paths is not None else _dirty_tracked_paths(workspace)
-    safe_paths = sorted(p for p in dirty if p in allowed_paths)
-    if deleted_paths:
-        head_entries = {p: (mode, blob) for p, mode, blob, _ in listing(workspace, commit)}
-        cand_deleted = [
-            (p, head_entries[p][0], head_entries[p][1])
-            for p in sorted(deleted_paths)
-            if p in head_entries and workspace_transfer.entry_held_back(p, head_entries[p][0]) is None
-        ]
-        if cand_deleted:
-            del_blobs = _blobs(workspace, sorted({b for _, _, b in cand_deleted}))
-            for p, mode, blob in cand_deleted:
-                if workspace_transfer.entry_held_back(p, mode, del_blobs[blob], strict=True) is None:
-                    safe_paths.append(p)
-    safe_paths = sorted(dict.fromkeys(safe_paths))
-    if not safe_paths:
+    head_map = {p: (mode, blob) for p, mode, blob, _ in head_entries}
+    # 1. Modified / added paths (already validated in `entries` and `contents`).
+    mod_items = []
+    need_head_blobs = set()
+    for path, mode, blob in entries:
+        if path not in head_map:
+            mod_items.append((path, None, None, contents[blob]))
+        elif head_map[path][1] != blob:
+            old_mode, old_blob = head_map[path]
+            mod_items.append((path, old_mode, old_blob, contents[blob]))
+            need_head_blobs.add(old_blob)
+    # 2. Deleted paths: apply the full `_candidates` + mounted `form_left_out` filter before reading HEAD blobs.
+    del_kept, _ = _candidates(deleted_head_entries, merged_held, form)
+    if prefix and del_kept:
+        mounted_left = form_left_out(form, [f'{prefix}{p}' for p, _, _, _ in del_kept])
+        if mounted_left:
+            del_kept = [item for item in del_kept if f'{prefix}{item[0]}' not in mounted_left]
+    for _, _, old_blob, _ in del_kept:
+        need_head_blobs.add(old_blob)
+    if not mod_items and not del_kept:
+        return None
+    head_blobs = _blobs(workspace, sorted(need_head_blobs)) if need_head_blobs else {}
+    changes = []
+    for path, old_mode, old_blob, new_data in mod_items:
+        if old_blob is None:
+            old_text = ''
+            from_name = '/dev/null'
+        else:
+            old_data = head_blobs[old_blob]
+            if workspace_transfer.entry_held_back(path, old_mode, old_data, strict=True) is not None:
+                continue
+            old_text = old_data.decode('utf-8')
+            from_name = f'a/{path}'
+        new_text = new_data.decode('utf-8')
+        if old_text == new_text and old_blob is not None:
+            continue
+        changes.append((path, from_name, f'b/{path}', old_text.splitlines(), new_text.splitlines()))
+    for path, old_mode, old_blob, _ in del_kept:
+        old_data = head_blobs[old_blob]
+        if workspace_transfer.entry_held_back(path, old_mode, old_data, strict=True) is not None:
+            continue
+        old_text = old_data.decode('utf-8')
+        changes.append((path, f'a/{path}', '/dev/null', old_text.splitlines(), []))
+    if not changes:
         return None
     chunks = []
-    for i in range(0, len(safe_paths), 100):
-        batch = safe_paths[i:i + 100]
-        proc = subprocess.run(
-            ['git', '-C', workspace, '--no-optional-locks', '-c', 'core.quotepath=off',
-             'diff', '--no-ext-diff', '--no-textconv', '--no-renames', commit, '--', *batch],
-            capture_output=True, timeout=60, **NO_WINDOW,
-        )
-        if proc.returncode != 0:
-            return None
-        if proc.stdout:
-            chunks.append(proc.stdout)
-    patch = b''.join(chunks)
-    if not patch:
+    for path, from_name, to_name, old_lines, new_lines in sorted(changes, key=lambda item: item[0]):
+        diff_lines = list(difflib.unified_diff(old_lines, new_lines, fromfile=from_name, tofile=to_name, lineterm=''))
+        if diff_lines:
+            chunks.append(f'diff --git a/{path} b/{path}\n' + '\n'.join(diff_lines) + '\n')
+    if not chunks:
         return None
+    patch = ''.join(chunks).encode('utf-8')
     if workspace_transfer._not_text(patch, strict=True) is not None:
         return None
     return patch
@@ -777,12 +805,13 @@ def working_tree_diff_patch(workspace, commit, allowed_paths, deleted_paths, dir
 
 def _snapshot_single_entries(workspace, commit, held_back, form, working_tree=False, include_diff=False,
                              bound=None, count=None, prefix=''):
-    """Collect entries, contents, extra_blobs, left_out, digests, diff_files, and objects dir for one repo."""
+    """Collect body entries, contents, extra_blobs, left_out, digests, diff context, and objects dir for one repo."""
+    head_entries = listing(workspace, commit) if commit else []
     if working_tree:
         source_entries, head_map, dirty, disk_issues = _working_tree_entries(workspace, commit)
         merged_held = {**disk_issues, **held_back}
     else:
-        source_entries = listing(workspace, commit)
+        source_entries = head_entries
         head_map, dirty, merged_held = {}, set(), held_back
     kept, left = _candidates(source_entries, merged_held, form)
     if prefix:
@@ -855,24 +884,14 @@ def _snapshot_single_entries(workspace, commit, held_back, form, working_tree=Fa
                 entries.append((path, mode, blob))
     digests = ({f'{prefix}{path}': workspace_transfer.digest(contents[blob]) for path, _, blob in entries}
                if working_tree else None)
-    diff_files = []
+    diff_ctx = None
     if working_tree and include_diff:
-        allowed_paths = {p for p, _, _ in entries}
-        deleted_paths = sorted(set(head_map) - {p for p, _, _, _ in source_entries})
-        patch_bytes = working_tree_diff_patch(workspace, commit, allowed_paths, deleted_paths, dirty_paths=dirty)
-        if patch_bytes:
-            patch_rel = _pick_diff_path(allowed_paths)
-            patch_blob = blob_id(patch_bytes)
-            cur_bytes = sum(len(contents[b]) for _, _, b in entries)
-            if ((bound is not None and cur_bytes + len(patch_bytes) > bound)
-                    or (count is not None and len(entries) + 1 > count)):
-                left[patch_rel] = 'diff patch omitted to stay within transfer size/file limits'
-            else:
-                contents[patch_blob] = patch_bytes
-                extra_blobs[patch_blob] = patch_bytes
-                entries.append((patch_rel, '100644', patch_blob))
-                entries.sort(key=lambda item: item[0])
-                diff_files.append(f'{prefix}{patch_rel}')
+        source_paths = {p for p, _, _, _ in source_entries}
+        deleted_head_entries = [item for item in head_entries if item[0] not in source_paths]
+        diff_ctx = {
+            'workspace': workspace, 'commit': commit, 'entries': list(entries), 'head_entries': head_entries,
+            'deleted_head_entries': deleted_head_entries, 'merged_held': merged_held, 'form': form, 'prefix': prefix,
+        }
     mounted_entries = [(f'{prefix}{path}', mode, blob) for path, mode, blob in entries]
     mounted_left = {f'{prefix}{path}': why for path, why in left.items()}
     common = subprocess.run(['git', '-C', workspace, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
@@ -883,9 +902,42 @@ def _snapshot_single_entries(workspace, commit, held_back, form, working_tree=Fa
         'extra_blobs': extra_blobs,
         'left_out': mounted_left,
         'digests': digests,
-        'diff_files': diff_files,
+        'diff_ctx': diff_ctx,
         'objects': str(Path(common) / 'objects'),
     }
+
+
+def _attach_diff_patches(diff_contexts, entries, contents, extra_blobs, left_out, bound, count):
+    """After all repository body files have been reserved within `bound`/`count`, spend remaining budget on diff patches."""
+    diff_files = []
+    cur_bytes = sum(len(contents[b]) for _, _, b in entries)
+    cur_files = len(entries)
+    for ctx in diff_contexts:
+        if not ctx:
+            continue
+        patch_bytes = working_tree_diff_patch(
+            ctx['workspace'], ctx['commit'], ctx['entries'], contents,
+            ctx['head_entries'], ctx['deleted_head_entries'], ctx['merged_held'], ctx['form'], prefix=ctx['prefix'],
+        )
+        if not patch_bytes:
+            continue
+        rel_existing = {p for p, _, _ in ctx['entries']}
+        patch_rel = _pick_diff_path(rel_existing)
+        mounted_patch = f"{ctx['prefix']}{patch_rel}"
+        if ((bound is not None and cur_bytes + len(patch_bytes) > bound)
+                or (count is not None and cur_files + 1 > count)):
+            left_out[mounted_patch] = 'diff patch omitted to stay within transfer size/file limits'
+            continue
+        patch_blob = blob_id(patch_bytes)
+        contents[patch_blob] = patch_bytes
+        extra_blobs[patch_blob] = patch_bytes
+        entries.append((mounted_patch, '100644', patch_blob))
+        diff_files.append(mounted_patch)
+        cur_bytes += len(patch_bytes)
+        cur_files += 1
+    if diff_files:
+        entries.sort(key=lambda item: item[0])
+    return diff_files, cur_bytes
 
 
 def snapshot(workspace, commit, held_back, form, bound=None, count=None, working_tree=False, include_diff=False):
@@ -898,14 +950,16 @@ def snapshot(workspace, commit, held_back, form, bound=None, count=None, working
     scope = 'working tree' if working_tree else 'commit'
     part = _snapshot_single_entries(workspace, commit, held_back, form, working_tree=working_tree,
                                     include_diff=include_diff, bound=bound, count=count)
-    entries, contents = part['entries'], part['contents']
-    actual_bytes = sum(len(contents[b]) for _, _, b in entries)
-    if bound is not None and actual_bytes > bound:
-        raise TooLarge(f"the {scope}'s {len(entries)} file(s) that may leave hold {actual_bytes} bytes, more than the "
+    entries, contents, extra_blobs, left_out = part['entries'], part['contents'], part['extra_blobs'], part['left_out']
+    body_bytes = sum(len(contents[b]) for _, _, b in entries)
+    if bound is not None and body_bytes > bound:
+        raise TooLarge(f"the {scope}'s {len(entries)} file(s) that may leave hold {body_bytes} bytes, more than the "
                        f'{bound} the runner is declared to read')
     if count is not None and len(entries) > count:
         raise TooLarge(f"the {scope} has {len(entries)} file(s) that may leave, more than the {count} the runner is "
                        'declared to read')
+    diff_files, actual_bytes = _attach_diff_patches([part['diff_ctx']], entries, contents, extra_blobs, left_out,
+                                                    bound, count)
     archive = None
     if form == 'archive':
         buffer = io.BytesIO()
@@ -917,15 +971,16 @@ def snapshot(workspace, commit, held_back, form, bound=None, count=None, working
                     tar.addfile(info, io.BytesIO(contents[blob]))
         archive = buffer.getvalue()
     return {'entries': entries, 'tree': tree_id(entries), 'files': len(entries),
-            'bytes': actual_bytes, 'archive': archive, 'left_out': part['left_out'],
-            'objects': part['objects'], 'extra_blobs': part['extra_blobs'],
+            'bytes': actual_bytes, 'archive': archive, 'left_out': left_out,
+            'objects': part['objects'], 'extra_blobs': extra_blobs,
             **({'digests': part['digests']} if part['digests'] is not None else {}),
-            **({'diff_files': part['diff_files']} if part['diff_files'] else {})}
+            **({'diff_files': diff_files} if diff_files else {})}
 
 
 def snapshot_multi(repos, form, bound=None, count=None, working_tree=True, include_diff=True):
     """Build a combined read-only snapshot of multiple Git repositories, each mounted under its own top-level
-    directory `<alias>/`, enforcing combined `bound` (files_bytes) and `count` (files_count) limits."""
+    directory `<alias>/`, enforcing combined `bound` (files_bytes) and `count` (files_count) limits. Body files for
+    all repositories are reserved before any remaining budget is allocated to `.agentcompass-diff.patch`."""
     # Pre-check combined candidate sizes before reading blobs.
     pre_files, pre_bytes = 0, 0
     for r in repos:
@@ -946,7 +1001,7 @@ def snapshot_multi(repos, form, bound=None, count=None, working_tree=True, inclu
         raise TooLarge(f'the combined repositories have {pre_files} file(s) that may leave, more than the {count} the '
                        'runner is declared to read')
 
-    entries, contents, extra_blobs, left_out, digests, diff_files, objects = [], {}, {}, {}, {}, [], []
+    entries, contents, extra_blobs, left_out, digests, diff_contexts, objects = [], {}, {}, {}, {}, [], []
     for r in repos:
         alias = r['alias']
         wt = bool(r.get('working_tree', working_tree))
@@ -963,17 +1018,20 @@ def snapshot_multi(repos, form, bound=None, count=None, working_tree=True, inclu
         left_out.update(part['left_out'])
         if part['digests'] is not None:
             digests.update(part['digests'])
-        diff_files.extend(part['diff_files'])
+        if part['diff_ctx']:
+            diff_contexts.append(part['diff_ctx'])
         if part['objects'] not in objects:
             objects.append(part['objects'])
     entries.sort(key=lambda item: item[0])
-    actual_bytes = sum(len(contents[b]) for _, _, b in entries)
-    if bound is not None and actual_bytes > bound:
-        raise TooLarge(f"the combined repositories' {len(entries)} file(s) that may leave hold {actual_bytes} bytes, "
+    body_bytes = sum(len(contents[b]) for _, _, b in entries)
+    if bound is not None and body_bytes > bound:
+        raise TooLarge(f"the combined repositories' {len(entries)} file(s) that may leave hold {body_bytes} bytes, "
                        f'more than the {bound} the runner is declared to read')
     if count is not None and len(entries) > count:
         raise TooLarge(f'the combined repositories have {len(entries)} file(s) that may leave, more than the {count} the '
                        'runner is declared to read')
+    diff_files, actual_bytes = _attach_diff_patches(diff_contexts, entries, contents, extra_blobs, left_out,
+                                                    bound, count)
     archive = None
     if form == 'archive':
         buffer = io.BytesIO()

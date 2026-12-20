@@ -309,6 +309,8 @@ def read(workspace, probe=None, reach=None, *, defer=False, ref_workspaces=()):
         state['dir'] = workspace
         state['focus_subdir'] = focus_subdir
         state['requested_dir'] = requested_dir
+    elif ref_workspaces and (host_placement.is_p4_directory(workspace) or host_placement.is_p4_directory(top_canon)):
+        return dict(state, unreadable=f'workspace {workspace} is inside a Perforce workspace; --ref-workspace supports pure Git repositories only')
     try:
         primary_data = _read_single_repo(workspace)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -373,9 +375,14 @@ def read(workspace, probe=None, reach=None, *, defer=False, ref_workspaces=()):
 
     if defer:
         state['_resolve_reach'] = resolve
-        _DEFERRED[workspace] = state
+        ref_key = tuple(r['dir'] for r in ref_list)
+        _DEFERRED[(workspace, ref_key)] = state
+        if not ref_key:
+            _DEFERRED[workspace] = state
         if requested_dir:
-            _DEFERRED[requested_dir] = state
+            _DEFERRED[(requested_dir, ref_key)] = state
+            if not ref_key:
+                _DEFERRED[requested_dir] = state
     else:
         resolve()
     return state
@@ -397,9 +404,10 @@ def resolved(found):
     if isinstance(found, WorkspaceFacts):
         found.resolve()
         return dict(found)
-    state = _DEFERRED.get(found['dir'])
+    ref_dirs = tuple(found.get('ref_workspace_dirs') or ())
+    state = _DEFERRED.get((found['dir'], ref_dirs)) or (None if ref_dirs else _DEFERRED.get(found['dir']))
     if state is None or state.get('commit') != found.get('commit'):
-        state = read(found['dir'], defer=True)
+        state = read(found['dir'], defer=True, ref_workspaces=ref_dirs)
     if resolve := state.pop('_resolve_reach', None):
         resolve()
     return facts(state, found.get('access'))
@@ -446,6 +454,7 @@ def facts(state, access=None):
     ref_repos = state.get('ref_repos') or []
     if ref_repos:
         out['ref_workspaces'] = [r['alias'] for r in ref_repos]
+        out['ref_workspace_dirs'] = [r['dir'] for r in ref_repos]
     sent_changes = [n for n in state['changed'] if n in state['files']]
     carried = state.get('transfer')
     total_files = len(state['files']) + sum(len(r['files']) for r in ref_repos)
@@ -486,6 +495,19 @@ def writes(found, profile):
     writes (as roll.task_access reads them)."""
     stated = found.get('access') or (profile or {}).get('access')
     return stated not in ('read-only', 'read_only')
+
+
+def ref_workspace_writes(explicit_access, profile):
+    """Strict read-only check for `--ref-workspace`: refuse if either the caller's `--access` or the classifier's
+    `profile.access` is `write`, or if neither explicitly states `read-only`."""
+    if explicit_access == 'write':
+        return True
+    prof_access = (profile or {}).get('access')
+    if prof_access == 'write':
+        return True
+    if explicit_access in ('read-only', 'read_only') or prof_access in ('read-only', 'read_only'):
+        return False
+    return True
 
 
 def transfer(abilities, found, writing):
@@ -594,12 +616,19 @@ def form_set(state, form):
     if state.get('ref_repos'):
         all_repos = [{'alias': state['alias'], 'files': state.get('files', {}), 'held_back': state.get('held_back', {}),
                       'deleted': state.get('deleted', [])}, *state['ref_repos']]
-        names = [f"{r['alias']}/{p}" for r in all_repos
-                 for p in (*r.get('files', {}), *r.get('held_back', {}), *r.get('deleted', []))]
-        names.extend([*carried.get('workflows', {}), *carried.get('left_out', {})])
-    else:
-        names = [*state.get('files', {}), *state.get('held_back', {}), *state.get('deleted', []),
-                 *carried.get('workflows', {}), *carried.get('left_out', {})]
+        out = {}
+        mounted_names = []
+        for r in all_repos:
+            raw_names = list(dict.fromkeys([*r.get('files', {}), *r.get('held_back', {}), *r.get('deleted', [])]))
+            prefix = f"{r['alias']}/"
+            for p, why in transfer_repo.form_left_out(form, raw_names).items():
+                out[f'{prefix}{p}'] = why
+            mounted_names.extend(f'{prefix}{p}' for p in raw_names)
+        mounted_names.extend([*carried.get('workflows', {}), *carried.get('left_out', {})])
+        out.update(transfer_repo.form_left_out(form, list(dict.fromkeys(mounted_names))))
+        return out
+    names = [*state.get('files', {}), *state.get('held_back', {}), *state.get('deleted', []),
+             *carried.get('workflows', {}), *carried.get('left_out', {})]
     return transfer_repo.form_left_out(form, list(dict.fromkeys(names)))
 
 
@@ -681,26 +710,29 @@ def manifest(state, chosen, abilities, writing, *, base_objects=None):
         # Use the exact digests computed when the working-tree snapshot was pushed rather than re-reading disk, so
         # local edits made between push and manifest creation are never misrecorded as what the runner saw.
         files_digests = dict(sorted(pushed_digests.items()))
-    elif chosen['mode'] == 'transfer' and chosen.get('working_tree') and state.get('ref_repos'):
-        # Multi-repo deferred working-tree manifest: compute mounted `{alias}/{path}` digests over all repos.
+    elif chosen['mode'] == 'transfer' and state.get('ref_repos'):
+        # Multi-repo transfer manifest (both working-tree and clean commit modes): compute mounted `{alias}/{path}`
+        # digests across all repositories using the exact same form and transfer exclusions as `snapshot_multi`.
         files_digests = {}
-        all_repos = [{'alias': state['alias'], 'dir': state['dir'], 'files': state['files'], 'deleted': state['deleted']},
+        all_repos = [{'alias': state['alias'], 'dir': state['dir'], 'files': state['files'],
+                      'changed': state.get('changed', []), 'deleted': state['deleted']},
                      *state['ref_repos']]
         form_excluded = set(form_set(state, chosen.get('form')))
         transfer_excluded = set(_transfer_left_out(state, chosen))
+        is_wt = bool(chosen.get('working_tree'))
         for r in all_repos:
             rroot = Path(r['dir'])
             prefix = f"{r['alias']}/"
-            r_deleted = set(r['deleted'])
+            r_differs = set(r['deleted']) if is_wt else (set(r.get('changed', [])) | set(r['deleted']))
             for n in sorted(r['files']):
                 mounted = f'{prefix}{n}'
-                if n in r_deleted or mounted in form_excluded or mounted in transfer_excluded:
+                if n in r_differs or mounted in form_excluded or mounted in transfer_excluded:
                     continue
                 p = rroot / n
                 if not p.is_file() or p.is_symlink():
                     continue
                 data = p.read_bytes()
-                if _not_text(data, strict=True):
+                if is_wt and _not_text(data, strict=True):
                     left_out_set.add(mounted)
                 else:
                     files_digests[mounted] = digest(data)
@@ -811,6 +843,8 @@ def section(state, chosen, abilities, writing):
     else:
         lines.append(f'- Get it: the {len(sent)} file(s) under "Input Files" below are the whole workspace as you '
                      'receive it. Write each to its relative path.')
+    pushed_info = chosen.get('pushed') if isinstance(chosen.get('pushed'), dict) else None
+    actual_diffs = list(pushed_info.get('diff_files') or []) if pushed_info is not None else None
     if state.get('ref_repos'):
         all_repos = [{'alias': state['alias'], 'commit': state['commit'], 'focus_subdir': state.get('focus_subdir'),
                       'changed': state.get('changed') or [], 'deleted': state.get('deleted') or [], 'role': 'primary'},
@@ -820,17 +854,29 @@ def section(state, chosen, abilities, writing):
         lines.append('- Multiple Git repositories are mounted as separate top-level directories in this snapshot:')
         for r in all_repos:
             sub = f", focus subdir `{r['focus_subdir']}/`" if r.get('focus_subdir') else ''
-            has_diff = bool(chosen.get('working_tree') and not writing and (r['changed'] or r['deleted']))
-            diff_hint = f", uncommitted diff in `{r['alias']}/{transfer_repo.DIFF_PATCH_NAME}`" if has_diff else ''
+            prefix = f"{r['alias']}/"
+            if actual_diffs is not None:
+                matched = [df for df in actual_diffs if df.startswith(prefix)]
+                diff_hint = f', uncommitted diff in `{matched[0]}`' if matched else ''
+            elif chosen.get('working_tree') and not writing and (r['changed'] or r['deleted']):
+                diff_hint = (f", uncommitted diff (when within transfer limits) in `{prefix}{transfer_repo.DIFF_PATCH_NAME}` "
+                             '(or `.agentcompass-diff-N.patch` if that name is occupied)')
+            else:
+                diff_hint = ''
             lines.append(f"  - `{r['alias']}/` ({r['role']}, commit {r['commit'][:10]}{sub}{diff_hint})")
     else:
         if state.get('focus_subdir'):
             lines.append(f"- Focus directory: the brief targets subdirectory `{state['focus_subdir']}/` inside the "
                          'repository (the full repository is provided for context).')
-        if chosen.get('working_tree') and not writing and (state.get('changed') or state.get('deleted')):
-            lines.append(f"- Uncommitted changes summary: `{transfer_repo.DIFF_PATCH_NAME}` in the snapshot root "
-                         'holds the unified `git diff HEAD` of the tracked text files that may leave this machine — '
-                         'start there to review local uncommitted edits.')
+        if actual_diffs is not None:
+            if actual_diffs:
+                lines.append(f"- Uncommitted changes summary: `{actual_diffs[0]}` in the snapshot root "
+                             'holds the unified diff against HEAD of the tracked text files that may leave this machine — '
+                             'start there to review local uncommitted edits.')
+        elif chosen.get('working_tree') and not writing and (state.get('changed') or state.get('deleted')):
+            lines.append(f"- Uncommitted changes summary: when within transfer limits, `{transfer_repo.DIFF_PATCH_NAME}` "
+                         '(or `.agentcompass-diff-N.patch` if that name is occupied) in the snapshot root holds the '
+                         'unified diff against HEAD of the tracked text files that may leave this machine.')
     lines.append('- You do not have: ' + '; '.join(not_seen(state, chosen)) + '. Say so where the work needs one of them; '
                  'do not guess its content.')
     if writing and (chosen.get('pushed') or {}).get('returns'):
@@ -1035,6 +1081,8 @@ def consult_section(state, chosen, abilities):
     else:
         lines.append(f'- The {len(sent)} file(s) under "Files" below are the whole workspace as git tracks '
                      'it. Nothing else of it reaches you: do not read a repository, a web page or your memory in its place.')
+    pushed_info = chosen.get('pushed') if isinstance(chosen.get('pushed'), dict) else None
+    actual_diffs = list(pushed_info.get('diff_files') or []) if pushed_info is not None else None
     if state.get('ref_repos'):
         all_repos = [{'alias': state['alias'], 'commit': state['commit'], 'focus_subdir': state.get('focus_subdir'),
                       'changed': state.get('changed') or [], 'deleted': state.get('deleted') or [], 'role': 'primary'},
@@ -1044,17 +1092,29 @@ def consult_section(state, chosen, abilities):
         lines.append('- Multiple Git repositories are mounted as separate top-level directories in this branch:')
         for r in all_repos:
             sub = f", focus subdir `{r['focus_subdir']}/`" if r.get('focus_subdir') else ''
-            has_diff = bool(chosen.get('working_tree') and (r['changed'] or r['deleted']))
-            diff_hint = f", uncommitted diff in `{r['alias']}/{transfer_repo.DIFF_PATCH_NAME}`" if has_diff else ''
+            prefix = f"{r['alias']}/"
+            if actual_diffs is not None:
+                matched = [df for df in actual_diffs if df.startswith(prefix)]
+                diff_hint = f', uncommitted diff in `{matched[0]}`' if matched else ''
+            elif chosen.get('working_tree') and (r['changed'] or r['deleted']):
+                diff_hint = (f", uncommitted diff (when within transfer limits) in `{prefix}{transfer_repo.DIFF_PATCH_NAME}` "
+                             '(or `.agentcompass-diff-N.patch` if that name is occupied)')
+            else:
+                diff_hint = ''
             lines.append(f"  - `{r['alias']}/` ({r['role']}, commit {r['commit'][:10]}{sub}{diff_hint})")
     else:
         if state.get('focus_subdir'):
             lines.append(f"- Focus directory: the brief targets subdirectory `{state['focus_subdir']}/` inside the "
                          'repository (the full repository is provided for context).')
-        if chosen.get('working_tree') and (state.get('changed') or state.get('deleted')):
-            lines.append(f"- Uncommitted changes summary: `{transfer_repo.DIFF_PATCH_NAME}` in the branch root holds "
-                         'the unified `git diff HEAD` of the tracked text files that may leave this machine — start '
-                         'there to review local uncommitted edits.')
+        if actual_diffs is not None:
+            if actual_diffs:
+                lines.append(f"- Uncommitted changes summary: `{actual_diffs[0]}` in the branch root holds "
+                             'the unified diff against HEAD of the tracked text files that may leave this machine — start '
+                             'there to review local uncommitted edits.')
+        elif chosen.get('working_tree') and (state.get('changed') or state.get('deleted')):
+            lines.append(f"- Uncommitted changes summary: when within transfer limits, `{transfer_repo.DIFF_PATCH_NAME}` "
+                         '(or `.agentcompass-diff-N.patch` if that name is occupied) in the branch root holds the '
+                         'unified diff against HEAD of the tracked text files that may leave this machine.')
     lines += ['- You cannot see: ' + '; '.join(not_seen(state, chosen)) + '. Say so where the review needs one of them; '
               'do not guess its content.',
               '- For each finding or statement about the code say which access you used: the commit read through your '

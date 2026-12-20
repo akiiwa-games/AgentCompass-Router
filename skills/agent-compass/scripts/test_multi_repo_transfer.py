@@ -252,23 +252,175 @@ class MultiRepoAndDiffTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(res['error'], 'invalid_ref_workspace')
 
-        # 4. Classifier write profile refused (never silently ignored).
+        # 4. Classifier write profile refused (never silently ignored), even with explicit --access read-only.
         fake_decision = {'choice': 'bundle_a', 'selected_bundle': {'provider': 'codex'},
                          'task_profile': {'access': 'write', 'local_only': False, 'needs_repo_files': True}}
         with mock.patch.object(roll, '_decide', return_value=(fake_decision, None)):
             res, code = roll._run(make_args(), route_judge)
         self.assertEqual(code, 1)
         self.assertEqual(res['error'], 'ref_workspace_requires_readonly')
+        with mock.patch.object(roll, '_decide', return_value=(fake_decision, None)):
+            res, code = roll._run(make_args(access='read-only'), route_judge)
+        self.assertEqual(code, 1)
+        self.assertEqual(res['error'], 'ref_workspace_requires_readonly')
+
+        # 5. Primary --workspace must pass the exact same pure-Git, P4-ancestor, and valid-HEAD checks before scoring.
+        empty_git = self.tmp / 'empty_git'
+        empty_git.mkdir()
+        _git(empty_git, 'init', '-q')
+        for bad_primary in (non_git, p4_repo, empty_git):
+            with mock.patch.object(roll, '_decide', side_effect=AssertionError('must reject before scoring')):
+                res, code = roll._run(make_args(workspace=str(bad_primary), ref_workspace=[str(repo_b)]), route_judge)
+            self.assertEqual(code, 1, bad_primary)
+            self.assertEqual(res['error'], 'invalid_ref_workspace', bad_primary)
+        with mock.patch.object(roll, '_decide', side_effect=AssertionError('must reject before scoring')):
+            res, code = roll._run(make_args(workspace=str(repo_a), ref_workspace=[str(empty_git)]), route_judge)
+        self.assertEqual(code, 1)
+        self.assertEqual(res['error'], 'invalid_ref_workspace')
+
+    def test_in_memory_diff_prevents_pathspec_globbing_and_filters_deleted_workflows(self):
+        repo = self.tmp / 'glob_repo'
+        commit = _init_repo(repo, {
+            'roll.py': 'orig_roll = 1\n',
+            '[r]oll.py': 'glob_name = 1\n',
+            '.github/workflows/ci.yml': 'name: CI\n',
+            '.env': 'SECRET=1\n',
+        })
+        # Modify both [r]oll.py and roll.py, delete workflow and .env; if git diff pathspec were used on [r]oll.py,
+        # git would match roll.py too. Here we hold roll.py back via held_back to verify [r]oll.py never pulls it in.
+        (repo / '[r]oll.py').write_text('glob_name = 2\n', encoding='utf-8', newline='\n')
+        (repo / 'roll.py').write_text('orig_roll = 2\n', encoding='utf-8', newline='\n')
+        (repo / '.github/workflows/ci.yml').unlink()
+        (repo / '.env').unlink()
+
+        built = transfer_repo.snapshot(str(repo), commit, {'roll.py': 'held for test'}, 'import',
+                                       bound=100_000, count=100, working_tree=True, include_diff=True)
+        diff_blob = next(b for p, _, b in built['entries'] if p == transfer_repo.DIFF_PATCH_NAME)
+        diff_text = built['extra_blobs'][diff_blob].decode('utf-8')
+        self.assertIn('[r]oll.py', diff_text)
+        self.assertIn('+glob_name = 2', diff_text)
+        self.assertNotIn('orig_roll', diff_text)
+        self.assertNotIn('name: CI', diff_text)
+        self.assertNotIn('SECRET=1', diff_text)
+
+    def test_multi_repo_manifest_and_deferred_push_align_on_workflows_and_clean_repos(self):
+        repo_a = self.tmp / 'wf_a'
+        repo_b = self.tmp / 'wf_b'
+        commit_a = _init_repo(repo_a, {'a.py': '1\n', '.github/workflows/a.yml': 'on: push\n'})
+        commit_b = _init_repo(repo_b, {'b.py': '2\n', '.gitattributes': '* text=auto\n'})
+
+        # 1. Clean multi-repo manifest must carry mounted prefixes for both repos and exclude workflows/.gitattributes.
+        with mock.patch.object(transfer_repo, 'configured', return_value='owner/dot-transfer'), \
+             mock.patch.object(transfer_repo, 'visibility', return_value='private'):
+            clean_state = workspace_transfer.read(str(repo_a), ref_workspaces=[str(repo_b)])
+        clean_chosen = {'mode': 'transfer', 'working_tree': False, 'form': 'import',
+                        'planned': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/clean1', 'executable': []}}
+        clean_manifest = workspace_transfer.manifest(clean_state, clean_chosen, IMPORT_ABILITIES, writing=False)
+        self.assertEqual(set(clean_manifest['files']), {'wf_a/a.py', 'wf_b/b.py'})
+        self.assertIn('wf_a/.github/workflows/a.yml', clean_manifest['left_out'])
+        self.assertIn('wf_b/.gitattributes', clean_manifest['left_out'])
+
+        # 2. Dirty multi-repo deferred working-tree manifest must match snapshot_multi digests exactly (no false drift).
+        (repo_a / 'a.py').write_text('1_dirty\n', encoding='utf-8', newline='\n')
+        with mock.patch.object(transfer_repo, 'configured', return_value='owner/dot-transfer'), \
+             mock.patch.object(transfer_repo, 'visibility', return_value='private'):
+            dirty_state = workspace_transfer.read(str(repo_a), ref_workspaces=[str(repo_b)])
+        dirty_chosen = {'mode': 'transfer', 'working_tree': True, 'form': 'import',
+                        'planned': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/dirty1', 'executable': []}}
+        dirty_manifest = workspace_transfer.manifest(dirty_state, dirty_chosen, IMPORT_ABILITIES, writing=False)
+        repos = [
+            {'alias': dirty_state['alias'], 'workspace': dirty_state['dir'], 'commit': commit_a,
+             'held_back': dirty_state['held_back'], 'working_tree': True},
+            {'alias': dirty_state['ref_repos'][0]['alias'], 'workspace': dirty_state['ref_repos'][0]['dir'],
+             'commit': commit_b, 'held_back': dirty_state['ref_repos'][0]['held_back'], 'working_tree': True},
+        ]
+        built = transfer_repo.snapshot_multi(repos, 'import', bound=10_000_000, count=500,
+                                             working_tree=True, include_diff=True)
+        self.assertEqual(dirty_manifest['files'], built['digests'])
+
+    def test_multi_repo_reserves_body_before_diffs_and_handles_patch_name_or_dir_collisions(self):
+        # 1. Body budget reservation: dirty repo first must not crowd out second repo's body file.
+        repo_a = self.tmp / 'order_a'
+        repo_b = self.tmp / 'order_b'
+        commit_a = _init_repo(repo_a, {'a.py': 'x = 1\n'})
+        commit_b = _init_repo(repo_b, {'b.py': 'y = 2\n'})
+        (repo_a / 'a.py').write_text('x = 100\n', encoding='utf-8', newline='\n')
+        repos = [
+            {'alias': 'order_a', 'workspace': str(repo_a), 'commit': commit_a, 'held_back': {}, 'working_tree': True},
+            {'alias': 'order_b', 'workspace': str(repo_b), 'commit': commit_b, 'held_back': {}, 'working_tree': True},
+        ]
+        exact_body_bytes = len(b'x = 100\n') + len(b'y = 2\n')
+        built = transfer_repo.snapshot_multi(repos, 'import', bound=exact_body_bytes, count=2,
+                                             working_tree=True, include_diff=True)
+        paths = {p for p, _, _ in built['entries']}
+        self.assertEqual(paths, {'order_a/a.py', 'order_b/b.py'})
+        self.assertNotIn('diff_files', built)
+        self.assertIn(f'order_a/{transfer_repo.DIFF_PATCH_NAME}', built['left_out'])
+
+        # 2. Existing directory named `.agentcompass-diff.patch/` must not break tree_id; patch renames to `-2.patch`.
+        dir_repo = self.tmp / 'dir_collision'
+        commit_d = _init_repo(dir_repo, {f'{transfer_repo.DIFF_PATCH_NAME}/keep.txt': 'dir\n', 'code.py': 'v = 1\n'})
+        (dir_repo / 'code.py').write_text('v = 2\n', encoding='utf-8', newline='\n')
+        built_d = transfer_repo.snapshot(str(dir_repo), commit_d, {}, 'import',
+                                         bound=100_000, count=100, working_tree=True, include_diff=True)
+        self.assertEqual(built_d.get('diff_files'), ['.agentcompass-diff-2.patch'])
+        self.assertTrue(built_d['tree'])
+
+        # 3. section() reports actual renamed diff path when pushed (archive), and omits hint when diff was omitted.
+        with mock.patch.object(transfer_repo, 'configured', return_value='owner/dot-transfer'), \
+             mock.patch.object(transfer_repo, 'visibility', return_value='private'):
+            d_state = workspace_transfer.read(str(dir_repo), probe=lambda _: False)
+        archive_abilities = {**IMPORT_ABILITIES, 'transfer_repository': {
+            **IMPORT_ABILITIES['transfer_repository'], 'form': 'archive', 'reads_by': 'GitHub raw', 'part_bytes': 100_000,
+        }}
+        sec_renamed = workspace_transfer.section(
+            d_state, {'mode': 'transfer', 'working_tree': True, 'form': 'archive',
+                      'pushed': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j', 'tree': built_d['tree'],
+                                 'parts': [], 'diff_files': ['.agentcompass-diff-2.patch']}},
+            archive_abilities, writing=False,
+        )
+        self.assertIn('.agentcompass-diff-2.patch', sec_renamed)
+        sec_omitted = workspace_transfer.section(
+            d_state, {'mode': 'transfer', 'working_tree': True, 'form': 'archive',
+                      'pushed': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j', 'tree': built_d['tree'],
+                                 'parts': [], 'diff_files': []}},
+            archive_abilities, writing=False,
+        )
+        self.assertNotIn(transfer_repo.DIFF_PATCH_NAME, sec_omitted)
+        self.assertNotIn('.agentcompass-diff-2.patch', sec_omitted)
+
+    def test_deferred_resolved_preserves_ref_repos_and_local_only_passes_ref_contract(self):
+        repo_a = self.tmp / 'res_a'
+        repo_b = self.tmp / 'res_b'
+        _init_repo(repo_a, {'a.py': '1\n'})
+        _init_repo(repo_b, {'b.py': '2\n'})
+        with mock.patch.object(transfer_repo, 'configured', return_value='owner/dot-transfer'), \
+             mock.patch.object(transfer_repo, 'visibility', return_value='private'):
+            state = workspace_transfer.read(str(repo_a), defer=True, ref_workspaces=[str(repo_b)])
+            serialized = json.loads(json.dumps(workspace_transfer.facts(state, access='read-only')))
+            workspace_transfer._DEFERRED.clear()
+            rebuilt = workspace_transfer.resolved(serialized)
+        self.assertEqual(rebuilt.get('ref_workspaces'), ['res_b'])
+        self.assertEqual(rebuilt.get('ref_workspace_dirs'), [host_placement.canonical_dir(str(repo_b))])
+
+        # Local worker prompt (including --local-only) receives --ref-workspace paths.
+        prompt, _ = roll.prepare_worker_prompt('Inspect both repos', 'parent-1', host='cli',
+                                               ref_workspaces=[str(repo_b)])
+        self.assertIn('Reference repositories (read-only, from `--ref-workspace`)', prompt)
+        self.assertIn(str(repo_b), prompt)
 
     def test_guidance_and_classifier_contracts(self):
         self.assertIn('--ref-workspace', host_rules.DEFAULT_SHARED)
         self.assertIn('--workspace', host_rules.DEFAULT_SHARED)
         self.assertIn('--ref-workspace', host_rules.DEFAULT_DAEMON_APPEND)
-        self.assertGreaterEqual(scorer_client.SCORE_CACHE_VERSION, 16)
+        self.assertGreaterEqual(scorer_client.SCORE_CACHE_VERSION, 17)
         self.assertIn('--ref-workspace', scorer_client.SCORER_PROMPT)
         self.assertIn('--ref-workspace', task_intake.LOCAL_ONLY_QUESTION)
         self.assertNotIn('another local repo', scorer_client.SCORER_PROMPT)
         self.assertNotIn('another local repository', task_intake.LOCAL_ONLY_QUESTION)
+        q_local_only = scorer_client.profile_questions({})['local_only']['instructions']
+        self.assertNotIn('another local repo', q_local_only)
+        self.assertIn('multiple local Git repositories', q_local_only)
 
         cases_doc = json.loads((ROOT / 'skills/agent-compass/references/classifier-cases.json').read_text(encoding='utf-8'))
         counts = Counter(c['expected_profile']['work_kind'] for c in cases_doc['calibration_cases'])
