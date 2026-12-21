@@ -347,6 +347,37 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
         self.assertEqual(code_empty, 1)
         self.assertEqual(res_empty['error'], 'dot_empty_sync_reply')
 
+    def test_dot_sync_output_requires_acceptance_of_the_workspace_reply(self):
+        ws = _init_git_repo(self.root / 'repo')
+        transfer = dict(repo='owner/transfer', files=1, bytes=6, left_out={}, workflows={})
+        state = workspace_transfer.read(str(ws), probe=lambda _: False, reach=lambda *a: transfer)
+        tree = _git(ws, 'rev-parse', 'HEAD^{tree}')
+        pushed = dict(transfer, tree=tree, branch='agentcompass/job', commit=state['commit'], parts=[])
+        remote = dict(state=state, writing=False, label='Dot', chosen=dict(mode='transfer', form='archive'),
+                      abilities={'transfer_repository': {'reads_by': 'connector'}})
+        prompt = self.root / 'prompt.md'
+        prompt.write_bytes(b'Review')
+        target = self.root / 'report.md'
+        target.write_bytes(b'previous report')
+        args = argparse.Namespace(file=[], apply_to=None, output=str(target))
+        proc = subprocess.CompletedProcess([], 0, 'unverified reply', '')
+        with mock.patch.object(roll, 'WORKSPACE_TRANSFERS_DIR', self.root / 'plans'), \
+                mock.patch.object(roll.transfer_repo, 'push', return_value=pushed), \
+                mock.patch.object(roll.transfer_repo, 'collected'), \
+                mock.patch.object(roll.subprocess, 'run', return_value=proc), \
+                mock.patch.object(host_placement, 'atomic_write_output', wraps=host_placement.atomic_write_output) as write:
+            rejected, code = roll.dot(args, {}, prompt, remote=remote)
+            write.assert_not_called()
+            self.assertEqual(target.read_bytes(), b'previous report')
+            self.assertEqual((roll.status_of(rejected, code), code, rejected['output_written']), ('error', 1, False))
+            diagnostic = Path(rejected['remote_workspace']['manifest']).with_name('reply.md')
+            self.assertEqual(diagnostic.read_text(encoding='utf-8'), proc.stdout)
+            self.assertNotIn(proc.stdout, json.dumps(rejected))
+            proc.stdout = f'Accepted report: {tree}'
+            accepted, code = roll.dot(args, {}, prompt, remote=remote)
+            self.assertEqual((code, accepted['output_written'], write.call_count), (0, True, 1))
+            self.assertEqual(target.read_text(encoding='utf-8'), proc.stdout)
+
     def test_dot_status_command_writes_output_atomically_notifies_parent_and_fails_loudly_on_error(self):
         out_file = self.root / '_tmp' / 'dot-out' / 'reply.md'
         result_json = self.root / '_tmp' / 'dot-out' / 'result.json'

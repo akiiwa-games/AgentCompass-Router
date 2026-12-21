@@ -892,6 +892,20 @@ def _start_dot_watcher(argv, task_id):
     return process.pid, log_path
 
 
+def _accept_dot_sync_reply(reply, manifest):
+    """A synchronous reply has no status command. Use that collector's acceptance and transfer cleanup here."""
+    if str(DOT_RUNNER.parent) not in sys.path:
+        sys.path.insert(0, str(DOT_RUNNER.parent))
+    import run_dot_task
+    try:
+        return run_dot_task.apply_workspace_reply(reply, manifest) == run_dot_task.EXIT_OK
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f'Dot workspace reply could not be checked ({type(exc).__name__}).', file=sys.stderr)
+        return False
+    finally:
+        run_dot_task._transfer_collected(manifest, completed=True)
+
+
 def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     files = [str(f) for f in args.file]
     target_cwd = str(args.apply_to or Path.cwd()) if files else None
@@ -969,7 +983,7 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     found = re.search(r'task_id=(\S+)', said)
     launched = True if found or code == 0 else None if code is None else False
     if claim and not found:
-        # Without a task id no result can ever be collected, so nothing will be written: the workspace is not held.
+        # No task id can take over this hold. The synchronous collector reacquires it by the writer rule before applying files.
         registry.release_external_claim(claim)
         claim = None
     if pushed and launched is False:
@@ -1049,6 +1063,13 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
                 )
                 has_next = True
     elif launched and code == 0 and output_path:
+        if sync_reply and remote and not _accept_dot_sync_reply(sync_reply, manifest):
+            result['worker'].update(reply=None, output_written=False, output_error='apply_failed')
+            result.update(output_written=False, output_error='apply_failed', error='dot_apply_failed',
+                          caller_action='check_error', next=(
+                              'Dot returned a synchronous reply but workspace acceptance failed. --output was not written. '
+                              f'Check stderr and the diagnostics beside {manifest} before retrying.'))
+            return result, 1
         if sync_reply:
             try:
                 written = host_placement.atomic_write_output(output_path, sync_reply)
@@ -2142,6 +2163,8 @@ def stop_tree_text(pid):
 def status_of(result, code):
     """One plain state from the existing launch fields. Uncertain delivery is pending, never not_launched."""
     mode, action = result.get('dispatch_mode'), result.get('caller_action')
+    if mode == 'dot' and result.get('output_written') is False:
+        return 'error'  # submission succeeded, but synchronous delivery did not
     if result.get('launched') is True:
         return 'launched'
     if result.get('launched') is None or action in ('check_delivery_do_not_resend', 'run_next_argv', 'wait_for_notification'):
