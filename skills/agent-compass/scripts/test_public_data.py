@@ -20,7 +20,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -1143,18 +1142,43 @@ class SwitchAndBoundTests(ChannelCase):
         self.assertEqual(dict(sent[0].header_items()), {'User-agent': 'AgentCompass-public-data', 'Cache-control': 'no-cache'})
 
     def test_a_background_check_runs_in_its_own_process_and_the_caller_never_waits(self):
+        import host_job
+
         listener = socket.socket()
+        self.addCleanup(listener.close)
         listener.bind(('127.0.0.1', 0))
         listener.listen(8)
-        self.addCleanup(listener.close)
+        listener.settimeout(60)
+        # Hold the real child before its HTTP timeout starts. Only the caller can release it after
+        # returning; the socket timeout breaks a synchronous wait rather than letting the test hang.
+        gate = f'''
+import runpy, socket, sys
+with socket.create_connection({listener.getsockname()!r}, timeout=60) as conn:
+    if conn.recv(1) != b'!':
+        raise SystemExit(1)
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+        spawn = host_job.popen_breakaway
+
+        def gated_spawn(argv, **kwargs):
+            script = argv.index(str(Path(public_data.__file__).resolve()))
+            proc = spawn([*argv[:script], '-c', gate, *argv[script:]], **kwargs)
+            self.addCleanup(proc.wait, timeout=60)
+            self.addCleanup(lambda: proc.poll() is None and proc.kill())
+            return proc
+
         env = {**os.environ, **self.env, 'AGENTCOMPASS_PUBLIC_DATA_URL': f'http://127.0.0.1:{listener.getsockname()[1]}/',
                'NO_PROXY': '*', 'HTTP_PROXY': '', 'HTTPS_PROXY': ''}
-        started = time.monotonic()
-        child = public_data.refresh_in_background(env)
-        self.assertLess(time.monotonic() - started, 2.0)
-        self.assertIsNotNone(child)
-        self.addCleanup(lambda: child.poll() is None and child.kill())
-        self.assertIsNone(public_data.refresh_in_background(env))               # claimed: no second process
+        with patch.object(host_job, 'popen_breakaway', side_effect=gated_spawn) as launch:
+            child = public_data.refresh_in_background(env)
+            self.assertIsNotNone(child)
+            self.assertNotEqual(child.pid, os.getpid())
+            self.assertIsNone(child.poll())
+            self.assertIsNone(public_data.refresh_in_background(env))           # claimed: no second process
+            launch.assert_called_once()
+        with listener.accept()[0] as conn:
+            conn.sendall(b'!')
         self.assertEqual(child.wait(timeout=60), 0)                              # bounded by the request timeout
         self.assertTrue(public_data.read_state(self.env).get('last_error'))     # the child recorded its outcome
 
