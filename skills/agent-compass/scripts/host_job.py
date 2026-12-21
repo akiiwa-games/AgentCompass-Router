@@ -44,9 +44,14 @@ def popen_breakaway(argv, **kwargs):
         return subprocess.Popen(argv, **{**kwargs, 'creationflags': base_flags})
 
 
-def _own_limits():
-    """The limit flags of the innermost job this process is in, `_NO_JOB` outside any job, `_UNREADABLE` when the job
-    does not answer."""
+def direct_interpreter():
+    """Use the interpreter itself, not a Windows venv redirector with its own PID and job."""
+    if os.name != 'nt' or getattr(sys, 'frozen', False):
+        return sys.executable
+    return getattr(sys, '_base_executable', None) or sys.executable
+
+
+def _basic_limits_type():
     import ctypes
     from ctypes import wintypes
 
@@ -55,6 +60,46 @@ def _own_limits():
                     ('min_working_set', ctypes.c_size_t), ('max_working_set', ctypes.c_size_t),
                     ('active_processes', wintypes.DWORD), ('affinity', ctypes.c_size_t),
                     ('priority', wintypes.DWORD), ('scheduling', wintypes.DWORD)]
+
+    return BasicLimits
+
+
+def bind_cli_tree():
+    """Called once in the Windows CLI wrapper, before it can start any worker. Joining the job ourselves
+    makes membership atomic with each child's creation, even when a tree kill misses a new descendant.
+    The wrapper alone owns the non-inheritable handle. Leave it open until the OS tears down the process:
+    closing it explicitly would terminate the wrapper too, losing its exit status."""
+    import ctypes
+    from ctypes import wintypes
+
+    class ExtendedLimits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [('basic', _basic_limits_type()), ('io_counters', ctypes.c_ulonglong * 6),
+                    ('memory_limits_and_peaks', ctypes.c_size_t * 4)]
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    limits = ExtendedLimits()
+    limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, no breakaway
+    if not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)) or not (
+            kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())):
+        error = ctypes.WinError(ctypes.get_last_error())
+        kernel.CloseHandle(job)
+        raise error
+
+
+def _own_limits():
+    """The limit flags of the innermost job this process is in, `_NO_JOB` outside any job, `_UNREADABLE` when the job
+    does not answer."""
+    import ctypes
+    from ctypes import wintypes
 
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.GetCurrentProcess.restype = wintypes.HANDLE
@@ -66,6 +111,7 @@ def _own_limits():
         return _UNREADABLE
     if not inside.value:
         return _NO_JOB
+    BasicLimits = _basic_limits_type()
     limits = BasicLimits()
     if not kernel.QueryInformationJobObject(None, 2, ctypes.byref(limits), ctypes.sizeof(limits), None):
         return _UNREADABLE
@@ -87,7 +133,7 @@ def ends_children(hops=HOPS):
     if hops <= 0:
         return True
     # Started without a launcher of its own, or it would sit in a new launcher job and read that one.
-    interpreter = sys.executable if getattr(sys, 'frozen', False) else getattr(sys, '_base_executable', None) or sys.executable
+    interpreter = direct_interpreter()
     creationflags = subprocess.CREATE_NO_WINDOW
     if not (flags & SILENT_BREAKAWAY):
         creationflags |= CREATE_BREAKAWAY_FROM_JOB

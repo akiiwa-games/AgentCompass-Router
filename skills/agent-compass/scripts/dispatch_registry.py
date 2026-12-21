@@ -3788,7 +3788,9 @@ def cli_worker_runs(row):
         try:
             worker = json.loads((Path(row['cli_run']) / 'worker.json').read_text(encoding='utf-8'))
         except FileNotFoundError:
-            return False   # the wrapper ended before its worker started
+            # Cancellation can beat publication even after spawn. On Windows the wrapper already owned
+            # the worker tree before spawning it; on POSIX the caller stops the whole process group.
+            return False
         return process_runs(worker.get('pid'), worker.get('started'))
     except Exception:   # a query that failed is no answer about the process, and never ends expire's transaction
         return None

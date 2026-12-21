@@ -2133,9 +2133,12 @@ def cli(args, out, bundle, text, *, native_spec=None, why_not_native=''):
                 open(run / 'stderr.txt', 'wb') as stderr:
             public_data.effect('cli worker launch')
             # Through cli_worker_exit, so the worker's exit code outlives this process and the registry reads it back.
+            # The returned PID must be the process that owns the job, not a venv redirector above it.
+            wrapper = python(Path(__file__).with_name('cli_worker_exit.py'), run / 'exit.json',
+                             *(argv + [text] if prompt_argument else argv))
+            wrapper[0] = host_job.direct_interpreter()
             process = host_job.popen_breakaway(
-                python(Path(__file__).with_name('cli_worker_exit.py'), run / 'exit.json',
-                       *(argv + [text] if prompt_argument else argv)),
+                wrapper,
                 cwd=cwd, env=env,
                 stdin=subprocess.DEVNULL if prompt_argument or family in PROMPT_FILE else brief,
                 stdout=stdout, stderr=stderr, **options)

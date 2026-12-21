@@ -41,23 +41,28 @@ sys.path.insert(0, str(HERE))
 import sandbox_check as sc  # noqa: E402
 
 
-def process_created(pid: int) -> float | None:
-    """When process `pid` started, as a Unix time; None when Windows will not say."""
-    if os.name != "nt":
+def process_start_ticks(pid: int) -> int | None:
+    """The creation FILETIME recorded by dispatch_registry.process_started; 0 if gone, None if unreadable."""
+    if os.name != "nt" or type(pid) is not int or pid <= 0:
         return None
     import ctypes
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.OpenProcess.restype = wintypes.HANDLE
-    handle = kernel.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x00101000, False, pid)   # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
-        return None
+        return 0 if ctypes.get_last_error() == 87 else None  # ERROR_INVALID_PARAMETER: no such PID
     try:
+        waited = kernel.WaitForSingleObject(handle, 0)
+        if waited == 0:  # WAIT_OBJECT_0: exited but a handle still exists
+            return 0
         times = [wintypes.FILETIME() for _ in range(4)]
-        if not kernel.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+        if waited != 0x102 or not kernel.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
             return None
-        ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
-        return ticks / 10_000_000 - 11_644_473_600         # FILETIME counts 100 ns from 1601
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
     finally:
         kernel.CloseHandle(handle)
 
@@ -280,11 +285,12 @@ class Zero:
         executable name has to match as well."""
         if self.pid_image(worker.get("pid")) != f"{worker.get('cli')}.exe":
             return False
-        created = process_created(worker["pid"])
-        return created is None or created <= worker.get("started", 0) + 1
+        ticks = process_start_ticks(worker["pid"])
+        return ticks is None or (ticks > 0 and ticks / 10_000_000 - 11_644_473_600 <= worker.get("started", 0) + 1)
 
     def kill(self, pid):
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+        return subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True,
+                              encoding="oem" if os.name == "nt" else "utf-8", errors="replace")
 
     def task(self, scenario="ok", note="") -> str:
         """A unique brief, so a cached classification from an earlier step cannot answer for it."""
@@ -519,6 +525,43 @@ def check_cli_worker(z: Zero, op, tag: str, result, scenario: str, expect_exit: 
     return full, worker, recorded
 
 
+def check_cli_cancel(z: Zero, op, task: str, worker: dict):
+    """Do not cancel a still-starting wrapper and mistake its exit for the worker's exit."""
+    def same_process(info):
+        return bool(info.get("started")) and process_start_ticks(info.get("pid")) == info["started"]
+
+    def stopped(info):
+        ticks = process_start_ticks(info["pid"])
+        return ticks is not None and ticks != info["started"]
+
+    def stop(info, reason):
+        result = z.kill(info["pid"])
+        op.log(result.args, f"{reason}; wrapper={worker.get('pid')}, worker={child.get('pid')}", result)
+        op.check(reason, result.returncode == 0, (result.returncode, result.stdout, result.stderr))
+
+    first_line = task.splitlines()[0]
+    record = z.wait_for(lambda: next((w for w in z.workers() if w["scenario"] == "hang" and
+                                    w["prompt_head"].splitlines()[:1] == [first_line]), None), 30)
+    receipt = Path(worker["run"]) / "worker.json" if worker.get("run") else None
+    child = (json.loads(receipt.read_text(encoding="utf-8")) if record and receipt and
+             z.wait_for(receipt.is_file, 30) else {})
+    identified = bool(record and child.get("pid") == record["pid"] and child["pid"] != worker.get("pid")
+                      and z.pid_image(child["pid"]) == f"{record['cli']}.exe" and same_process(child))
+    op.check("this brief's live fixture worker matches the wrapper's PID and creation-time receipt", identified,
+             {"brief": first_line, "receipt": child, "fixture_pid": (record or {}).get("pid")})
+    root_alive = same_process(worker)
+    op.check("the returned wrapper process is alive", root_alive, worker.get("pid"))
+    if root_alive:
+        stop(worker, "the caller's taskkill of the wrapper tree succeeds")
+        op.check("the wrapper exited", z.wait_for(lambda: stopped(worker), 20), worker["pid"])
+    if identified:
+        exited = z.wait_for(lambda: stopped(child), 20)
+        op.check("the real CLI worker exited with the wrapper", exited, child)
+        if not exited and same_process(child):  # cleanup only; never turn a missed worker into a pass
+            stop(child, "cleanup of the escaped worker succeeds")
+            op.check("the escaped worker exited after cleanup", z.wait_for(lambda: stopped(child), 20), child)
+
+
 def step_cli_worker(z: Zero):
     run, box = z.ctx["run"], z.box
     z.set_parents()
@@ -558,17 +601,14 @@ def step_cli_worker(z: Zero):
             op.check(f"[{scenario}] no final report was sent to the parent", not any(m["text"].startswith("[Worker final report]") and scenario in m["text"] for m in z.inbox(PARENT)), z.inbox(PARENT))
 
     op = run.operation("roll to a real CLI worker: hang then cancel", "a worker that never finishes is reported as running with a PID to stop; stopping it leaves nothing behind")
-    z.ctx["mark"] = time.time() - 1
-    result = z.call(op, "roll", "--task", z.task("hang"), "--parent-host", "paseo", "--parent-id", PARENT)
+    task = z.task("hang")
+    result = z.call(op, "roll", "--task", task, *base)
     doc = parse(result.stdout) or {}
     full = details(doc)
     worker = full.get("worker") or {}
     op.check("roll returns with the worker running (exit not reported)", doc.get("status") == "launched" and worker.get("exit") is None and worker.get("pid"), json.dumps(doc)[:300])
     op.check("the answer says nothing will call back and gives the output files", "nothing calls back" in doc.get("next_action", "") and doc.get("worker_output"), doc.get("next_action"))
-    pid = worker.get("pid")
-    op.check("the process is alive", z.pid_alive(pid), pid)
-    z.kill(pid)
-    op.check("after the caller stops it the process is gone", z.wait_for(lambda: not z.pid_alive(pid), 20), pid)
+    check_cli_cancel(z, op, task, worker)
 
     op = run.operation("no process left behind", "the CLI worker scenarios left no fixture process running")
     leftovers = [w["pid"] for w in z.workers() if z.worker_alive(w)]
