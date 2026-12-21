@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from i18n import translate as _tr
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -25,8 +27,19 @@ DEFAULT_TARGETS = ("Dot2API", "ChatGPT Web", "Usage Float")
 
 
 def _write_snapshot(target: Path, state: dict) -> None:
-    temporary = target.with_name(f"update-status.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=f"{target.stem}.", suffix=".tmp")
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(state, stream, ensure_ascii=False)
+        _replace_snapshot(temporary, target)
+    except BaseException:
+        with suppress(OSError):
+            temporary.unlink()
+        raise
+
+
+def _replace_snapshot(temporary: Path, target: Path) -> None:
     # A Windows reader may briefly hold either file. Retry only the atomic swap, not the event or log append,
     # and never wait longer than one progress-window refresh interval.
     deadline = time.monotonic() + REFRESH_MS / 1000
@@ -239,7 +252,7 @@ def _read_installed_version(inst_root: str | Path | None = None) -> str:
 
 
 def reconcile_status(directory: Path | None = None, *, current_version: str | None = None) -> dict:
-    """Reconcile an update-status.json left in running=True after the installer killed the previous tray."""
+    """Reconcile an interrupted installer, reporting completion only once the snapshot is committed."""
     target_dir = Path(directory) if directory is not None else DIRECTORY
     status_file = target_dir / "update-status.json"
     try:
@@ -298,12 +311,14 @@ def reconcile_status(directory: Path | None = None, *, current_version: str | No
                 events.append(line)
         state["events"] = events[-150:]
         try:
-            target_dir.mkdir(parents=True, exist_ok=True)
-            with (target_dir / "updates.log").open("a", encoding="utf-8") as stream:
-                stream.write(line1 + "\n" + line2 + "\n")
             _write_snapshot(status_file, state)
         except OSError:
-            pass
+            # Both the tray and the progress window poll while running. Keep the last committed
+            # state so they can retry without announcing or logging an uncommitted result.
+            return json.loads(snapshot)
+        with suppress(OSError):
+            with (target_dir / "updates.log").open("a", encoding="utf-8") as stream:
+                stream.write(line1 + "\n" + line2 + "\n")
     return state
 
 

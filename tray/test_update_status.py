@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -60,6 +61,40 @@ class UpdateProgressTests(unittest.TestCase):
                     update_status.record({"kind": "finish", "message": "done"}, directory=root)
             self.assertFalse(update_status.read_status(root)["running"])
             self.assertEqual((root / "updates.log").read_text(encoding="utf-8").count("done"), 1)
+
+    def test_failed_snapshot_removes_its_temporary_file_and_preserves_the_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            error = PermissionError("not a sharing violation")
+            error.winerror = 33
+            with mock.patch.object(Path, "replace", side_effect=error) as replace, \
+                    self.assertRaises(PermissionError) as caught:
+                update_status.record({"kind": "start"}, directory=root)
+            self.assertIs(caught.exception, error)
+            replace.assert_called_once()
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
+    def test_installer_recovery_reports_and_logs_completion_only_after_commit(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(update_status, "_installer_process_running", return_value=False):
+            root = Path(directory)
+            status = root / "update-status.json"
+            log = root / "updates.log"
+            pending = {"running": True, "pending_installer": {"target_version": "1.2.3"}}
+            status.write_text(json.dumps(pending), encoding="utf-8")
+            log.write_text("starting\n", encoding="utf-8")
+            busy = PermissionError("busy")
+            busy.winerror = 32
+            with mock.patch.object(Path, "replace", side_effect=busy), mock.patch.object(update_status, "REFRESH_MS", 1):
+                for _ in range(2):
+                    self.assertEqual(update_status.reconcile_status(root, current_version="1.2.3"), pending)
+            self.assertEqual(json.loads(status.read_text(encoding="utf-8")), pending)
+            self.assertEqual(list(root.glob("*.tmp")), [])
+            self.assertEqual(log.read_text(encoding="utf-8"), "starting\n")
+            done = update_status.reconcile_status(root, current_version="1.2.3")
+            self.assertFalse(done["running"])
+            self.assertEqual(update_status.read_status(root), done)
+            self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["starting", *done["events"]])
 
     def test_click_opens_progress_before_the_update_thread_starts(self):
         events = []
