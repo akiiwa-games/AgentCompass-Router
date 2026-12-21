@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import psutil
@@ -88,6 +89,40 @@ def worker_key(environ=None) -> str:
     env = os.environ if environ is None else environ
     raw = (env.get('PYTEST_XDIST_WORKER') or 'main').strip()
     return ''.join(ch if ch.isalnum() or ch in ('-', '_') else '_' for ch in raw) or 'main'
+
+
+class _WindowsTempfileShutil:
+    """Wrap only tempfile's rmtree callback; leave other shutil callers alone."""
+
+    def __getattr__(self, name):
+        return getattr(shutil, name)
+
+    @staticmethod
+    def rmtree(name, *, onerror=None, onexc=None):
+        # tempfile supplies onerror(exc_info) on 3.11 and onexc(exception) on 3.12+.
+        handler = onexc if onexc is not None else onerror
+
+        def retry_rmdir(func, path, error):
+            exc = error if onexc is not None else error[1]
+            if func is not os.rmdir or getattr(exc, 'winerror', None) != 145:
+                return handler(func, path, error)
+            # Resume the original walk in place. Re-enumerating even the parent can erase a late writer.
+            for delay in (0.01, 0.02, 0.04, 0.08, 0.16):
+                time.sleep(delay)
+                try:
+                    return func(path)
+                except OSError as retry:
+                    if getattr(retry, 'winerror', None) != 145:
+                        return handler(func, path, retry if onexc is not None else sys.exc_info())
+            return handler(func, path, error)
+
+        if onexc is not None:
+            return shutil.rmtree(name, onexc=retry_rmdir)
+        return shutil.rmtree(name, onerror=retry_rmdir)
+
+
+if os.name == 'nt':
+    tempfile._shutil = _WindowsTempfileShutil()
 
 
 WORKER_ID = worker_key()
