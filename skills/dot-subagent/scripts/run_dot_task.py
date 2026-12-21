@@ -257,6 +257,10 @@ def handle_completed_reply(
     task_id: str | None = None,
     output_meta: dict | None = None,
 ) -> int:
+    if apply_manifest:
+        rc = apply_workspace_reply(message, Path(apply_manifest), task_id)
+        if rc != EXIT_OK:
+            return rc  # reply.md is diagnostic only; never publish a refused reply to --output.
     output_failed = False
     if output:
         try:
@@ -279,8 +283,7 @@ def handle_completed_reply(
                 )
             output_failed = True
     if apply_manifest:
-        rc = apply_workspace_reply(message, Path(apply_manifest), task_id)
-        return EXIT_FAILED if output_failed else rc
+        return EXIT_FAILED if output_failed else EXIT_OK
     if unpack_to:
         results = unpack_files.unpack(message, unpack_to, keep_unverified=False, allow_existing=False)
         for name, st in results:
@@ -311,11 +314,20 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     registry, or after taking it again by the writer rule (dispatch_registry.hold_external_workspace): with another
     writer there, or a registry that cannot say, nothing is written and the reply is kept. Exit 1 when a returned file
     was not written. `dispatch_mode` is the remote route the task ran on (agent-compass's gemini_task passes its own)."""
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     saved = manifest_path.with_name("reply.md")
-    saved.write_text(message, encoding="utf-8", newline="\n")
+    try:
+        raw = manifest_path.read_text(encoding="utf-8")
+        saved.write_text(message, encoding="utf-8", newline="\n")
+        manifest = json.loads(raw)
+        if not isinstance(manifest, dict) or not manifest.get("root"):
+            raise ValueError("missing workspace root")
+        if "transfer" in manifest and not isinstance(manifest["transfer"], dict):
+            raise ValueError("invalid transfer record")
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: could not save the reply or read its workspace manifest: {exc}", file=sys.stderr)
+        return EXIT_FAILED
     tree = (manifest.get("transfer") or {}).get("tree")
-    if manifest.get("transfer") and not tree:
+    if ("transfer" in manifest or manifest.get("mode") == "transfer") and not tree:
         # A transfer whose push never reached the manifest (it pushes right before the send: workspace_transfer
         # record_push) has no tree to check the reply against, so nothing of it is taken.
         print("ERROR: the manifest names a transfer but no git tree of what was pushed, so the reply cannot be shown to "
@@ -650,6 +662,21 @@ def _deliver_dot_notice(
     return receipt
 
 
+def _accept_reply(task_id, message, *, echo, **options):
+    """Both `run` and `status` settle the local delivery, not just the remote task."""
+    meta = {}
+    rc = handle_completed_reply(message, task_id=task_id, output_meta=meta, **options)
+    if rc == EXIT_OK:
+        status = "completed"
+        _record_completed_dispatch(task_id)
+    else:
+        status = "output_write_failed" if meta.get("output_written") is False else "apply_failed"
+        _record_failed_dispatch(task_id, f"dot_{status}")
+    if echo and not (options.get("apply_manifest") and status == "apply_failed"):
+        print(message)
+    return rc, status, meta
+
+
 def _settle_completed_delivery(
     task_id: str,
     message: str,
@@ -661,25 +688,14 @@ def _settle_completed_delivery(
     notify_parent: str | None = None,
     notify_title: str | None = None,
     notify_result: str | Path | None = None,
-    output_meta: dict | None = None,
+    echo: bool = False,
     send=None,
 ) -> int:
-    meta = output_meta if isinstance(output_meta, dict) else {}
-    rc = handle_completed_reply(
-        message,
-        output=output,
-        unpack_to=unpack_to,
-        apply_to=apply_to,
-        apply_manifest=apply_manifest,
-        task_id=task_id,
-        output_meta=meta,
-    )
-    if rc == EXIT_OK:
-        delivery_status = "completed"
-        _record_completed_dispatch(task_id)
-    else:
-        delivery_status = "output_write_failed" if meta.get("output_written") is False else "apply_failed"
-        _record_failed_dispatch(task_id, f"dot_{delivery_status}")
+    rc, delivery_status, meta = _accept_reply(task_id, message, echo=echo, output=output, unpack_to=unpack_to,
+                                               apply_to=apply_to, apply_manifest=apply_manifest)
+    if apply_manifest and delivery_status == "apply_failed":
+        message = (f"Reply not accepted in full; check stderr for details. "
+                   f"Diagnostic path: {Path(apply_manifest).with_name('reply.md')}")
     _transfer_collected(apply_manifest, completed=True)
     if notify_parent:
         _deliver_dot_notice(
@@ -733,11 +749,10 @@ def status_command(
                 )
             return EXIT_FAILED
         if code == EXIT_OK:
-            if not (output and notify_parent):
-                print(message)
             return _settle_completed_delivery(
                 task_id,
                 message,
+                echo=not (output and notify_parent),
                 output=output,
                 unpack_to=unpack_to,
                 apply_to=apply_to,
@@ -745,7 +760,6 @@ def status_command(
                 notify_parent=notify_parent,
                 notify_title=notify_title,
                 notify_result=notify_result,
-                output_meta=output_meta,
                 send=send,
             )
         print(message, file=sys.stderr)
@@ -803,7 +817,6 @@ def status_command(
                 notify_parent=notify_parent,
                 notify_title=notify_title,
                 notify_result=notify_result,
-                output_meta=output_meta,
                 send=send,
             )
         _record_completed_dispatch(task_id)
@@ -857,17 +870,21 @@ def run_task(
     apply_manifest: str | Path | None = None,
 ) -> int:
     deadline = time.monotonic() + wait
-    if task_id:
-        code, message = wait_task(config, task_id, deadline)
+
+    def finish(found_id, reply):
+        rc, _, _ = _accept_reply(found_id, reply, echo=True, output=output, unpack_to=unpack_to,
+                                  apply_to=apply_to, apply_manifest=apply_manifest)
+        return rc
+
+    def wait_for_reply(found_id):
+        code, message = wait_task(config, found_id, deadline)
         if code == EXIT_OK:
-            print(message)
-            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest, task_id=task_id)
-            if rc == EXIT_OK or apply_manifest:
-                _record_completed_dispatch(task_id)
-            return rc
+            return finish(found_id, message)
         print(message, file=sys.stderr)
         return code
+
+    if task_id:
+        return wait_for_reply(task_id)
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
@@ -878,16 +895,7 @@ def run_task(
         if no_wait or wait <= 0:
             print(created_id)
             return EXIT_OK
-        code, message = wait_task(config, created_id, deadline)
-        if code == EXIT_OK:
-            print(message)
-            rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest, task_id=created_id)
-            if rc == EXIT_OK or apply_manifest:
-                _record_completed_dispatch(created_id)
-            return rc
-        print(message, file=sys.stderr)
-        return code
+        return wait_for_reply(created_id)
     if status in (404, 405):
         status, raw = request(
             config,
@@ -901,24 +909,10 @@ def run_task(
             if error:
                 if found_id and "not answered" in error.lower():
                     print(f"task_id={found_id}", file=sys.stderr)
-                    code, message = wait_task(config, found_id, deadline)
-                    if code == EXIT_OK:
-                        print(message)
-                        rc = handle_completed_reply(message, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest, task_id=found_id)
-                        if rc == EXIT_OK or apply_manifest:
-                            _record_completed_dispatch(found_id)
-                        return rc
-                    print(message, file=sys.stderr)
-                    return code
+                    return wait_for_reply(found_id)
                 print(error, file=sys.stderr)
                 return EXIT_FAILED
-            print(reply)
-            rc = handle_completed_reply(reply, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest, task_id=found_id)
-            if rc == EXIT_OK or apply_manifest:
-                _record_completed_dispatch(found_id)
-            return rc
+            return finish(found_id, reply)
     try:
         body = json.loads(raw.decode() or "{}")
     except json.JSONDecodeError:
@@ -928,16 +922,7 @@ def run_task(
     found = err.get("task_id") if isinstance(err, dict) else None
     if status == 504 and isinstance(found, str):
         print(f"task_id={found}", file=sys.stderr)
-        code, pending = wait_task(config, found, deadline)
-        if code == EXIT_OK:
-            print(pending)
-            rc = handle_completed_reply(pending, output=output, unpack_to=unpack_to, apply_to=apply_to,
-                                            apply_manifest=apply_manifest, task_id=found)
-            if rc == EXIT_OK or apply_manifest:
-                _record_completed_dispatch(found)
-            return rc
-        print(pending, file=sys.stderr)
-        return code
+        return wait_for_reply(found)
     print(str(message), file=sys.stderr)
     return EXIT_FAILED
 

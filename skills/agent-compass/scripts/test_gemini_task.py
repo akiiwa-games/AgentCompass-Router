@@ -15,7 +15,9 @@ from unittest.mock import patch
 import subprocess
 
 import account_state
+import dispatch_registry
 import gemini_task
+import host_placement
 import quota_exhaustion
 import usage_core
 from router_test_support import isolated_router_state
@@ -139,18 +141,43 @@ class ASentPromptIsNeverSentAgain(Base):
     def test_a_reply_whose_files_did_not_verify_is_read_again_from_the_conversation(self):
         # Rule (gemini_task.run): the same command reads a completed answer again (`collect --again`), never resends.
         manifest = self.root / 'manifest.json'
-        manifest.write_text('{}', encoding='utf-8')
-        run_dir = self.prepared(manifest=manifest)
+        manifest.write_text(json.dumps({'root': str(self.root), 'apply': False, 'files': {},
+                                        'transfer': {'form': 'import', 'tree': 'a' * 40}}), encoding='utf-8')
+        output = self.root / 'report.md'
+        output.write_bytes(b'previous')
+        run_id, run_dir = gemini_task.prepare('gemini-app-a', 'review', manifest=manifest, runs_dir=self.root / 'runs',
+                                              output_path=output, parent_id='parent', notify=True)
+        dispatch_registry.record_external_launch(gemini_task.SURFACE, run_id, run_id, {})
         done = {'status': 'completed', 'submitted': True, 'send_started': True, 'final': True,
                 'conversation_url': 'https://gemini.google.com/app/0123456789abcdef'}
-        calls, collected = [], []
-        tool = self.fake_tool(done, calls, 'reply\n')
-        with patch.object(gemini_task, '_tool', lambda args, *a, **k: collected.append(args) or tool(args, *a, **k)), \
-                patch.object(gemini_task, '_apply', side_effect=[1, 0]):
-            self.assertEqual(gemini_task.run(run_dir, wait=1, environ=self.env)[1], 1)
-            self.assertEqual(gemini_task.run(run_dir, wait=1, environ=self.env)[1], 0)
+        calls, notices = [], []
+        bad, good = ('TRANSFER TREE ' + digit * 40 for digit in 'ba')
+
+        def collect(reply):
+            with patch.object(gemini_task, '_tool', side_effect=self.fake_tool(done, calls, reply)) as tool:
+                answer, code = gemini_task.run(run_dir, wait=1, environ=self.env,
+                                               send=lambda p: notices.append(p['text']) or {'sent': True})
+                if reply == good:
+                    self.assertIn('--again', tool.call_args.args[0])
+                return answer, code
+
+        with patch.object(host_placement, 'atomic_write_output', wraps=host_placement.atomic_write_output) as write:
+            answer, code = collect(bad)
+            self.assertEqual(code, gemini_task.EXIT_FAILED)
+            write.assert_not_called()
+            self.assertEqual(output.read_bytes(), b'previous')
+            self.assertEqual(Path(answer['response_file']).read_text(encoding='utf-8'), bad)
+            self.assertEqual(answer['remote_status'], 'completed')
+            self.assertEqual(answer['status'], 'apply_failed')
+            self.assertEqual(answer['delivery_status'], 'apply_failed')
+            self.assertIn('status=apply_failed', notices[0].splitlines()[0])
+            row = next(r for r in dispatch_registry.read_dispatches() if r['external_task_id'] == run_id)
+            self.assertEqual(row['state'], 'failed')
+            self.assertEqual(collect(good)[1], gemini_task.EXIT_OK)
+            write.assert_called_once()
         self.assertEqual(calls, ['run', 'collect'])
-        self.assertIn('--again', collected[1])
+        self.assertEqual(output.read_text(encoding='utf-8'), good)
+        self.assertIn('status=completed', notices[1].splitlines()[0])
 
     def test_a_collect_that_could_not_run_says_so_instead_of_rereading_the_old_state(self):
         # Rule (gemini_task.run): when `collect` does not start or exits without a JSON answer, the call fails saying so
@@ -591,6 +618,21 @@ class SelfHealOnStoppedBridge(Base):
                 patch.object(gemini_task, 'stop_bridge') as stop_mock:
             gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
         self.assertFalse(stop_mock.called)
+
+    def test_started_bridge_is_not_stopped_without_a_readable_post_check(self):
+        # A start receipt does not establish who holds the bridge now.
+        before = {'bridge': {'running': False}, 'runs': str(self.root / 'runs')}
+        headless = {'bridge': {'running': True, 'headless': True}}
+        locks = self.root / 'locks'
+        locks.mkdir()
+        (locks / 'gemini_app-a.lock').write_bytes(b'{')  # another process may still be writing its lock
+        for after in (None, headless, dict(headless, runs=before['runs'])):
+            with self.subTest(after=after), patch.object(gemini_task, 'bridge_status', side_effect=[before, after]), \
+                    patch.object(gemini_task, '_tool', return_value=({'status': 'ok', 'bridge_started': True}, 0)), \
+                    patch.object(gemini_task, 'stop_bridge') as stop:
+                answer = gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+                self.assertEqual(answer['status'], 'ok')
+                stop.assert_not_called()
 
     def test_read_usage_start_if_stopped_cleans_open_error_leak_and_protects_concurrent_bridges(self):
         # Rule (gemini_task.read_usage):

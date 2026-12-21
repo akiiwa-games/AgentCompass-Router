@@ -219,28 +219,30 @@ def _pid_alive(pid):
 def bridge_status(account, environ=None, home=None):
     """Read-only bridge readiness (`gemini_app.py status --account <name>`), or None when the query fails."""
     try:
-        answer, _ = _tool(['status', '--account', account_name(account)], STOP_SECONDS, environ, home)
+        answer, code = _tool(['status', '--account', account_name(account)], STOP_SECONDS, environ, home)
     except ToolNotStarted:
         raise
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return answer if isinstance(answer, dict) and isinstance(answer.get('bridge'), dict) else None
+    if code == 0 and isinstance(answer, dict) and answer.get('status') == 'ok' and isinstance(answer.get('bridge'), dict):
+        return answer
+    return None
 
 
 def _account_lock_active(status_answer, account):
-    """True when another `gemini_app` process currently holds this account's lock file."""
+    """True for a live account lock, False for no or stale lock, None when it cannot be checked."""
     runs = (status_answer or {}).get('runs')
     if not isinstance(runs, str) or not runs.strip():
-        return False
+        return None
     lock_file = Path(runs).parent / 'locks' / f"gemini_app-{account_name(account) or 'default'}.lock"
-    if not lock_file.is_file():
-        return False
     try:
         doc = json.loads(lock_file.read_text(encoding='utf-8'))
         pid = int(doc.get('pid'))
-    except (OSError, ValueError, TypeError, AttributeError):
+    except FileNotFoundError:
         return False
-    return _pid_alive(pid)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return _pid_alive(pid) if pid > 0 else None
 
 
 def stop_bridge(account, environ=None, home=None):
@@ -294,12 +296,13 @@ def read_usage(account, environ=None, home=None, *, start_if_stopped=False):
     finally:
         explicit = answer.get('bridge_started') if isinstance(answer, dict) else None
         if explicit is not False and (failed or answer is not None):
-            after = bridge_status(account, environ=probe_env, home=home)
-            if after is not None:
-                bridge = after['bridge']
-                if bridge.get('running') and bridge.get('headless') is True and not _account_lock_active(after, account):
-                    stop_bridge(account, environ=probe_env, home=home)
-            elif explicit is True:
+            try:
+                after = bridge_status(account, environ=probe_env, home=home)
+            except ToolNotStarted:
+                after = None
+            bridge = (after or {}).get('bridge') or {}
+            if (bridge.get('running') is True and bridge.get('headless') is True
+                    and _account_lock_active(after, account) is False):
                 stop_bridge(account, environ=probe_env, home=home)
 
 
@@ -470,6 +473,8 @@ def _notice_text(facts, answer, run_dir):
     account = answer.get('account') or facts.get('account') or 'gemini-app'
     status = answer.get('status') or 'unknown'
     lines = [f'[AgentCompass Gemini Task] {account} on "{title}": status={status}']
+    if answer.get('remote_status') and answer['remote_status'] != status:
+        lines.append(f"Remote status: {answer['remote_status']}; delivery status: {answer['delivery_status']}")
     if answer.get('conversation_url'):
         lines.append(f"Conversation: {answer['conversation_url']}")
     if answer.get('output_path'):
@@ -884,9 +889,17 @@ def _run(run_dir, wait, environ, *, output_path=None):
         answer['response_file'] = str(last / 'response.md')
         answer['remote_status'] = 'completed'
         code = EXIT_OK
+        if facts.get('manifest'):
+            code = _apply(facts, response, run_id)
+            (last / 'applied.json').write_text(json.dumps({'code': code}) + '\n', encoding='utf-8', newline='\n')
+            if code != EXIT_OK:
+                answer['status'] = 'apply_failed'
+                answer['files'] = 'Reply not accepted in full; see stderr. No --output was published.'
+                answer['next'] = 'Repeat this command to collect the reply without resending the prompt.'
+            else:
+                answer['files'] = 'written as stderr says'
         target_output = output_path if output_path is not None else facts.get('output_path')
-        output_failed = False
-        if target_output:
+        if code == EXIT_OK and target_output:
             import host_placement
             receipt_path = last / OUTPUT_RECEIPT_FILE
             resp_sha = hashlib.sha256(response.encode('utf-8')).hexdigest()
@@ -913,7 +926,7 @@ def _run(run_dir, wait, environ, *, output_path=None):
                         'response_sha256': resp_sha,
                     })
             except (OSError, ValueError) as exc:
-                output_failed = True
+                answer['status'] = 'output_write_failed'
                 answer['output_path'] = str(target_output)
                 answer['output_written'] = False
                 answer['output_error'] = f'{type(exc).__name__}: {exc}'
@@ -923,20 +936,7 @@ def _run(run_dir, wait, environ, *, output_path=None):
                     'continuation_argv again to retry writing --output without resending.'
                 )
                 code = EXIT_FAILED
-        apply_code = EXIT_OK
-        if facts.get('manifest'):
-            apply_code = _apply(facts, response, run_id)
-            (last / 'applied.json').write_text(json.dumps({'code': apply_code}) + '\n', encoding='utf-8', newline='\n')
-            answer['files'] = ('written as stderr says' if apply_code == EXIT_OK else 'not all written: stderr says which; run '
-                               'this command again to read the answer once more from the conversation (never resent)')
-            if apply_code != EXIT_OK:
-                code = apply_code
-        delivery_status = ('output_write_failed' if output_failed
-                           else 'apply_failed' if (facts.get('manifest') and apply_code != EXIT_OK)
-                           else 'completed')
-        answer['delivery_status'] = delivery_status
-        if output_failed:
-            answer['status'] = 'output_write_failed'
+        answer['delivery_status'] = answer['status']
         said = [line.split(':', 1)[1].strip() for line in response.splitlines()
                 if line.strip().lower().startswith('verified on:')]
         answer['verified_on'] = said[-1] if said else None
@@ -944,8 +944,8 @@ def _run(run_dir, wait, environ, *, output_path=None):
         answer['not_verified_here'] = ('Nothing of this result was run on this machine: the task worked on its own '
                                        'computer (verified_on, as its reply says). Read the code and run its tests here '
                                        'before relying on it.')
-        if output_failed:
-            _registry_note('failed', run_id, 'gemini_task_output_write_failed')
+        if code != EXIT_OK:
+            _registry_note('failed', run_id, f"gemini_task_{answer['delivery_status']}")
         else:
             _registry_note('completed', run_id)
         _settle_transfer(facts)
