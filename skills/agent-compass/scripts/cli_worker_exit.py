@@ -4,8 +4,8 @@ roll.cli starts a CLI worker through this wrapper, with the worker's stdin, stdo
 exits with outlives roll's own process: the registry reads it back when it sees the wrapper end
 (dispatch_registry.cli_exit_code) and tells a failed worker from a finished one. The wrapper exits with the worker's
 code. It also names the worker's own process (`worker.json` next to the exit file, pid and start time as
-dispatch_registry.process_started reads them): a wrapper stopped from outside writes no code, and its worker, which may
-still run, holds its claim until it ends (dispatch_registry.cli_worker_runs).
+dispatch_registry.process_started reads them). On Windows the wrapper owns the worker tree even before this file exists.
+A worker still running after its wrapper ends holds its claim until it exits (dispatch_registry.cli_worker_runs).
 """
 import json
 import os
@@ -23,7 +23,11 @@ def write(target, value):
 
 def main(argv):
     target, command = Path(argv[0]), argv[1:]
+    sys.path.insert(0, str(Path(__file__).resolve().parent))   # run as a file, isolated (-I) or frozen
     try:
+        if os.name == 'nt':
+            import host_job
+            host_job.bind_cli_tree()   # never launch an unowned worker if the host refuses the job
         # The worker gets the wrapper's own stdin, stdout and stderr by name: on Windows a child given none, started
         # with no console (roll starts the wrapper with none, and the worker gets none either, not a new window), has none.
         worker = subprocess.Popen(command, stdin=0, stdout=1, stderr=2,
@@ -32,7 +36,6 @@ def main(argv):
         sys.stderr.write(f'the worker could not start: {exc}\n')
         code = 127
     else:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))   # run as a file, isolated (-I) or frozen
         import dispatch_registry
         started = dispatch_registry.process_started(worker.pid)
         if started is not None:

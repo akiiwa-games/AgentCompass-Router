@@ -4249,23 +4249,77 @@ class WorkspaceWriterTests(unittest.TestCase):
         self.assertEqual(failure['provider_message'], 'API Error: 403')
         self.assertNotIn('payment is past due', str(settled))
 
-    def test_a_cli_worker_whose_wrapper_was_stopped_alone_holds_its_claim_until_it_ends(self):
-        # Rule: a wrapper that ended without an exit code names its worker (worker.json); the claim is decided by that
-        # worker while it runs, so a worker left running holds its workspace.
-        ws, run = self.ws_dir('W'), Path(self.ws_dir('run'))
-        wrapper = subprocess.Popen(
-            [sys.executable, '-I', str(Path(registry.__file__).with_name('cli_worker_exit.py')), str(run / 'exit.json'),
-             sys.executable, '-I', '-c', 'import os, sys, time\nwhile not os.path.exists(sys.argv[1]): time.sleep(0.05)',
-             str(run / 'end')], stdout=subprocess.DEVNULL)
-        deadline = time.monotonic() + 10
-        while not (run / 'worker.json').is_file() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        child = json.loads((run / 'worker.json').read_text(encoding='utf-8'))['pid']
+    @unittest.skipUnless(os.name == 'nt', 'Windows CLI process tree')
+    def test_cli_job_refusal_is_a_recorded_launch_failure_not_an_unowned_worker(self):
+        import cli_worker_exit
+        import host_job
+        target = Path(self.ws_dir('run')) / 'exit.json'
+        with patch.object(sys, 'path', sys.path.copy()), patch.object(host_job, 'bind_cli_tree', side_effect=OSError), \
+                patch.object(subprocess, 'Popen', side_effect=AssertionError('unowned launch')):
+            self.assertEqual(cli_worker_exit.main([target, 'fixture']), 127)
+        self.assertEqual(json.loads(target.read_text()), {'code': 127})
 
-        def end_child():   # the worker ends itself (this test run did not start it and may not stop it), before
-            (run / 'end').touch()   # the temp root and its flag file are removed
-            wait_for_exit(child, 10.0)
-        self.addCleanup(end_child)
+    @unittest.skipUnless(os.name == 'nt', 'Windows CLI process tree')
+    def test_cancel_before_worker_json_ends_the_cli_tree_and_releases_the_claim(self):
+        # Stop only the wrapper, as if the caller's tree snapshot missed the new child. Hold publication
+        # until a real grandchild exists: neither process may outlive the wrapper even without worker.json.
+        ws, run = self.ws_dir('W'), Path(self.ws_dir('run'))
+        gate = '''
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import cli_worker_exit
+cli_worker_exit.write = lambda *args: time.sleep(60)
+sys.exit(cli_worker_exit.main(sys.argv[2:]))
+'''
+        leaf = '''
+from pathlib import Path
+import time
+for _ in range(1200):
+    if Path('end').exists(): break
+    time.sleep(0.05)
+'''
+        cli = '''
+from pathlib import Path
+import json, os, subprocess, sys
+child = subprocess.Popen([sys.executable, '-I', '-c', sys.argv[1]])
+Path('tmp').write_text(json.dumps([os.getpid(), child.pid]))
+Path('tmp').rename('tree')
+child.wait()
+'''
+        wrapper = subprocess.Popen([sys.executable, '-I', '-c', gate, str(Path(registry.__file__).parent),
+                                    str(run / 'exit.json'), sys.executable, '-I', '-c', cli, leaf], cwd=run)
+        try:
+            claim = registry.record_host_claim('cli', {'decision_id': 'decision-cancel'}, dict(self.task, task_id='cancel'),
+                                               {'bundle_id': 'fixture'}, workspace=ws, now=self.now)
+            claim = registry.host_claim_launched(claim['dispatch_id'], now=self.now, process={
+                'pid': wrapper.pid, 'started': registry.process_started(wrapper.pid), 'run': str(run)})
+            deadline = time.monotonic() + 30
+            while not (run / 'tree').exists() and wrapper.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            children = json.loads((run / 'tree').read_text())
+            self.assertTrue(all(registry.process_started(pid) for pid in children))
+            self.assertFalse((run / 'worker.json').exists())
+            self.assertIs(registry.cli_worker_runs(claim), True)
+            wrapper.kill()
+            wrapper.wait(timeout=10)
+            for pid in children:
+                self.assertTrue(wait_for_exit(pid, 5), f'escaped CLI process {pid}')
+            self.assertIs(registry.cli_worker_runs(claim), False)
+            self.assertEqual(registry.writers_at(ws, now=self.now), [])
+        finally:
+            (run / 'end').touch()
+            wrapper.kill()
+            wrapper.wait(timeout=10)
+            if (run / 'tree').exists():
+                for pid in json.loads((run / 'tree').read_text()):
+                    self.assertTrue(wait_for_exit(pid, 10))
+
+    def test_a_cli_worker_whose_wrapper_was_stopped_alone_holds_its_claim_until_it_ends(self):
+        # A worker named by a stopped wrapper (including an older install's) still holds its workspace.
+        ws, run = self.ws_dir('W'), Path(self.ws_dir('run'))
+        wrapper, child = self.cli_worker(), self.cli_worker()
+        (run / 'worker.json').write_text(json.dumps({'pid': child.pid, 'started': registry.process_started(child.pid)}),
+                                         encoding='utf-8')
         claim = registry.record_host_claim('cli', {'decision_id': 'decision-orphan'}, dict(self.task, task_id='orphan'),
                                            {'bundle_id': 'fixture'}, workspace=ws, now=self.now)
         claim = registry.host_claim_launched(claim['dispatch_id'], now=self.now, process={
@@ -4274,8 +4328,8 @@ class WorkspaceWriterTests(unittest.TestCase):
         wrapper.wait()
         soon = self.now + timedelta(seconds=1)
         self.assertEqual(len(registry.writers_at(ws, now=soon)), 1)
-        end_child()
-        self.assertTrue(wait_for_exit(child, 10.0))
+        child.kill()
+        child.wait(timeout=10)
         self.assertEqual(registry.writers_at(ws, now=soon), [])
         self.assertEqual(registry.inspect(claim['dispatch_id'])['state'], 'completed')
 

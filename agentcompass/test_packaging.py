@@ -335,6 +335,73 @@ class PackagingTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows process identity')
+    def test_zero_cancel_pins_both_targets_through_taskkill(self):
+        import ctypes
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory, mock.patch.object(sys, 'path', sys.path.copy()):
+            zero = self._load_packaging_module('zero_dispatch_check')
+            z = object.__new__(zero.Zero)
+            z.bin = Path(directory)
+            task = 'brief [nonce]\nFIXTURE-SCENARIO: hang\n'
+            root = {'pid': 10, 'started': 100, 'run': directory}
+            (z.bin / 'worker.json').write_text(json.dumps({'pid': 20, 'started': 200}))
+            z.workers = lambda: [{'pid': 20, 'start_ticks': 200, 'scenario': 'hang', 'prompt_head': task, 'cli': 'codex'}]
+            z.pid_image = lambda pid: 'codex.exe'
+            z.wait_for = lambda check, seconds: check()
+            kernel = mock.Mock()
+            held, stopped = set(), []
+
+            def opened(access, inherit, pid):
+                held.add(pid)
+                return pid
+
+            def times(pid, created, *args):
+                created._obj.dwLowDateTime = pid * 10
+                return True
+
+            def image(handle, flags, buf, size):
+                buf.value = str(z.bin / 'codex.exe')
+                return True
+
+            def taskkill(argv, **kwargs):
+                pid = int(argv[-1])
+                self.assertIn(pid, held, 'the PID can already have been reused')
+                stopped.append(pid)  # deliberately miss the child in the first tree kill
+                return subprocess.CompletedProcess(argv, 0, '', '')
+
+            kernel.OpenProcess.side_effect = opened
+            kernel.WaitForSingleObject.side_effect = lambda pid, _: 0 if pid in stopped else 0x102
+            kernel.GetProcessTimes.side_effect = times
+            kernel.QueryFullProcessImageNameW.side_effect = image
+            kernel.CloseHandle.side_effect = held.remove
+            with mock.patch.object(ctypes, 'WinDLL', return_value=kernel), mock.patch.object(subprocess, 'run', taskkill):
+                zero.check_cli_cancel(z, mock.Mock(), task, root)
+            self.assertEqual(stopped, [10, 20])
+            self.assertFalse(held)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows process identity')
+    def test_zero_potential_leak_is_not_permission_to_kill(self):
+        from contextlib import nullcontext
+        import os
+        with mock.patch.object(sys, 'path', sys.path.copy()):
+            zero = self._load_packaging_module('zero_dispatch_check')
+        z = object.__new__(zero.Zero)
+        z.bin = ROOT / 'fixture' / 'bin'
+        z.pid_image = lambda pid: 'codex.exe'
+        pid = os.getpid()
+        ticks = zero.process_start_ticks(pid)
+        self.assertGreater(ticks, 0)
+        record = {'pid': pid, 'cli': 'codex', 'started': ticks / 10_000_000 - 11_644_473_600,
+                  'start_ticks': ticks - 1_000_000}
+        with mock.patch.object(subprocess, 'run', side_effect=AssertionError('unverified kill')):
+            for observed in (ticks, None):  # same name but 0.1s newer, or creation time unreadable
+                with mock.patch.object(zero, 'pinned_process', return_value=nullcontext(observed)):
+                    self.assertTrue(z.worker_alive(record))
+                    self.assertIsNone(z.kill_worker(record))
+            # Even exact ticks do not authorize a binary outside this sandbox.
+            self.assertIsNone(z.kill_worker(dict(record, start_ticks=ticks)))
+
     @classmethod
     def _make_mini_repo(cls, base: Path, version: str = "0.4.0") -> Path:
         repo = base / f"repo-{version}"
