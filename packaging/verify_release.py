@@ -4,7 +4,7 @@
 
 Runs the full pre-release verification suite:
   0. Privacy check of tracked files against generic patterns and the local denylist (privacy_check.py)
-  1. Foreign-machine packaged wheel & cloned usage-float behavioral verification (F01..F13)
+  1. Foreign-machine packaged wheel & cloned usage-float behavioral verification (F01..F15)
   2. Zero-credential 13-surface dispatch & scorer verification (zero_dispatch_check.py)
   3. Gateway coverage: every offered pair of the saved gateway catalogs is scored or on the declared known-gap list
      (audit/gateway_coverage.py)
@@ -81,7 +81,7 @@ def main(argv=None) -> int:
     foreign_cmd = [py, "-X", "utf8", str(HERE / "foreign_machine_check.py")]
     if args.wheel:
         foreign_cmd.extend(["--wheel", str(args.wheel.resolve())])
-    steps.append(_run_step("F01-F13 foreign_machine_check", foreign_cmd))
+    steps.append(_run_step("F01-F15 foreign_machine_check", foreign_cmd))
 
     zd_cmd = [py, "-X", "utf8", str(HERE / "zero_dispatch_check.py")]
     if args.wheel:

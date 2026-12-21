@@ -149,7 +149,7 @@
         "Tray and settings page display AgentCompass X.Y.Z and flag version mismatch when tray and router (skills, gate hooks, or PATH) differ",
         "Release check caches GitHub Releases latest for 6h under STATE_DIR and shows '可更新到 vX.Y.Z' when a newer release exists",
         "One-click Update AgentCompass detects install shape (installer, wheel, git), refuses missing or mismatched sha256 digests, and upgrades using the owning tool (uv, pip, git)",
-        "An installed older wheel (0.3.7) in a foreign profile upgrades to the locally built newer wheel (0.3.8) through update_agentcompass, clears the version mismatch, and runs the post-update step (agentcompass data --refresh), which checks the published reference data and deletes none of the channel's state",
+        "An installed older wheel (0.3.7) in a foreign profile upgrades to the locally built wheel at the current package version through update_agentcompass, clears the version mismatch, and runs the post-update step (agentcompass data --refresh), which checks the published reference data and deletes none of the channel's state",
         "Clicking Restart tray is single-flight and emits immediate and post-restart tray notifications"
       ]
     },

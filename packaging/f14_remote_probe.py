@@ -37,7 +37,9 @@ if args[0] == 'run':
 elif args[0] == 'accounts':
     answer = {'accounts': ['fixture']}
 elif args[0] == 'status':
-    answer = {'bridge': {'running': running.exists(), 'headless': True}}
+    runs = Path.cwd() / 'runs'
+    runs.mkdir(exist_ok=True)
+    answer = {'status': 'ok', 'runs': str(runs), 'bridge': {'running': running.exists(), 'headless': True}}
 elif args[0] == 'usage':
     if '--if-running' in args:
         answer = {'status': 'bridge_stopped'}
