@@ -2,6 +2,15 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.22 - 2026-12-21
+
+- Price a task by quota window health and relative consumption. Codex and Pi can use verified extra credits when subscription quota runs out, as a last resort for automatic routing.
+- Run Gemini Web Task on Neon (high) with reference schema 13. The background collector can start a stopped Gemini bridge headlessly to refresh a reading.
+- Remember the private transfer repository, include tracked working-tree changes and mount additional Git repositories for read-only reviews with `--ref-workspace`.
+- Infer the current Git workspace for eligible read-only tasks. Dot and Gemini collectors validate workspace replies before atomically publishing `--output` reports.
+- Connect through Paseo 0.22's owner IPC, keep background workers alive in Windows jobs that allow breakaway (0x2800) and adapt launches to OpenCode 2.5 and later.
+- Recheck exclusive writer claims at launch, reject conflicting output targets on live dispatches and distinguish CLI diagnostics from worker replies. Keep quota gates closed on missing readings and leave Gemini bridges alone when lock ownership is unclear.
+
 ## v0.7.21 - 2026-12-15
 
 - Price quota by usage pace and count fresh, full windows that start on first use.

@@ -1,6 +1,8 @@
-AgentCompass v0.7.21 adjusts routing to the pace of subscription usage and makes fallback more reliable.
+AgentCompass v0.7.22 brings related Git repositories into one read-only review and makes quota cost depend on both the state of the window and the work a task is expected to consume.
 
-- Routing weighs how much of a quota window a task would use against how much time will have elapsed. A fresh reading of a full window that starts on first use now counts as available capacity.
-- OpenCode Go uses the limits reported by its Console. Existing model choices follow the same served model after the DeepSeek V4.1 Flash update.
-- The task classifier skips exhausted accounts and briefly pauses failed backends. It can use OpenCode Go as a fallback, and Jev accepts a key file through `TYPESAFE_KEY_FILE`.
-- When a Paseo status check times out, AgentCompass keeps completed replies and waits for confirmation before launching a replacement worker.
+- Pass the main Git directory with `--workspace` and repeat `--ref-workspace` for other repositories a reviewer needs. Eligible read-only tasks can infer the current Git directory. A private transfer repository can carry tracked, uncommitted changes and, when space allows, a review patch. AgentCompass remembers the transfer repository across reconnects.
+- Use `--output` to save a report locally. Dot and Gemini Web Task collectors validate workspace replies before replacing the target file atomically. A rejected reply leaves the target untouched. Repeating a live Paseo task with a conflicting target now returns an error instead of changing the destination.
+- Quota cost distinguishes lighter and heavier tasks even when plenty of quota remains. If Codex or Pi runs out of subscription quota, a named or resumed worker can use confirmed extra credits. Automatic routing uses those credits only as a last resort, and the classifier skips exhausted subscriptions.
+- Gemini Web Task uses Neon (high) and reference schema 13. Background usage collection can refresh a reading through a temporary headless bridge. It does not stop a bridge when it cannot verify lock ownership.
+- Paseo 0.22 and later use the local owner connection. Older installations retain the previous connection method. Background workers can survive a Windows host job closing when it permits breakaway. OpenCode launches support the command-line changes in 2.5.
+- AgentCompass rechecks exclusive access before a writer starts and no longer treats error-like text in a worker's reply as a provider failure.
