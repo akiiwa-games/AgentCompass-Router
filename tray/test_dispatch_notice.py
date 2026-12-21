@@ -135,18 +135,18 @@ function appendJsonl(name, entry) {
   retryBusy(() => fs.appendFileSync(target, JSON.stringify(entry) + '\n'));
 }
 
-function deliveredIds() {
-  const target = path.join(process.env.ROUTER_STATE_DIR, 'messages.jsonl');
-  if (!fs.existsSync(target)) return new Set();
-  const lines = retryBusy(() => fs.readFileSync(target, 'utf8')).trim().split('\n').filter(Boolean);
-  const ids = new Set();
-  for (const line of lines) {
-    try {
-      const parsed = JSON.parse(line);
-      if (parsed?.options?.messageId) ids.add(parsed.options.messageId);
-    } catch {}
+// Paseo owns a receipt per recipient and message ID. The watcher and catch-up run in separate
+// processes here, so checking messages.jsonl before appending cannot enforce that contract.
+function claimDelivery(agent, msgId) {
+  const key = require('node:crypto').createHash('sha256').update(JSON.stringify([agent, msgId])).digest('hex');
+  const receipt = path.join(process.env.ROUTER_STATE_DIR, `delivery-${key}`);
+  try {
+    retryBusy(() => fs.writeFileSync(receipt, '', {flag: 'wx'}));
+    return receipt;
+  } catch (error) {
+    if (error.code === 'EEXIST') return null;
+    throw error;
   }
-  return ids;
 }
 
 exports.DaemonClient = class {
@@ -234,8 +234,14 @@ exports.DaemonClient = class {
   async sendMessage(agent, text, options) {
     appendJsonl('raw_sends.jsonl', {pid: process.pid, agent, text, options, at: Date.now()});
     const msgId = options?.messageId;
-    if (msgId && deliveredIds().has(msgId)) return;
-    appendJsonl('messages.jsonl', {pid: process.pid, agent, text, options, at: Date.now()});
+    const receipt = msgId && claimDelivery(agent, msgId);
+    if (msgId && !receipt) return;
+    try {
+      appendJsonl('messages.jsonl', {pid: process.pid, agent, text, options, at: Date.now()});
+    } catch (error) {
+      if (receipt) retryBusy(() => fs.unlinkSync(receipt));
+      throw error;
+    }
   }
 };
 """
@@ -2218,6 +2224,28 @@ class DispatchNoticeIntegrationTests(unittest.TestCase):
             self.assertEqual(raw, [expected_second_msg_id])
             self.assertFalse(services.dispatch_notice_needed())
             self.assertFalse(services.dispatch_notice_tick(force=True))
+
+    def test_fake_daemon_delivers_once_when_another_process_sends_before_append(self):
+        # Pause the first sender after its check, just before publication. Run the competing sender
+        # to completion there so both processes would read the same empty log without an atomic claim.
+        client = self.sdk_root / "@getpaseo" / "client" / "client.cjs"
+        send = """
+const {DaemonClient} = require(process.argv[1]);
+new DaemonClient().sendMessage('parent-1', 'notice', {messageId: 'shared-id'});
+"""
+        race = """
+const fs = require('node:fs');
+const append = fs.appendFileSync;
+fs.appendFileSync = (file, ...args) => {
+  if (file.endsWith('messages.jsonl')) {
+    require('node:child_process').execFileSync(process.execPath, ['-e', process.argv[2], process.argv[1]], {timeout: 15000});
+  }
+  return append(file, ...args);
+};
+"""
+        subprocess.run(["node", "-e", race + send, str(client), send], check=True, timeout=self.WAIT)
+        self.assertEqual(len({row["pid"] for row in self.read_jsonl("raw_sends.jsonl")}), 2)
+        self.assertEqual(len(self.read_jsonl("messages.jsonl")), 1)
 
     def test_worker_removed_or_failed_with_fallback_off_notifies_once(self):
         now = datetime.now(timezone.utc)
