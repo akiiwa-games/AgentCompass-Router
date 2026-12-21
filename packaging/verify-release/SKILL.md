@@ -19,7 +19,7 @@ Verify **AgentCompass** (router + tray) from its packaged artifacts in a clean, 
 
 ## Environment & Prerequisites
 
-- **OS:** Windows 10/11 with Python 3.11+ (`python -X utf8`) and Node.js (`node`) on `PATH`.
+- **OS:** Windows 10/11 with Python 3.11+ (`python -X utf8`), the dev and tray extras, Git and Node.js (`node`) on `PATH`. The offline Usage Float fixture needs a local `usage-float/` Git checkout.
 - **Installer check:** runs on a GitHub Windows runner (`installer-check` job of `release.yml`), nothing to enable here. Optional by hand: Windows Sandbox (`wsb.exe`) enabled and the Inno Setup installer staged under `%TEMP%\agentcompass-tools\innosetup-*.exe`.
 - **No live credentials or network required:** provider HTTP (`chatgpt.com`, `api.anthropic.com`, `raw.githubusercontent.com`, `cloudcode-pa.googleapis.com`, Magpie gateway) and CLIs (`claude`, `codex`, `agy`) are served by local fixtures inside each harness.
 
@@ -32,7 +32,7 @@ python -X utf8 packaging/verify_release.py
 ```
 
 This runs:
-- `packaging/foreign_machine_check.py`: builds the wheel, installs into a clean venv, and executes `F01`–`F11` across foreign profiles (`--only F10` runs one feature; F09 always runs).
+- `packaging/foreign_machine_check.py`: builds the wheel, installs into a clean venv, and executes `F01`–`F15` across foreign profiles (`--only F10` runs one feature; F09 always runs). F11 checks Oh My Pi logins, F12 tray updates, F13 product layout, F14 remote delivery and Gemini Task, and F15 local Paseo IPC and Windows job behavior. Non-Windows hosts report the job checks as not executed.
 - `packaging/zero_dispatch_check.py`: verifies every dispatch surface (`D01`–`D13`) from the installed wheel.
 - One `pytest -n auto` regression from the repository root, then the separate Usage Float tests when installed.
 

@@ -8,27 +8,25 @@ Designed the pstack way (behavior over implementation, prove it works from packa
     via `agentcompass setup --yes --usage-float` (with AGENTCOMPASS_USAGE_FLOAT_REPO).
   - Never touches the real user profile, real credentials, or external network (all HTTP goes through sandbox_check's
     sitecustomize netguard to local fixture servers; all CLIs are fixture executables in a throwaway PATH).
-  - Covers every failure hit when syncing to a second host (LITTLESPRING / LS) and every 0.3.6 behavior:
+  - Installed behavior inventory (packaging/verify-release/features.json):
       F01  Stale install & published reference data channel (what is requested and nothing else, sha256 & corrupt JSON rejection, newer schema ignored, opt-out, doctor line, an older release's set kept)
       F02  Fleet parity on a clean install with no accounts.local.json
-      F03  Classifier cascade across families and multi-home accounts (jev absent, ~/.claude signed out, ~/.claude-2 signed in)
-      F04  Quota, window scope, gate parity, control-message exemption, discovered model management, no twin bundles, and agy 3p pool-prior capacity
+      F03  Classifier cascade across families and multi-home accounts; no classifier use of extra credits
+      F04  Quota, Codex/Pi credit admission, window scope, gate parity, control messages, discovered models, twins and agy 3p capacity
       F05  Antigravity plan tier read from Google loadCodeAssist with keyring token + cache + opt-out
       F06  Magpie pools (largest plan ×N, stale readings re-read via POST /v1/magpie/quotas/refresh, N×(100-mean) router & gate capacity, masked hover members)
       F07  Stranger account topologies + setup/discovery/uninstall home parity (only Claude; only Codex; Magpie Claude; agy installed not signed in; no Paseo; Paseo provider with extends chain & custom CLAUDE_CONFIG_DIR)
-      F08  Tray account cards & hover + usage-float standalone & hosted rows, ×N pool left_pct, week-only titles, and masked member hover
+      F08  Tray settings, account cards, credit balances, usage-float standalone & hosted rows and masked member hover
       F09  Real machine untouched & no background process left behind
-      F10  Evidence-calibrated routing after 0.3.6 (default checkbox from public data, metered and never-billed
-           accounts as a last resort, pool reset); each check is also shown to fail once against broken data in the
-           throwaway profile
+      F10  First-scan defaults, metered fallback, explicit-only unbilled access, pool reset and health × task burn;
+           each check is also shown to fail once against broken data in the throwaway profile
       F11  Oh My Pi OAuth subscription logins (agent.db): shared quota with the native account, omp-only accounts,
            metered API keys, disabled/corrupt/locked credentials; each check is also shown to fail once
       F12  Tray version display, one-click self-update (old wheel upgraded to locally built wheel in a foreign profile,
            sha256 digest verification, dirty git refusal, data --refresh), and single-flight tray restart
-      F13  Product layout without the dev checkout: a checkout-era profile (plugin clones in the checkout, a junction
-           from ~/.agent-compass/plugins) migrates to ~/.agent-compass/plugins with local changes kept; EasyTier's home
-           is %ProgramData%/AgentCompass/easytier from frozen- and wheel-shaped installs (checkout node until migrated);
-           grok-bot's CLI and the Paseo bridge's node_modules live under the state directory for a wheel install
+      F13  Product layout: plugin roots, EasyTier home, grok-bot CLI and the wheel's Paseo bridge dependencies
+      F14  Native output, multi-repository read-only transfer, Gemini Task model and background bridge recovery
+      F15  Paseo owner IPC and legacy fallback, Windows job breakaway and refusal
 """
 from __future__ import annotations
 
@@ -50,6 +48,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import f15_host_probe  # noqa: E402
 import sandbox_check as sc  # noqa: E402
 import zero_dispatch_check as zd  # noqa: E402
 
@@ -85,6 +84,7 @@ class ForeignFixtureServer:
         self.requests: list[dict] = []
         self.codex_used_5h = 15.0
         self.codex_used_7d = 20.0
+        self.codex_credits = None
         self.claude_used_5h = 25.0
         self.claude_used_7d = 30.0
         # Bearer token -> OAuth profile organization. The Claude plan is read only from this live profile.
@@ -214,7 +214,8 @@ class ForeignFixtureServer:
                 "limit_window_seconds": 18000,
                 "reset_at": int((now + dt.timedelta(hours=3)).timestamp()),
             }
-        return {"plan_type": self.codex_plan, "rate_limit": rate}
+        return {"plan_type": self.codex_plan, "rate_limit": rate,
+                **({"credits": self.codex_credits} if self.codex_credits is not None else {})}
 
     def _prepare_public_data(self):
         """A published set one day newer than the shipped one, whose accounts.json carries a benign marker."""
@@ -475,6 +476,34 @@ def base_cli_env(box: sc.Sandbox, ctx: dict, *, include_clis=("codex", "claude")
         for k, v in extra.items():
             env[k] = None if v is None else str(v)
     return env
+
+
+def check_probe(box, op, argv, env, count):
+    result = run_in_box(box, op, argv, env)
+    if op.check('installed probe exits successfully', result.returncode == 0, result.stderr[-1200:]):
+        checks = parse_json(result.stdout)
+        op.check('all behavior checks ran', len(checks) == count, sorted(checks))
+        for name, ok in checks.items():
+            op.check(name, ok is True)
+
+
+def verify_extra_credits(ctx, feature):
+    box = make_profile(ctx, feature.lower() + '-credits')
+    op = ctx['run'].operation(feature + ' extra credits', 'An exhausted Codex window with a spendable credit balance')
+    sign_in_codex(box)
+    fx = ctx['fixture']
+    previous = fx.codex_used_7d, fx.codex_credits
+    try:
+        fx.codex_used_7d, fx.codex_credits = 100, {'has_credits': True, 'balance': '32.5'}
+        env = base_cli_env(box, ctx)
+        if feature == 'F08':
+            setup = run_in_box(box, op, [box.agentcompass, 'setup', '--yes', '--no-hooks'], env)
+            op.check('tray profile installed the router skill', setup.returncode == 0, setup.stderr[-300:])
+        python = sc.TRAY_PYTHON if feature == 'F08' else box.python
+        check_probe(box, op, [python, '-X', 'utf8', HERE / 'foreign_credit_probe.py', box.scripts,
+                              ctx['repo'] / 'tray', feature], env, 9 if feature == 'F04' else 1)
+    finally:
+        fx.codex_used_7d, fx.codex_credits = previous
 
 
 def parse_json(text: str) -> dict:
@@ -771,7 +800,7 @@ def verify_f04_quota_gate_scope_and_twins(ctx: dict):
         "F04 quota, window scope, gate parity, control messages, model management & twin suppression",
         "Verify from installed artifacts: (1) no twin Pi bundles on shared Codex subscription + agy 3p pool-prior capacity; "
         "(2) agy with 3p-weekly used up allows Gemini launch and blocks Claude-model launch; "
-        "(3) 5h window at its floor blocks new launch for claude, codex, and claude-2; "
+        "(3) without spendable credits, a 5h window at its floor blocks new launch for claude, codex, and claude-2; "
         "(4) Magpie pool with accounts: 2 is judged on N×(100-mean); "
         "(5) new data-declared scoped window works with zero code change; "
         "(6) owning parent's control message to its running worker on an exhausted window passes while idle is blocked, "
@@ -1362,7 +1391,8 @@ print(json.dumps({{
     "toggled_on": toggled_on,
     "toggled_off": toggled_off,
     "metered_excluded_with_sub": metered_cand_with_sub.get("excluded"),
-    "metered_selected_when_no_sub": plan_no_sub.get("choice"),
+    "metered_eligible_when_no_sub": any(c.get('id') == 'metered_sol_high' and c.get('score') is not None
+                                        and not c.get('excluded') for c in plan_no_sub['ranking']),
     "metered_fallback_flag": ((plan_no_sub.get("decision") or {{}}).get("task") or {{}}).get("metered_fallback"),
 }}, ensure_ascii=False))
 """
@@ -1378,7 +1408,7 @@ print(json.dumps({{
              {k: doc_p.get(k) for k in ("agy_gemini_reason", "agy_claude_reason", "agy_gemini_eval", "agy_claude_eval")})
     fb100 = doc_p.get("floor_blocks_100") or {}
     fb75 = doc_p.get("floor_blocks_75") or {}
-    op.check("a 5h window at its floor blocks a new launch for claude, codex, and claude-2 (100% blocks all; 75% blocks claude/claude-2 Pro 25% floor)",
+    op.check("a 5h window at its floor blocks a new launch for claude, codex, and claude-2 (100% blocks all without spendable credits; 75% blocks claude/claude-2 Pro 25% floor)",
              all(bool(fb100.get(acc)) and "five_hour" in str(fb100.get(acc)) for acc in ("claude", "codex", "claude-2"))
              and bool(fb75.get("claude")) and bool(fb75.get("claude-2")) and fb75.get("codex") is None,
              {"at_100": fb100, "at_75": fb75})
@@ -1418,11 +1448,11 @@ print(json.dumps({{
                  "after_sup_dis": doc_p.get("after_alloc_superseded_disabled"),
                  "after_disc_dis": doc_p.get("after_alloc_discovered_disabled"),
              })
-    op.check("a checked metered model is excluded when a subscription can take the work and chosen as fallback when no subscription is eligible",
+    op.check("a checked metered model is excluded when a subscription can take the work and eligible as fallback otherwise",
              doc_p.get("metered_excluded_with_sub") == ["metered access is a last resort"]
-             and doc_p.get("metered_selected_when_no_sub") == "metered_sol_high"
+             and doc_p.get("metered_eligible_when_no_sub") is True
              and doc_p.get("metered_fallback_flag") is True,
-             {k: doc_p.get(k) for k in ("metered_excluded_with_sub", "metered_selected_when_no_sub", "metered_fallback_flag")})
+             {k: doc_p.get(k) for k in ("metered_excluded_with_sub", "metered_eligible_when_no_sub", "metered_fallback_flag")})
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -2026,7 +2056,7 @@ print(json.dumps({{
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# F10: Evidence-calibrated routing after 0.3.6
+# F10: Routing evidence and quota health × relative task burn
 
 
 def verify_f10_evidence_calibrated_routing(ctx: dict):
@@ -2034,10 +2064,10 @@ def verify_f10_evidence_calibrated_routing(ctx: dict):
     fx: ForeignFixtureServer = ctx["fixture"]
     box = make_profile(ctx, "f10-evidence-routing")
     op = run.operation(
-        "F10 evidence-calibrated routing after 0.3.6",
+        "F10 routing evidence and quota health × relative task burn",
         "From the installed wheel in a foreign profile (Magpie Claude pool of two + Codex): first-scan checkboxes follow "
         "public data superseded; metered accounts are a last resort and never-billed accounts explicit selection only; the "
-        "pool's reset is its members' later reset. Every check is also run once against broken data in the profile and "
+        "pool resets at the later member reset; cost reflects health, burn and resets. Each check uses broken data too and "
         "must fail there.",
     )
     box.claude.mkdir(parents=True, exist_ok=True)
@@ -2088,7 +2118,7 @@ def verify_f10_evidence_calibrated_routing(ctx: dict):
         op.check(f"(failure shown) {name}: fails with its data broken", bool(broken) and not broken.get("ok"),
                  broken.get("detail"))
     op.check("the probe ran every F10 check",
-             len(results["intact"]) >= 2 and set(results["intact"]) == set(results["broken"]), sorted(results["intact"]))
+             len(results["intact"]) >= 4 and set(results["intact"]) == set(results["broken"]), sorted(results["intact"]))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -2391,6 +2421,14 @@ def verify_f13_product_layout(ctx: dict):
     op.check("the probe ran every F13 check", len(results) >= 6, sorted(results))
 
 
+def verify_f14_remote(ctx):
+    box = make_profile(ctx, 'f14-remote')
+    op = ctx['run'].operation('F14 remote delivery and Gemini Task',
+                              'Read two local Git trees and run the installed adapters against a local gemini-web fixture')
+    check_probe(box, op, [box.python, '-X', 'utf8', HERE / 'f14_remote_probe.py', box.scripts],
+                base_cli_env(box, ctx, include_clis=()), 9)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--wheel", type=Path, help="Install this wheel instead of building one from the working tree.")
@@ -2443,8 +2481,10 @@ def main(argv=None) -> int:
                 verify_f02_fleet_parity(ctx)
             if wanted("F03"):
                 verify_f03_classifier_cascade(ctx)
+                verify_extra_credits(ctx, 'F03')
             if wanted("F04"):
                 verify_f04_quota_gate_scope_and_twins(ctx)
+                verify_extra_credits(ctx, 'F04')
             if wanted("F05"):
                 verify_f05_antigravity_plan_tier(ctx)
             if wanted("F06") or wanted("F08"):
@@ -2453,6 +2493,7 @@ def main(argv=None) -> int:
                 verify_f07_stranger_topologies(ctx)
             if wanted("F08"):
                 verify_f08_tray_cards_and_usage_float(ctx, magpie_box)
+                verify_extra_credits(ctx, 'F08')
             if wanted("F10"):
                 verify_f10_evidence_calibrated_routing(ctx)
             if wanted("F11"):
@@ -2461,6 +2502,10 @@ def main(argv=None) -> int:
                 verify_f12_self_update_and_version_display(ctx)
             if wanted("F13"):
                 verify_f13_product_layout(ctx)
+            if wanted('F14'):
+                verify_f14_remote(ctx)
+            if wanted('F15'):
+                f15_host_probe.verify(make_profile(ctx, 'f15-host'))
 
         op = run.operation("F09 real machine untouched", "the user's own cache, activity and receipt files are unpolluted by the foreign-machine harness")
         after = sc.real_state_snapshot()

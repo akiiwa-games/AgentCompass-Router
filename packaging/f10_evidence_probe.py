@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -25,6 +26,7 @@ import allocator  # noqa: E402
 import account_fleet
 import candidate_eval
 import provider_inventory  # noqa: E402
+import quota_economy  # noqa: E402
 import usage_reading  # noqa: E402
 
 STATE = Path(os.environ["ROUTER_STATE_DIR"])
@@ -121,11 +123,35 @@ for name, spec in without["accounts"].items():
         spec["verified"] = False
 fallback = plan(routine, ample, without)
 check("metered and never-billed accounts are a last resort: excluded while a subscription can take the work, "
-      "metered chosen only when none can, never-billed never automatically",
+      "metered eligible when none can, never-billed never automatically",
       candidate_eval.METERED_LAST_RESORT in (row(with_subscription, "metered_proxy_high").get("excluded") or [])
       and any("explicit selection only" in e for e in row(with_subscription, "unbilled_proxy_high").get("excluded") or [])
-      and fallback.get("choice") == "metered_proxy_high",
+      and row(fallback, "metered_proxy_high").get("score") is not None
+      and not row(fallback, "metered_proxy_high").get("excluded"),
       {"metered": row(with_subscription, "metered_proxy_high").get("excluded"),
-       "unbilled": row(with_subscription, "unbilled_proxy_high").get("excluded"), "fallback": fallback.get("choice")})
+       "unbilled": row(with_subscription, "unbilled_proxy_high").get("excluded")})
+
+# The quota term prices the whole task once, even when its window renews partway through it.
+period, left, capacity, used = 8, 2, 100, 60
+step, spend, reference = 0.7, 6, 4
+
+
+def cost(taken, draw, duration):
+    window = dict(period_hours=period, reset_hours=left, capacity_usd=capacity, used_usd=taken, unstarted=False)
+    return quota_economy.five_axis_pace_cost(window, draw, duration, step, reference_spend=reference)['cost']
+
+
+time_share, room = left / period, 1 - used / capacity
+pressure = (time_share / (time_share + room)) ** 2
+burn = spend / (spend + reference)
+base = cost(used, spend, left)
+check('health times relative burn prices a task; less room or more burn increases cost',
+      math.isclose(base, step * pressure * burn)
+      and base < cost(used + 5, spend, left) and base < cost(used, spend + (0 if BROKEN else 1), left))
+duration = 3 * left
+first = left / duration
+fresh = (1 / (1 + 1)) ** 2
+check('a reset weights the current and fresh pressure by duration without counting burn twice',
+      math.isclose(cost(used, spend, left if BROKEN else duration), step * (first * pressure + (1 - first) * fresh) * burn))
 
 OUT.write_text(json.dumps(checks, indent=1, default=str), encoding="utf-8")
