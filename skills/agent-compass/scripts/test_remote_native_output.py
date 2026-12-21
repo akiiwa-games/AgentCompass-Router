@@ -363,7 +363,7 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
         proc = subprocess.CompletedProcess([], 0, 'unverified reply', '')
         with mock.patch.object(roll, 'WORKSPACE_TRANSFERS_DIR', self.root / 'plans'), \
                 mock.patch.object(roll.transfer_repo, 'push', return_value=pushed), \
-                mock.patch.object(roll.transfer_repo, 'collected'), \
+                mock.patch.object(roll.transfer_repo, 'collected') as collected, \
                 mock.patch.object(roll.subprocess, 'run', return_value=proc), \
                 mock.patch.object(host_placement, 'atomic_write_output', wraps=host_placement.atomic_write_output) as write:
             rejected, code = roll.dot(args, {}, prompt, remote=remote)
@@ -373,6 +373,18 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
             diagnostic = Path(rejected['remote_workspace']['manifest']).with_name('reply.md')
             self.assertEqual(diagnostic.read_text(encoding='utf-8'), proc.stdout)
             self.assertNotIn(proc.stdout, json.dumps(rejected))
+            with self.subTest('wrong tree without --output'):
+                collected.reset_mock()
+                rejected, code = roll.dot(argparse.Namespace(file=[], apply_to=None), {}, prompt, remote=remote)
+                self.assertEqual((roll.status_of(rejected, code), code, rejected['worker']['reply']), ('error', 1, None))
+                collected.assert_called_once()
+            with self.subTest('empty reply still ends the transfer'):
+                collected.reset_mock()
+                proc.stdout = ''
+                empty, code = roll.dot(args, {}, prompt, remote=remote)
+                self.assertEqual((roll.status_of(empty, code), code, empty['worker']['reply']), ('error', 1, None))
+                collected.assert_called_once()
+            write.assert_not_called()
             proc.stdout = f'Accepted report: {tree}'
             accepted, code = roll.dot(args, {}, prompt, remote=remote)
             self.assertEqual((code, accepted['output_written'], write.call_count), (0, True, 1))

@@ -1062,15 +1062,22 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
                     'Use continuation_argv only to recover if the watcher stops.'
                 )
                 has_next = True
-    elif launched and code == 0 and output_path:
-        if sync_reply and remote and not _accept_dot_sync_reply(sync_reply, manifest):
-            result['worker'].update(reply=None, output_written=False, output_error='apply_failed')
-            result.update(output_written=False, output_error='apply_failed', error='dot_apply_failed',
-                          caller_action='check_error', next=(
-                              'Dot returned a synchronous reply but workspace acceptance failed. --output was not written. '
-                              f'Check stderr and the diagnostics beside {manifest} before retrying.'))
+    elif launched and code == 0 and (remote or output_path):
+        # Acceptance owns transfer cleanup even for an empty reply. --output only requests a copy after acceptance.
+        accepted = not remote or _accept_dot_sync_reply(sync_reply or '', manifest)
+        empty = not (sync_reply or '').strip()
+        if empty or not accepted:
+            reason = 'empty_sync_reply' if empty else 'apply_failed'
+            explanation = ('Dot exited 0 without a task_id or reply text.' if empty else
+                           f'Dot workspace acceptance failed. Check stderr and the diagnostics beside {manifest}.')
+            result['worker']['reply'] = None
+            if output_path:
+                result.update(output_written=False, output_error=reason)
+                result['worker'].update(output_written=False, output_error=reason)
+                explanation += f' Nothing was written to --output {output_path}.'
+            result.update(error=f'dot_{reason}', caller_action='check_error', next=explanation)
             return result, 1
-        if sync_reply:
+        if output_path:
             try:
                 written = host_placement.atomic_write_output(output_path, sync_reply)
             except (OSError, ValueError) as exc:
@@ -1088,10 +1095,7 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
                                         output_written=True)
                 has_next = True
         else:
-            output_failed = True
-            result.update(output_written=False, output_error='empty_sync_reply', error='dot_empty_sync_reply',
-                          next=f'Dot exited 0 without a task_id or reply text; nothing could be written to --output {output_path}.')
-            result['worker'].update(output_written=False, output_error='empty_sync_reply')
+            result['next'] = 'Dot completed synchronously. Read the accepted reply in worker.reply.'
             has_next = True
     if launched and not has_next:
         out_note = f' (running continuation_argv writes the completed reply to {output_path})' if output_path else ''
@@ -2163,8 +2167,8 @@ def stop_tree_text(pid):
 def status_of(result, code):
     """One plain state from the existing launch fields. Uncertain delivery is pending, never not_launched."""
     mode, action = result.get('dispatch_mode'), result.get('caller_action')
-    if mode == 'dot' and result.get('output_written') is False:
-        return 'error'  # submission succeeded, but synchronous delivery did not
+    if mode == 'dot' and code == 1 and result.get('error'):
+        return 'error'  # A successful submission can still fail synchronous delivery.
     if result.get('launched') is True:
         return 'launched'
     if result.get('launched') is None or action in ('check_delivery_do_not_resend', 'run_next_argv', 'wait_for_notification'):
