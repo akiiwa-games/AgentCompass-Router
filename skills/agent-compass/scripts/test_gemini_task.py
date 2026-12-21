@@ -625,14 +625,48 @@ class SelfHealOnStoppedBridge(Base):
         headless = {'bridge': {'running': True, 'headless': True}}
         locks = self.root / 'locks'
         locks.mkdir()
-        (locks / 'gemini_app-a.lock').write_bytes(b'{')  # another process may still be writing its lock
+        lock = locks / 'gemini_app-a.lock'
+
+        def probe(*args):
+            lock.write_bytes(b'{')  # another process is writing its lock during the probe
+            return {'status': 'ok', 'bridge_started': True}, 0
+
         for after in (None, headless, dict(headless, runs=before['runs'])):
+            lock.unlink(missing_ok=True)
             with self.subTest(after=after), patch.object(gemini_task, 'bridge_status', side_effect=[before, after]), \
-                    patch.object(gemini_task, '_tool', return_value=({'status': 'ok', 'bridge_started': True}, 0)), \
+                    patch.object(gemini_task, '_tool', side_effect=probe), \
                     patch.object(gemini_task, 'stop_bridge') as stop:
                 answer = gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
                 self.assertEqual(answer['status'], 'ok')
                 stop.assert_not_called()
+
+    @unittest.skipUnless(gemini_task.os.name == 'nt', 'Windows process queries')
+    def test_failed_lock_owner_query_is_not_proof_the_bridge_is_idle(self):
+        import ctypes
+
+        before = {'bridge': {'running': False}, 'runs': str(self.root / 'runs')}
+        after = dict(before, bridge={'running': True, 'headless': True})
+        locks = self.root / 'locks'
+        locks.mkdir()
+
+        def probe(*args):
+            (locks / 'gemini_app-a.lock').write_bytes(b'{"pid": 73}')
+            return {'status': 'ok', 'bridge_started': True}, 0
+
+        with patch.object(ctypes, 'WinDLL') as dll, patch.object(gemini_task, 'stop_bridge') as stop, \
+                patch.object(gemini_task, 'bridge_status', side_effect=[before, after]), \
+                patch.object(gemini_task, '_tool', side_effect=probe):
+            kernel = dll.return_value
+            kernel.OpenProcess.return_value = 123
+            kernel.GetExitCodeProcess.return_value = 0
+            gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+            kernel.CloseHandle.assert_called_once_with(123)
+            stop.assert_not_called()
+            self.assertIsNone(gemini_task._pid_alive(73))
+            # The next probe must not start through the same unresolved lock either.
+            with patch.object(gemini_task, 'bridge_status', return_value=before):
+                answer = gemini_task.read_usage('gemini-app-a', environ=self.env, start_if_stopped=True)
+            self.assertEqual(answer['status'], 'account_busy')
 
     def test_read_usage_start_if_stopped_cleans_open_error_leak_and_protects_concurrent_bridges(self):
         # Rule (gemini_task.read_usage):

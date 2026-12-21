@@ -139,6 +139,26 @@ class WaitTests(unittest.TestCase):
                 self.assertEqual((Path(tmp) / "reply.md").read_text(encoding="utf-8"), reply)
             self.assertFalse(target.exists())
 
+    def test_invalid_transfer_tree_is_a_delivery_failure_not_a_substring_or_type_error(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(runner, "_transfer_collected"):
+            manifest = Path(tmp) / "manifest.json"
+            for tree in ("a", "z" * 40, 123):
+                with self.subTest(tree=tree), mock.patch.object(runner, "_atomic_write_output") as write, \
+                        mock.patch.object(runner, "_record_failed_dispatch") as failed:
+                    manifest.write_text(json.dumps({"root": tmp, "apply": False, "files": {},
+                                                    "transfer": {"form": "archive", "tree": tree}}), encoding="utf-8")
+                    runner.task_view = lambda *_: {"status": "completed", "result": "a report " + "z" * 40}
+                    notices = []
+                    rc = runner.status_command({}, "task_x", apply_manifest=manifest, output=Path(tmp) / "report.md",
+                                               notify_parent="parent", send=lambda p: notices.append(p["text"]) or {"sent": True})
+                    self.assertEqual(rc, runner.EXIT_FAILED)
+                    write.assert_not_called()
+                    failed.assert_called_once_with("task_x", "dot_apply_failed")
+                    self.assertIn("status=apply_failed", notices[0].splitlines()[0])
+
     def test_foreground_run_does_not_register_a_rejected_reply_as_completed(self):
         # A remote success with a refused manifest is a local delivery failure, just as for `status`.
         import tempfile

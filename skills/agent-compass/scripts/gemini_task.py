@@ -188,9 +188,9 @@ def list_accounts(environ=None, home=None):
 
 
 def _pid_alive(pid):
-    """True when `pid` is a running process on this host."""
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
+    """False only for a confirmed absent or exited process; an inconclusive query returns None."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or not 0 < pid <= 0xffffffff:
+        return None
     if os.name == 'nt':
         import ctypes
         from ctypes import wintypes
@@ -201,19 +201,21 @@ def _pid_alive(pid):
         kernel.CloseHandle.argtypes = [wintypes.HANDLE]
         handle = kernel.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
-            return ctypes.get_last_error() == 5           # access denied -> live process
+            return False if ctypes.get_last_error() == 87 else None  # ERROR_INVALID_PARAMETER: no such PID
         try:
             code = wintypes.DWORD()
-            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value == 259)
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return None
+            return code.value == 259  # STILL_ACTIVE
         finally:
             kernel.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
-    except PermissionError:
-        return True
-    except OSError:
+    except ProcessLookupError:
         return False
+    except (OSError, OverflowError):
+        return None
 
 
 def bridge_status(account, environ=None, home=None):
@@ -277,7 +279,7 @@ def read_usage(account, environ=None, home=None, *, start_if_stopped=False):
     before = bridge_status(account, environ=probe_env, home=home)
     if before is None:
         return {'status': 'bridge_stopped'}
-    if _account_lock_active(before, account):
+    if _account_lock_active(before, account) is not False:
         return {'status': 'account_busy'}
     if before['bridge'].get('running'):
         answer, _ = _tool(['usage', '--account', account_name(account), '--if-running', *probe],

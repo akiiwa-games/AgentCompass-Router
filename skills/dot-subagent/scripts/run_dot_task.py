@@ -327,10 +327,10 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
         print(f"ERROR: could not save the reply or read its workspace manifest: {exc}", file=sys.stderr)
         return EXIT_FAILED
     tree = (manifest.get("transfer") or {}).get("tree")
-    if ("transfer" in manifest or manifest.get("mode") == "transfer") and not tree:
-        # A transfer whose push never reached the manifest (it pushes right before the send: workspace_transfer
-        # record_push) has no tree to check the reply against, so nothing of it is taken.
-        print("ERROR: the manifest names a transfer but no git tree of what was pushed, so the reply cannot be shown to "
+    if ("transfer" in manifest or manifest.get("mode") == "transfer") and (
+            not isinstance(tree, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", tree)):
+        # Both archive and import require a complete object id before checking what the runner reported.
+        print("ERROR: the manifest names a transfer but no valid git tree of what was pushed, so the reply cannot be shown to "
               "be work on the files that left this machine and it is not taken"
               + ("; nothing was written" if manifest.get("apply") else "") + f". The reply is kept at {saved}",
               file=sys.stderr)
