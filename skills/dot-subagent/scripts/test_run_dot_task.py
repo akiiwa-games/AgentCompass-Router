@@ -126,12 +126,56 @@ class WaitTests(unittest.TestCase):
                                            (False, f"{tree}\ndone\n", 0)):
                 manifest = Path(tmp) / "manifest.json"
                 manifest.write_text(json.dumps({"root": tmp, "apply": apply, "files": {}, "mode": "transfer",
-                                                "commit": "f" * 40, "transfer": {"repo": "owner/dot-transfer",
-                                                                                 "branch": "agentcompass/j",
-                                                                                 "tree": tree}}), encoding="utf-8")
-                with contextlib.redirect_stderr(io.StringIO()):
-                    self.assertEqual(runner.apply_workspace_reply(reply, manifest), expected, (apply, reply))
+                                                "commit": "f" * 40, "transfer": {"form": "archive", "tree": tree}}),
+                                    encoding="utf-8")
+                output = Path(tmp) / "report.md"
+                output.write_bytes(b"previous")
+                with contextlib.redirect_stderr(io.StringIO()), \
+                        mock.patch.object(runner, "_atomic_write_output", wraps=runner._atomic_write_output) as write:
+                    rc = runner.handle_completed_reply(reply, output=output, apply_manifest=manifest)
+                self.assertEqual(rc, expected, (apply, reply))
+                self.assertEqual(write.call_count, 0 if expected else 1)
+                self.assertEqual(output.read_text(encoding="utf-8"), "previous" if expected else reply)
+                self.assertEqual((Path(tmp) / "reply.md").read_text(encoding="utf-8"), reply)
             self.assertFalse(target.exists())
+
+    def test_invalid_transfer_tree_is_a_delivery_failure_not_a_substring_or_type_error(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(runner, "_transfer_collected"):
+            manifest = Path(tmp) / "manifest.json"
+            for tree in ("a", "z" * 40, 123):
+                with self.subTest(tree=tree), mock.patch.object(runner, "_atomic_write_output") as write, \
+                        mock.patch.object(runner, "_record_failed_dispatch") as failed:
+                    manifest.write_text(json.dumps({"root": tmp, "apply": False, "files": {},
+                                                    "transfer": {"form": "archive", "tree": tree}}), encoding="utf-8")
+                    runner.task_view = lambda *_: {"status": "completed", "result": "a report " + "z" * 40}
+                    notices = []
+                    rc = runner.status_command({}, "task_x", apply_manifest=manifest, output=Path(tmp) / "report.md",
+                                               notify_parent="parent", send=lambda p: notices.append(p["text"]) or {"sent": True})
+                    self.assertEqual(rc, runner.EXIT_FAILED)
+                    write.assert_not_called()
+                    failed.assert_called_once_with("task_x", "dot_apply_failed")
+                    self.assertIn("status=apply_failed", notices[0].splitlines()[0])
+
+    def test_foreground_run_does_not_register_a_rejected_reply_as_completed(self):
+        # A remote success with a refused manifest is a local delivery failure, just as for `status`.
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(runner, "wait_task", return_value=(0, "unverified")), \
+                mock.patch.object(runner, "_record_completed_dispatch") as completed, \
+                mock.patch.object(runner, "_record_failed_dispatch") as failed, \
+                mock.patch.object(runner, "_atomic_write_output") as write:
+            manifest = Path(tmp) / "manifest.json"
+            manifest.write_text(json.dumps({"mode": "transfer", "root": tmp, "apply": False, "files": {}}),
+                                encoding="utf-8")  # no record of the pushed tree
+            self.assertEqual(runner.run_task({}, "", None, "task_x", 1, output=Path(tmp) / "report.md",
+                                             apply_manifest=manifest), 1)
+        write.assert_not_called()
+        completed.assert_not_called()
+        failed.assert_called_once_with("task_x", "dot_apply_failed")
 
     def test_a_returned_change_not_yet_read_stays_for_the_next_collection_and_ends_once_read(self):
         # Rule (apply_workspace_reply, _transfer_collected): work with a return branch is collected by return_change;

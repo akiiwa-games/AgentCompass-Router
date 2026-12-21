@@ -465,13 +465,12 @@ def launch_blockers(bundle, accounts, usage, now, latched=None, records=None):
     found = []
     for wid, wspec, observed in applicable_windows(spec, model, row, bundle, accounts):
         observed = cycle_observation(wspec, observed, row, now)
-        if wid not in latched and usage_reading.extra_credits_available(row) and (observed or {}).get('rate_limited') is not True:
-            continue
+        used_up = used_up_in_cycle(observed, now)
         reset_label = (observed or {}).get('resets_at') or f"in {((observed or {}).get('seconds_until_reset') or 0) / 3600:.1f}h"
         reason = (wid in latched and latched_wait_text(accounts, bundle['account'], wid)) or window_refusal(
             wid, wspec, observed, row, now, latched) or (
             f"{wid}: used up until its reset at {reset_label}; start after its reset"
-            if used_up_in_cycle(observed, now) else None)
+            if used_up else None)
         state = None if reason else window_state(wid, wspec, observed, spec, now, policy.get('short_window_hours', 24),
                                                  account_stale=stale)
         if state is not None and state['known']:
@@ -506,6 +505,10 @@ def launch_blockers(bundle, accounts, usage, now, latched=None, records=None):
             reason = (f"{wid} is empty ({state['remaining']:.0f}% left, floor {floor:g}%) "
                       f"for {state['reset_hours']:.1f}h; start after its reset")
         if reason:
+            # Credits can cover a measured shortfall, never an unknown reading or a provider hold.
+            if ((used_up or (state is not None and state['known'])) and wid not in latched
+                    and (observed or {}).get('rate_limited') is not True and usage_reading.extra_credits_available(row)):
+                continue
             found.append((wid, reason))
     return found
 

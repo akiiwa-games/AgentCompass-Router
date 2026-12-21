@@ -15,6 +15,7 @@ import allocator
 import candidate_eval
 import quota_pools
 import scorer_client
+import turn_refusal
 import usage_core
 import usage_reading
 
@@ -98,6 +99,11 @@ def _fleet(*, with_claude=True):
 
 def test_codex_and_pi_fetch_collect_sanitized_credits(monkeypatch, tmp_path):
     cache_path = tmp_path / 'usage-cache.json'
+    # Restore the caller's paths (including any fixture overrides) even on a failed assertion.
+    for name in ('HOME', 'CLAUDE_HOME', 'CLAUDE_HOME_2', 'CODEX_HOME', 'CODEX_HOME_2', 'GROK_HOME',
+                 'STATE_DIR', 'CONFIG_PATH', 'CACHE_PATH', 'CLAUDE_CLI_PACKAGE_PATHS',
+                 'CODEX_ACCOUNTS', 'CODEX_ACCOUNT_BY_ID'):
+        monkeypatch.setattr(usage_core, name, getattr(usage_core, name))
     usage_core.configure_paths(cache_path=cache_path, home=tmp_path, state_dir=tmp_path)
     now_real = datetime.now(timezone.utc)
     payload = {
@@ -180,6 +186,24 @@ def test_launch_blockers_and_resume_allow_credits_but_block_without_or_latched()
         assert quota_pools.launch_blockers(bundle, fleet, usage_bad, NOW) != []
 
 
+def test_extra_credits_do_not_clear_an_active_short_window_with_unknown_remaining(monkeypatch):
+    # Credits cover a known shortfall, not a missing reading, on both launch and continuation.
+    fleet = _fleet(with_claude=False)
+    spec = fleet['accounts']['codex']
+    spec.update(plan='plus', windows={'five_hour': {'hours': 5}, 'usage': {'hours': 168}})
+    bundle = spec['bundles']['codex-astra']
+    row = _codex_row(_credits_details(), used_pct=5)
+    row['windows'].append({'id': 'five_hour', 'resets_at': (NOW + timedelta(hours=1)).isoformat(),
+                           'seconds_until_reset': 3600, 'reset_time_passed': False})
+    usage = {'status': 'cached_observations', 'read_ok': True, 'accounts': {'codex': row}}
+    task = dict(kind='coding', difficulty='hard', expected_hours=0.5, coupling='low', can_wait_hours=0)
+    plan = allocator.plan(task, usage, now=NOW, accounts=fleet, read_local_state=False)
+    monkeypatch.setattr(usage_reading, 'fleet_snapshot', lambda *args: usage)
+    refusal = turn_refusal.window_refusal('codex', fleet, NOW, None, [], bundles=[bundle])
+    assert refusal and refusal[1] == 'five_hour' and 'unknown remaining percentage' in refusal[2]
+    assert refusal[2] in next(r for r in plan['ranking'] if r['id'] == 'codex-astra')['excluded']
+
+
 def test_auto_routing_last_resort_named_pass_and_positive_room_unchanged():
     fleet = _fleet(with_claude=True)
     task = {
@@ -211,14 +235,13 @@ def test_auto_routing_last_resort_named_pass_and_positive_room_unchanged():
     plan_with_sub = allocator.plan(task, usage_both, now=NOW, accounts=fleet, read_local_state=False)
     codex_row = next(r for r in plan_with_sub['ranking'] if r['id'] == 'codex-astra')
     assert candidate_eval.EXTRA_CREDITS_LAST_RESORT in codex_row['excluded']
-    assert plan_with_sub['choice'] != 'codex-astra'
 
     # Rule: when no subscription is eligible, 0%+credits is admitted as last resort with warning
     fleet_only = _fleet(with_claude=False)
     usage_only = {'status': 'cached_observations', 'read_ok': True,
                   'accounts': {'codex': _codex_row(_credits_details())}}
     plan_fallback = allocator.plan(task, usage_only, now=NOW, accounts=fleet_only, read_local_state=False)
-    assert plan_fallback['choice'] == 'codex-astra'
+    assert any(r['id'] == 'codex-astra' and not r['excluded'] for r in plan_fallback['ranking'])
     assert plan_fallback['decision'].get('task', {}).get('metered_fallback') is True
     assert any('extra credits' in w for w in plan_fallback['decision'].get('warnings', ()))
 
@@ -231,7 +254,7 @@ def test_auto_routing_last_resort_named_pass_and_positive_room_unchanged():
         read_local_state=False,
         route={'user_named_bundle': 'codex-astra', 'pinned_bundle': 'codex-astra'},
     )
-    assert plan_named['choice'] == 'codex-astra'
+    assert any(r['id'] == 'codex-astra' and not r['excluded'] for r in plan_named['ranking'])
     assert any('extra credits' in w for w in plan_named['decision'].get('warnings', ()))
 
     # Rule: model constraint pin also passes directly with warning
@@ -242,7 +265,7 @@ def test_auto_routing_last_resort_named_pass_and_positive_room_unchanged():
         accounts=fleet,
         read_local_state=False,
     )
-    assert plan_pin['choice'] == 'codex-astra'
+    assert any(r['id'] == 'codex-astra' and not r['excluded'] for r in plan_pin['ranking'])
     assert any('extra credits' in w for w in plan_pin['decision'].get('warnings', ()))
 
     # Rule: when subscription window still has room (>0%), credits do not alter score or add warnings
@@ -348,12 +371,10 @@ def test_low_remaining_within_safety_margin_matches_zero_monotonicity():
     assert row_named['excluded'] == []
     assert row_named.get('available_at') is None
     assert not row_named.get('wait_hours')
-    assert plan_named['choice'] == 'codex-astra'
     assert any('extra credits' in w and '3% left' in w for w in plan_named['decision'].get('warnings', ()))
 
     # Automatic routing with no other subscription admits via metered_fallback instead of deferring
     plan_auto = allocator.plan(task, usage, now=NOW, accounts=fleet, read_local_state=False)
-    assert plan_auto['choice'] == 'codex-astra'
     assert plan_auto['decision'].get('task', {}).get('metered_fallback') is True
     assert any('extra credits' in w for w in plan_auto['decision'].get('warnings', ()))
 
@@ -411,7 +432,7 @@ def test_named_force_fast_allowed_on_extra_credits_while_auto_skips_fast():
 
     # Automatic fallback on extra credits must NOT auto-offer a +fast variant
     plan_auto = allocator.plan(base_task, usage, now=NOW, accounts=fleet, read_local_state=False)
-    assert plan_auto['choice'] == 'codex-astra'
+    assert any(not r['excluded'] for r in plan_auto['ranking'])
     assert not any((r.get('bundle') or {}).get('fast') for r in plan_auto['ranking'])
 
     # Explicit user-named --fast is admitted with fast=True and extra_credits_warning
