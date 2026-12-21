@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import psutil
@@ -88,6 +89,38 @@ def worker_key(environ=None) -> str:
     env = os.environ if environ is None else environ
     raw = (env.get('PYTEST_XDIST_WORKER') or 'main').strip()
     return ''.join(ch if ch.isalnum() or ch in ('-', '_') else '_' for ch in raw) or 'main'
+
+
+class _WindowsTemporaryDirectory(tempfile.TemporaryDirectory):
+    """A pending deletion can leave even an apparently empty directory busy on Windows."""
+
+    @classmethod
+    def _rmtree(cls, name, *args, **kwargs):
+        # Retry only the failed rmdir, not a recursive sweep of whatever a writer just added.
+        # Once a child is gone, let tempfile finish the interrupted walk of its parent.
+        pending = None
+        for delay in (0.01, 0.02, 0.04, 0.08, 0.16, None):
+            try:
+                if pending is not None:
+                    try:
+                        os.rmdir(pending)
+                    except FileNotFoundError:
+                        pass  # already removed, as in tempfile's own cleanup
+                    if pending == name:
+                        return
+                return super()._rmtree(name, *args, **kwargs)
+            except OSError as exc:
+                if delay is None or getattr(exc, 'winerror', None) != 145 or not exc.filename:
+                    raise
+                root = Path(os.fsdecode(name)).resolve()
+                if not Path(os.fsdecode(exc.filename)).resolve().is_relative_to(root):
+                    raise
+                pending = exc.filename
+                time.sleep(delay)
+
+
+if os.name == 'nt':
+    tempfile.TemporaryDirectory = _WindowsTemporaryDirectory
 
 
 WORKER_ID = worker_key()
