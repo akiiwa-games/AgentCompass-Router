@@ -2263,7 +2263,7 @@ test('a host failure\'s condition is a token of its code\'s vocabulary, and the 
     new Error('Daemon client closed'), new Error('session is closed'), new Error(''), null];
   const produced = {host_connection_failed: new Set(), host_request_failed: new Set()};
   for (const error of errors) for (const connected of [false, true])
-    for (const credential of [{}, {unreadable: true}, {opened: true}]) {
+    for (const credential of [{}, {unreadable: true}, {opened: true}, {ownerIpc: true}]) {
       const answer = hostFailure(error, connected, {operation: 'create'}, credential);
       assert.equal(answer.error, connected ? 'host_request_failed' : 'host_connection_failed');
       assert.equal(answer.condition, hostFailureClass(error, connected, credential));
@@ -3490,6 +3490,8 @@ test('createClient prefers live ownerEndpoint over local-credential, supports wo
     assert.equal(directState.unreadable, undefined);
     assert.equal(directState.opened, true);
     assert.equal(hostFailure(directErr, false, input, directState).condition, 'rejected');
+    assert.equal(hostFailure(new sdkModule.DaemonAuthenticationError('password_required'), false, input, directState)
+      .condition, 'owner_authentication');
 
     // 2. Live paseo.pid without ownerEndpoint falls back to matching live worker-owner-endpoint.json
     const workerEndpoint = await startOwnerSocket('worker');

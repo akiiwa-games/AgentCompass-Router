@@ -35,8 +35,8 @@ def with_profile(task):
 # What the bridge really answers (setup/paseo_dispatch_bridge.mjs: `main`, `hostFailure`, `execute`; dispatch_flow.host_call for
 # the two it makes itself): its `sent`, and the `condition` tokens it merges under a code. A create or a resume that failed
 # after the daemon was connected is `sent: true`; one that never reached the daemon is `sent: false`.
-CONNECT_CONDITIONS = ('refused', 'timeout', 'authentication', 'credential_unreadable', 'rejected', 'unreachable')
-REQUEST_CONDITIONS = ('timeout', 'connection_lost', 'daemon_error', 'invalid_response', 'authentication', 'bridge_error')
+CONNECT_CONDITIONS = ('refused', 'timeout', 'authentication', 'owner_authentication', 'credential_unreadable', 'rejected', 'unreachable')
+REQUEST_CONDITIONS = ('timeout', 'connection_lost', 'daemon_error', 'invalid_response', 'authentication', 'owner_authentication', 'bridge_error')
 SENT_CODES = ('host_request_failed', 'host_timeout', 'invalid_host_response', 'create_outcome_uncertain_reconcile_by_label',
               'resume_outcome_uncertain_reconcile_by_agent')
 

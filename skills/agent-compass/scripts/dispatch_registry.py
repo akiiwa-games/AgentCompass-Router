@@ -1918,7 +1918,10 @@ def _finish_pending_side_effects(path, now):
     for row in pending:
         due = list(row.get('side_effects_due') or [])
         if row.get('dispatch_mode') == 'cli':
-            terminal = row.get('cli_failure')   # a CLI worker has no watcher: its own failed exit (end_cli_worker)
+            # Reconstruct only from the numeric diagnostic. Older cli_failure text could be the task reply.
+            status = (row.get('failure_detail') or {}).get('api_status')
+            terminal = ({'failure_code': provider_retry.TURN_FAILED_CODE, 'provider_message': f'API Error: {status}',
+                         'at': row.get('released_at')} if type(status) is int and 400 <= status < 600 else None)
         else:
             receipt = watcher_receipt(row['dispatch_id']) or {}
             terminal = receipt.get('terminal') if isinstance(receipt.get('terminal'), dict) else None
@@ -2529,6 +2532,7 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
                **({'cwd': cwd} if cwd else {}),
                **launch_git,
                'fallback_prompt': fallback_prompt if resume_agent_id else None,
+               **({'output_path': task['output_path']} if task.get('output_path') else {}),
                'read_only_review': read_only_review,
                **({'profile': profile} if isinstance(profile, dict) else {}),
                **({'brief_path': task['brief_path']} if task.get('brief_path') else {}),
@@ -3595,6 +3599,7 @@ def claim_native_handovers(requests, *, now=None, path=None, timeout=0.5):
     now = now or utcnow()
     with transaction(path, timeout=timeout) as connection:
         claimed_ids = set()
+        batch_writers = set()
         to_save = []
         claimed_rows = []
         for ids, call_id in items:
@@ -3621,6 +3626,14 @@ def claim_native_handovers(requests, *, now=None, path=None, timeout=0.5):
                     row = json.loads(found[0])
                     if not _handover_open(row, now):
                         continue
+                    # The prepare lease can lapse while the hand-over is still open. Reacquire the workspace
+                    # under the same writer rule as prepare, counting earlier claims not saved until the batch fits.
+                    if row.get('access') != 'read_only':
+                        place = canonical_dir(row.get('workspace'))
+                        if place and (place in batch_writers or any(
+                                h['dispatch_id'] != did for h in writers_in(connection, place, now, row.get('parent_id')))):
+                            continue
+                        batch_writers.update(row_directories(row))
                     hard = parse(row['hard_until'])
                     row.update(claim_id=call_id or str(uuid.uuid4()), launched_at=stamp(now),
                                lease_until=stamp(min(now + timedelta(seconds=RUN_LEASE), hard)))
@@ -3687,36 +3700,27 @@ def cli_exit_code(row):
     return code if isinstance(code, int) and not isinstance(code, bool) else None
 
 
-def cli_failure_text(run):
-    """The end of what a failed CLI worker printed, its stderr before its stdout: where a CLI states why it stopped.
-    Cut at provider_retry.MESSAGE_LIMIT from the end. None when it printed nothing readable."""
-    import provider_retry
-    for name in ('stderr.txt', 'output.txt'):
-        try:
-            text = (Path(run) / name).read_bytes()[-4 * provider_retry.MESSAGE_LIMIT:].decode('utf-8', 'replace').strip()
-        except OSError:
-            continue
-        if text:
-            return text[-provider_retry.MESSAGE_LIMIT:]
-    return None
+def cli_api_status(run):
+    """Only a CLI's explicit API error status, never stdout (the reply) or free-form diagnostics and usage text."""
+    try:
+        with (Path(run) / 'stderr.txt').open('rb') as stream:
+            prefix = stream.read(len(b'API Error: 403 '))
+    except OSError:
+        return None
+    match = re.match(rb'API Error: ([45][0-9]{2})(?:\s|$)', prefix)
+    return int(match[1]) if match else None
 
 
 def end_cli_worker(row, now):
-    """End a `cli` claim whose worker process has exited. Exit code 0, or no code kept, is `completed`; any other code
-    is `failed`, and what the worker printed is owed to provider_retry as the provider failure of its turn (the same
-    record a Paseo worker's failed turn makes, _finish_pending_side_effects), so a refused account is held and not
-    routed to again."""
+    """A nonzero exit fails the claim, but only a separate API diagnostic goes to provider_retry."""
     code = cli_exit_code(row)
     if code is None or code == 0:
         event(row, 'completed', now, CLI_PROCESS_EXITED)
         return
-    import provider_retry
-    message = cli_failure_text(row['cli_run'])
-    row['failure_detail'] = {'exit_code': code, **({'worker_error': message} if message else {})}
+    row['failure_detail'] = {'exit_code': code}
     event(row, 'failed', now, CLI_PROCESS_FAILED)
-    if message:
-        row['cli_failure'] = {'failure_code': provider_retry.TURN_FAILED_CODE, 'provider_message': message,
-                              'at': stamp(now)}
+    if (status := cli_api_status(row['cli_run'])) is not None:
+        row['failure_detail']['api_status'] = status
         row['side_effects_due'] = [*(row.get('side_effects_due') or ()), 'provider_failure_record']
 
 

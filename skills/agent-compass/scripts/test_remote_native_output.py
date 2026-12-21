@@ -347,6 +347,49 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
         self.assertEqual(code_empty, 1)
         self.assertEqual(res_empty['error'], 'dot_empty_sync_reply')
 
+    def test_dot_sync_output_requires_acceptance_of_the_workspace_reply(self):
+        ws = _init_git_repo(self.root / 'repo')
+        transfer = dict(repo='owner/transfer', files=1, bytes=6, left_out={}, workflows={})
+        state = workspace_transfer.read(str(ws), probe=lambda _: False, reach=lambda *a: transfer)
+        tree = _git(ws, 'rev-parse', 'HEAD^{tree}')
+        pushed = dict(transfer, tree=tree, branch='agentcompass/job', commit=state['commit'], parts=[])
+        remote = dict(state=state, writing=False, label='Dot', chosen=dict(mode='transfer', form='archive'),
+                      abilities={'transfer_repository': {'reads_by': 'connector'}})
+        prompt = self.root / 'prompt.md'
+        prompt.write_bytes(b'Review')
+        target = self.root / 'report.md'
+        target.write_bytes(b'previous report')
+        args = argparse.Namespace(file=[], apply_to=None, output=str(target))
+        proc = subprocess.CompletedProcess([], 0, 'unverified reply', '')
+        with mock.patch.object(roll, 'WORKSPACE_TRANSFERS_DIR', self.root / 'plans'), \
+                mock.patch.object(roll.transfer_repo, 'push', return_value=pushed), \
+                mock.patch.object(roll.transfer_repo, 'collected') as collected, \
+                mock.patch.object(roll.subprocess, 'run', return_value=proc), \
+                mock.patch.object(host_placement, 'atomic_write_output', wraps=host_placement.atomic_write_output) as write:
+            rejected, code = roll.dot(args, {}, prompt, remote=remote)
+            write.assert_not_called()
+            self.assertEqual(target.read_bytes(), b'previous report')
+            self.assertEqual((roll.status_of(rejected, code), code, rejected['output_written']), ('error', 1, False))
+            diagnostic = Path(rejected['remote_workspace']['manifest']).with_name('reply.md')
+            self.assertEqual(diagnostic.read_text(encoding='utf-8'), proc.stdout)
+            self.assertNotIn(proc.stdout, json.dumps(rejected))
+            with self.subTest('wrong tree without --output'):
+                collected.reset_mock()
+                rejected, code = roll.dot(argparse.Namespace(file=[], apply_to=None), {}, prompt, remote=remote)
+                self.assertEqual((roll.status_of(rejected, code), code, rejected['worker']['reply']), ('error', 1, None))
+                collected.assert_called_once()
+            with self.subTest('empty reply still ends the transfer'):
+                collected.reset_mock()
+                proc.stdout = ''
+                empty, code = roll.dot(args, {}, prompt, remote=remote)
+                self.assertEqual((roll.status_of(empty, code), code, empty['worker']['reply']), ('error', 1, None))
+                collected.assert_called_once()
+            write.assert_not_called()
+            proc.stdout = f'Accepted report: {tree}'
+            accepted, code = roll.dot(args, {}, prompt, remote=remote)
+            self.assertEqual((code, accepted['output_written'], write.call_count), (0, True, 1))
+            self.assertEqual(target.read_text(encoding='utf-8'), proc.stdout)
+
     def test_dot_status_command_writes_output_atomically_notifies_parent_and_fails_loudly_on_error(self):
         out_file = self.root / '_tmp' / 'dot-out' / 'reply.md'
         result_json = self.root / '_tmp' / 'dot-out' / 'result.json'
@@ -423,6 +466,12 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
 
 
 class LocalOutputContractTests(unittest.TestCase):
+    def test_resume_replaces_the_previous_output_and_references(self):
+        for old in ({'output_path': 'old.md'}, {'ref_workspaces': ['old-repo']}):
+            prompt = roll.prepare_resume_prompt('body', 'p', **old)
+            again = roll.prepare_resume_prompt(prompt, 'p', output_path='new.md', ref_workspaces=['new-repo'])
+            self.assertEqual(again, roll.prepare_resume_prompt('body', 'p', output_path='new.md', ref_workspaces=['new-repo']))
+
     def test_local_worker_prompt_includes_output_contract_once(self):
         out_path = str(Path('D:/work/_tmp/local/report.md'))
         prompt, _ = roll.prepare_worker_prompt('Inspect module', 'parent-1', 'paseo', 'parent-1', watched=True, output_path=out_path)

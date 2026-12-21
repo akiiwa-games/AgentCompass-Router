@@ -666,8 +666,8 @@ def python(script, *argv):
 
 _INJECTED_FOOTER_RE = re.compile(
     r'\n+---\n+(?:# Worker(?:-to-parent communication contract| 通信与汇报契约)\b[\s\S]*|'
-    r'## Output file \(required by `--output`\)\b[\s\S]*|'
-    r'## Reference repositories \(read-only, from `--ref-workspace`\)\b[\s\S]*|'
+    r'## Output file \(required by `--output`\)\n[\s\S]*|'
+    r'## Reference repositories \(read-only, from `--ref-workspace`\)\n[\s\S]*|'
     r'Parent session agent ID: `[^`\n]+`\.\s*(?:Parent host:[^\n]*\n?)?)\Z'
 )
 
@@ -892,6 +892,20 @@ def _start_dot_watcher(argv, task_id):
     return process.pid, log_path
 
 
+def _accept_dot_sync_reply(reply, manifest):
+    """A synchronous reply has no status command. Use that collector's acceptance and transfer cleanup here."""
+    if str(DOT_RUNNER.parent) not in sys.path:
+        sys.path.insert(0, str(DOT_RUNNER.parent))
+    import run_dot_task
+    try:
+        return run_dot_task.apply_workspace_reply(reply, manifest) == run_dot_task.EXIT_OK
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f'Dot workspace reply could not be checked ({type(exc).__name__}).', file=sys.stderr)
+        return False
+    finally:
+        run_dot_task._transfer_collected(manifest, completed=True)
+
+
 def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     files = [str(f) for f in args.file]
     target_cwd = str(args.apply_to or Path.cwd()) if files else None
@@ -969,7 +983,7 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     found = re.search(r'task_id=(\S+)', said)
     launched = True if found or code == 0 else None if code is None else False
     if claim and not found:
-        # Without a task id no result can ever be collected, so nothing will be written: the workspace is not held.
+        # No task id can take over this hold. The synchronous collector reacquires it by the writer rule before applying files.
         registry.release_external_claim(claim)
         claim = None
     if pushed and launched is False:
@@ -1048,8 +1062,22 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
                     'Use continuation_argv only to recover if the watcher stops.'
                 )
                 has_next = True
-    elif launched and code == 0 and output_path:
-        if sync_reply:
+    elif launched and code == 0 and (remote or output_path):
+        # Acceptance owns transfer cleanup even for an empty reply. --output only requests a copy after acceptance.
+        accepted = not remote or _accept_dot_sync_reply(sync_reply or '', manifest)
+        empty = not (sync_reply or '').strip()
+        if empty or not accepted:
+            reason = 'empty_sync_reply' if empty else 'apply_failed'
+            explanation = ('Dot exited 0 without a task_id or reply text.' if empty else
+                           f'Dot workspace acceptance failed. Check stderr and the diagnostics beside {manifest}.')
+            result['worker']['reply'] = None
+            if output_path:
+                result.update(output_written=False, output_error=reason)
+                result['worker'].update(output_written=False, output_error=reason)
+                explanation += f' Nothing was written to --output {output_path}.'
+            result.update(error=f'dot_{reason}', caller_action='check_error', next=explanation)
+            return result, 1
+        if output_path:
             try:
                 written = host_placement.atomic_write_output(output_path, sync_reply)
             except (OSError, ValueError) as exc:
@@ -1067,10 +1095,7 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
                                         output_written=True)
                 has_next = True
         else:
-            output_failed = True
-            result.update(output_written=False, output_error='empty_sync_reply', error='dot_empty_sync_reply',
-                          next=f'Dot exited 0 without a task_id or reply text; nothing could be written to --output {output_path}.')
-            result['worker'].update(output_written=False, output_error='empty_sync_reply')
+            result['next'] = 'Dot completed synchronously. Read the accepted reply in worker.reply.'
             has_next = True
     if launched and not has_next:
         out_note = f' (running continuation_argv writes the completed reply to {output_path})' if output_path else ''
@@ -2142,6 +2167,8 @@ def stop_tree_text(pid):
 def status_of(result, code):
     """One plain state from the existing launch fields. Uncertain delivery is pending, never not_launched."""
     mode, action = result.get('dispatch_mode'), result.get('caller_action')
+    if mode == 'dot' and code == 1 and result.get('error'):
+        return 'error'  # A successful submission can still fail synchronous delivery.
     if result.get('launched') is True:
         return 'launched'
     if result.get('launched') is None or action in ('check_delivery_do_not_resend', 'run_next_argv', 'wait_for_notification'):
@@ -2687,6 +2714,8 @@ def _run(args, judge):
     said = []
     task = build_task(args, text, parent, said)
     task.update(parent_host=parent_host, parent_address=parent_address)
+    if output_path:
+        task['output_path'] = output_path
     host_session = harness_session(parent) if parent else ''
     if host_session:
         task['host_session_id'] = host_session
@@ -2725,6 +2754,13 @@ def _run(args, judge):
             if not getattr(args, 'new_worker', False) and (row['parent_id'], row['task_id']) == (parent, task['task_id']):
                 current_id = registry.current_attempt(row['dispatch_id'])
                 current_row = row if current_id == row['dispatch_id'] else registry.inspect(current_id)
+                active_output = current_row.get('output_path')
+                if output_path and (not active_output or Path(output_path) != Path(active_output)):
+                    return dict(stage='roll', parent_id=parent, launched=False, dispatch_mode='paseo',
+                                caller_action='check_error', error='active_output_conflict',
+                                next=(f"Active dispatch {current_id} has a different or no recorded --output target. "
+                                      f"It was not changed to {output_path}. No new worker was launched. "
+                                      'Omit --output to observe the existing dispatch.')), 1
                 fb = row.get('fallback') or {}
                 retry_at = fb.get('retry_at') if fb.get('state') == 'retrying' else None
                 watch_row = registry.inspect(fb['retry_of']) if retry_at and fb.get('retry_of') else current_row
@@ -2754,6 +2790,7 @@ def _run(args, judge):
                 return dict(stage='roll', parent_id=parent, launched=None, dispatch_mode='paseo',
                             caller_action='wait_for_notification' if watched else 'run_next_argv',
                             **({'retry_at': retry_at} if retry_at else {}),
+                            **({'output_path': active_output} if active_output else {}),
                             worker=dict(pub, continuation_argv=argv),
                             next=pub['next_action']), 0
         excluded = set(getattr(args, '_exclude_agents', None) or ())

@@ -20,25 +20,43 @@ import entry
 import host_job
 from worker_context import require_parent_id
 
+
+def _paseo_home():
+    return Path(os.environ.get('PASEO_HOME') or Path.home() / '.paseo')
+
+
+def paseo_configured():
+    """A local daemon may advertise Owner IPC without a daemon section in config.json."""
+    return (_paseo_home() / 'paseo.pid').is_file() or 'daemon' in paseo_config()
+
+
 def paseo_config():
     """The local Paseo config ($PASEO_HOME/config.json); empty when absent or unreadable."""
     try:
-        config = json.loads((Path(os.environ.get('PASEO_HOME') or Path.home() / '.paseo') / 'config.json')
-                            .read_text(encoding='utf-8'))
+        config = json.loads((_paseo_home() / 'config.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return {}
     return config if isinstance(config, dict) else {}
 
 
 def paseo_reachable(timeout=1.0):
-    """The local daemon accepts connections at config daemon.listen, as the bridge dials it."""
-    listen = (paseo_config().get('daemon') or {}).get('listen')
-    listen = listen.strip() if isinstance(listen, str) and listen.strip() else '127.0.0.1:6767'
-    address, _, port = listen.rpartition(':')
+    """Probe the bridge's selected local endpoint without reading credentials or starting a client."""
     try:
-        with socket.create_connection((address or '127.0.0.1', int(port)), timeout=timeout):
-            return True
-    except (OSError, ValueError):
+        # Avoid a Node process on each tray tick for a stopped daemon on the ordinary legacy loopback address.
+        # A pid record can redirect even a configured TCP listener to Owner IPC: let the bridge decide.
+        if not (_paseo_home() / 'paseo.pid').is_file():
+            daemon = paseo_config().get('daemon')
+            listen = daemon.get('listen') if isinstance(daemon, dict) else None
+            listen = listen.strip() if isinstance(listen, str) else ''
+            port = re.fullmatch(r'127\.0\.0\.1:([0-9]{1,5})', listen or '127.0.0.1:6767')
+            if port and 0 < int(port[1]) <= 65535:
+                with socket.create_connection(('127.0.0.1', int(port[1])), timeout=timeout):
+                    return True
+        probe = subprocess.run(['node', str(_DEFAULT_BRIDGE), '--probe-local'], timeout=timeout,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return probe.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
@@ -207,14 +225,15 @@ UNCONFIRMED_WHAT = {
 # `host_resume_failed` (not sent) has a row here and no row is left that the bridge never sends. The tokens of
 # `worker_not_idle` and `worker_not_found` are states of dispatch_registry.WORKER_STATES.
 HOST_CONDITIONS = {
-    'refused': ('the daemon refused the connection (nothing listens on its port)',
+    'refused': ('the daemon refused the connection (nothing listens on its local endpoint)',
                 'start the daemon (check it with `paseo ls`)'),
     'timeout': ('the daemon did not answer in time',
                 'check that the daemon is running and answering (`paseo ls`)'),
     'unreachable': ('the daemon could not be reached at its address',
-                    "check that it is running and that `daemon.listen` in config.json under PASEO_HOME (default ~/.paseo) "
-                    'is its address (`paseo ls`)'),
-    'authentication': ("the daemon is running but did not accept the bridge's local credential",
+                    'check the Owner IPC endpoint or legacy `daemon.listen` under PASEO_HOME (`paseo ls`)'),
+    'owner_authentication': ('the daemon rejected the local Owner IPC client',
+                             'check that the bridge runs as the daemon owner with the same PASEO_HOME (`paseo ls`)'),
+    'authentication': ("the daemon is running but did not accept the bridge's local TCP credential",
                        'check that PASEO_HOME is the home of the daemon that is running (its `local-credential` file '
                        'is the credential)'),
     'credential_unreadable': ("the bridge could not read Paseo's local credential file",
@@ -605,9 +624,17 @@ def public(row, now=None):
                                    else HOST_SILENT_TEXT)
         import model_latch
         if model_latch.means_unavailable(row.get('failure_code')):
-            out['next_action'] += (MODEL_LATCHED_NEXT if auto else MANUAL_NEXT['model_latched']).format(
-                model=model_latch.launch_model(row['bundle']), account=row['bundle'].get('account'),
-                code=row['failure_code'], retry=model_latch.retry_text({'observed_at': row.get('updated_at')}))
+            latch = model_latch.entry_for(row.get('bundle'), model_latch.active(now=now))
+            if latch:
+                out['next_action'] += (MODEL_LATCHED_NEXT if auto else MANUAL_NEXT['model_latched']).format(
+                    model=latch['model'], account=latch['account'], code=row['failure_code'], retry=model_latch.retry_text(latch))
+            else:
+                out['next_action'] += f" The provider reported {row['failure_code']}. No model latch is active."
+    elif row['state'] == 'failed' and row.get('dispatch_mode') == 'cli':
+        code = (row.get('failure_detail') or {}).get('exit_code')
+        if type(code) is int:
+            out.update(exit_code=code, cause=registry.CLI_PROCESS_FAILED,
+                       next_action=f'CLI worker exited with code {code}. Check its local output and stderr before retrying.')
     elif row['state'] == 'failed' and row.get('not_sent'):
         # The host refused the launch before it sent anything (the row keeps the host's code): the way out is the
         # refusal's own, whenever the row is read.
@@ -948,7 +975,7 @@ def deliver_end_notices(now=None, path=None, host=None, *, timeout=10):
     parent's own next router call names it (`name_undelivered`). A notice whose worker the same parent continued under a
     later dispatch, and one whose brief may still be retried or relaunched, are decided before this
     (`dispatch_registry.due_end_notices`). A second call sends nothing."""
-    if host is None and 'daemon' not in paseo_config():
+    if host is None and not paseo_configured():
         return []
     sender = host or host_call
     sent = []
