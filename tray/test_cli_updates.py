@@ -43,10 +43,9 @@ FAKE_NPM = textwrap.dedent("""
         raise SystemExit(1)
     if mode == "hang":
         child = subprocess.Popen([sys.executable, "-S", "-c", "import time; time.sleep(120)"])
-        for name, pid in (("child.pid", child.pid), ("parent.pid", os.getpid())):
-            tmp = root / f"{name}.tmp"
-            tmp.write_text(str(pid))
-            tmp.replace(root / name)
+        # The test reads these once the job has exited. A Windows reader can block a needless temp-file rename.
+        (root / "child.pid").write_text(str(child.pid))
+        (root / "parent.pid").write_text(str(os.getpid()))
         time.sleep(120)
     if mode == "slow":
         time.sleep(4)
@@ -68,15 +67,6 @@ def npm_package(prefix: Path, package: str, command: str, version: str, shim_pac
     target = "\\".join((shim_package or package).split("/"))
     (prefix / f"{command}.cmd").write_text(f'@ECHO off\r\n"%dp0%\\node_modules\\{target}\\bin\\{command}.js" %*\r\n')
     return directory
-
-
-def wait_for(path: Path, seconds: float = 15) -> str:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if path.exists() and path.read_text().strip():
-            return path.read_text().strip()
-        time.sleep(0.05)
-    raise AssertionError(f"{path} was not written")
 
 
 @unittest.skipUnless(os.name == "nt", "requires Windows npm .cmd shims and SystemRoot")
@@ -354,8 +344,9 @@ class NpmUpdateTests(CliUpdateCase):
         with mock.patch.object(cli_updates, "UPDATE_TIMEOUT", 6):
             message = cli_updates.update("codex", self.home, self.environ)
         self.assertIn("超过 6 秒", message)
-        self.assertFalse(psutil.pid_exists(int(wait_for(self.state / "parent.pid"))))
-        self.assertFalse(psutil.pid_exists(int(wait_for(self.state / "child.pid"))))
+        for name in ("parent.pid", "child.pid"):
+            pid = int((self.state / name).read_text())
+            self.assertFalse(psutil.pid_exists(pid), f"{name} {pid} survived the install timeout")
         self.assertEqual(self.version(self.package), "0.1.0")
         self.assertEqual(cli_updates._busy, {})    # the claim is released, so the next click works
 

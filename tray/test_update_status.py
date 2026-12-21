@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,6 +42,24 @@ class UpdateProgressTests(unittest.TestCase):
             self.assertEqual(list(observed[-1]["results"]), ["Dot2API", "ChatGPT Web", "Usage Float"])
             self.assertIn("offline", observed[-1]["results"]["ChatGPT Web"])
             self.assertIn("Usage Float 已更新", (Path(directory) / "updates.log").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows readers temporarily block replacement")
+    def test_status_reader_cannot_lose_the_final_event(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            update_status.record({"kind": "start"}, directory=root)
+            replace = Path.replace
+            with (root / "update-status.json").open("rb") as reader:
+                def replace_during_read(source, target):
+                    try:
+                        return replace(source, target)
+                    finally:
+                        reader.close()
+
+                with mock.patch.object(Path, "replace", replace_during_read):
+                    update_status.record({"kind": "finish", "message": "done"}, directory=root)
+            self.assertFalse(update_status.read_status(root)["running"])
+            self.assertEqual((root / "updates.log").read_text(encoding="utf-8").count("done"), 1)
 
     def test_click_opens_progress_before_the_update_thread_starts(self):
         events = []

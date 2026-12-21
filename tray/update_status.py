@@ -15,12 +15,29 @@ import component_launch
 
 DIRECTORY = Path(os.environ.get("ROUTER_STATE_DIR") or (Path.home() / ".agent-compass"))
 TITLE = "更新进度 · AgentCompass"
+REFRESH_MS = 500
 _lock = threading.Lock()
 _process = None
 _state = {}
 
 
 DEFAULT_TARGETS = ("Dot2API", "ChatGPT Web", "Usage Float")
+
+
+def _write_snapshot(target: Path, state: dict) -> None:
+    temporary = target.with_name(f"update-status.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    # A Windows reader may briefly hold either file. Retry only the atomic swap, not the event or log append,
+    # and never wait longer than one progress-window refresh interval.
+    deadline = time.monotonic() + REFRESH_MS / 1000
+    while True:
+        try:
+            temporary.replace(target)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
 
 
 def record(event: dict | str, *, directory: Path | None = None) -> None:
@@ -75,9 +92,7 @@ def record(event: dict | str, *, directory: Path | None = None) -> None:
         target_dir.mkdir(parents=True, exist_ok=True)
         with (target_dir / "updates.log").open("a", encoding="utf-8") as stream:
             stream.write(line + "\n")
-        temporary = target_dir / f"update-status.{os.getpid()}.tmp"
-        temporary.write_text(json.dumps(_state, ensure_ascii=False), encoding="utf-8")
-        temporary.replace(target_dir / "update-status.json")
+        _write_snapshot(target_dir / "update-status.json", _state)
 
 
 def _pid_alive(pid: object) -> bool:
@@ -228,7 +243,11 @@ def reconcile_status(directory: Path | None = None, *, current_version: str | No
     target_dir = Path(directory) if directory is not None else DIRECTORY
     status_file = target_dir / "update-status.json"
     try:
-        state = json.loads(status_file.read_text(encoding="utf-8-sig"))
+        # Local readers must not keep reopening the file during a swap. The window in another process
+        # is handled by the bounded retry in _write_snapshot.
+        with _lock:
+            snapshot = status_file.read_text(encoding="utf-8-sig")
+        state = json.loads(snapshot)
     except (OSError, ValueError):
         return {}
     if not isinstance(state, dict) or not state.get("running"):
@@ -282,9 +301,7 @@ def reconcile_status(directory: Path | None = None, *, current_version: str | No
             target_dir.mkdir(parents=True, exist_ok=True)
             with (target_dir / "updates.log").open("a", encoding="utf-8") as stream:
                 stream.write(line1 + "\n" + line2 + "\n")
-            temporary = target_dir / f"update-status.{os.getpid()}.tmp"
-            temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-            temporary.replace(status_file)
+            _write_snapshot(status_file, state)
         except OSError:
             pass
     return state
@@ -416,7 +433,7 @@ def main() -> None:
             log.see("end")
             log.configure(state="disabled")
             previous = text
-        root.after(500, refresh)
+        root.after(REFRESH_MS, refresh)
 
     refresh()
     root.mainloop()
