@@ -210,6 +210,27 @@ def test_the_scenario_clock_never_runs_the_product_clock_backwards(tmp_path):
     assert xp.simtime.offset(str(sim.file)) == ahead
 
 
+def test_fixture_bridge_observation_returns_the_persisted_watcher_terminal(tmp_path):
+    # Like notificationReceipt in the real bridge, deliver the first error on the receipt, not the agent snapshot.
+    import os
+    import subprocess
+    import uuid
+    did = uuid.uuid4().hex
+    (tmp_path / 'agents').mkdir()
+    agent = {'id': did, 'status': 'error', 'lastError': 'fixture worker failure'}
+    (tmp_path / 'agents' / f'{did}.json').write_bytes(json.dumps(agent).encode())
+    target = {'dispatch_id': did, 'agent_id': did}
+    env = dict(os.environ, FIXTURE_STATE=str(tmp_path), FIXTURE_BIN=str(tmp_path))
+    for request in (dict(operation='observe', **target), dict(operation='observe_failed', targets=[target])):
+        done = subprocess.run(['node', xp.HERE / 'zero_fake_paseo_bridge.mjs'], input=json.dumps(request),
+                              capture_output=True, text=True, env=env, check=True, timeout=10)
+        reply = json.loads(done.stdout)
+        observed = reply['observations'][did] if 'observations' in reply else reply
+        saved = Path.home() / '.agent-compass' / 'paseo-notifications' / f'{did}.json'
+        assert observed['completion_notification'].get('terminal') == json.loads(saved.read_bytes())['terminal']
+        assert 'lastError' not in observed['agent']
+
+
 def fixture_cli(tmp_path, free_limit: dict | None):
     """zero_fake_cli.py copied as an opencode CLI with its own state folder (the script finds state beside its folder)."""
     import shutil

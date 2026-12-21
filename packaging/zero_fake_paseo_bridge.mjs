@@ -48,9 +48,10 @@ function project(agent) {
   return Object.fromEntries(keys.filter(k => agent[k] !== undefined).map(k => [k, agent[k]]));
 }
 
-function receipt(agent) {
+function receipt(agent, terminal) {
   const done = agent && (agent.status === 'error' || agent.status === 'closed' || (agent.status === 'idle' && agent.attentionReason === 'finished'));
-  return { status: done ? 'delivered' : 'watching', delivered: done ? [agent.id] : [], pending: null };
+  return { status: done ? 'delivered' : 'watching', delivered: done ? [agent.id] : [], pending: null,
+    ...(terminal ? { terminal } : {}) };
 }
 
 function observeAgent(id) {
@@ -157,12 +158,13 @@ function writeTerminal(agent, dispatchId) {
   if (!agent || agent.status !== 'error' || !/^[a-zA-Z0-9_-]{1,128}$/.test(dispatchId ?? '')) return;
   const file = path.join(process.env.ROUTER_STATE_DIR ?? path.join(os.homedir(), '.agent-compass'), 'paseo-notifications', `${dispatchId}.json`);
   const receipt = readJson(file, {});
-  if (receipt.terminal) return;
+  if (receipt.terminal) return receipt.terminal;
   const message = typeof agent.lastError === 'string' ? agent.lastError.trim() : '';
   receipt.dispatch_id = dispatchId; receipt.agent_id = agent.id; receipt.created_agent = true;
   receipt.terminal = { reason: 'error', status: agent.status, attentionReason: agent.attentionReason ?? null, at: nowIso(),
     ...(message ? { failure_code: 'provider_turn_failed', provider_message: message.slice(0, RETRY_MESSAGE_LIMIT) } : {}) };
   writeJson(file, receipt);
+  return receipt.terminal;
 }
 
 function writeEndNotice(agent) {
@@ -194,9 +196,11 @@ function observe(input) {
     agent = found[0] ? observeAgent(found[0].id) : null;
   }
   // Like the daemon: no record for a create that never reached this host.
-  if (agent) { writeTerminal(agent, input.dispatch_id); writeEndNotice(agent); }
+  // The router reads this observation's receipt before settling the snapshot, as with notificationReceipt.
+  const terminal = writeTerminal(agent, input.dispatch_id);
+  writeEndNotice(agent);
   return { ok: true, agent: project(agent), missing: Boolean(input.agent_id && !agent), ...(!agent && !input.agent_id ? { creation: null } : {}),
-    completion_notification: receipt(agent) };
+    completion_notification: receipt(agent, terminal) };
 }
 
 function workspaceAgents(input) {
