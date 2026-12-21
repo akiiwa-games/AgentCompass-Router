@@ -8,8 +8,8 @@ import pytest
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows ERROR_DIR_NOT_EMPTY')
-@pytest.mark.parametrize('nested, persistent', [(False, False), (True, False), (True, True)])
-def test_tempdir_retries_rmdir_but_never_sweeps_a_new_file(monkeypatch, nested, persistent):
+@pytest.mark.parametrize('nested, writer', [(False, None), (True, None), (True, 'inside'), (True, 'sibling')])
+def test_tempdir_retries_rmdir_but_never_sweeps_a_new_file(monkeypatch, nested, writer):
     # Create a real Windows 145 after enumeration. A whole-tree retry would erase a live writer's file.
     rmdir = os.rmdir
     attempts = []
@@ -22,12 +22,14 @@ def test_tempdir_retries_rmdir_but_never_sweeps_a_new_file(monkeypatch, nested, 
                 try:
                     return rmdir(path, **kwargs)
                 finally:
-                    if not persistent:
+                    if writer != 'inside':
                         late.unlink()
+                    if writer == 'sibling':
+                        (root / 'writer').touch()
         return rmdir(path, **kwargs)
 
     with tempfile.TemporaryDirectory() as parent, monkeypatch.context() as patch:
-        with pytest.raises(OSError) if persistent else nullcontext() as failure:
+        with pytest.raises(OSError) if writer else nullcontext() as failure:
             with tempfile.TemporaryDirectory(dir=parent) as directory:
                 root = Path(directory)
                 target = root / 'nested' if nested else root
@@ -35,8 +37,12 @@ def test_tempdir_retries_rmdir_but_never_sweeps_a_new_file(monkeypatch, nested, 
                 late = target / 'writer'
                 (root / 'cache').touch()
                 patch.setattr(os, 'rmdir', busy)
-        if persistent:
-            assert failure.value.winerror == 145 and late.exists()
+        if writer:
+            blocked = root if writer == 'sibling' else target
+            assert failure.value.winerror == 145 and Path(failure.value.filename) == blocked
+            assert (blocked / 'writer').exists()
             assert 1 < len(attempts) <= 6
+            if writer == 'sibling':
+                assert not target.exists()
         else:
             assert len(attempts) == 2 and not root.exists()
