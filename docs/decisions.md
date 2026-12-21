@@ -26,3 +26,4 @@
 - **2026-12-16 · codex-credit-routing · Codex/Pi 订阅 0% 但有 credit 时怎么放行？**：点名与续用直接放行，自动路由仅作兜底（分类器仍跳过） <!-- kd:d-8bb9be29ba -->
 - **2026-12-17 · gemini-web-code-audit · gemini-web 在代码审查中的定位怎么定？**：后续确认 Gemini Task 使用 Neon (high)，按 Gemini 4 Neon 的 high 档计分。 <!-- kd:d-7ab72126c3 -->
 - **2026-12-20 · quota-economy-formula · 额度经济公式怎么改，才让经济分真正起判定作用？**：未选预设选项，本人原话：可以整体方案改成一个额度健康曲线，和扣分相乘。 <!-- kd:d-be893564ab -->
+- **2026-12-21 · release-0.7.22-tag-s23 · v0.7.22 标签流水线 S23 失败，怎么继续发版？**：仅重跑 v0.7.22 失败 job 完成发版，随后在 main 补修 S13 与立即取消窗口 <!-- kd:d-56713f19f1 -->
