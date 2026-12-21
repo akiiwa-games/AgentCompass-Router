@@ -157,8 +157,12 @@ class RouterGateHookTests(unittest.TestCase):
         and the deny says which account and windows are recorded and the command that clears the record."""
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {'ROUTER_STATE_DIR': directory}):
             exhaustion = gate.router_module('quota_exhaustion')
+            # The latch reads its own clock. Keep it at the gate's T0 and give each independent
+            # deny a fresh store: clear() rejects a replay at the same timestamp as the clear.
+            clock = self.enterContext(mock.patch.object(exhaustion, 'datetime', wraps=dt.datetime))
+            clock.now.return_value = T0
             missing = Path(directory) / 'missing.json'
-            exhaustion.record('lab-acct', 'Individual quota reached', windows=['five_hour', 'weekly'])
+            self.assertTrue(exhaustion.record('lab-acct', 'Individual quota reached', windows=['five_hour', 'weekly']))
             text = gate.check_account_quota_exhausted('lab-acct', missing, T0, windows=['weekly', 'monthly'])
             clear = f"{gate.router_module('provider_retry').CLEAR_COMMAND} lab-acct"    # the one clear of every lock
             self.assertIn(clear, text)
@@ -173,14 +177,14 @@ class RouterGateHookTests(unittest.TestCase):
             self.assertEqual(exhaustion.ends('lab-acct'), (exhaustion.due_at(row), False))
             self.assertIn(exhaustion.end_text('lab-acct'), said)       # the one sentence of when the latch ends
             self.assertIn('newer successful usage reading', said)
-            exhaustion.clear('lab-acct')
-            exhaustion.record('lab-acct', 'Usage limit reached. It resets at 15:00 UTC', windows=['weekly'])
+            exhaustion.store_path().unlink()
+            self.assertTrue(exhaustion.record('lab-acct', 'Usage limit reached. It resets at 15:00 UTC', windows=['weekly']))
             row = exhaustion._read(exhaustion.store_path())['accounts']['lab-acct']
             text = gate.check_account_quota_exhausted('lab-acct', missing, T0, windows=['weekly'])
             self.assertEqual(exhaustion.ends('lab-acct'), (exhaustion.stated_reset_of(row), True))
             self.assertIn(exhaustion.end_text('lab-acct'), text)
-            exhaustion.clear('lab-acct')
-            exhaustion.record('lab-acct', 'Individual quota reached')
+            exhaustion.store_path().unlink()
+            self.assertTrue(exhaustion.record('lab-acct', 'Individual quota reached'))
             text = gate.check_account_quota_exhausted('lab-acct', missing, T0, windows=['weekly'])
             self.assertIn('every window of lab-acct', text)
 

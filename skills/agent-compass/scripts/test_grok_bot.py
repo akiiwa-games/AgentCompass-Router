@@ -679,7 +679,15 @@ with patch.object(runner, 'submit', side_effect=accept), patch.object(
         auto_result = json.loads(proc.stdout)
         self.assertEqual(auto_result['route']['choice'], 'none')
         self.assertNotIn('mocked_send', proc.stdout)
-        for incompatible in (['--file', str(brief)], ['--apply-to', str(self.root)],
+        # roll.build_task rejects an orphan --apply-to before routing, not as an unlaunched route.
+        proc = subprocess.run(automatic + ['--apply-to', str(self.root)], capture_output=True, text=True,
+                              encoding='utf-8', env=env, timeout=30)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        error = json.loads(proc.stdout)
+        self.assertEqual(error['status'], 'error')
+        self.assertIn('--apply-to requires at least one --file', error['cause'])
+        self.assertNotIn('mocked_send', proc.stdout)
+        for incompatible in (['--file', str(brief)], ['--file', str(brief), '--apply-to', str(self.root)],
                              ['--local-only', 'local git repository and pytest environment']):
             with self.subTest(incompatible=incompatible):
                 proc = subprocess.run(automatic + incompatible, capture_output=True, text=True,
