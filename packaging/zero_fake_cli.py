@@ -73,6 +73,21 @@ def store_error(error: dict) -> None:
         conn.close()
 
 
+def start_ticks():
+    """Our own Windows creation FILETIME, independent of record publication and any simulated clock."""
+    if os.name != 'nt':
+        return None
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if kernel.GetProcessTimes(kernel.GetCurrentProcess(), *(ctypes.byref(t) for t in times)):
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    return None
+
+
 def main() -> int:
     if "--json-schema" in sys.argv or "--output-schema" in sys.argv:
         if os.environ.get("FIXTURE_SCORER") == "1":
@@ -104,7 +119,8 @@ def main() -> int:
     agent_id = os.environ.get("FIXTURE_AGENT_ID")
     record = {
         "cli": name, "pid": os.getpid(), "argv": sys.argv[1:], "cwd": os.getcwd(), "scenario": scenario,
-        "started": time.time(), "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(), "prompt_chars": len(prompt),
+        "started": time.time(), "start_ticks": start_ticks(),
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(), "prompt_chars": len(prompt),
         "prompt_has_contract": "Worker final report" in prompt or "worker-communication" in prompt.lower(),
         "told_a_watcher_reports": "本派发有完成监视" in prompt,
         "prompt_head": prompt[:400],
