@@ -666,8 +666,8 @@ def python(script, *argv):
 
 _INJECTED_FOOTER_RE = re.compile(
     r'\n+---\n+(?:# Worker(?:-to-parent communication contract| 通信与汇报契约)\b[\s\S]*|'
-    r'## Output file \(required by `--output`\)\b[\s\S]*|'
-    r'## Reference repositories \(read-only, from `--ref-workspace`\)\b[\s\S]*|'
+    r'## Output file \(required by `--output`\)\n[\s\S]*|'
+    r'## Reference repositories \(read-only, from `--ref-workspace`\)\n[\s\S]*|'
     r'Parent session agent ID: `[^`\n]+`\.\s*(?:Parent host:[^\n]*\n?)?)\Z'
 )
 
@@ -2687,6 +2687,8 @@ def _run(args, judge):
     said = []
     task = build_task(args, text, parent, said)
     task.update(parent_host=parent_host, parent_address=parent_address)
+    if output_path:
+        task['output_path'] = output_path
     host_session = harness_session(parent) if parent else ''
     if host_session:
         task['host_session_id'] = host_session
@@ -2725,6 +2727,13 @@ def _run(args, judge):
             if not getattr(args, 'new_worker', False) and (row['parent_id'], row['task_id']) == (parent, task['task_id']):
                 current_id = registry.current_attempt(row['dispatch_id'])
                 current_row = row if current_id == row['dispatch_id'] else registry.inspect(current_id)
+                active_output = current_row.get('output_path')
+                if output_path and (not active_output or Path(output_path) != Path(active_output)):
+                    return dict(stage='roll', parent_id=parent, launched=False, dispatch_mode='paseo',
+                                caller_action='check_error', error='active_output_conflict',
+                                next=(f"Active dispatch {current_id} has a different or no recorded --output target. "
+                                      f"It was not changed to {output_path}. No new worker was launched. "
+                                      'Omit --output to observe the existing dispatch.')), 1
                 fb = row.get('fallback') or {}
                 retry_at = fb.get('retry_at') if fb.get('state') == 'retrying' else None
                 watch_row = registry.inspect(fb['retry_of']) if retry_at and fb.get('retry_of') else current_row
@@ -2754,6 +2763,7 @@ def _run(args, judge):
                 return dict(stage='roll', parent_id=parent, launched=None, dispatch_mode='paseo',
                             caller_action='wait_for_notification' if watched else 'run_next_argv',
                             **({'retry_at': retry_at} if retry_at else {}),
+                            **({'output_path': active_output} if active_output else {}),
                             worker=dict(pub, continuation_argv=argv),
                             next=pub['next_action']), 0
         excluded = set(getattr(args, '_exclude_agents', None) or ())

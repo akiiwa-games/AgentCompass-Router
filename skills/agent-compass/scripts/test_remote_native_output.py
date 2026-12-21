@@ -423,6 +423,12 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
 
 
 class LocalOutputContractTests(unittest.TestCase):
+    def test_resume_replaces_the_previous_output_and_references(self):
+        for old in ({'output_path': 'old.md'}, {'ref_workspaces': ['old-repo']}):
+            prompt = roll.prepare_resume_prompt('body', 'p', **old)
+            again = roll.prepare_resume_prompt(prompt, 'p', output_path='new.md', ref_workspaces=['new-repo'])
+            self.assertEqual(again, roll.prepare_resume_prompt('body', 'p', output_path='new.md', ref_workspaces=['new-repo']))
+
     def test_local_worker_prompt_includes_output_contract_once(self):
         out_path = str(Path('D:/work/_tmp/local/report.md'))
         prompt, _ = roll.prepare_worker_prompt('Inspect module', 'parent-1', 'paseo', 'parent-1', watched=True, output_path=out_path)

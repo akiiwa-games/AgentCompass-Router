@@ -1701,7 +1701,7 @@ export function normalizeProviderModels(models) {
   return out;
 }
 
-export async function execute(client, input, notify = ensureNotification, emitObservation) {
+export async function execute(client, input, notify = ensureNotification, emitObservation, credential = {}) {
   if (input.operation === 'create') {
     const r = input.request;
     if (typeof input.parent_id !== 'string' || !input.parent_id.trim() || input.parent_id === 'top-level')
@@ -1868,7 +1868,7 @@ export async function execute(client, input, notify = ensureNotification, emitOb
           catch { return {ok: false, sent: true, error: 'resume_outcome_uncertain_reconcile_by_agent', completion_notification}; }
         }
         stopWatcher(input, 'host_resume_failed');
-        return {ok: false, sent: false, error: 'host_resume_failed', condition: hostFailureClass(error, true),
+        return {ok: false, sent: false, error: 'host_resume_failed', condition: hostFailureClass(error, true, credential),
           completion_notification: {...completion_notification, status: 'creation_failed'}};
       }
       return {ok: false, sent: true, error: 'resume_outcome_uncertain_reconcile_by_agent', completion_notification};
@@ -1969,7 +1969,7 @@ export async function execute(client, input, notify = ensureNotification, emitOb
       try {
         reply = await execute(client, request, notify);
       } catch (error) {
-        reply = hostFailure(error, true, request);
+        reply = hostFailure(error, true, request, credential);
       }
       if (emitObservation) emitObservation({observations: {[dispatch_id]: reply}});
       else observations[dispatch_id] = reply;
@@ -2122,6 +2122,10 @@ function isLiveStampedProcess(record) {
   catch (error) { return error?.code === 'EPERM'; }
 }
 
+function localDaemonHome() {
+  return process.env.PASEO_HOME || path.join(os.homedir(), '.paseo');
+}
+
 function resolveLocalDaemonEndpoint(home) {
   const lock = parsePidLock(readJsonObject(path.join(home, 'paseo.pid')));
   if (lock && isLiveStampedProcess(lock)) {
@@ -2172,7 +2176,7 @@ export async function createClient(credential = {}) {
   }
   const {DaemonClient} = await import(pathToFileURL(daemonClientModule).href);
   // Local credential / owner IPC stays inside the adapter. No remote URL/credential forwarding.
-  const home = process.env.PASEO_HOME ?? path.join(os.homedir(), '.paseo');
+  const home = localDaemonHome();
   const {ownerEndpoint, listen} = resolveLocalDaemonEndpoint(home);
   if (ownerEndpoint) {
     credential.ownerIpc = true;
@@ -2219,20 +2223,20 @@ export async function createClient(credential = {}) {
 // The vocabulary per code. The Python side holds what each token means and what to do about it
 // (dispatch_flow.HOST_CONDITIONS, dispatch_registry.WORKER_STATES); its test reads this constant, so a token added
 // here without a row there fails.
-const REQUEST_CONDITIONS = ['timeout', 'connection_lost', 'daemon_error', 'invalid_response', 'authentication', 'bridge_error'];
+const REQUEST_CONDITIONS = ['timeout', 'connection_lost', 'daemon_error', 'invalid_response', 'authentication', 'owner_authentication', 'bridge_error'];
 export const CONDITIONS = Object.freeze({
   // the first that holds, in this order
   worker_not_idle: ['running', 'initializing', 'error', 'provider_unavailable', 'permission_pending'],
   worker_not_found: ['absent', 'archived'],
   // the daemon was never connected
-  host_connection_failed: ['refused', 'timeout', 'authentication', 'credential_unreadable', 'rejected', 'unreachable', 'bridge_error'],
+  host_connection_failed: ['refused', 'timeout', 'authentication', 'owner_authentication', 'credential_unreadable', 'rejected', 'unreachable', 'bridge_error'],
   // connected, then a request failed
   host_request_failed: REQUEST_CONDITIONS,
   host_resume_failed: REQUEST_CONDITIONS,
 });
 export function hostFailureClass(error, connected, credential = {}) {
   const message = typeof error?.message === 'string' ? error.message : '';
-  if (error?.name === 'DaemonAuthenticationError') return 'authentication';
+  if (error?.name === 'DaemonAuthenticationError') return credential.ownerIpc ? 'owner_authentication' : 'authentication';
   // The bridge's own code threw (a refused input, a record it cannot read): nothing reached the daemon.
   if (error instanceof BridgeError) return 'bridge_error';
   if (!connected) {
@@ -2279,6 +2283,15 @@ export function hostFailure(error, connected, input, credential = {}) {
 }
 
 async function main() {
+  if (process.argv[2] === '--probe-local') {
+    // Reachability only, bounded by the Python caller. Never load the SDK or read a credential for a probe.
+    const {ownerEndpoint, listen} = resolveLocalDaemonEndpoint(localDaemonHome());
+    const tcp = listen && new URL(`ws://${listen}`);
+    const socket = net.connect(ownerEndpoint || {host: tcp.hostname.replace(/^\[|\]$/g, ''), port: Number(tcp.port || 80)});
+    socket.once('error', () => { process.exitCode = 1; });
+    socket.once('connect', () => socket.destroy());
+    return;
+  }
   if (process.argv[2] === '--watch-followup') return watchFollowup(...process.argv.slice(3, 7));
   if (process.argv[2] === '--watch') return watch(process.argv[3], process.argv[4], process.argv[5], process.argv[6]);
   if (process.argv[2] === '--ensure-watch') {
@@ -2301,9 +2314,9 @@ async function main() {
     await client.connect();
     connected = true;
     if (input.operation === 'observe_failed') {
-      await execute(client, input, ensureNotification, record => console.log(JSON.stringify(record)));
+      await execute(client, input, ensureNotification, record => console.log(JSON.stringify(record)), credential);
     } else {
-      console.log(JSON.stringify(await execute(client, input)));
+      console.log(JSON.stringify(await execute(client, input, ensureNotification, undefined, credential)));
     }
   } catch (error) {
     if (!client && !(error instanceof BridgeError)) throw error;

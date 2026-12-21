@@ -2160,6 +2160,22 @@ class RollTests(unittest.TestCase):
         self.assertFalse(any(part.endswith('.py') for part in again['worker']['continuation_argv']))
         self.assertEqual(again['status'], 'pending')
 
+    def test_pending_output_conflict_does_not_relaunch_or_change_the_contract(self):
+        decision = dict(stage='plan', selected_bundle=self.bundle, choice=self.bundle['bundle_id'], decision={'action': 'start'})
+        target = self.root / 'old.md'
+        def answer(request):
+            return {'ok': True, 'agent': started(request) if request['operation'] == 'create' else None}
+
+        with patch.object(flow, 'host_call', side_effect=answer) as host:
+            (first, _), _ = self.roll(decision, output=str(target))
+            (conflict, code), seen = self.roll(decision, output=str(self.root / 'new.md'), verbose=False)
+            (same, _), _ = self.roll(decision, output=str(target))
+        self.assertEqual((code, conflict.get('cause')), (1, 'active_output_conflict'))
+        self.assertIn('--output', conflict['next_action'])
+        self.assertEqual((same['status'], same['output_path']), ('pending', str(target.resolve())))
+        self.assertEqual(first['worker']['dispatch_id'], same['worker']['dispatch_id'])
+        self.assertEqual((seen, sum(c.args[0]['operation'] == 'create' for c in host.call_args_list)), ({}, 1))
+
     def test_compact_states_say_exactly_what_the_caller_must_do(self):
         import roll as roll_module
         bundle = {'provider': 'claude', 'account': 'a', 'model': 'm', 'effort': 'high', 'modeId': 'bypassPermissions'}
@@ -4004,6 +4020,26 @@ class WorkspaceWriterTests(unittest.TestCase):
         return registry.prepare(self.issue(task)['decision_id'], task, launch, self.usage,
                                 accounts=self.accounts, now=self.now, workspace=ws, **options)
 
+    def test_expired_native_writers_recheck_the_workspace_including_the_same_batch(self):
+        ws = self.ws_dir()
+
+        def handover(name, at):
+            row = registry.record_host_claim('native', {'decision_id': name}, dict(self.task, task_id=name),
+                                             self.bundle, workspace=ws, native_handover=True, native_tool='spawn_agent',
+                                             launch_fields={'model': 'fixture'}, now=at)
+            return ([row['dispatch_id']], name)
+
+        lapse = timedelta(seconds=registry.PREPARE_LEASE + 1)
+        a = handover('a', self.now - 2 * lapse)
+        b = handover('b', self.now - lapse)
+        self.assertIsNone(registry.claim_native_handovers([a, b], now=self.now))
+        self.assertEqual(registry.writers_at(ws, now=self.now), [])
+        claimed = registry.claim_native_handovers([b], now=self.now)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(registry.claim_native_handovers([b], now=self.now), claimed)
+        self.assertIsNone(registry.claim_native_handovers([a], now=self.now))
+        self.assertEqual([r['dispatch_id'] for r in registry.writers_at(ws, now=self.now)], b[0])
+
     def test_each_open_state_of_a_writer_holds_the_workspace_and_terminal_ones_do_not(self):
         first = self.prepare_in()
         for state in ('prepared', 'launching', 'launched', 'started'):
@@ -4176,16 +4212,28 @@ class WorkspaceWriterTests(unittest.TestCase):
         self.assertEqual((settled['state'], settled['events'][-1].get('reason')), ('completed', 'cli_process_exited'))
         self.assertEqual(registry.writers_at(ws, now=self.now + timedelta(seconds=1)), [])
 
-    def test_a_cli_worker_that_exits_failed_is_recorded_as_a_provider_failure(self):
-        # Rule: a CLI worker's non-zero exit, kept by cli_worker_exit, fails its claim and owes provider_retry the
-        # provider failure of its turn with what it printed (a code of 0 or none stays completed).
+    def test_cli_reply_and_usage_error_are_not_provider_evidence(self):
+        run = Path(self.ws_dir('run'))
+        (run / 'exit.json').write_bytes(b'{"code":2}')
+        (run / 'output.txt').write_bytes(b'API Error: 403 SYNTHETIC_BODY')
+        for diagnostic in (b'', b'usage: unknown option SYNTHETIC_INPUT'):
+            (run / 'stderr.txt').write_bytes(diagnostic)
+            row = {'dispatch_mode': 'cli', 'cli_run': str(run)}
+            registry.end_cli_worker(row, self.now)
+            self.assertNotIn('cli_failure', row)
+            self.assertNotIn('provider_failure_record', row.get('side_effects_due', []))
+            self.assertNotIn('SYNTHETIC', str(row))
+            self.assertEqual(flow.public(row)['exit_code'], 2)
+
+    def test_cli_provider_diagnostic_only_records_the_api_status(self):
+        # A provider diagnostic on stderr is evidence; its free text and the reply are not.
         import provider_retry
         ws, run = self.ws_dir('W'), Path(self.ws_dir('run'))
-        child = [sys.executable, '-I', '-c', "print('API Error: 403 payment is past due'); raise SystemExit(1)"]
-        with open(run / 'output.txt', 'wb') as out:
+        child = [sys.executable, '-I', '-c', "import sys; print('API Error: 403 payment is past due', file=sys.stderr); sys.exit(1)"]
+        with open(run / 'stderr.txt', 'wb') as err:
             worker = subprocess.Popen(
                 [sys.executable, '-I', str(Path(registry.__file__).with_name('cli_worker_exit.py')),
-                 str(run / 'exit.json'), *child], stdout=out)
+                 str(run / 'exit.json'), *child], stderr=err)
             worker.wait()
         claim = registry.record_host_claim('cli', {'decision_id': 'decision-denied'}, dict(self.task, task_id='denied'),
                                            {'bundle_id': 'fixture', 'account': 'acct', 'model': 'm'},
@@ -4198,7 +4246,8 @@ class WorkspaceWriterTests(unittest.TestCase):
         self.assertEqual((settled['state'], settled['events'][-1].get('reason')), ('failed', 'cli_process_failed'))
         failure = record.call_args.args[1]
         self.assertEqual(failure['failure_code'], provider_retry.TURN_FAILED_CODE)
-        self.assertIn('payment is past due', failure['provider_message'])
+        self.assertEqual(failure['provider_message'], 'API Error: 403')
+        self.assertNotIn('payment is past due', str(settled))
 
     def test_a_cli_worker_whose_wrapper_was_stopped_alone_holds_its_claim_until_it_ends(self):
         # Rule: a wrapper that ended without an exit code names its worker (worker.json); the claim is decided by that
@@ -4759,6 +4808,14 @@ class ModelLatchTests(unittest.TestCase):
         self.assertTrue(candidates)
         for candidate in candidates:
             self.assertTrue(any('next retry at' in e for e in candidate['excluded']), candidate)
+
+    def test_public_only_promises_exclusion_for_an_active_latch(self):
+        import model_latch
+        row = dict(state='create_failed', failure_code='model_not_found', bundle=self.bundle)
+        model_latch.record(self.bundle, row['failure_code'], at=self.now)
+        self.assertIn('routing excludes', flow.public(row, self.now)['next_action'])
+        with patch.dict(os.environ, ROUTER_MODEL_LATCH='off'):
+            self.assertNotIn('routing excludes', flow.public(row, self.now)['next_action'])
 
     def test_a_failure_without_a_model_code_latches_nothing(self):
         import model_latch

@@ -91,6 +91,17 @@ class PopenBreakawayTests(unittest.TestCase):
 
 
 class EndsChildrenRulesTests(unittest.TestCase):
+    def test_failed_job_query_cannot_promise_a_watcher(self):
+        import ctypes
+        with mock.patch.object(host_job.os, 'name', 'nt'), mock.patch.object(ctypes, 'WinDLL', create=True) as dll, \
+                mock.patch.object(host_job, 'ends_children', _REAL_ENDS_CHILDREN), \
+                mock.patch.object(dispatch_flow, 'tray_running', return_value=False):
+            dll.return_value.IsProcessInJob.return_value = 0
+            self.assertIs(host_job._own_limits(), host_job._UNREADABLE)
+            self.assertIsNone(dispatch_flow.notice_promised({'status': 'watching'}))
+            dll.return_value.IsProcessInJob.return_value = 1
+            self.assertIs(host_job._own_limits(), host_job._NO_JOB)
+
     def test_kill_without_breakaway_returns_true_without_probing(self):
         with mock.patch.object(host_job.os, 'name', 'nt'), \
                 mock.patch.object(host_job, '_own_limits', return_value=0x2000), \

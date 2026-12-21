@@ -987,6 +987,28 @@ class DispatchNoticeUnitTests(unittest.TestCase):
         with mock.patch.object(services.psutil, "Process", return_value=dead_proc):
             self.assertTrue(services.dispatch_notice_needed(now=now))
 
+    def test_owner_pipe_without_tcp_serves_explicit_parent_and_due_notices(self):
+        from multiprocessing.connection import Listener
+        from types import SimpleNamespace
+        import roll
+
+        now = datetime.now(timezone.utc)
+        (self.paseo_home / 'config.json').unlink()
+        seed_dispatch_row(self.db_path, base_paseo_row('owner', state='completed', now=now,
+                          end_notice={'state': 'due', 'message_id': registry.end_notice_message_id('owner')}))
+        self.write_receipt('owner', status='delivery_failed')
+        with mock.patch.dict(os.environ, PASEO_AGENT_ID=''), mock.patch.object(roll, 'can_launch_via_paseo', return_value=True), \
+                mock.patch.object(socket, 'create_connection', side_effect=ConnectionRefusedError):
+            for check in ('roll', 'tray'):
+                with Listener(family='AF_PIPE') as pipe:
+                    lock = dict(pid=os.getpid(), hostname='fixture', uid=0, startedAt=now.isoformat(),
+                                listen=None, ownerEndpoint=pipe.address)
+                    (self.paseo_home / 'paseo.pid').write_bytes(json.dumps(lock).encode())
+                    if check == 'roll':
+                        self.assertEqual(roll.paseo_choice('codex', 'paseo', SimpleNamespace(parent_id='p')), (True, None))
+                    else:
+                        self.assertIn(('owner', 'due_notice'), services.dispatch_notice_reasons(now=now))
+
     def test_rule5_stopped_paseo_daemon_starts_zero_passes_for_due_notices_and_watchers(self):
         now = datetime(2026, 11, 21, 12, 0, 0, tzinfo=timezone.utc)
         bridge = str(services.ROOT / "setup" / "paseo_dispatch_bridge.mjs")

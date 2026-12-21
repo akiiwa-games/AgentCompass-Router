@@ -1173,10 +1173,6 @@ def _sqlite_locked(exc: sqlite3.Error) -> bool:
     return isinstance(exc, sqlite3.OperationalError) and ("locked" in msg or "busy" in msg)
 
 
-def _paseo_daemon_configured() -> bool:
-    return "daemon" in _router("dispatch_flow").paseo_config()
-
-
 def _safe_dispatch_id(value: object) -> bool:
     return (
         isinstance(value, str)
@@ -1396,7 +1392,7 @@ def _local_dispatch_notice_reasons(now: datetime | None = None) -> frozenset[tup
         for did in needs["observe"]:
             if _watcher_restartable(did, state_dir):
                 reasons.add((str(did), "awaiting_fallback"))
-        if needs["due"] and _paseo_daemon_configured():
+        if needs["due"] and _router("dispatch_flow").paseo_configured():
             for did in needs["due"]:
                 parent_id = (by_id.get(did) or {}).get("parent_id")
                 if _readable_receipt(did, state_dir, parent_id=parent_id) is not None:
