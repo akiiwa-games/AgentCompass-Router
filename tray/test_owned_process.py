@@ -5,6 +5,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -44,6 +45,24 @@ def wait_for(path: Path, seconds: float = 10) -> str:
     raise AssertionError(f"{path} was not written")
 
 
+class DeadlinePasses:
+    """The clock owned_process reads. Its first `honest` readings are the real time; the next one first waits for `ready`
+    (the tree is in the state the test is about), and from then on the deadline has passed. How long the interpreters take
+    to start on a loaded machine therefore decides nothing."""
+
+    sleep = staticmethod(time.sleep)
+
+    def __init__(self, honest, ready):
+        self.honest, self.ready = honest, ready
+
+    def monotonic(self):
+        if self.honest:
+            self.honest -= 1
+            return time.monotonic()
+        self.ready()
+        return time.monotonic() + 3600
+
+
 class OwnedProcessTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="owned process ")    # a space in every path
@@ -70,9 +89,12 @@ class OwnedProcessTests(unittest.TestCase):
 
     def test_a_descendant_holding_the_output_after_its_parent_exits_cannot_outlive_the_timeout(self):
         started = time.monotonic()
-        with self.assertRaises(owned_process.OwnedTimeout) as caught:
-            self.run_child("orphan", timeout=3)
-        self.assertLess(time.monotonic() - started, 20)    # no pipe to wait on: the deadline, not the descendant, ends it
+        # Two honest readings: the start and the wait for the command itself, which so returns only when the parent has
+        # exited (and flushed its output). The deadline passes once the descendant runs too.
+        clock = DeadlinePasses(2, lambda: wait_for(self.folder / "marker.txt", 60))
+        with patch.object(owned_process, "time", clock), self.assertRaises(owned_process.OwnedTimeout) as caught:
+            self.run_child("orphan", timeout=600)
+        self.assertLess(time.monotonic() - started, 100)   # no pipe to wait on: it ends before the descendant's 120 s
         self.assertEqual(caught.exception.stdout, "parent exits")
         self.assertFalse(psutil.pid_exists(int(wait_for(self.folder / "marker.txt"))))
 
@@ -82,7 +104,9 @@ class OwnedProcessTests(unittest.TestCase):
         self.assertEqual((self.folder / "marker.txt").read_text(), "done")
 
     def test_timeout_terminates_the_parent_and_its_descendants_and_keeps_partial_output(self):
-        with self.assertRaises(owned_process.OwnedTimeout) as caught:
+        # One honest reading, the start: the deadline passes once the parent and its descendant both run.
+        clock = DeadlinePasses(1, lambda: [wait_for(self.folder / name, 60) for name in ("parent.txt", "marker.txt")])
+        with patch.object(owned_process, "time", clock), self.assertRaises(owned_process.OwnedTimeout) as caught:
             self.run_child("hang", timeout=3)
         parent = int((self.folder / "parent.txt").read_text())
         child = int(wait_for(self.folder / "marker.txt"))
