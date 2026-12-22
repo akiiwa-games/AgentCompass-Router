@@ -19,9 +19,9 @@
       <sub><b>Decision Compass · 决策罗盘</b> — 5-axis capability fit vs. runner-up</sub>
     </td>
     <td align="center" width="38%">
-      <img src="docs/quota-line.webp" width="320" alt="Quota Recovery Line holding back an over-line window and spending under-line quota in fast mode before reset">
+      <img src="docs/quota-line.webp" width="320" alt="Quota Recovery Line holding back an over-pace window and favoring an under-line window with lower pressure before reset">
       <br>
-      <sub><b>Quota Recovery Line · 额度恢复线</b> — spare over-pace windows, spend expiring surplus first</sub>
+      <sub><b>Quota Recovery Line · 额度恢复线</b> — spare over-pace windows, favor lower-pressure under-line quota</sub>
     </td>
   </tr>
 </table>
@@ -57,7 +57,7 @@ agentcompass roll --task "<what the worker should do>"
 | *"Design layout and motion for the showcase page"* | High **aesthetics** demand → selects a visually strong frontier route (e.g., `Claude Opus 5.5 xhigh`). |
 | *"Propose novel cross-domain mechanisms for the retry pipeline, read-only"* | High **creativity** (`creative_ideation`) + read-only scope → dispatches an ideation worker or advisor (e.g., `Gemini 4 Argon high`) without modifying files. |
 | *"Add `--timeout` to a Python CLI and run local `pytest`"* (`--demo`) | Routine **coding** + `local_only` → excludes remote `Dot` and `Codex Astra xhigh` (~85% of a weekly window), selecting target-meeting `Codex Sol medium` (~6% spend). |
-| *Claude is ahead of pace this week; Gemini resets in 2 hours* | Per-window **quota recovery line** → holds back the over-pace Claude window and spends Gemini's under-line surplus first at `0` quota cost (right-hand animation above). |
+| *Claude is ahead of pace this week; Gemini resets in 2 hours* | Per-window **quota pressure & recovery line** → holds back the over-pace Claude window and favors Gemini's under-line window, where lower remaining-time pressure and recovery-line slack keep quota cost low before reset (right-hand animation above). |
 
 ### How AgentCompass Differs from HTTP Proxy Routers
 
@@ -73,7 +73,7 @@ Most open-source AI routers (such as `claude-code-router`, `9router`, or `LiteLL
 ### Key Rules & Controls
 
 - **Calibrated capability fit, capped by demand level** — Scores healthy `model × effort × account` candidates across **creativity**, **coding**, **aesthetics**, and **tool operation** (`0–3`) on public-leaderboard standard scores; routine demands cap the fit at their target so routine tasks do not over-spend on frontier effort, while the hardest demands keep crediting ability up to the best measured model (single-thread work stays in the main session; multi-deliverable briefs return `split`).
-- **Per-window quota recovery line** — Each 5h / weekly window recovers linearly along its own reset clock: spend **under** the line is expiring surplus (`0` quota cost, used first); spend **over** the line borrows from the remainder of the period and raises quota cost (held back). Pre-reset demand from other work is projected solely from that window's current-period usage, never from past periods or task history. Full formulas live in [`docs/technical-reference.md`](docs/technical-reference.md#1-how-scoring--allocation-work).
+- **Per-window quota pressure & recovery line** — Each 5h / weekly window is priced smoothly by its current-period room, time remaining to reset, and the task's relative spend: windows **under** the recovery line face lower pressure (still non-zero, never free) and keep positive recovery-line slack for tie-breaking, while windows **over** the line face steeper pressure and are held back. Full formulas live in [`docs/technical-reference.md`](docs/technical-reference.md#1-how-scoring--allocation-work).
 - **Task profile from a small model** — The task text is sent to the configured scorer (the System-One classifier), which runs on your own subscription CLI or a configured API, and returns the task profile. Allocation is deterministic for a given profile.
 - **Explicit pins & offline preview** — Specify a model or effort in chat and `--model ... --effort ... --basis "<your words>"` passes straight through; `agentcompass plan --demo --dry-run` (or `--input examples/task.json --dry-run`) prints candidate scores and exclusion reasons offline.
 - **Spawn gate & context rotation** — An optional `PreToolUse` hook blocks sub-agent launches that bypass the router, and workers reaching `rotate_after_carried_tokens` (configurable in the tray) hand off via a structured brief rather than degrading through repeated compactions.
@@ -135,7 +135,7 @@ agentcompass roll --task "<交给子 Agent 的完整任务>"
 | *“设计展柜页面的布局与交互动效”* | 识别高**审美**需求 → 选用视觉长板的旗舰高档位（如 `Claude Opus 5.5 xhigh`）。 |
 | *“评估重试管线的优化方案，只读不改代码”* | 识别高**创意**（发散推演）与只读范围 → 派发分析见长的顾问（如 `Gemini 4 Argon high`），不修改工作区。 |
 | *“为 Python CLI 增加 `--timeout` 参数并运行本地 `pytest`”*（`--demo`） | 识别常规**编码** + `local_only` → 排除远端 `Dot` 及需占用约 85% 周额度的 `Codex Astra xhigh`，选择达标且仅占约 6% 额度的 `Codex Sol medium`（到标封顶）。 |
-| *Claude 本周消耗过快，而 Gemini 距周重置仅剩 2 小时* | 对照各窗口**额度恢复线** → 降权超速消耗的 Claude 窗口，将 Gemini 恢复线以下的临期余量按 `0` 额度成本优先使用（见页首右图）。 |
+| *Claude 本周消耗过快，而 Gemini 距周重置仅剩 2 小时* | 按各窗口**额度压力与恢复线** → 降权超速消耗的 Claude 窗口，优先选用恢复线以下、临近重置且压力更低的 Gemini 窗口（见页首右图）。 |
 
 ### 与 HTTP 代理路由器的区别
 
@@ -151,7 +151,7 @@ agentcompass roll --task "<交给子 Agent 的完整任务>"
 ### 关键规则与控制权
 
 - **公开榜单标准分，按需求档位封顶** — 按**创意、编码、审美、工具操作**四类需求（`0–3`）评估各健康 `模型 × 档位 × 账号` 的公开榜单校准分；常规需求（1、2 级）满足目标后不再加分，最难的 3 级需求继续计分到实测最强模型（单线任务留在主会话执行，多独立交付物退回拆分）。
-- **单窗口独立额度恢复线** — 每个 5h / 周窗口按各自重置时钟线性恢复：**线下**差额为重置前未用即作废的已恢复余量（计 `0` 成本，优先使用）；**线上**花费为向本期剩余时间预支（计入成本自动降权）。重置前其他任务的预计占用仅由该窗口本周期当前用量推算，不依赖历史周期或任务记录。完整公式见 [`docs/technical-reference.md`](docs/technical-reference.md#1-how-scoring--allocation-work)。
+- **单窗口独立额度压力与恢复线** — 每个 5h / 周窗口按本周期余量、距重置剩余时间与本次任务相对消耗连续计价：处于**恢复线以下**的窗口压力更低（并非免费），且保留正松弛度参与同分优先排序；**超出恢复线**的窗口压力陡升，自动降权。完整公式见 [`docs/technical-reference.md`](docs/technical-reference.md#1-how-scoring--allocation-work)。
 - **任务画像来自小模型** — 任务文本会发送给已配置的打分器（System-One 分类器）；它运行在你自己的订阅 CLI 或已配置的 API 上，返回任务画像。给定画像后，分配结果是确定的。
 - **点名透传与离线预览** — 对话中指定模型或档位时，`--model ... --effort ... --basis "<原话>"` 原样透传；`agentcompass plan --demo --dry-run`（或 `--input examples/task.json --dry-run`）可离线查看候选得分与排除原因。
 - **派工门禁与上下文轮换** — 可选 `PreToolUse` 门禁拦截未经路由器的子 Agent 启动；worker 累计上下文达到 `rotate_after_carried_tokens`（可在托盘配置）时附带交接摘要轮换新实例，避免多轮压缩导致上下文退化。

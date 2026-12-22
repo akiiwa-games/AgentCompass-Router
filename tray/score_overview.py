@@ -88,8 +88,9 @@ def _levels(targets: dict, category: str, facet: str) -> dict:
 
 
 def level3_cap(targets: dict, category: str, facet: str) -> dict | None:
-    """The level-3 cap the fit reads for this facet's category (axis_scores.five_axis_targets): the category's ceiling,
-    and for per-facet categories (`aesthetics`, `tool_operation`) the ceiling of this facet when level 3 asks for it."""
+    """The frozen calibration panel's level-3 cap the fit reads for this facet's category (axis_scores.five_axis_targets):
+    the category's ceiling, and for per-facet categories (`aesthetics`, `tool_operation`) the ceiling of this facet when
+    level 3 asks for it."""
     level3 = (((targets.get(category) or {}).get("levels") or {}).get("3")) or {}
     if "by_facet" in level3:
         return ((level3.get("by_facet") or {}).get(facet) or {}).get("ceiling")
@@ -174,11 +175,11 @@ def targets_tip(facet: dict) -> str:
             for lv, (value, statistic) in facet["targets"].items()]
     cap = facet.get("cap") or {}
     if _number(cap.get("value")):
-        rows.append(_tr("等级 3 上限（契合度读取）：{0}（{1}）；等级 1、2 封顶在目标").format(
+        rows.append(_tr("等级 3 上限（冻结校准面板，契合度读取）：{0}（{1}）；等级 1、2 封顶在目标").format(
             f"{cap['value']:+.4f}", cap.get("model") or "—"))
     best = facet.get("facet_best") or {}
     if _number(best.get("value")):
-        rows.append(_tr("本分项最高实测：{0}（{1}）").format(f"{best['value']:+.4f}", best.get("model") or "—"))
+        rows.append(_tr("冻结校准面板本分项最高实测：{0}（{1}）").format(f"{best['value']:+.4f}", best.get("model") or "—"))
     return "\n".join([z_targets_note(), *rows])
 
 

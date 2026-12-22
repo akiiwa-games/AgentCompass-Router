@@ -18,8 +18,9 @@ Designed the pstack way (behavior over implementation, prove it works from packa
       F07  Stranger account topologies + setup/discovery/uninstall home parity (only Claude; only Codex; Magpie Claude; agy installed not signed in; no Paseo; Paseo provider with extends chain & custom CLAUDE_CONFIG_DIR)
       F08  Tray settings, account cards, credit balances, usage-float standalone & hosted rows and masked member hover
       F09  Real machine untouched & no background process left behind
-      F10  First-scan defaults, metered fallback, explicit-only unbilled access, pool reset and task-adjusted pressure;
-           each check is also shown to fail once against broken data in the throwaway profile
+      F10  First-scan defaults, metered fallback, explicit-only unbilled access, pool reset, D × P task-adjusted
+           pressure, and installed Claude 5.6 artifacts; each check is also shown to fail once against broken data in
+           the throwaway profile
       F11  Oh My Pi OAuth subscription logins (agent.db): shared quota with the native account, omp-only accounts,
            metered API keys, disabled/corrupt/locked credentials; each check is also shown to fail once
       F12  Tray version display, one-click self-update (old wheel upgraded to locally built wheel in a foreign profile,
@@ -2067,8 +2068,9 @@ def verify_f10_evidence_calibrated_routing(ctx: dict):
         "F10 routing evidence and task-adjusted quota pressure",
         "From the installed wheel in a foreign profile (Magpie Claude pool of two + Codex): first-scan checkboxes follow "
         "public data superseded; metered accounts are a last resort and never-billed accounts explicit selection only; the "
-        "pool resets at the later member reset; cost reflects health, burn and resets. Each check uses broken data too and "
-        "must fail there.",
+        "pool resets at the later member reset; cost follows D × P task-adjusted pressure across burns and resets; "
+        "installed artifacts expose claude-opus-5-6 and claude-sonnet-5-6 with canonical IDs, claude/pi 5 efforts, "
+        "measured/estimated statuses and Fast unsupported. Each check uses broken data too and must fail there.",
     )
     box.claude.mkdir(parents=True, exist_ok=True)
     (box.claude / "settings.json").write_text(json.dumps({"env": {
@@ -2118,7 +2120,7 @@ def verify_f10_evidence_calibrated_routing(ctx: dict):
         op.check(f"(failure shown) {name}: fails with its data broken", bool(broken) and not broken.get("ok"),
                  broken.get("detail"))
     op.check("the probe ran every F10 check",
-             len(results["intact"]) >= 4 and set(results["intact"]) == set(results["broken"]), sorted(results["intact"]))
+             len(results["intact"]) >= 5 and set(results["intact"]) == set(results["broken"]), sorted(results["intact"]))
 
 
 # ---------------------------------------------------------------------------------------------------------------------

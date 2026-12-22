@@ -117,13 +117,14 @@
     },
     {
       "id": "F10",
-      "name": "Routing evidence and quota health × relative task burn",
+      "name": "Routing evidence, D × P quota pressure & Claude 5.6 artifacts",
       "harness": "packaging/foreign_machine_check.py::verify_f10_evidence_calibrated_routing (probe: packaging/f10_evidence_probe.py)",
       "behaviors": [
         "On a first scan a model public data lists in `superseded` (an older Haiku beside Haiku 5.5) is discovered unchecked and its successor checked",
         "Metered accounts are a last resort (excluded while a subscription can take the work, eligible otherwise) and never-billed accounts are explicit selection only",
-        "The pool resets at its members' later reset; quota cost rises as room falls or burn rises and follows health times relative burn",
+        "The pool resets at its members' later reset; quota cost follows D × P (task-adjusted squared pressure) and rises as room falls or burn rises",
         "A reset splits the task between current and fresh window pressure without counting its burn twice",
+        "Installed reference artifacts expose claude-opus-5-6 and claude-sonnet-5-6 with canonical IDs, five claude/pi efforts (low/medium/high/xhigh/max), measured execution and responsiveness with estimated remaining facets and category statuses, and Fast mode unsupported",
         "Every check above is run once more against data broken inside the throwaway profile and must fail there"
       ]
     },
