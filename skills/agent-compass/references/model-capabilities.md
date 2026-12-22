@@ -21,9 +21,11 @@ Route order and plan capacity ship as calibrated public defaults; plan capacity 
 | `claude-opus-4-8` | -0.20 | -1.32 | -2.19~ | -2.40 | -0.77~ | 25.245 | yes |
 | `claude-opus-5` | -0.14 | -1.29 | -1.31~ | -1.01 | -0.56 | 25.245 | yes |
 | `claude-opus-5-5` | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 29.4 | yes |
+| `claude-opus-5-6` | 0.00 | 0.00~ | 0.00~ | 0.00~ | 0.00~ | 29.4 | yes |
 | `claude-sonnet-4-6` | -0.28 | -1.91 | -3.14~ | -2.49 | -1.08~ | 23.559 | yes |
 | `claude-sonnet-5` | -0.38 | -2.33 | -2.14 | -2.23 | -2.00~ | 15.706 | yes |
 | `claude-sonnet-5-5` | -0.04 | -2.14 | -0.89 | -0.59 | -1.69 | 20.25 | yes |
+| `claude-sonnet-5-6` | -0.04 | -2.14~ | -0.64~ | -0.59~ | -1.69~ | 20.25 | yes |
 | `codestral-2508` | -0.70 | -4.85~ | -4.66~ | -4.67 | -4.66~ | 1.286 | no |
 | `deepseek-v4-flash` | -0.58 | -3.05 | -2.75~ | -2.64 | -2.87~ | 1.544 | no |
 | `deepseek-v4-flash-promo` | -0.58 | -3.05~ | -2.75~ | -2.64~ | -2.87~ | - | unknown |
