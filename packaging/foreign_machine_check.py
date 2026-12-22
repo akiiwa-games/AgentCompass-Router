@@ -18,7 +18,7 @@ Designed the pstack way (behavior over implementation, prove it works from packa
       F07  Stranger account topologies + setup/discovery/uninstall home parity (only Claude; only Codex; Magpie Claude; agy installed not signed in; no Paseo; Paseo provider with extends chain & custom CLAUDE_CONFIG_DIR)
       F08  Tray settings, account cards, credit balances, usage-float standalone & hosted rows and masked member hover
       F09  Real machine untouched & no background process left behind
-      F10  First-scan defaults, metered fallback, explicit-only unbilled access, pool reset and health × task burn;
+      F10  First-scan defaults, metered fallback, explicit-only unbilled access, pool reset and task-adjusted pressure;
            each check is also shown to fail once against broken data in the throwaway profile
       F11  Oh My Pi OAuth subscription logins (agent.db): shared quota with the native account, omp-only accounts,
            metered API keys, disabled/corrupt/locked credentials; each check is also shown to fail once
@@ -2056,7 +2056,7 @@ print(json.dumps({{
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# F10: Routing evidence and quota health × relative task burn
+# F10: Routing evidence and task-adjusted quota pressure
 
 
 def verify_f10_evidence_calibrated_routing(ctx: dict):
@@ -2064,7 +2064,7 @@ def verify_f10_evidence_calibrated_routing(ctx: dict):
     fx: ForeignFixtureServer = ctx["fixture"]
     box = make_profile(ctx, "f10-evidence-routing")
     op = run.operation(
-        "F10 routing evidence and quota health × relative task burn",
+        "F10 routing evidence and task-adjusted quota pressure",
         "From the installed wheel in a foreign profile (Magpie Claude pool of two + Codex): first-scan checkboxes follow "
         "public data superseded; metered accounts are a last resort and never-billed accounts explicit selection only; the "
         "pool resets at the later member reset; cost reflects health, burn and resets. Each check uses broken data too and "

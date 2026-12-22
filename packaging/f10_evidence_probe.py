@@ -142,16 +142,16 @@ def cost(taken, draw, duration):
 
 
 time_share, room = left / period, 1 - used / capacity
-pressure = (time_share / (time_share + room)) ** 2
-burn = spend / (spend + reference)
+scale = math.sqrt(spend / reference)
+pressure = (time_share * scale / (room + time_share * scale)) ** 2
 base = cost(used, spend, left)
-check('health times relative burn prices a task; less room or more burn increases cost',
-      math.isclose(base, step * pressure * burn)
+check('task-adjusted pressure prices a task; less room or more burn increases cost',
+      math.isclose(base, step * pressure)
       and base < cost(used + 5, spend, left) and base < cost(used, spend + (0 if BROKEN else 1), left))
 duration = 3 * left
 first = left / duration
-fresh = (1 / (1 + 1)) ** 2
-check('a reset weights the current and fresh pressure by duration without counting burn twice',
-      math.isclose(cost(used, spend, left if BROKEN else duration), step * (first * pressure + (1 - first) * fresh) * burn))
+fresh = (scale / (1 + scale)) ** 2
+check('a reset weights current and fresh task-adjusted pressure by duration',
+      math.isclose(cost(used, spend, left if BROKEN else duration), step * (first * pressure + (1 - first) * fresh)))
 
 OUT.write_text(json.dumps(checks, indent=1, default=str), encoding="utf-8")

@@ -1,4 +1,4 @@
-"""Quota economy: window health × relative task burn on the same demand step as continuity."""
+"""Quota economy: task-adjusted pressure on the same demand step as continuity."""
 
 import math
 
@@ -113,15 +113,14 @@ def five_axis_window_recovery(state, cap_usd):
 
 
 def health_factor(time_left, room):
-    """Convex pressure in used share at a fixed time: square the time share of (time + quota) left.
-    Both inputs are fractions, not hours or money. A spent window waiting for renewal is exhausted."""
+    """Squared pressure for a clock (actual or task-adjusted) and remaining quota, both dimensionless."""
     return (time_left / (time_left + room)) ** 2 if room > 0 else 1.0
 
 
 def five_axis_pace_cost(rec, spend_usd, task_hours, step_sd, *, reference_spend, start_offset_hours=0.0,
                         share=1.0):
-    """Price the whole task at this member's health (d-be893564ab). Only the physical draw uses
-    `share`. The burn factor is common to the window. Clock and draw diagnostics retain their units."""
+    """Scale each segment's clock by sqrt(S/S0) before computing pressure (d-798d68faa6).
+    Only the physical draw uses `share`. The unscaled clock still drives health and pace diagnostics."""
     if reference_spend <= 0:
         raise ValueError('Quota pricing requires a positive reference spend.')
     spend = max(0.0, spend_usd)
@@ -133,25 +132,39 @@ def five_axis_pace_cost(rec, spend_usd, task_hours, step_sd, *, reference_spend,
     # Non-resetting balances have no expiry discount. A rolling seat consumes one count instantly.
     left = min(period, max(0.0, rec['reset_hours'] - delay)) if period else None
     time_left = left / period if period else 1.0
-    pressure = health_factor(time_left, 1 - used)
+    room = 1 - used
+    first = 1.0
     slack = 1 - time_left - used
     before = draw
     if period and hours > left:
-        # Uniform burn: both S and S0 split in the same proportion. Every later segment starts
-        # with full quota and a full period, so even many resets need only a single weighted term.
+        # Uniform burn splits S and S0 in the same proportion; every later segment starts fresh.
         first = left / hours
         before = draw * first
-        pressure = pressure * first + health_factor(1.0, 1.0) * (1 - first)
         tail = (hours - left) % period or period
         end_used = draw * (tail / hours) / rec['capacity_usd']
         end_elapsed = tail / period
     else:
         end_used = used + draw / rec['capacity_usd']
         end_elapsed = 1 - time_left + hours / period if period else 0.0
-    burn = spend / (spend + reference_spend)
+
+    def pressure(scale):
+        return (first * health_factor(time_left * scale, room)
+                + (1 - first) * health_factor(scale, 1.0))
+
+    ratio = spend / reference_spend
+    effective = pressure(math.sqrt(ratio)) if spend else 0.0
+    cost = step_sd * effective
+    if spend:
+        price = cost / spend
+    elif first and not room:
+        price = None  # no room to quote, even for the overview's zero-demand probe
+    else:
+        # Limit of Q/S at zero draw, averaged over the same current and fresh segments.
+        slope = (time_left / room) ** 2 if room else 0.0
+        price = step_sd * (first * slope + (1 - first)) / reference_spend
     return {
-        'health_factor': pressure, 'burn_factor': burn,
-        'cost': step_sd * pressure * burn, 'quota_price': step_sd * pressure / (spend + reference_spend),
+        'health_factor': pressure(1.0), 'spend_ratio': ratio, 'effective_pressure': effective,
+        'cost': cost, 'quota_price': price,
         'pace_slack': slack, 'over_start': max(0.0, -slack),
         'over_end': max(0.0, min(1.0, end_used) - end_elapsed),
         'spend_before': before, 'spend_after': draw - before,
@@ -210,8 +223,7 @@ class FiveAxisEconomy:
         return [(m, five_axis_window_recovery(m, cap), shares.get(id(m), 0.0)) for m in serving]
 
     def price_window(self, wid, recs, spend, hours, offset=0.0):
-        """By construction H is independent of spend and B is strictly increasing. Averaging by
-        actual draw instead would dilute the most depleted members as the requested amount grows."""
+        """Average each member's task-adjusted pressure, not the clocks or physical draw shares."""
         reference = 1.0 if wid == 'cadence' else self.reference_spend
         terms = [five_axis_pace_cost(rec, spend, hours, self.step_sd, reference_spend=reference,
                                      start_offset_hours=max(offset, m.get('start_offset_hours', 0.0)), share=share)
@@ -220,12 +232,13 @@ class FiveAxisEconomy:
         def mean(key):
             return math.fsum(t[key] for t in terms) / len(terms)
 
-        pressure = mean('health_factor')
-        burn = terms[0]['burn_factor']
-        cost = self.step_sd * pressure * burn
+        effective = mean('effective_pressure')
+        cost = self.step_sd * effective
+        price = None if any(t['quota_price'] is None for t in terms) else mean('quota_price')
         row = dict(cost=cost, opportunity_cost=cost, step_sd=self.step_sd,
-                   reference_spend=reference, health_factor=pressure, burn_factor=burn,
-                   quota_price=mean('quota_price'), pace_slack=mean('pace_slack'),
+                   reference_spend=reference, health_factor=mean('health_factor'),
+                   spend_ratio=terms[0]['spend_ratio'], effective_pressure=effective,
+                   quota_price=price, pace_slack=mean('pace_slack'),
                    need_start=mean('over_start'), need_end=mean('over_end'),
                    spend_before_reset=math.fsum(t['spend_before'] for t in terms),
                    spend_after_reset=math.fsum(t['spend_after'] for t in terms))
@@ -257,7 +270,7 @@ class FiveAxisEconomy:
                 'reset_in_hours': None if agg['reset_hours'] == float('inf') else round(agg['reset_hours'], 2),
                 'need_probability': round(quote['need_start'], 4),
                 'health_factor': round(quote['health_factor'], 6),
-                'quota_price': round(quote['quota_price'], 6),
+                'quota_price': None if quote['quota_price'] is None else round(quote['quota_price'], 6),
                 'best_fit': round(best, 4), 'candidates': len(self.points[wkey]),
                 **({'members': [member_view(m, rec, t) for (m, rec, _), t in zip(recs, terms)]}
                    if st.get('members') else {}),
@@ -288,7 +301,7 @@ def member_view(m, rec, terms):
     return {'position': m.get('position'), 'capacity_usd': round(rec['capacity_usd'], 2),
             'used_usd': round(rec['used_usd'], 2),
             'reset_in_hours': None if rec['reset_hours'] == float('inf') else round(rec['reset_hours'], 2),
-            **{k: round(v, 6 if k in ('quota_price', 'cost') else 4) for k, v in terms.items()}}
+            **{k: None if v is None else round(v, 6 if k in ('quota_price', 'cost') else 4) for k, v in terms.items()}}
 
 
 def five_axis_make_fast(c, fast_cand, reason):
@@ -358,6 +371,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
                 if st.get('members'):
                     row['members'] = [member_view(m, m_rec, {'quota_price': g['quota_price'], 'need_start': g['over_start'],
                                                              'health_factor': g['health_factor'],
+                                                             'effective_pressure': g['effective_pressure'],
                                                              'cost': g['cost'] / len(gots), 'spend_quota_usd': spend * share})
                                       for (m, m_rec, share), g in zip(recs, gots)]
             rows.append(row)
@@ -372,7 +386,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
         return binding, {
             'windows': [{k: r[k] for k in ('quota_source', 'window', 'capacity_usd', 'used_usd', 'period_hours',
                                            'elapsed_hours', 'cost', 'quota_price', 'step_sd', 'reference_spend',
-                                           'health_factor', 'burn_factor', 'need_start',
+                                           'health_factor', 'spend_ratio', 'effective_pressure', 'need_start',
                                            'need_end', 'spend_before_reset', 'spend_after_reset')}
                         | {'spend_usd': r['expected_quota_usd'], 'spend_unit': 'dispatch' if r['window'] == 'cadence' else 'quota_equivalent_usd',
                            'reset_in_hours': None if r['reset_hours'] is None else round(r['reset_hours'], 2)}

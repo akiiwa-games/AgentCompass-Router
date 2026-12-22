@@ -5,7 +5,7 @@ The rules these tests assert (router-internals.md, Account pools):
   R1 each counted member is one subscription's window with its own used share and reset;
   R2 balanced: the work is split evenly over the serving members (known, quota left; all known ones when none has),
      an owner assumption and not a measurement;
-  R3 the fixed population's mean health multiplies the task's burn once; actual draws still split by room;
+  R3 the fixed population's mean task-adjusted pressure prices the work; actual draws still split by room;
   R4 gates read the members: the pool is exhausted only when every member is, its wait is the earliest member reset
      that restores capacity for the work, its full capacity the members' sum; members in step give today's figures;
   R5 what is not known is not capacity: an unread member, or one with no reset, adds nothing and takes no share.
@@ -200,6 +200,13 @@ class OrderTests(unittest.TestCase):
 
 
 class MonotoneTests(unittest.TestCase):
+    def test_average_task_pressures_not_draw_shares_or_average_room(self):
+        pool = pool_state([(100, 84), (50, 84)])
+        # Only the second member draws, but both price the full task (r = 10/40).
+        empty, serving = (term(single_state(used, 84), 10.)[0] for used in (100, 50))
+        self.assertAlmostEqual(term(pool, 10.)[0], (empty + serving) / 2)
+        self.assertIsNone(term(pool, 0.)[1])  # no finite zero-draw limit for the pool
+
     def test_spending_more_cannot_dilute_a_nearly_empty_members_cost(self):
         # 10 and 80 left per 100. The first member hits its limit; the second takes all extra work.
         pool = pool_state([(90, .6 * 168), (20, .6 * 168)])
@@ -247,7 +254,7 @@ class MonotoneTests(unittest.TestCase):
         self.assertEqual({m['position']: round(share, 9) for m, _, share in recs}, {k: round(s, 9) for k, s in split.items()})
 
     def test_unused_quota_nearer_its_reset_makes_the_term_no_larger(self):
-        # At fixed remaining quota, less time to reset reduces H; B and the other member are unchanged.
+        # At fixed remaining quota, less time to reset reduces pressure; r and the other member are unchanged.
         other = (55.0, 80.0)
         for used in (0.0, 20.0, 60.0):
             with self.subTest(used=used):
@@ -437,6 +444,16 @@ class TurnTests(unittest.TestCase):
 
 
 class ShownTests(unittest.TestCase):
+    def test_zero_demand_overview_leaves_exhausted_member_and_pool_unquoted(self):
+        # The tray probes with D=0. No remaining room is not a zero unit price.
+        pool = pool_state([(100, 84), (50, 84)])
+        econ = economy(step_sd=0.)
+        econ.points = {W: [{'qsrc': W[0], 'states': {W[1]: (pool, CAP)}, 'window_spend': {W[1]: 0.}}]}
+        window, = econ.report()
+        self.assertIsNone(window['quota_price'])
+        self.assertEqual([m['quota_price'] for m in window['members']], [None, 0.])
+        self.assertEqual(term(pool, 10., econ=econ)[1], 0.)  # positive spend still quotes Q/S
+
     def test_the_capacity_rows_name_the_member_windows_by_position_and_carry_no_label(self):
         # Rule 6 (brief): the candidate's economy rows name the member windows; owner 2026-11-24: by position only, so
         # the decision snapshot written to the ledger carries no label (the usage reading keeps the masked label).
