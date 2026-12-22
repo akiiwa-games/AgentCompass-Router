@@ -2298,9 +2298,9 @@ class RollTests(unittest.TestCase):
         rec_file.unlink(missing_ok=True)
         with patch.dict(os.environ, {'FAKE_GROK_EXIT': '0'}):
             result, code = self.grok_roll(command)
-        deadline = time.monotonic() + 5.0
-        while not (rec_file.is_file() and rec_file.stat().st_size > 0) and time.monotonic() < deadline:
-            time.sleep(0.02)
+        # The worker runs on its own after roll returns; what it records and prints is complete once it has exited, and
+        # it holds its output file until then, which would fail the temp root's teardown (WinError 32).
+        self.assertTrue(wait_for_exit(result['worker']['pid'], 60.0), result['worker']['pid'])
         record = json.loads(rec_file.read_text(encoding='utf-8'))
         prompt = self.assert_worker_prompt(result, parent='parent-a')
         run_dir = Path(result['worker']['output']).parent
@@ -2314,11 +2314,7 @@ class RollTests(unittest.TestCase):
         self.assertEqual((record['env']['AGENTCOMPASS_WORKER'], record['env']['ROUTER_PARENT_AGENT_ID']), ('1', 'parent-a'))
         self.assertFalse({'CLAUDECODE', 'CODEX_HOME'} & set(record['env']))
         self.assertIsNone(result['worker']['exit'])
-        while not Path(result['worker']['output']).read_text(encoding='utf-8').strip() and time.monotonic() < deadline:
-            time.sleep(0.02)
         self.assertEqual(Path(result['worker']['output']).read_text(encoding='utf-8').strip(), 'grok reply')
-        # The worker still holds its output file until it exits; tearing the temp root down first raced it (WinError 32).
-        self.assertTrue(wait_for_exit(result['worker']['pid'], 10.0), result['worker']['pid'])
         # roll named the worker's process on its claim, so the registry settles the claim once that process has exited.
         claim = next(r for r in registry.read_dispatches() if r.get('dispatch_mode') == 'cli')
         self.assertEqual(claim['worker_process'], {'pid': result['worker']['pid'], 'started': result['worker']['started']})

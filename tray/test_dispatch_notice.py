@@ -1015,6 +1015,13 @@ class DispatchNoticeUnitTests(unittest.TestCase):
                     else:
                         self.assertIn(('owner', 'due_notice'), services.dispatch_notice_reasons(now=now))
 
+    def test_a_node_probe_slower_than_the_connect_allowance_still_reaches_the_daemon(self):
+        bridge = self.root / 'slow_probe.mjs'
+        bridge.write_text('setTimeout(() => {}, 1500);\n', encoding='utf-8')
+        (self.paseo_home / 'paseo.pid').write_text('{}', encoding='utf-8')
+        with mock.patch.object(dispatch_flow, '_DEFAULT_BRIDGE', bridge):
+            self.assertTrue(dispatch_flow.paseo_reachable(timeout=services.PASEO_REACHABLE_TIMEOUT))
+
     def test_rule5_stopped_paseo_daemon_starts_zero_passes_for_due_notices_and_watchers(self):
         now = datetime(2026, 11, 21, 12, 0, 0, tzinfo=timezone.utc)
         bridge = str(services.ROOT / "setup" / "paseo_dispatch_bridge.mjs")
