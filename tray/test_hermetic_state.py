@@ -40,6 +40,12 @@ def test_home_and_every_state_constant_point_into_the_test_home():
         assert not value or not hermetic._protected(value), name
 
 
+def test_every_variable_that_moves_an_account_directory_is_dropped_from_the_run():
+    import provider_inventory
+    moved = {name for name, _default in provider_inventory.ACCOUNT_DIR_VARIABLES}
+    assert moved <= set(hermetic.STATE_VARIABLES)
+
+
 def test_paseo_agent_id_and_agentcompass_worker_are_cleared_for_every_test():
     assert 'PASEO_AGENT_ID' not in os.environ
     assert 'AGENTCOMPASS_WORKER' not in os.environ
