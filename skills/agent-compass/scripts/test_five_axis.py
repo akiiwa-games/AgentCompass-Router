@@ -883,88 +883,81 @@ class FiveAxisTests(unittest.TestCase):
         self.assertEqual(set(schema['required']), expected)
         self.assertNotIn('axis_demand', schema['properties'])
 
+    def waiting_leader_doc(self):
+        """Only claude serves the far better model, and in '5h-only scarce' it has to wait 3h for its 5h reset."""
+        base = {name: row(0.3, usd=5.0) for name, info in self.accounts['models'].items() if isinstance(info, dict)}
+        return document(self.accounts['models'], **{**base, 'claude-opus-5-5': row(1.0, usd=22.86)})
+
+    def assert_wait_rule(self, d, can_wait=0.0):
+        """`can_wait_hours` is the one limit on waiting: the plan takes the highest net score N = F - C among the
+        candidates that can start within it, a ready-now one on equal N, and defers exactly when that one must wait.
+        Returns what waiting gains in N."""
+        within = [c for c in d['ranking'] if not c['excluded'] and (c['available_in_hours'] or 0) <= can_wait]
+        chosen = next(c for c in within if c['id'] == d['choice'])
+        ready = max(c['score'] for c in within if not c['available_in_hours'])
+        best = max(c['score'] for c in within)
+        self.assertEqual(chosen['score'], best)
+        self.assertEqual(bool(chosen['available_in_hours']), best > ready)
+        self.assertEqual(d['decision']['action'], 'defer' if best > ready else 'start')
+        return best - ready
+
     def test_can_wait_hours_defers_only_for_higher_net_score_without_fixed_wait_cost_constant(self):
-        """Rounds 8-13b + F3: no fixed 0.15 delay penalty and no 0.06 five_axis_wait_cost constant on the five-axis path.
-        Without `can_wait_hours`, `plan()` starts the best ready-now candidate immediately; when `can_wait_hours` is given,
-        a task defers when and only when a waiting candidate has a strictly higher unrounded net score `N = F - C` than the
-        best ready-now candidate (so a local routine task where Claude's $1,700 pool costs less per dollar than Codex's $615
-        pool defers, while an outbound routine task where free `dot` has `C = 0` starts immediately)."""
+        """Rounds 8-13b + F3: waiting has no price of its own on the five-axis path. Without `can_wait_hours` `plan()`
+        starts the best ready-now candidate; with it, a task defers when and only when a waiting candidate within the limit
+        has a strictly higher unrounded net score than the best ready-now one, however small the gain."""
         self.assertFalse(hasattr(allocator, 'five_axis_wait_cost'))
-        base = {name: row(0.55, usd=5.0) for name, info in self.accounts['models'].items() if isinstance(info, dict)}
-        doc = document(self.accounts['models'],
-                       **{**base,
-                          'claude-opus-5-5': row(demand(0.733, 0.8, 0.8, 0.800), usd=22.86),
-                          'gpt-6.1-sol': row(demand(0.587, 0.787, 0.787, 0.732), usd=6.12)})
-        # Without can_wait_hours: resolves to the best immediately startable candidate when there is one (never a deferral),
-        # and `better_if_waiting` never names candidates beyond `can_wait_hours`.
-        immediate = self.plan(self.accounts, doc, state='5h-only scarce',
-                              profile={'work_kind': 'architecture_reasoning', 'axis_demand': demand(3, 3, 0, 0), 'access': 'read-only'})
-        self.assertEqual(immediate['decision']['action'], 'start')
-        self.assertEqual(immediate['selected_bundle']['account'], 'codex')
+        doc = self.waiting_leader_doc()
+        frontier = {'work_kind': 'architecture_reasoning', 'axis_demand': demand(3, 3, 0, 0), 'access': 'read-only'}
+        immediate = self.plan(self.accounts, doc, state='5h-only scarce', profile=dict(frontier))
+        self.assert_wait_rule(immediate)
         self.assertNotIn('better_if_waiting', immediate['decision'])
-        chosen_now = next(c for c in immediate['ranking'] if c['id'] == immediate['choice'])
-        self.assertGreater(immediate['ranking'][0]['score'], chosen_now['score'])
-        # With can_wait_hours: defers iff the waiting candidate has strictly higher unrounded N = F - C.
-        routine = self.plan(self.accounts, doc, state='5h-only scarce', can_wait_hours=4.0,
-                            profile={'axis_demand': demand(0, 1, 0, 0)})
-        routine_free = self.plan(self.accounts, doc, state='5h-only scarce', can_wait_hours=4.0,
-                                 profile={'work_kind': 'architecture_reasoning', 'axis_demand': demand(0, 1, 0, 0), 'needs_repo_files': False, 'local_only': False, 'access': 'read-only'})
-        frontier = self.plan(self.accounts, doc, state='5h-only scarce', can_wait_hours=4.0,
-                             profile={'work_kind': 'architecture_reasoning', 'axis_demand': demand(3, 3, 0, 0), 'access': 'read-only'})
-        ready_now = max((c for c in routine['ranking'] if not c.get('excluded') and not c.get('available_in_hours')),
-                        key=lambda c: c['score'])
-        self.assertEqual(routine['ranking'][0]['score'], max(c['score'] for c in routine['ranking'] if not c.get('excluded')))
-        # Round 15 + R2-F11: with the v3.1 task-sized burst size at 10% weekly use, neither pool's quota costs above float64
-        # resolution, so waiting candidates do not beat ready-now N and the routine task starts now on codex:
-        self.assertEqual(round(routine['ranking'][0]['score'], 4), round(ready_now['score'], 4))
-        self.assertEqual(routine['decision']['action'], 'start')
-        self.assertEqual(ready_now['bundle']['account'], 'codex')
-        # When codex is over its weekly line and claude's 7-day has moderate use (<100% slack so codex prices >0, while
-        # claude's 7-day is still well under its line behind its 5h wait), routine defers for claude's strictly higher N = F - C:
-        from unittest.mock import patch as _patch
-        tight_codex_usage = self.usage(self.accounts, '5h-only scarce')
-        for w in tight_codex_usage['accounts']['codex']['windows']:
-            if w['id'] == 'usage':
-                w['remaining_pct_before_reset'] = 8.0
-                w['observed_remaining_pct'] = 8.0
-                w['used_pct'] = 92.0
-        for w in tight_codex_usage['accounts']['claude']['windows']:
-            if w['id'] == 'seven_day':
-                w['remaining_pct_before_reset'] = 45.0
-                w['observed_remaining_pct'] = 45.0
-                w['used_pct'] = 55.0
-        with _synthetic_doc_ctx(doc):
-            routine_tight = allocator.plan(
+        leader = immediate['ranking'][0]
+        self.assertTrue(leader['available_in_hours'])
+        # Premise, whatever the price curve: a window charges at most one demand level D, and the waiting leader's fit
+        # is more than D above every ready-now fit, so its net score is the higher one.
+        self.assertGreater(leader['components']['fit'] - leader['capacity']['step_sd'],
+                           max(c['components']['fit'] for c in immediate['ranking']
+                               if not c['excluded'] and not c['available_in_hours']))
+        waited = self.plan(self.accounts, doc, state='5h-only scarce', can_wait_hours=4.0, profile=dict(frontier))
+        self.assertGreater(self.assert_wait_rule(waited, 4.0), 0.0)
+        self.assertGreater(waited['decision']['start_after_hours'], 0.0)
+        too_short = self.plan(self.accounts, doc, state='5h-only scarce', can_wait_hours=2.0, profile=dict(frontier))
+        self.assertEqual(self.assert_wait_rule(too_short, 2.0), 0.0)
+        # A free route that is ready now (C = 0, and no axis asked beyond coding 1 on equal rows) is not waited past.
+        even = document(self.accounts['models'],
+                        **{name: row(0.55) for name, info in self.accounts['models'].items() if isinstance(info, dict)})
+        free = self.plan(self.accounts, even, state='5h-only scarce', can_wait_hours=4.0,
+                         profile={'work_kind': 'architecture_reasoning', 'axis_demand': demand(0, 1, 0, 0),
+                                  'needs_repo_files': False, 'local_only': False, 'access': 'read-only'})
+        self.assertEqual(self.assert_wait_rule(free, 4.0), 0.0)
+        # Equal fit, so price alone decides: codex past its weekly line costs a little more than claude after its wait.
+        tight = self.usage(self.accounts, '5h-only scarce')
+        for account, wid, remaining in (('codex', 'usage', 36.0), ('claude', 'seven_day', 45.0)):
+            for w in tight['accounts'][account]['windows']:
+                if w['id'] == wid:
+                    w['remaining_pct_before_reset'] = w['observed_remaining_pct'] = remaining
+                    w['used_pct'] = 100.0 - remaining
+        with _synthetic_doc_ctx(even):
+            small_gain = allocator.plan(
                 {'objective': 't', 'can_wait_hours': 4.0,
                  'profile': {**PROFILE, 'axis_demand': demand(0, 1, 0, 0)}},
-                tight_codex_usage, NOW, accounts=copy.deepcopy(self.accounts),
-                overrides=[], records=[], host_policy_config={'allowed_accounts': ['claude', 'codex']},
-            )
-        ready_tight = max((c for c in routine_tight['ranking'] if not c.get('excluded') and not c.get('available_in_hours')),
-                          key=lambda c: c['score'])
-        self.assertGreater(routine_tight['ranking'][0]['score'], ready_tight['score'])
-        self.assertEqual(routine_tight['decision']['action'], 'defer')
-        self.assertEqual(routine_free['decision']['action'], 'start')
-        self.assertEqual(routine_free['selected_bundle']['account'], 'dot')
-        self.assertEqual(frontier['decision']['action'], 'defer')
-        self.assertEqual(frontier['selected_bundle']['account'], 'claude')
-        self.assertGreater(frontier['decision']['start_after_hours'], 0.0)
+                tight, NOW, accounts=copy.deepcopy(self.accounts),
+                overrides=[], records=[], host_policy_config={'allowed_accounts': ['claude', 'codex']})
+        gain = self.assert_wait_rule(small_gain, 4.0)
+        self.assertGreater(gain, 0.0)
+        self.assertLess(gain, 0.06)         # premise: under the retired 0.06 and 0.15 wait charges, and it still defers
 
     def test_roll_launches_best_ready_now_without_can_wait_and_never_launches_a_defer(self):
-        """Rounds 9-10 (F1 + --can-wait-hours CLI): roll without --can-wait-hours launches the best ready-now candidate
-        when 5h is empty on the top owner; when --can-wait-hours is passed on the CLI, plan and roll return
-        start_after_hours (caller_action='wait_for_reset') and roll never launches into an empty window."""
+        """Rounds 9-10 (F1 + --can-wait-hours CLI): roll without --can-wait-hours launches the plan's ready-now choice
+        although a waiting candidate scores higher; with --can-wait-hours on the CLI a deferred plan returns
+        start_after_hours (caller_action='wait_for_reset') and nothing is launched into the empty window."""
         import contextlib
         import io
         import json
         from unittest.mock import patch
         import roll
-        base = {name: row(0.55, usd=5.0) for name, info in self.accounts['models'].items() if isinstance(info, dict)}
-        doc = document(self.accounts['models'],
-                       **{**base,
-                          'claude-opus-5-5': row(demand(0.733, 0.8, 0.8, 0.800), usd=22.86),
-                          'gpt-6.1-sol': row(demand(0.587, 0.787, 0.787, 0.732), usd=6.12)})
-        launched_bundles = []
+        doc = self.waiting_leader_doc()
+        launched_bundles, decisions = [], []
 
         def run_roll_cli(extra_argv=()):
             acc = copy.deepcopy(self.accounts)
@@ -978,6 +971,7 @@ class FiveAxisTests(unittest.TestCase):
                 with _synthetic_doc_ctx(doc):
                     d = allocator.plan(t, usage, NOW, accounts=acc,
                                        overrides=[], records=[], host_policy_config=self.policy)
+                decisions.append(d)
                 return d, 0
 
             argv = ['route_judge.py', 'roll', '--task', 'frontier proof', '--task-id', 't-f1', '--hours', '2.0',
@@ -1003,16 +997,19 @@ class FiveAxisTests(unittest.TestCase):
         res_now, code_now = run_roll_cli()
         self.assertEqual(code_now, 0)
         self.assertEqual(res_now['status'], 'launched')
-        self.assertEqual(res_now['worker']['account'], 'codex')
-        self.assertEqual(launched_bundles, [('codex', 'gpt-6.1-sol')])
+        self.assert_wait_rule(decisions[-1])
+        now = decisions[-1]['selected_bundle']
+        self.assertEqual(res_now['worker']['account'], now['account'])
+        self.assertEqual(launched_bundles, [(now['account'], now['model'])])
 
         launched_bundles.clear()
         res_defer, code_defer = run_roll_cli(['--can-wait-hours', '4'])
+        self.assertGreater(self.assert_wait_rule(decisions[-1], 4.0), 0.0)
         self.assertEqual(code_defer, 2)
         self.assertEqual(res_defer['status'], 'blocked')
         self.assertEqual(res_defer['caller_action'], 'wait_for_reset')
-        self.assertEqual(res_defer['worker']['account'], 'claude')
-        self.assertEqual(res_defer['start_after_hours'], 3.0)
+        self.assertEqual(res_defer['worker']['account'], decisions[-1]['selected_bundle']['account'])
+        self.assertEqual(res_defer['start_after_hours'], 3.0)     # the fixture's 5h reset is 3h away
         self.assertEqual(launched_bundles, [])
 
 
