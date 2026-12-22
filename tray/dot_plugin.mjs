@@ -9,7 +9,7 @@
 //        node dot_plugin.mjs <cdp-endpoint> remove <name>...
 //        node dot_plugin.mjs <cdp-endpoint> wake <message-file>
 //        node dot_plugin.mjs <cdp-endpoint> list
-//        node dot_plugin.mjs <cdp-endpoint> probe
+//        node dot_plugin.mjs <cdp-endpoint> probe [base-url] [timeout-seconds]
 //        node dot_plugin.mjs <cdp-endpoint> close
 //        node dot_plugin.mjs <cdp-endpoint> eval <js>
 // The URL is read from a file so that it (it carries a secret) never appears in a process listing.
@@ -20,29 +20,48 @@ import { pathToFileURL } from "node:url";
 const [endpoint, command, ...rest] = process.argv.slice(2);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function connect({ allowAnyPage = false } = {}) {
+async function connect({ allowAnyPage = false, originPrefix = "https://chatgpt.com" } = {}) {
+  const origin = originPrefix.replace(/\/+$/, "");
   const pages = await (await fetch(new URL("/json/list", endpoint))).json();
   const pageTargets = pages.filter((p) => p.type === "page" && p.webSocketDebuggerUrl);
-  const chatgpt = pageTargets.filter((p) => (p.url || "").startsWith("https://chatgpt.com"));
-  const page = chatgpt.find((p) => !p.url.startsWith("https://chatgpt.com/c/"))
-    || chatgpt[0]
+  const matched = pageTargets.filter((p) => (p.url || "").startsWith(origin));
+  const page = matched.find((p) => !p.url.startsWith(`${origin}/c/`))
+    || matched[0]
     || (allowAnyPage ? pageTargets[0] : null);
   if (!page) throw new Error("no ChatGPT tab in the Dot Chrome browser; open ChatGPT login from the Dot2API card and try again");
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error("cannot open the debug socket")); });
   let nextId = 1;
   const pending = new Map();
+  const rejectAll = (reason) => {
+    for (const { reject, timer } of pending.values()) {
+      clearTimeout(timer);
+      reject(new Error(reason));
+    }
+    pending.clear();
+  };
   ws.onmessage = (event) => {
     const message = JSON.parse(event.data);
-    if (message.id && pending.has(message.id)) { pending.get(message.id)(message); pending.delete(message.id); }
+    if (message.id && pending.has(message.id)) {
+      const entry = pending.get(message.id);
+      clearTimeout(entry.timer);
+      pending.delete(message.id);
+      entry.resolve(message);
+    }
   };
-  const call = (method, params = {}) => new Promise((resolve) => {
+  ws.onclose = () => rejectAll("debug socket closed");
+  ws.onerror = () => rejectAll("debug socket error");
+  const call = (method, params = {}, timeoutMs = 30000) => new Promise((resolve, reject) => {
     const id = nextId++;
-    pending.set(id, resolve);
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`CDP ${method} timed out`));
+    }, timeoutMs);
+    pending.set(id, { resolve, reject, timer });
     ws.send(JSON.stringify({ id, method, params }));
   });
-  const evaluate = async (expression) => {
-    const reply = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+  const evaluate = async (expression, timeoutMs = 30000) => {
+    const reply = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, timeoutMs);
     if (reply.result?.exceptionDetails) throw new Error(reply.result.exceptionDetails.exception?.description?.split("\n")[0] ?? "script error");
     return reply.result?.result?.value;
   };
@@ -286,31 +305,66 @@ async function closeBrowser() {
   return { closed: true };
 }
 
-async function probe(page) {
-  return await page.evaluate(`(async () => {
-    const url = location.href;
-    const title = document.title;
-    const readyState = document.readyState;
-    const chatgpt = url.startsWith("https://chatgpt.com");
-    let signedIn = false;
-    let authStatus = null;
-    if (chatgpt && !url.includes("/auth/")) {
-      try {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 8000);
-        const resp = await fetch("/api/auth/session", { credentials: "include", signal: ctrl.signal });
-        clearTimeout(timer);
-        authStatus = resp.status;
-        if (resp.ok) {
-          const data = await resp.json();
-          signedIn = Boolean(data && (data.user?.id || data.user?.email || data.accessToken));
-        }
-      } catch {
-        signedIn = false;
-      }
+export async function probe(page, originPrefix = "https://chatgpt.com", timeoutSeconds = 20) {
+  const origin = originPrefix.replace(/\/+$/, "");
+  const deadline = Date.now() + Math.max(0.5, timeoutSeconds) * 1000;
+  let lastUrl = "";
+  let lastReadyState = "";
+  let lastError = "";
+  while (Date.now() < deadline) {
+    let state;
+    try {
+      state = await page.evaluate(`({ url: location.href, title: document.title, readyState: document.readyState })`, 5000);
+    } catch (error) {
+      lastError = String(error?.message ?? error);
+      if (/debug socket (closed|error)/i.test(lastError)) throw new Step("probe", lastError);
+      await sleep(250);
+      continue;
     }
-    return { url, title, readyState, chatgpt, signedIn, authStatus };
-  })()`);
+    const url = String(state?.url ?? "");
+    const title = String(state?.title ?? "");
+    const readyState = String(state?.readyState ?? "");
+    lastUrl = url;
+    lastReadyState = readyState;
+    const ready = readyState === "interactive" || readyState === "complete";
+    if (ready && (url.startsWith("https://auth.openai.com") || url.startsWith("https://auth0.openai.com"))) {
+      return { url, title, readyState, chatgpt: true, signedIn: false, authStatus: null };
+    }
+    if (ready && url.startsWith(origin)) {
+      if (url.startsWith(`${origin}/auth/`)) {
+        return { url, title, readyState, chatgpt: true, signedIn: false, authStatus: null };
+      }
+      const session = await page.evaluate(`(async () => {
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 8000);
+          const resp = await fetch("/api/auth/session", { credentials: "include", signal: ctrl.signal });
+          const text = await resp.text();
+          clearTimeout(timer);
+          return { status: resp.status, text };
+        } catch (err) {
+          return { error: String(err?.message ?? err) };
+        }
+      })()`, 10000);
+      if (!session || session.error) {
+        throw new Step("probe_session", session?.error || "failed to fetch /api/auth/session");
+      }
+      if (session.status !== 200) {
+        throw new Step("probe_session", `HTTP ${session.status} reading /api/auth/session`);
+      }
+      let data;
+      try {
+        data = JSON.parse(session.text);
+      } catch {
+        throw new Step("probe_session", "invalid JSON from /api/auth/session");
+      }
+      const signedIn = Boolean(data && (data.user?.id || data.user?.email || data.accessToken));
+      return { url, title, readyState, chatgpt: true, signedIn, authStatus: 200 };
+    }
+    await sleep(250);
+  }
+  const detail = `${lastUrl || "unknown"}, readyState=${lastReadyState || "unknown"}${lastError ? `, error=${lastError}` : ""}`;
+  throw new Step("probe_timeout", `page did not reach ${origin} (${detail})`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -320,7 +374,8 @@ try {
   if (command === "close") {
     result = await closeBrowser();
   } else {
-    page = await connect({ allowAnyPage: command === "probe" });
+    const probeOrigin = command === "probe" && rest[0] ? rest[0] : "https://chatgpt.com";
+    page = await connect({ allowAnyPage: command === "probe", originPrefix: probeOrigin });
     if (command === "register") {
       const [name, description, urlFile] = rest;
       result = await register(page, name, description, fs.readFileSync(urlFile, "utf8").trim());
@@ -331,7 +386,9 @@ try {
     } else if (command === "list") {
       result = { installed: await listPlugins(page) };
     } else if (command === "probe") {
-      result = await probe(page);
+      const parsedTimeout = rest[1] ? Number(rest[1]) : 20;
+      const timeoutSeconds = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 20;
+      result = await probe(page, probeOrigin, timeoutSeconds);
     } else if (command === "eval") {
       result = { value: await page.evaluate(rest[0]) };
     } else {

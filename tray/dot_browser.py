@@ -58,6 +58,37 @@ class BrowserInstance:
 
 
 _ACTIVE: dict[int, BrowserInstance] = {}
+_LOGIN_ACTIVITY_SEQ = 0
+
+
+def _login_marker_path(profile: Path | None = None) -> Path:
+    target = profile_dir() if profile is None else Path(profile)
+    return target.parent / ".dot-login-activity"
+
+
+def _mark_login_activity(profile: Path | None = None) -> None:
+    """Record a login window open/close event both in-process and on disk for cross-process tray watchers."""
+    global _LOGIN_ACTIVITY_SEQ
+    with _LOCK:
+        _LOGIN_ACTIVITY_SEQ += 1
+        marker = _login_marker_path(profile)
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(f"{time.time_ns()}\n", encoding="utf-8", newline="\n")
+        except OSError:
+            pass
+
+
+def login_activity_token(profile: Path | None = None) -> tuple[int, str]:
+    """Opaque token that changes whenever the user opens or closes the dedicated login window."""
+    marker = _login_marker_path(profile)
+    disk = ""
+    try:
+        if marker.is_file():
+            disk = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        disk = ""
+    return (_LOGIN_ACTIVITY_SEQ, disk)
 
 
 def port() -> int:
@@ -201,6 +232,7 @@ def login_window_open(cdp_port: int | None = None) -> bool:
             return False
         if not running(current.endpoint):
             _ACTIVE.pop(target_port, None)
+            _mark_login_activity()
             return False
         return True
 
@@ -218,9 +250,17 @@ def close(cdp: str | None = None, wait: float = 5.0, *, owner: BrowserInstance |
         if owner is not None and (current is None or current.token != owner.token):
             return False
         if not running(base):
+            target = owner if owner is not None else current
+            terminated = False
+            if target is not None and target.proc is not None and target.proc.poll() is None:
+                _terminate_process(target.proc, target.pid)
+                terminated = True
             if current is not None and (owner is None or current.token == owner.token):
+                was_login = current.mode == "login"
                 _ACTIVE.pop(target_port, None)
-            return False
+                if was_login:
+                    _mark_login_activity()
+            return terminated
 
         if _cdp_close_via_node(base):
             deadline = time.monotonic() + wait
@@ -237,7 +277,10 @@ def close(cdp: str | None = None, wait: float = 5.0, *, owner: BrowserInstance |
 
         closed = not running(base)
         if closed and current is not None and (owner is None or current.token == owner.token):
+            was_login = current.mode == "login"
             _ACTIVE.pop(target_port, None)
+            if was_login:
+                _mark_login_activity()
         return closed
 
 
@@ -311,8 +354,6 @@ def ensure_running(
             proc=proc,
         )
         _ACTIVE[target_port] = instance
-        if url.startswith("https://chatgpt.com") and not _has_chatgpt_tab(cdp):
-            _open_tab(cdp, url)
         return cdp, instance
 
 
@@ -333,12 +374,14 @@ def open_login(url: str = CHATGPT_URL, *, cdp_port: int | None = None, profile: 
                         endpoint=cdp,
                         mode="login",
                     )
+                _mark_login_activity(profile)
                 _open_tab(cdp, url)
-                return _tr("已在 Dot 专用浏览器打开 ChatGPT 页面")
+                return _tr("已在 Dot 专用浏览器打开 ChatGPT 页面（登录后请关闭窗口以便自动重连）")
         else:
             _ACTIVE.pop(target_port, None)
         ensure_running(url, background=False, cdp_port=target_port, profile=profile)
-        return _tr("已打开 Dot 专用浏览器，请在里面登录 ChatGPT（登录一次后即可自动重连）")
+        _mark_login_activity(profile)
+        return _tr("已打开 Dot 专用浏览器，请在里面登录 ChatGPT，登录后请关闭窗口以便自动重连")
 
 
 def status(cdp_port: int | None = None, profile: Path | None = None, *, probe_running: bool = True) -> dict:

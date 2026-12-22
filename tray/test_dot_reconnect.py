@@ -188,14 +188,100 @@ class DotBrowserUnitTests(unittest.TestCase):
         self.assertNotIn(17993, dot_browser._ACTIVE)
 
 
+    def test_close_terminates_hung_owned_process_when_debug_port_is_unresponsive(self):
+        fake_proc = mock.Mock(pid=3030)
+        fake_proc.poll.return_value = None
+        inst = dot_browser.BrowserInstance(
+            token="tok-hung", port=17994, endpoint="http://127.0.0.1:17994",
+            mode="background", pid=3030, proc=fake_proc,
+        )
+        dot_browser._ACTIVE[17994] = inst
+        with mock.patch.object(dot_browser, "running", return_value=False), \
+                mock.patch.object(dot_browser, "_terminate_process") as term_mock:
+            closed = dot_browser.close("http://127.0.0.1:17994", wait=0.1, owner=inst)
+        self.assertTrue(closed)
+        term_mock.assert_called_once_with(fake_proc, 3030)
+        self.assertNotIn(17994, dot_browser._ACTIVE)
+
+    def test_probe_waits_for_delayed_page_and_classifies_non_200_or_timeout_as_probe_failure(self):
+        script_url = dr.SCRIPT.resolve().as_uri()
+        js = f"""
+import {{ probe }} from {json.dumps(script_url)};
+const out = {{}};
+
+// 1. Delayed navigation: about:blank -> loading -> complete + 200 signedIn
+let calls = 0;
+const delayedPage = {{
+  async evaluate(expr) {{
+    if (expr.includes("/api/auth/session")) {{
+      return {{ status: 200, text: JSON.stringify({{ user: {{ id: "u1" }} }}) }};
+    }}
+    calls++;
+    if (calls === 1) return {{ url: "about:blank", title: "", readyState: "complete" }};
+    if (calls === 2) return {{ url: "https://chatgpt.com/", title: "", readyState: "loading" }};
+    return {{ url: "https://chatgpt.com/", title: "ChatGPT", readyState: "complete" }};
+  }},
+}};
+out.delayed = await probe(delayedPage, "https://chatgpt.com", 5);
+out.delayedCalls = calls;
+
+// 2. Non-200 session response (even with valid JSON body) must throw probe_session, never return signedIn=false
+const http503Page = {{
+  async evaluate(expr) {{
+    if (expr.includes("/api/auth/session")) {{
+      return {{ status: 503, text: JSON.stringify({{ error: "service unavailable" }}) }};
+    }}
+    return {{ url: "https://chatgpt.com/", title: "ChatGPT", readyState: "complete" }};
+  }},
+}};
+try {{
+  await probe(http503Page, "https://chatgpt.com", 5);
+  out.http503 = "unexpected_ok";
+}} catch (err) {{
+  out.http503 = {{ step: err.step, message: err.message }};
+}}
+
+// 3. Page stuck on about:blank past timeout must throw probe_timeout, never signedIn=false
+const blankPage = {{
+  async evaluate() {{
+    return {{ url: "about:blank", title: "", readyState: "complete" }};
+  }},
+}};
+try {{
+  await probe(blankPage, "https://chatgpt.com", 0.5);
+  out.blank = "unexpected_ok";
+}} catch (err) {{
+  out.blank = {{ step: err.step, message: err.message }};
+}}
+console.log(JSON.stringify(out));
+"""
+        node = str(runtime_paths.node_path())
+        done = dr.subprocess.run(
+            [node, "--input-type=module", "-e", js],
+            capture_output=True, text=True, encoding="utf-8", timeout=20, check=True,
+        )
+        data = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertTrue(data["delayed"]["signedIn"])
+        self.assertEqual(data["delayed"]["authStatus"], 200)
+        self.assertGreaterEqual(data["delayedCalls"], 3)
+        self.assertEqual(data["http503"]["step"], "probe_session")
+        self.assertEqual(data["blank"]["step"], "probe_timeout")
+
+
 class ReconnectTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.state_path = Path(directory.name) / "dot-plugin.json"
+        self.profile_path = Path(directory.name) / "dot-browser" / "chrome-profile"
+        dr.clear_probe_cooldown()
+        dot_browser._ACTIVE.clear()
+        self.addCleanup(dr.clear_probe_cooldown)
+        self.addCleanup(dot_browser._ACTIVE.clear)
         patches = [
             mock.patch.object(dr, "STATE", self.state_path),
             mock.patch.object(dr, "published", return_value=(BASE, MCP)),
+            mock.patch.object(dr.dot_browser, "profile_dir", return_value=self.profile_path),
             mock.patch.object(dr.dot_browser, "running", return_value=True),
             mock.patch.object(dr.dot_browser, "profile_initialized", return_value=True),
             mock.patch.object(dr.dot_browser, "login_window_open", return_value=False),
@@ -251,6 +337,57 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(detail["reason"], "not_signed_in")
         self.assertEqual([c[0] for c in self.calls], ["probe"])
         self.assertNotIn("failed_at", dr.load_state())
+        self.assertNotIn("tries", dr.load_state())
+
+        # During probe cooldown, background reconnect MUST NOT launch Chrome.
+        with mock.patch.object(dr.dot_browser, "ensure_running", side_effect=AssertionError("must not launch Chrome during cooldown")), \
+                self.node({}):
+            cooled = dr.reconnect_detailed(NOW + 60, manual=False)
+        self.assertEqual(cooled["status"], "blocked")
+        self.assertEqual(cooled["reason"], "probe_cooldown")
+        self.assertEqual(cooled["cooldown_for"], "not_signed_in")
+
+        # Manual reconnect ignores probe cooldown.
+        self.calls.clear()
+        with self.node({"probe": {"ok": True, "chatgpt": True, "signedIn": True},
+                        "register": {"ok": True}, "wake": {"ok": True}, "remove": {"ok": True}}):
+            manual_res = dr.reconnect_detailed(NOW + 60, manual=True)
+        self.assertEqual(manual_res["status"], "updated")
+
+    def test_probe_failure_cools_down_background_and_login_window_activity_clears_it(self):
+        dr.save_state({"url": "https://old", "name": "old"})
+        with self.node({"probe": {"ok": False, "step": "probe_timeout", "error": "timed out"}}):
+            detail = dr.reconnect_detailed(NOW, manual=False)
+        self.assertEqual(detail["status"], "blocked")
+        self.assertEqual(detail["reason"], "browser_probe_failed")
+        self.assertNotIn("failed_at", dr.load_state())
+        self.assertNotIn("tries", dr.load_state())
+
+        # Within cooldown window: background does not launch Chrome.
+        with mock.patch.object(dr.dot_browser, "ensure_running", side_effect=AssertionError("must not launch Chrome during cooldown")), \
+                self.node({}):
+            cooled = dr.reconnect_detailed(NOW + 60, manual=False)
+        self.assertEqual(cooled["status"], "blocked")
+        self.assertEqual(cooled["reason"], "probe_cooldown")
+        self.assertEqual(cooled["cooldown_for"], "browser_probe_failed")
+
+        # Opening or closing the login window clears the cooldown immediately.
+        dot_browser._mark_login_activity(self.profile_path)
+        self.calls.clear()
+        with self.node({"probe": {"ok": True, "chatgpt": True, "signedIn": True},
+                        "register": {"ok": True}, "wake": {"ok": True}, "remove": {"ok": True}}):
+            resumed = dr.reconnect_detailed(NOW + 60, manual=False)
+        self.assertEqual(resumed["status"], "updated")
+
+        # Cooldown also expires naturally after PROBE_FAILED_COOLDOWN_SECONDS.
+        dr.save_state({"url": "https://old", "name": "old"})
+        with self.node({"probe": {"ok": False, "step": "probe_session", "error": "HTTP 503"}}):
+            dr.reconnect_detailed(NOW + 100, manual=False)
+        self.calls.clear()
+        with self.node({"probe": {"ok": True, "chatgpt": True, "signedIn": True},
+                        "register": {"ok": True}, "wake": {"ok": True}, "remove": {"ok": True}}):
+            after = dr.reconnect_detailed(NOW + 100 + dr.PROBE_FAILED_COOLDOWN_SECONDS, manual=False)
+        self.assertEqual(after["status"], "updated")
 
     def test_manual_and_background_reconnect_share_mutex_lock(self):
         import threading

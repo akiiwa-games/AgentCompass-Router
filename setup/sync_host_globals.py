@@ -581,7 +581,7 @@ def account_home_eligible(row: dict, home: Path | None = None) -> bool:
 
     Rule (derived strictly from the account row, never from the account name):
     1. `row['family']` must be in `FAMILY_SPECS` and `row['home']` must be a non-empty directory path
-       (virtual/remote accounts such as LiteLLM proxies, Dot, ChatGPT Web and Grok Bot carry no local harness home).
+       (virtual/remote accounts such as LiteLLM proxies, Dot and Grok Bot carry no local harness home).
     2. When operating on a custom `--home`, `row['home']` must resolve inside that home.
     3. The home gets rules, skills and hooks if:
        - its directory already exists on disk (including disabled, paused, saved or signed-out homes that the user

@@ -634,7 +634,7 @@ def evaluate_bundle(bundle, task, ctx):
     if boost:
         result['components']['boost'] = round(boost, 3)
         result['notes'].append(f'temporary boost {boost:+.2f} from a user override')
-    # An account declared `unmetered` or `unlimited` (Dot, ChatGPT Web) has no subscription quota window to relieve: it
+    # An account declared `unmetered` or `unlimited` (such as Dot) has no subscription quota window to relieve: it
     # is first among equal net scores and waits (`candidate_ranking.five_axis_order`).
     result['unmetered'] = bool(spec.get('unmetered') or spec.get('unlimited'))
     # The full-capacity rule does not refuse a route the user named in this request (`user_override`: prepare sets

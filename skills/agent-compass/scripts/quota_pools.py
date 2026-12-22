@@ -744,7 +744,7 @@ def _pool_after_reset(state, hours, start_hours, holds):
 
 
 def cadence_limits(spec):
-    """(window_seconds, limit) of an account-declared dispatch cadence (e.g. ChatGPT Web 5 per 12h), or None when the
+    """(window_seconds, limit) of an account-declared dispatch cadence (e.g. 5 per 12h), or None when the
     account declares none or the declaration is not two finite positive numbers."""
     cad = (spec or {}).get('cadence')
     if not isinstance(cad, dict):

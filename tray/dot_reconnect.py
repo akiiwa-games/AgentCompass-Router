@@ -36,12 +36,46 @@ BASE_NAME = f"Dot {HOST}"
 RETRY_SECONDS = 20 * 60
 MAX_TRIES = 4
 SLOW_RETRY_SECONDS = 6 * 60 * 60   # after MAX_TRIES the attempts go on, slowly: a failure never ends by itself otherwise
+NOT_SIGNED_IN_COOLDOWN_SECONDS = 30 * 60
+PROBE_FAILED_COOLDOWN_SECONDS = 10 * 60
 RUN_SECONDS = 300
 RECONNECTING = threading.RLock()
+_PROBE_COOLDOWN: dict | None = None
 _RECONNECT_KEYS = frozenset({
     "host", "url", "mcp_fp", "name", "at", "old_names", "wake_pending",
     "failed_url", "failed_at", "tries", "last_error",
 })
+
+
+def clear_probe_cooldown() -> None:
+    """Clear the background probe cooldown (e.g. after sign-in or login-window activity)."""
+    global _PROBE_COOLDOWN
+    _PROBE_COOLDOWN = None
+
+
+def _set_probe_cooldown(reason: str, now: float) -> None:
+    global _PROBE_COOLDOWN
+    wait = NOT_SIGNED_IN_COOLDOWN_SECONDS if reason == "not_signed_in" else PROBE_FAILED_COOLDOWN_SECONDS
+    _PROBE_COOLDOWN = {
+        "reason": reason,
+        "until": now + wait,
+        "login_token": dot_browser.login_activity_token(),
+    }
+
+
+def _active_probe_cooldown(now: float) -> str | None:
+    """Return the active cooldown reason if background probe is still cooling down, else None."""
+    global _PROBE_COOLDOWN
+    entry = _PROBE_COOLDOWN
+    if not entry:
+        return None
+    if dot_browser.login_activity_token() != entry.get("login_token"):
+        _PROBE_COOLDOWN = None
+        return None
+    if now >= float(entry.get("until", 0)):
+        _PROBE_COOLDOWN = None
+        return None
+    return str(entry.get("reason") or "probe_cooldown")
 
 
 def _read_state_strict() -> tuple[dict | None, bool]:
@@ -217,6 +251,15 @@ def _reconnect_locked(now: float, *, manual: bool) -> dict:
             "reason": "login_window_open",
             "message": _tr("Dot 登录窗口正在打开中，请先完成登录并关闭窗口后再重连"),
         }
+    if not manual:
+        cooldown_for = _active_probe_cooldown(now)
+        if cooldown_for is not None:
+            return {
+                "status": "blocked",
+                "reason": "probe_cooldown",
+                "cooldown_for": cooldown_for,
+                "message": _tr("Dot 专用浏览器探测冷却中，请先登录或稍后再试"),
+            }
     if not dot_browser.running() and not dot_browser.profile_initialized():
         return {
             "status": "blocked",
@@ -236,17 +279,22 @@ def _reconnect_locked(now: float, *, manual: bool) -> dict:
     try:
         probe = run_node(endpoint, "probe")
         if not probe.get("ok"):
+            if not manual:
+                _set_probe_cooldown("browser_probe_failed", now)
             return {
                 "status": "blocked",
                 "reason": "browser_probe_failed",
                 "message": _tr("Dot 专用浏览器暂不可用（{0}），请稍后重试").format(probe.get("step") or "probe"),
             }
         if not probe.get("signedIn"):
+            if not manual:
+                _set_probe_cooldown("not_signed_in", now)
             return {
                 "status": "blocked",
                 "reason": "not_signed_in",
                 "message": _tr("Dot 专用浏览器尚未登录 ChatGPT，请先点“登录 ChatGPT”"),
             }
+        clear_probe_cooldown()
         if cleanup_only:
             cleaned = run_node(endpoint, "remove", *pending_old)
             reconnect_prev = {k: v for k, v in state.items() if k in _RECONNECT_KEYS}
