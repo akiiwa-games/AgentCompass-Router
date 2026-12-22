@@ -30,6 +30,7 @@ if str(ROOT) not in sys.path:
     sys.path.append(str(ROOT))
 
 import gateways
+import override_store
 import owned_process
 import runtime_paths
 from agentcompass import ports
@@ -39,6 +40,92 @@ CREATE_NO_WINDOW = 0x08000000
 CHATGPT_URL = "https://chatgpt.com/"
 SCRIPT = Path(__file__).resolve().parent / "dot_plugin.mjs"
 _LOCK = threading.RLock()
+
+
+class CrossProcessRLock:
+    """Thread- and process-safe re-entrant lock backed by an OS byte-range file lock.
+
+    The OS kernel releases the lock automatically if the holding process exits or crashes.
+    """
+
+    def __init__(self, path_fn) -> None:
+        self._path_fn = path_fn
+        self._guard = threading.Lock()
+        self._owner_tid: int | None = None
+        self._depth = 0
+        self._handle = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1.0) -> bool:
+        tid = threading.get_ident()
+        deadline = None if (not blocking or timeout < 0) else (time.monotonic() + timeout)
+        while True:
+            with self._guard:
+                if self._depth > 0:
+                    if self._owner_tid == tid:
+                        self._depth += 1
+                        return True
+                else:
+                    lock_path = Path(self._path_fn())
+                    lock_path.parent.mkdir(parents=True, exist_ok=True)
+                    handle = open(lock_path, "a+b")
+                    try:
+                        handle.seek(0)
+                        if os.name == "nt":
+                            import msvcrt
+                            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        else:
+                            import fcntl
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError:
+                        handle.close()
+                        handle = None
+                    if handle is not None:
+                        self._owner_tid = tid
+                        self._depth = 1
+                        self._handle = handle
+                        return True
+            if not blocking:
+                return False
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+
+    def release(self) -> None:
+        tid = threading.get_ident()
+        with self._guard:
+            if self._depth <= 0 or self._owner_tid != tid:
+                raise RuntimeError("cannot release un-acquired lock")
+            self._depth -= 1
+            if self._depth > 0:
+                return
+            handle = self._handle
+            self._handle = None
+            self._owner_tid = None
+            if handle is not None:
+                try:
+                    handle.seek(0)
+                    if os.name == "nt":
+                        import msvcrt
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        handle.close()
+                    except OSError:
+                        pass
+
+    def __enter__(self):
+        if not self.acquire(blocking=True, timeout=30.0):
+            raise TimeoutError("Timed out acquiring cross-process lock")
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.release()
+        return False
 
 
 class LoginWindowActiveError(RuntimeError):
@@ -55,40 +142,107 @@ class BrowserInstance:
     mode: str  # "background" | "login"
     pid: int | None = None
     proc: subprocess.Popen | None = None
+    profile: Path | None = None
 
 
 _ACTIVE: dict[int, BrowserInstance] = {}
+_STATE_LOCKS: dict[Path, CrossProcessRLock] = {}
 _LOGIN_ACTIVITY_SEQ = 0
 
 
-def _login_marker_path(profile: Path | None = None) -> Path:
+def _state_path(profile: Path | None = None) -> Path:
     target = profile_dir() if profile is None else Path(profile)
-    return target.parent / ".dot-login-activity"
+    return target.parent / "dot-browser-state.json"
+
+
+def _state_lock(profile: Path | None = None) -> CrossProcessRLock:
+    lock_path = _state_path(profile).with_suffix(".lock")
+    with _LOCK:
+        lock = _STATE_LOCKS.get(lock_path)
+        if lock is None:
+            lock = CrossProcessRLock(lambda p=lock_path: p)
+            _STATE_LOCKS[lock_path] = lock
+        return lock
+
+
+def _load_state(profile: Path | None = None) -> dict:
+    path = _state_path(profile)
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                instances = data.get("instances")
+                activity = data.get("login_activity")
+                return {
+                    "instances": dict(instances) if isinstance(instances, dict) else {},
+                    "login_activity": int(activity) if isinstance(activity, int) else 0,
+                }
+    except (OSError, ValueError):
+        pass
+    return {"instances": {}, "login_activity": 0}
+
+
+def _save_state(profile: Path | None, doc: dict) -> None:
+    path = _state_path(profile)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        override_store.write(path, doc)
+    except OSError:
+        pass
+
+
+def _get_instance(doc: dict, target_port: int, profile: Path | None = None) -> BrowserInstance | None:
+    raw = doc.get("instances", {}).get(str(target_port))
+    local = _ACTIVE.get(target_port)
+    if isinstance(raw, dict) and raw.get("token"):
+        proc = local.proc if (local is not None and local.token == raw["token"]) else None
+        return BrowserInstance(
+            token=str(raw["token"]),
+            port=int(raw.get("port", target_port)),
+            endpoint=str(raw.get("endpoint") or endpoint(target_port)),
+            mode=str(raw.get("mode") or "background"),
+            pid=raw.get("pid"),
+            proc=proc,
+            profile=Path(profile) if profile is not None else (local.profile if local is not None else None),
+        )
+    return local
+
+
+def _set_instance(doc: dict, inst: BrowserInstance) -> None:
+    doc.setdefault("instances", {})[str(inst.port)] = {
+        "token": inst.token,
+        "port": inst.port,
+        "endpoint": inst.endpoint,
+        "mode": inst.mode,
+        "pid": inst.pid,
+        "owner_pid": os.getpid(),
+    }
+    _ACTIVE[inst.port] = inst
+
+
+def _pop_instance(doc: dict, target_port: int) -> None:
+    doc.setdefault("instances", {}).pop(str(target_port), None)
+    _ACTIVE.pop(target_port, None)
+
+
+def _bump_login_activity(doc: dict) -> None:
+    global _LOGIN_ACTIVITY_SEQ
+    _LOGIN_ACTIVITY_SEQ += 1
+    doc["login_activity"] = int(doc.get("login_activity", 0)) + 1
 
 
 def _mark_login_activity(profile: Path | None = None) -> None:
-    """Record a login window open/close event both in-process and on disk for cross-process tray watchers."""
-    global _LOGIN_ACTIVITY_SEQ
-    with _LOCK:
-        _LOGIN_ACTIVITY_SEQ += 1
-        marker = _login_marker_path(profile)
-        try:
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.write_text(f"{time.time_ns()}\n", encoding="utf-8", newline="\n")
-        except OSError:
-            pass
+    """Record a login window open/close event both in-process and in shared state for cross-process watchers."""
+    with _state_lock(profile):
+        doc = _load_state(profile)
+        _bump_login_activity(doc)
+        _save_state(profile, doc)
 
 
-def login_activity_token(profile: Path | None = None) -> tuple[int, str]:
-    """Opaque token that changes whenever the user opens or closes the dedicated login window."""
-    marker = _login_marker_path(profile)
-    disk = ""
-    try:
-        if marker.is_file():
-            disk = marker.read_text(encoding="utf-8").strip()
-    except OSError:
-        disk = ""
-    return (_LOGIN_ACTIVITY_SEQ, disk)
+def login_activity_token(profile: Path | None = None) -> tuple[int, int]:
+    """Opaque token that changes whenever any process opens or observes closing of the dedicated login window."""
+    doc = _load_state(profile)
+    return (_LOGIN_ACTIVITY_SEQ, int(doc.get("login_activity", 0)))
 
 
 def port() -> int:
@@ -223,30 +377,41 @@ def _cdp_close_via_node(cdp: str) -> bool:
         return False
 
 
-def login_window_open(cdp_port: int | None = None) -> bool:
-    """True while a user-initiated visible login window is active on the dedicated port."""
-    with _LOCK:
+def login_window_open(cdp_port: int | None = None, profile: Path | None = None) -> bool:
+    """True while a user-initiated visible login window is active on the dedicated port (cross-process)."""
+    with _state_lock(profile):
         target_port = port() if cdp_port is None else int(cdp_port)
-        current = _ACTIVE.get(target_port)
+        doc = _load_state(profile)
+        current = _get_instance(doc, target_port, profile=profile)
         if current is None or current.mode != "login":
             return False
         if not running(current.endpoint):
-            _ACTIVE.pop(target_port, None)
-            _mark_login_activity()
+            _pop_instance(doc, target_port)
+            _bump_login_activity(doc)
+            _save_state(profile, doc)
             return False
         return True
 
 
-def close(cdp: str | None = None, wait: float = 5.0, *, owner: BrowserInstance | None = None) -> bool:
+def close(
+    cdp: str | None = None,
+    wait: float = 5.0,
+    *,
+    owner: BrowserInstance | None = None,
+    profile: Path | None = None,
+) -> bool:
     """Close the dedicated Chrome via CDP Browser.close (Node), falling back to terminating our owned process.
 
-    When ``owner`` is supplied, only closes if that exact instance still owns the port; if a visible
-    login window has since replaced a background instance, refuses to touch it and returns ``False``.
+    When ``owner`` is supplied, only closes if that exact instance still owns the port in shared state;
+    if a visible login window in this or another process has since replaced a background instance,
+    refuses to touch it and returns ``False``.
     """
-    with _LOCK:
+    target_profile = profile if profile is not None else (owner.profile if owner is not None else None)
+    with _state_lock(target_profile):
         base = endpoint() if cdp is None else cdp
         target_port = _port_from_endpoint(base)
-        current = _ACTIVE.get(target_port)
+        doc = _load_state(target_profile)
+        current = _get_instance(doc, target_port, profile=target_profile)
         if owner is not None and (current is None or current.token != owner.token):
             return False
         if not running(base):
@@ -257,9 +422,10 @@ def close(cdp: str | None = None, wait: float = 5.0, *, owner: BrowserInstance |
                 terminated = True
             if current is not None and (owner is None or current.token == owner.token):
                 was_login = current.mode == "login"
-                _ACTIVE.pop(target_port, None)
+                _pop_instance(doc, target_port)
                 if was_login:
-                    _mark_login_activity()
+                    _bump_login_activity(doc)
+                _save_state(target_profile, doc)
             return terminated
 
         if _cdp_close_via_node(base):
@@ -278,9 +444,10 @@ def close(cdp: str | None = None, wait: float = 5.0, *, owner: BrowserInstance |
         closed = not running(base)
         if closed and current is not None and (owner is None or current.token == owner.token):
             was_login = current.mode == "login"
-            _ACTIVE.pop(target_port, None)
+            _pop_instance(doc, target_port)
             if was_login:
-                _mark_login_activity()
+                _bump_login_activity(doc)
+            _save_state(target_profile, doc)
         return closed
 
 
@@ -316,16 +483,22 @@ def ensure_running(
     ``FileNotFoundError`` if Chrome is missing, or ``RuntimeError`` (after terminating the launched
     Chrome process) if the debugging port does not respond in time.
     """
-    with _LOCK:
+    with _state_lock(profile):
         target_port = port() if cdp_port is None else int(cdp_port)
         cdp = endpoint(target_port)
-        if background and not allow_login_reuse and login_window_open(target_port):
+        if background and not allow_login_reuse and login_window_open(target_port, profile=profile):
             raise LoginWindowActiveError(_tr("Dot 登录窗口正在打开中，请先完成登录并关闭窗口后再重连"))
         if running(cdp):
             if url.startswith("https://chatgpt.com") and not _has_chatgpt_tab(cdp):
                 _open_tab(cdp, url)
             return cdp, None
-        _ACTIVE.pop(target_port, None)
+        doc = _load_state(profile)
+        prev = _get_instance(doc, target_port, profile=profile)
+        if prev is not None:
+            _pop_instance(doc, target_port)
+            if prev.mode == "login":
+                _bump_login_activity(doc)
+            _save_state(profile, doc)
         chrome = chrome_executable()
         if chrome is None:
             raise FileNotFoundError(_tr("找不到 Chrome，无法启动 Dot 专用浏览器"))
@@ -352,35 +525,46 @@ def ensure_running(
             mode="background" if background else "login",
             pid=proc.pid,
             proc=proc,
+            profile=target_profile,
         )
-        _ACTIVE[target_port] = instance
+        doc = _load_state(profile)
+        _set_instance(doc, instance)
+        _save_state(profile, doc)
         return cdp, instance
 
 
 def open_login(url: str = CHATGPT_URL, *, cdp_port: int | None = None, profile: Path | None = None) -> str:
     """Open a visible Chrome window on the dedicated Dot profile so the user can sign in to ChatGPT once."""
-    with _LOCK:
+    with _state_lock(profile):
         target_port = port() if cdp_port is None else int(cdp_port)
         cdp = endpoint(target_port)
-        current = _ACTIVE.get(target_port)
+        target_profile = profile_dir() if profile is None else Path(profile)
+        doc = _load_state(profile)
+        current = _get_instance(doc, target_port, profile=profile)
         if running(cdp):
             if current is not None and current.mode == "background":
-                close(cdp, owner=current)
+                close(cdp, owner=current, profile=profile)
             else:
                 if current is None:
-                    _ACTIVE[target_port] = BrowserInstance(
+                    inst = BrowserInstance(
                         token=uuid.uuid4().hex,
                         port=target_port,
                         endpoint=cdp,
                         mode="login",
+                        profile=target_profile,
                     )
-                _mark_login_activity(profile)
+                    _set_instance(doc, inst)
+                _bump_login_activity(doc)
+                _save_state(profile, doc)
                 _open_tab(cdp, url)
                 return _tr("已在 Dot 专用浏览器打开 ChatGPT 页面（登录后请关闭窗口以便自动重连）")
-        else:
-            _ACTIVE.pop(target_port, None)
+        elif current is not None:
+            _pop_instance(doc, target_port)
+            _save_state(profile, doc)
         ensure_running(url, background=False, cdp_port=target_port, profile=profile)
-        _mark_login_activity(profile)
+        doc = _load_state(profile)
+        _bump_login_activity(doc)
+        _save_state(profile, doc)
         return _tr("已打开 Dot 专用浏览器，请在里面登录 ChatGPT，登录后请关闭窗口以便自动重连")
 
 

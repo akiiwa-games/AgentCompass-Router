@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -599,6 +600,258 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(calls, ["register", "wake"])
         self.assertIn("失败", note or "")
         self.assertNotIn("已自动更新", note or "")
+
+
+class CrossProcessDotTests(unittest.TestCase):
+    """Real two-subprocess tests for tray (app.pyw) <-> panel (router_window.py) coordination."""
+
+    def _run_py(self, code: str, env: dict[str, str], timeout: float = 20.0) -> dict:
+        import subprocess
+        import sys
+        done = subprocess.run(
+            [sys.executable, "-X", "utf8", "-c", code],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=timeout,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 0, f"subprocess failed:\nSTDOUT:\n{done.stdout}\nSTDERR:\n{done.stderr}")
+        lines = [line for line in done.stdout.splitlines() if line.startswith("{")]
+        self.assertTrue(lines, f"no JSON output:\n{done.stdout}\n{done.stderr}")
+        return json.loads(lines[-1])
+
+    def _base_env(self, root: Path) -> dict[str, str]:
+        env = dict(os.environ)
+        env["AGENTCOMPASS_DOT_BROWSER_PROFILE"] = str(root / "dot-browser" / "chrome-profile")
+        tray_dir = str(Path(__file__).resolve().parent)
+        scripts_dir = str(Path(__file__).resolve().parents[1] / "skills" / "agent-compass" / "scripts")
+        repo_dir = str(Path(__file__).resolve().parents[1])
+        env["PYTHONPATH"] = os.pathsep.join([tray_dir, scripts_dir, repo_dir, env.get("PYTHONPATH", "")])
+        return env
+
+    def test_two_processes_login_takeover_protects_visible_window_and_clears_cooldown_on_close(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._base_env(root)
+            port_file = root / "fake-cdp.json"
+            port_file.write_text(json.dumps({"running": False, "launches": [], "closes": 0}), encoding="utf-8")
+            state_file = root / "dot-plugin.json"
+            state_file.write_text(json.dumps({"url": "https://old", "name": "old"}), encoding="utf-8")
+            fake_chrome = root / "chrome.exe"
+            fake_chrome.write_text("", encoding="utf-8")
+
+            # Helper snippet shared by both Tray and Panel subprocesses: simulates a shared CDP port on disk.
+            preamble = f"""
+import json, os, time
+from pathlib import Path
+from unittest import mock
+import dot_browser, dot_reconnect as dr
+
+PORT = 17961
+PORT_FILE = Path({str(port_file)!r})
+STATE_FILE = Path({str(state_file)!r})
+FAKE_CHROME = Path({str(fake_chrome)!r})
+
+def read_port():
+    return json.loads(PORT_FILE.read_text(encoding="utf-8"))
+
+def write_port(doc):
+    PORT_FILE.write_text(json.dumps(doc), encoding="utf-8")
+
+def fake_running(cdp=None):
+    return bool(read_port()["running"])
+
+def fake_popen(argv, **kwargs):
+    doc = read_port()
+    doc["running"] = True
+    doc["launches"].append("background" if "--window-position=-32000,-32000" in argv else "login")
+    write_port(doc)
+    proc = mock.Mock(pid=os.getpid() + 10000)
+    proc.poll.return_value = None
+    return proc
+
+def fake_cdp_close(cdp):
+    doc = read_port()
+    doc["running"] = False
+    doc["closes"] += 1
+    write_port(doc)
+    return True
+"""
+            # Step 1: Tray process enters probe_cooldown (not_signed_in), then starts background Chrome and waits
+            # while Panel process clicks "登录 ChatGPT" mid-flight.
+            tray_ready = root / "tray-ready.flag"
+            panel_done = root / "panel-done.flag"
+            tray_code = preamble + f"""
+READY = Path({str(tray_ready)!r})
+PANEL_DONE = Path({str(panel_done)!r})
+with mock.patch.object(dot_browser, "port", return_value=PORT), \\
+     mock.patch.object(dot_browser, "chrome_executable", return_value=FAKE_CHROME), \\
+     mock.patch.object(dot_browser, "running", side_effect=fake_running), \\
+     mock.patch.object(dot_browser, "_open_tab", return_value=True), \\
+     mock.patch.object(dot_browser, "_has_chatgpt_tab", return_value=True), \\
+     mock.patch.object(dot_browser.subprocess, "Popen", side_effect=fake_popen), \\
+     mock.patch.object(dot_browser, "_cdp_close_via_node", side_effect=fake_cdp_close), \\
+     mock.patch.object(dr, "STATE", STATE_FILE), \\
+     mock.patch.object(dr, "published", return_value=({BASE!r}, {MCP!r})), \\
+     mock.patch.object(dr.services, "dot_ready", return_value=True), \\
+     mock.patch.object(dr.services, "tunnel_pids", return_value=[1]), \\
+     mock.patch.object(dr.services, "http_ok", return_value=True), \\
+     mock.patch.object(dot_browser, "profile_initialized", return_value=True):
+    # First, Tray hits not_signed_in -> enters probe_cooldown
+    with mock.patch.object(dr, "run_node", return_value={{"ok": True, "chatgpt": True, "signedIn": False}}):
+        first = dr.reconnect_detailed({NOW!r}, manual=False)
+    # Verify cooldown is active before login
+    in_cooldown = dr.reconnect_detailed({NOW + 30!r}, manual=False)
+
+    # Now simulate Tray starting background Chrome (e.g. after cooldown expired) and Panel taking over mid-flight
+    cdp, bg_owner = dot_browser.ensure_running(background=True, cdp_port=PORT)
+    READY.write_text("1", encoding="utf-8")
+    deadline = time.monotonic() + 15
+    while not PANEL_DONE.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    # Tray's finally block tries to close with its stale bg_owner -> MUST refuse and keep visible login window open!
+    stale_close = dot_browser.close(cdp, owner=bg_owner)
+    still_open_after_stale_close = dot_browser.login_window_open(PORT)
+    # While login window is open, Tray tick MUST return blocked(login_window_open) without probing or registering
+    probe_calls = []
+    with mock.patch.object(dr, "run_node", side_effect=lambda *a: probe_calls.append(a) or {{"ok": True, "signedIn": True}}):
+        during_login = dr.reconnect_detailed({NOW + 60!r}, manual=False)
+
+    # Simulate user closing the Chrome login window directly (X button, no Python close())
+    doc = read_port()
+    doc["running"] = False
+    write_port(doc)
+    # Re-seed cooldown from before login_window closed to prove closing the window itself clears cooldown
+    dr._set_probe_cooldown("not_signed_in", {NOW + 60!r})
+    # Wait: _set_probe_cooldown captured login_token BEFORE login_window_open() noticed the closed window!
+    # Next Tray tick detects closed login window -> bumps login_activity -> clears cooldown -> reconnects!
+    with mock.patch.object(dr, "run_node", side_effect=lambda ep, *a: {{"ok": True, "chatgpt": True, "signedIn": True}}):
+        after_close = dr.reconnect_detailed({NOW + 120!r}, manual=False)
+    print(json.dumps({{
+        "first": first["reason"],
+        "in_cooldown": in_cooldown["reason"],
+        "stale_close": stale_close,
+        "still_open_after_stale_close": still_open_after_stale_close,
+        "during_login": during_login["reason"],
+        "probe_calls_during_login": len(probe_calls),
+        "after_close": after_close["status"],
+    }}))
+"""
+            panel_code = preamble + f"""
+with mock.patch.object(dot_browser, "port", return_value=PORT), \\
+     mock.patch.object(dot_browser, "chrome_executable", return_value=FAKE_CHROME), \\
+     mock.patch.object(dot_browser, "running", side_effect=fake_running), \\
+     mock.patch.object(dot_browser, "_open_tab", return_value=True), \\
+     mock.patch.object(dot_browser, "_has_chatgpt_tab", return_value=True), \\
+     mock.patch.object(dot_browser.subprocess, "Popen", side_effect=fake_popen), \\
+     mock.patch.object(dot_browser, "_cdp_close_via_node", side_effect=fake_cdp_close):
+    msg = dot_browser.open_login(cdp_port=PORT)
+    print(json.dumps({{"msg": msg, "port_state": read_port()}}))
+"""
+            tray_proc = subprocess.Popen(
+                [sys.executable, "-X", "utf8", "-c", tray_code],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+            try:
+                deadline = time.monotonic() + 15
+                while not tray_ready.exists() and time.monotonic() < deadline:
+                    if tray_proc.poll() is not None:
+                        self.fail(f"tray exited early: {tray_proc.stderr.read()}")
+                    time.sleep(0.05)
+                self.assertTrue(tray_ready.exists(), "tray did not reach ready barrier")
+                panel_out = self._run_py(panel_code, env)
+                panel_done.write_text("1", encoding="utf-8")
+                stdout, stderr = tray_proc.communicate(timeout=20)
+            finally:
+                if tray_proc.poll() is None:
+                    tray_proc.kill()
+                    tray_proc.wait(timeout=5)
+            self.assertEqual(tray_proc.returncode, 0, f"tray failed:\n{stdout}\n{stderr}")
+            tray_out = json.loads([line for line in stdout.splitlines() if line.startswith("{")][-1])
+
+            # Panel must have closed Tray's background Chrome and launched a visible login Chrome
+            self.assertEqual(panel_out["port_state"]["launches"][-2:], ["background", "login"])
+            self.assertGreaterEqual(panel_out["port_state"]["closes"], 1)
+            # Tray assertions across all scenarios
+            self.assertEqual(tray_out["first"], "not_signed_in")
+            self.assertEqual(tray_out["in_cooldown"], "probe_cooldown")
+            self.assertFalse(tray_out["stale_close"])
+            self.assertTrue(tray_out["still_open_after_stale_close"])
+            self.assertEqual(tray_out["during_login"], "login_window_open")
+            self.assertEqual(tray_out["probe_calls_during_login"], 0)
+            self.assertEqual(tray_out["after_close"], "updated")
+
+    def test_two_processes_reconnect_mutex_blocks_concurrent_manual_and_recovers_after_crash(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._base_env(root)
+            state_file = root / "dot-plugin.json"
+            locked_flag = root / "locked.flag"
+
+            holder_code = f"""
+import time
+from pathlib import Path
+from unittest import mock
+import dot_reconnect as dr
+dr.STATE = Path({str(state_file)!r})
+assert dr.RECONNECTING.acquire(blocking=False)
+Path({str(locked_flag)!r}).write_text("1", encoding="utf-8")
+time.sleep(30)
+"""
+            contender_code = f"""
+import json
+from pathlib import Path
+import dot_reconnect as dr
+dr.STATE = Path({str(state_file)!r})
+res = dr.reconnect_detailed({NOW!r}, manual=True)
+print(json.dumps(res))
+"""
+            recover_code = f"""
+import json
+from pathlib import Path
+import dot_reconnect as dr
+dr.STATE = Path({str(state_file)!r})
+acquired = dr.RECONNECTING.acquire(blocking=False)
+if acquired:
+    dr.RECONNECTING.release()
+print(json.dumps({{"acquired": acquired}}))
+"""
+            holder = subprocess.Popen(
+                [sys.executable, "-X", "utf8", "-c", holder_code],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+            try:
+                deadline = time.monotonic() + 10
+                while not locked_flag.exists() and time.monotonic() < deadline:
+                    if holder.poll() is not None:
+                        self.fail(f"holder exited early: {holder.stderr.read()}")
+                    time.sleep(0.05)
+                self.assertTrue(locked_flag.exists())
+                # Process B (Panel) attempts manual reconnect while Process A (Tray) holds RECONNECTING
+                contender = self._run_py(contender_code, env)
+                self.assertEqual(contender["status"], "blocked")
+                self.assertEqual(contender["reason"], "already_reconnecting")
+            finally:
+                # Crash Process A abruptly (no release!)
+                holder.kill()
+                holder.wait(timeout=5)
+            # Process C must immediately acquire RECONNECTING after Process A crashed
+            recovered = self._run_py(recover_code, env)
+            self.assertTrue(recovered["acquired"])
 
 
 if __name__ == "__main__":

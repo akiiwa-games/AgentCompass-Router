@@ -39,7 +39,7 @@ SLOW_RETRY_SECONDS = 6 * 60 * 60   # after MAX_TRIES the attempts go on, slowly:
 NOT_SIGNED_IN_COOLDOWN_SECONDS = 30 * 60
 PROBE_FAILED_COOLDOWN_SECONDS = 10 * 60
 RUN_SECONDS = 300
-RECONNECTING = threading.RLock()
+RECONNECTING = dot_browser.CrossProcessRLock(lambda: Path(STATE).with_suffix(".reconnect.lock"))
 _PROBE_COOLDOWN: dict | None = None
 _RECONNECT_KEYS = frozenset({
     "host", "url", "mcp_fp", "name", "at", "old_names", "wake_pending",
@@ -279,6 +279,12 @@ def _reconnect_locked(now: float, *, manual: bool) -> dict:
     try:
         probe = run_node(endpoint, "probe")
         if not probe.get("ok"):
+            if not manual and dot_browser.login_window_open():
+                return {
+                    "status": "blocked",
+                    "reason": "login_window_open",
+                    "message": _tr("Dot 登录窗口正在打开中，请先完成登录并关闭窗口后再重连"),
+                }
             if not manual:
                 _set_probe_cooldown("browser_probe_failed", now)
             return {
@@ -287,6 +293,12 @@ def _reconnect_locked(now: float, *, manual: bool) -> dict:
                 "message": _tr("Dot 专用浏览器暂不可用（{0}），请稍后重试").format(probe.get("step") or "probe"),
             }
         if not probe.get("signedIn"):
+            if not manual and dot_browser.login_window_open():
+                return {
+                    "status": "blocked",
+                    "reason": "login_window_open",
+                    "message": _tr("Dot 登录窗口正在打开中，请先完成登录并关闭窗口后再重连"),
+                }
             if not manual:
                 _set_probe_cooldown("not_signed_in", now)
             return {
