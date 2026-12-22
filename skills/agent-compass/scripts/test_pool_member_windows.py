@@ -444,6 +444,16 @@ class TurnTests(unittest.TestCase):
 
 
 class ShownTests(unittest.TestCase):
+    def test_zero_demand_overview_leaves_exhausted_member_and_pool_unquoted(self):
+        # The tray probes with D=0. No remaining room is not a zero unit price.
+        pool = pool_state([(100, 84), (50, 84)])
+        econ = economy(step_sd=0.)
+        econ.points = {W: [{'qsrc': W[0], 'states': {W[1]: (pool, CAP)}, 'window_spend': {W[1]: 0.}}]}
+        window, = econ.report()
+        self.assertIsNone(window['quota_price'])
+        self.assertEqual([m['quota_price'] for m in window['members']], [None, 0.])
+        self.assertEqual(term(pool, 10., econ=econ)[1], 0.)  # positive spend still quotes Q/S
+
     def test_the_capacity_rows_name_the_member_windows_by_position_and_carry_no_label(self):
         # Rule 6 (brief): the candidate's economy rows name the member windows; owner 2026-11-24: by position only, so
         # the decision snapshot written to the ledger carries no label (the usage reading keeps the masked label).

@@ -98,7 +98,8 @@ Only the largest Q counts. Zero spend costs nothing; a window can charge at most
   (fresh segments start at t = a = 1), then average by duration, then equally across the counted members of
   [account pools](../skills/agent-compass/references/router-internals.md#2-how-the-allocator-scores-candidates).
   `step_sd`, `effective_pressure`, `spend_ratio` and `reference_spend` record D, P, r and S0. `quota_price` is Q/S;
-  the live overview quotes its zero-spend limit `D × (t/a)² / S0`, or null when a counted member has no finite limit.
+  the live overview quotes its zero-spend limit `D × (t/a)² / S0` for positive room. An exhausted counted member
+  and its pool have a null zero-spend quote even when D is zero.
 
 Equal net scores `N` go to the candidate that starts sooner (shorter wait before reset), then the one whose account is declared
 `unmetered` or `unlimited` (a `cadence` such an account carries is already priced in `N`; a metered API account is not one),

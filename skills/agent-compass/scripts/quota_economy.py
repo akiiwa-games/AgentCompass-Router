@@ -156,8 +156,8 @@ def five_axis_pace_cost(rec, spend_usd, task_hours, step_sd, *, reference_spend,
     cost = step_sd * effective
     if spend:
         price = cost / spend
-    elif first and not room and step_sd:
-        price = None  # exhausted: a positive task pays for lost capacity, so Q/S has no finite limit
+    elif first and not room:
+        price = None  # no room to quote, even for the overview's zero-demand probe
     else:
         # Limit of Q/S at zero draw, averaged over the same current and fresh segments.
         slope = (time_left / room) ** 2 if room else 0.0
