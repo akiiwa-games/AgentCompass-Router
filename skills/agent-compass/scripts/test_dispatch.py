@@ -5370,6 +5370,173 @@ class ProviderRetryTests(unittest.TestCase):
         self.assertFalse(any(meta.get(flag) for flag in provider_retry.FLAGS))
         self.assertEqual(self.real_classify('opencode', 'opencode', 'm', None)[0], 'unknown')
 
+    def test_late_watcher_terminal_after_live_error_observe_records_failure_once_and_replays_idempotently(self):
+        """Rule: a bound live-observe error settlement without a watcher terminal admits one late failure receipt for
+        the same launch (via finalize_dispatch, observe, or provider_retry.ingest), delegating latch/hold decisions to
+        provider_retry's scope classification and keeping replays idempotent."""
+        import provider_retry
+        import quota_exhaustion
+        notifications = self.root / 'paseo-notifications'
+        notifications.mkdir(exist_ok=True)
+        at = self.now + timedelta(seconds=15)
+        terminal = {'reason': 'error', 'status': 'error', 'attentionReason': 'error', 'at': at.isoformat(),
+                    'failure_code': 'provider_turn_failed', 'provider_message': self.FREE_LIMIT}
+
+        # 1) Live-observe error without terminal, then late watcher receipt via finalize_dispatch -> quota latch once.
+        self.scopes = [('account', {'quota_exhausted': True})]
+        row = self.launched('late-finalize')
+        registry.observe(row['dispatch_id'], self.snapshot(row), now=self.now)
+        settled = registry.observe(row['dispatch_id'], self.snapshot(row, status='error', updatedAt=at.isoformat()),
+                                   now=self.now + timedelta(seconds=16))
+        self.assertEqual(settled['state'], 'failed')
+        self.assertIsNone(settled.get('failure_code'))
+        self.assertEqual(self.asked, [])
+        (notifications / f"{row['dispatch_id']}.json").write_text(json.dumps({
+            'dispatch_id': row['dispatch_id'], 'agent_id': settled['agent_id'],
+            'bound_agent': {'id': settled['agent_id'], 'at': self.now.isoformat()},
+            'terminal': terminal,
+        }), encoding='utf-8')
+        registry.finalize_dispatch(row['dispatch_id'], now=self.now + timedelta(seconds=20))
+        self.assertEqual(len(self.asked), 1)
+        windows = set(registry.bundle_windows(self.bundle, self.accounts)) or {quota_exhaustion.ALL}
+        self.assertEqual(quota_exhaustion.exhausted_windows(self.bundle['account'], now=at, read_only=True), windows)
+        self.assertEqual(provider_retry.active(now=at), {})
+        # Replay across all three entry points must be idempotent.
+        registry.finalize_dispatch(row['dispatch_id'], now=self.now + timedelta(seconds=25))
+        registry.observe(row['dispatch_id'], self.snapshot(row, status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=26), terminal=terminal)
+        self.assertEqual(provider_retry.ingest(notifications=notifications, accounts=self.accounts), [])
+        self.assertEqual(len(self.asked), 1)
+        quota_exhaustion.clear(self.bundle['account'])
+
+        # 2) Live-observe error without terminal, then late observe with terminal -> scope 'none' holds/latches nothing.
+        self.scopes = ['none']
+        row_none = self.launched('late-observe-none')
+        registry.observe(row_none['dispatch_id'], self.snapshot(row_none, id='agent-none'), now=self.now)
+        registry.observe(row_none['dispatch_id'],
+                         self.snapshot(row_none, id='agent-none', status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=16))
+        registry.observe(row_none['dispatch_id'],
+                         self.snapshot(row_none, id='agent-none', status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=20), terminal=terminal)
+        self.assertEqual(len(self.asked), 2)
+        self.assertEqual(provider_retry.active(now=at), {})
+        self.assertEqual(quota_exhaustion.exhausted_windows(self.bundle['account'], now=at, read_only=True), set())
+        registry.observe(row_none['dispatch_id'],
+                         self.snapshot(row_none, id='agent-none', status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=25), terminal=terminal)
+        self.assertEqual(len(self.asked), 2)
+
+        # 3) Live-observe error without terminal, then late provider_retry.ingest -> model hold once, replay empty.
+        self.scopes = ['model']
+        row_ingest = self.launched('late-ingest')
+        registry.observe(row_ingest['dispatch_id'], self.snapshot(row_ingest, id='agent-ingest'), now=self.now)
+        registry.observe(row_ingest['dispatch_id'],
+                         self.snapshot(row_ingest, id='agent-ingest', status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=16))
+        (notifications / f"{row_ingest['dispatch_id']}.json").write_text(json.dumps({
+            'dispatch_id': row_ingest['dispatch_id'], 'agent_id': 'agent-ingest',
+            'bound_agent': {'id': 'agent-ingest', 'at': self.now.isoformat()},
+            'terminal': {**terminal, 'provider_message': self.V2_MESSAGE},
+        }), encoding='utf-8')
+        written = provider_retry.ingest(notifications=notifications, accounts=self.accounts)
+        self.assertEqual([entry['source'] for entry in written], [row_ingest['dispatch_id']])
+        self.assertEqual(set(provider_retry.active(now=at)), {f"{self.bundle['account']}/{self.bundle['model']}"})
+        self.assertEqual(provider_retry.ingest(notifications=notifications, accounts=self.accounts), [])
+        self.assertEqual(len(self.asked), 3)
+
+    def test_late_watcher_terminal_is_refused_for_canceled_taken_over_wrong_agent_or_pre_launch(self):
+        """Rule: late failure backfill never admits canceled dispatches, workers taken over by a new turn or later
+        dispatch, mismatched agent IDs, or terminals predating launched_at."""
+        import provider_retry
+        notifications = self.root / 'paseo-notifications'
+        notifications.mkdir(exist_ok=True)
+        at = self.now + timedelta(seconds=15)
+        terminal = {'reason': 'error', 'status': 'error', 'attentionReason': 'error', 'at': at.isoformat(),
+                    'failure_code': 'provider_turn_failed', 'provider_message': self.V2_MESSAGE}
+
+        def write_receipt(dispatch_id, agent_id, term=terminal):
+            (notifications / f'{dispatch_id}.json').write_text(json.dumps({
+                'dispatch_id': dispatch_id, 'agent_id': agent_id,
+                'bound_agent': {'id': agent_id, 'at': self.now.isoformat()},
+                'terminal': term,
+            }), encoding='utf-8')
+
+        # 1) Canceled dispatch.
+        row_cancel = self.launched('late-canceled')
+        registry.observe(row_cancel['dispatch_id'], self.snapshot(row_cancel, id='agent-cancel', status='closed'),
+                         now=self.now + timedelta(seconds=5))
+        write_receipt(row_cancel['dispatch_id'], 'agent-cancel')
+        registry.observe(row_cancel['dispatch_id'], self.snapshot(row_cancel, id='agent-cancel', status='closed'),
+                         now=self.now + timedelta(seconds=20), terminal=terminal)
+        registry.finalize_dispatch(row_cancel['dispatch_id'], now=self.now + timedelta(seconds=21))
+        self.assertEqual(provider_retry.ingest(notifications=notifications, accounts=self.accounts), [])
+        self.assertEqual(self.asked, [])
+
+        # 2) Terminal predating launched_at.
+        row_old = self.launched('late-prelaunch')
+        registry.observe(row_old['dispatch_id'], self.snapshot(row_old, id='agent-old'), now=self.now)
+        registry.observe(row_old['dispatch_id'],
+                         self.snapshot(row_old, id='agent-old', status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=16))
+        stale = {**terminal, 'at': (self.now - timedelta(seconds=1)).isoformat()}
+        write_receipt(row_old['dispatch_id'], 'agent-old', term=stale)
+        registry.observe(row_old['dispatch_id'],
+                         self.snapshot(row_old, id='agent-old', status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=20), terminal=stale)
+        registry.finalize_dispatch(row_old['dispatch_id'], now=self.now + timedelta(seconds=21))
+        self.assertEqual(provider_retry.ingest(notifications=notifications, accounts=self.accounts), [])
+        self.assertEqual(self.asked, [])
+
+        # 3) Wrong agent_id (both on live observe and on receipt file).
+        row_agent = self.launched('late-wrong-agent')
+        registry.observe(row_agent['dispatch_id'], self.snapshot(row_agent, id='agent-real'), now=self.now)
+        registry.observe(row_agent['dispatch_id'],
+                         self.snapshot(row_agent, id='agent-real', status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=16))
+        with self.assertRaisesRegex(registry.Refused, 'Host agent ID mismatch'):
+            registry.observe(row_agent['dispatch_id'],
+                             self.snapshot(row_agent, id='agent-other', status='error', updatedAt=at.isoformat()),
+                             now=self.now + timedelta(seconds=20), terminal=terminal)
+        write_receipt(row_agent['dispatch_id'], 'agent-other')
+        registry.finalize_dispatch(row_agent['dispatch_id'], now=self.now + timedelta(seconds=21))
+        self.assertEqual(provider_retry.ingest(notifications=notifications, accounts=self.accounts), [])
+        self.assertEqual(self.asked, [])
+
+        # 4a) Taken over by a manual new turn (agent_resumed).
+        row_resumed = self.launched('late-resumed')
+        registry.observe(row_resumed['dispatch_id'], self.snapshot(row_resumed, id='agent-resumed'), now=self.now)
+        registry.observe(row_resumed['dispatch_id'],
+                         self.snapshot(row_resumed, id='agent-resumed', status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=16))
+        write_receipt(row_resumed['dispatch_id'], 'agent-resumed')
+        # A running snapshot on the same agent is a new turn taking over the worker.
+        registry.observe(row_resumed['dispatch_id'],
+                         self.snapshot(row_resumed, id='agent-resumed', status='running',
+                                       updatedAt=(self.now + timedelta(seconds=18)).isoformat()),
+                         now=self.now + timedelta(seconds=20), terminal=terminal)
+        registry.finalize_dispatch(row_resumed['dispatch_id'], now=self.now + timedelta(seconds=21))
+        self.assertEqual(provider_retry.ingest(notifications=notifications, accounts=self.accounts), [])
+        self.assertEqual(self.asked, [])
+
+        # 4b) Taken over by a later dispatch on the same agent_id.
+        row_super = self.launched('late-superseded')
+        registry.observe(row_super['dispatch_id'], self.snapshot(row_super, id='agent-super'), now=self.now)
+        registry.observe(row_super['dispatch_id'],
+                         self.snapshot(row_super, id='agent-super', status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=16))
+        next_task = {**self.task, 'task_id': 'late-superseded-next'}
+        next_dec = self.issue(task=next_task)
+        next_row = registry.prepare(next_dec['decision_id'], next_task, self.launch, self.usage,
+                                    accounts=self.accounts, now=self.now + timedelta(seconds=18),
+                                    resume_agent_id='agent-super')
+        registry.claim(next_row['request'], now=self.now + timedelta(seconds=18))
+        write_receipt(row_super['dispatch_id'], 'agent-super')
+        registry.finalize_dispatch(row_super['dispatch_id'], now=self.now + timedelta(seconds=21))
+        self.assertEqual(provider_retry.ingest(notifications=notifications, accounts=self.accounts), [])
+        self.assertEqual(self.asked, [])
+        self.assertEqual(provider_retry.active(now=at), {})
+
 
 class LiveModelCheckTests(unittest.TestCase):
     """2026-11-10: `roll` picked `argon_high` (`antigravity-resilient/gemini-4-argon-high`) when Antigravity offered only

@@ -91,6 +91,9 @@ MAX_LIFETIME = 86400
 EXTERNAL_LAUNCHED = 'external_launched'    # a remote runner's task (record_external_launch): never ACTIVE
 # A parent continuation is this event kind. The reason text is an audit note and is not read back.
 HOST_FOLLOWUP_KIND = 'host_followup'
+# A bound live-observe error without a watcher terminal is this event kind, so a late watcher terminal for the same
+# launch can still record its provider failure once.
+HOST_ERROR_KIND = 'host_error'
 # A worker whose last dispatch is older than this is not matched to a new brief: its prompt cache is gone, and a turn sent
 # to it by message since then is not on its dispatch. A worker the caller names (`--resume`) is resumed whatever its age.
 REUSE_MAX_IDLE_HOURS = 24
@@ -1281,7 +1284,7 @@ def state_from_receipt(row, receipt):
     return None, None
 
 
-def _queue_side_effects(row, receipt, target):
+def _queue_side_effects(row, receipt, target, *, superseded=False):
     """Remember idempotent effects still owed. State and these flags are stored apart, so a row that is already
     terminal can still clear a provider hold or record a failure the first writer skipped."""
     due = list(row.get('side_effects_due') or [])
@@ -1294,7 +1297,8 @@ def _queue_side_effects(row, receipt, target):
             due.append(name)
 
     add('provider_hold_clear', target == 'completed' and provider_replied(terminal, launched))
-    add('provider_failure_record', target == 'failed' and admits_provider_failure(row, terminal))
+    add('provider_failure_record',
+        target == 'failed' and admits_provider_failure(row, terminal, receipt=receipt, superseded=superseded))
     add('launch_latches', target == 'completed')
     if due != list(row.get('side_effects_due') or []):
         row['side_effects_due'] = due
@@ -1368,7 +1372,7 @@ def apply_ending(connection, row, now, receipt_only=False):
             changed = _apply_terminal(row, target, now, reason) or changed
         else:
             target = row['state']
-    changed = _queue_side_effects(row, receipt, target) or changed
+    changed = _queue_side_effects(row, receipt, target, superseded=bool(_later_dispatch_ids(connection, row))) or changed
     changed = _note_end_notice(row, receipt) or changed
     if changed:
         save(connection, row)
@@ -2803,10 +2807,42 @@ def provider_failed(terminal, launched_at):
         return False
 
 
-def admits_provider_failure(row, terminal):
+def _receipt_agent_matches(row, receipt):
+    """When both the registry row and a watcher receipt name an agent id, they must agree."""
+    if not isinstance(receipt, dict):
+        return True
+    row_agent = row.get('agent_id')
+    if not isinstance(row_agent, str) or not row_agent:
+        return True
+    bound = receipt.get('bound_agent')
+    bound_id = bound.get('id') if isinstance(bound, dict) and isinstance(bound.get('id'), str) and bound['id'] else None
+    receipt_id = receipt.get('agent_id') if isinstance(receipt.get('agent_id'), str) and receipt['agent_id'] else None
+    for candidate in (bound_id, receipt_id):
+        if candidate and candidate != row_agent:
+            return False
+    return True
+
+
+def has_later_dispatch(row, path=None):
+    """True when another dispatch has taken over this row's bound host agent."""
+    if not isinstance(row, dict) or not row.get('agent_id'):
+        return False
+    target = Path(path or db_path())
+    if not target.exists():
+        return False
+    try:
+        with closing(_read_only(target, timeout=0)) as connection:
+            return bool(_later_dispatch_ids(connection, row))
+    except (OSError, sqlite3.Error):
+        return False
+
+
+def admits_provider_failure(row, terminal, *, receipt=None, superseded=False):
     """Only this launch's matching failure can create a hold, including effects owed by a settled row."""
     launched = row.get('launched_at')
     if row.get('not_sent') or not isinstance(launched, str) or not provider_failed(terminal, launched):
+        return False
+    if not _receipt_agent_matches(row, receipt):
         return False
     state = row.get('state')
     if state in ('launching', 'launched', 'started', 'expired'):
@@ -2816,8 +2852,16 @@ def admits_provider_failure(row, terminal):
     code = row.get('failure_code')
     if code:
         return code == terminal['failure_code']
-    # Disk reconciliation may have seen the bound host's error before the watcher persisted its details.
-    ending = next((e.get('reason') for e in reversed(row.get('events') or ()) if e.get('state') == 'failed'), None)
+    if superseded or followed_up(row) or row.get('resumed_at'):
+        return False
+    # Disk reconciliation or a bound live observation may have seen the host's error before the watcher wrote its terminal.
+    failed_event = next((e for e in reversed(row.get('events') or ()) if e.get('state') == 'failed'), None)
+    if not isinstance(failed_event, dict):
+        return False
+    if failed_event.get('kind') == HOST_ERROR_KIND:
+        return (state_from_receipt(row, {'terminal': terminal})[0] == 'failed'
+                and terminal.get('reason') == 'error')
+    ending = failed_event.get('reason')
     return (isinstance(ending, str) and ending.startswith('paseo_agent_record: ')
             and state_from_receipt(row, {'terminal': terminal})[0] == 'failed'
             and terminal.get('reason') == 'error')
@@ -2939,13 +2983,18 @@ def classify_provider_failure(dispatch_id, terminal, path=None, *, snapshot=None
     try:
         if snapshot is None:  # A caller already has a trusted receipt, without a host snapshot to validate.
             row = inspect(dispatch_id, path)
+            superseded = has_later_dispatch(row, path)
         else:
             with transaction(path, upkeep=True) as connection:
                 row = get(connection, 'dispatches', dispatch_id)
-                _validate_observed_binding(row, snapshot, _later_dispatch_ids(connection, row))
+                later_ids = _later_dispatch_ids(connection, row)
+                if row['state'] in TERMINAL and row['state'] != 'expired' and agent_resumed(snapshot, row, terminal):
+                    return None
+                _validate_observed_binding(row, snapshot, later_ids)
+                superseded = bool(later_ids)
     except (ValueError, OSError):
         return None
-    if not admits_provider_failure(row, terminal):
+    if not admits_provider_failure(row, terminal, superseded=superseded):
         return None
     try:
         provider_retry.record(row['bundle'], terminal, dispatch_id=dispatch_id, dispatch=row)
@@ -3180,15 +3229,23 @@ def observe(dispatch_id, snapshot, now=None, path=None, terminal=None):
                            and fallback.get('current') == row['dispatch_id']
                            and not any(isinstance(v, dict) and v.get('action') in ('scheduled', 'pending')
                                        for v in (fallback.get('handled') or {}).values()))
+            changed = False
             if not was_resumed and retire_scheduled(fallback, now, 'resumed', RESUMED_NEXT,
                                                     root['dispatch_id'], current=row['dispatch_id']):
                 root['fallback'] = fallback
                 root.setdefault('events', []).append({
                     'state': root['state'], 'at': stamp(now),
                     'reason': f'pending fallback retired: parent resumed {row["dispatch_id"]}'})
-                save(connection, root)
                 if root['dispatch_id'] == dispatch_id:
                     row = root
+                    changed = True
+                else:
+                    save(connection, root)
+            if not row.get('resumed_at'):
+                row['resumed_at'] = stamp(now)
+                changed = True
+            if changed:
+                save(connection, row)
             return row
         later_ids = _later_dispatch_ids(connection, row)
         _validate_observed_binding(row, snapshot, later_ids)
@@ -3311,6 +3368,8 @@ def observe(dispatch_id, snapshot, now=None, path=None, terminal=None):
                 reason_text = running_evidence_reason(snapshot)
             elif target in TERMINAL and isinstance(terminal, dict) and terminal.get('reason') in WATCHER_TERMINAL_REASONS:
                 reason_text = 'watcher_terminal: ' + terminal['reason']
+            elif target == 'failed' and not stuck:
+                kind = HOST_ERROR_KIND
             event(row, target, now, reason_text, kind=kind)
         if row['state'] in _END_NOTICE_STATES:
             _note_end_notice(row, watcher_receipt(dispatch_id))

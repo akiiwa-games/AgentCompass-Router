@@ -890,7 +890,9 @@ def ingest(*, classify=None, registry_path=None, notifications=None, path=None, 
             row = dispatch_registry.inspect(dispatch_id, registry_path)
         except (ValueError, OSError):
             continue
-        if not dispatch_registry.admits_provider_failure(row, terminal):
+        if not dispatch_registry.admits_provider_failure(
+                row, terminal, receipt=receipt,
+                superseded=dispatch_registry.has_later_dispatch(row, registry_path)):
             continue
         if accounts is None:
             try:   # read once for every sighting, to place each failed model in its pool
