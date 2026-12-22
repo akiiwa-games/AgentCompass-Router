@@ -1015,6 +1015,95 @@ class PackagingTests(unittest.TestCase):
             self.assertIn("ValueError: logged", error_log.read_text(encoding="utf-8"))
             self.assertLess(error_log.stat().st_size, 10_000)
 
+    def test_verify_release_persists_full_step_logs_while_keeping_compact_tails(self):
+        from tempfile import TemporaryDirectory
+
+        vr = self._load_packaging_module("verify_release")
+        with TemporaryDirectory() as tmp:
+            report_dir = Path(tmp) / "run-test"
+            logs_dir = report_dir / "logs"
+            script = (
+                "import sys; "
+                "sys.stdout.write('FAULTHANDLER_HEAD\\n' + ('x' * 5000) + '\\nSTDOUT_TAIL\\n'); "
+                "sys.stderr.write('TRACEBACK_HEAD\\n' + ('e' * 5000) + '\\nSTDERR_TAIL\\n'); "
+                "raise SystemExit(1)"
+            )
+            record = vr._run_step(
+                "pytest -n 8",
+                [sys.executable, "-X", "utf8", "-c", script],
+                log_dir=logs_dir,
+                step_index=7,
+                report_dir=report_dir,
+            )
+            self.assertEqual(record["returncode"], 1)
+            stdout_file = report_dir / record["stdout_log"]
+            stderr_file = report_dir / record["stderr_log"]
+            self.assertTrue(stdout_file.is_file())
+            self.assertTrue(stderr_file.is_file())
+            full_out = stdout_file.read_text(encoding="utf-8")
+            full_err = stderr_file.read_text(encoding="utf-8")
+            self.assertIn("FAULTHANDLER_HEAD", full_out)
+            self.assertIn("STDOUT_TAIL", full_out)
+            self.assertIn("TRACEBACK_HEAD", full_err)
+            self.assertIn("STDERR_TAIL", full_err)
+            self.assertLessEqual(len(record["stdout_tail"]), vr.TAIL_CHARS)
+            self.assertLessEqual(len(record["stderr_tail"]), vr.TAIL_CHARS)
+            self.assertNotIn("FAULTHANDLER_HEAD", record["stdout_tail"])
+            self.assertIn("STDOUT_TAIL", record["stdout_tail"])
+
+    def test_verify_release_caps_local_pytest_workers_and_allows_override(self):
+        vr = self._load_packaging_module("verify_release")
+        self.assertEqual(vr._resolve_pytest_workers(None, cpu_count=20), str(vr.DEFAULT_MAX_PYTEST_WORKERS))
+        self.assertEqual(vr._resolve_pytest_workers(None, cpu_count=4), "4")
+        with mock.patch.object(vr.os, "cpu_count", return_value=None):
+            self.assertEqual(vr._resolve_pytest_workers(None), "1")
+        self.assertEqual(vr._resolve_pytest_workers("12", cpu_count=20), "12")
+        self.assertEqual(vr._resolve_pytest_workers("auto", cpu_count=20), "auto")
+        for bad in ("0", "-1", "many"):
+            with self.assertRaises(ValueError):
+                vr._resolve_pytest_workers(bad, cpu_count=20)
+
+    def test_verify_release_main_wires_capped_pytest_and_indexes_full_logs(self):
+        from tempfile import TemporaryDirectory
+
+        vr = self._load_packaging_module("verify_release")
+        seen_argvs: list[list[str]] = []
+
+        def fake_run(argv, cwd=None, stdout=None, stderr=None, **kwargs):
+            seen_argvs.append([str(a) for a in argv])
+            is_pytest = "-m" in argv and "pytest" in argv and "-n" in argv
+            if stdout is not None:
+                stdout.write("HEAD_MARKER\n" + ("y" * 3000) + "\nEND_MARKER\n")
+            if stderr is not None and is_pytest:
+                stderr.write("CRASH_HEAD\n" + ("z" * 3000) + "\nCRASH_TAIL\n")
+            return subprocess.CompletedProcess(argv, 1 if is_pytest else 0)
+
+        with TemporaryDirectory() as tmp:
+            report_root = Path(tmp) / "verify-release-report"
+            with (mock.patch.object(vr, "_check_interpreter", return_value=sys.executable),
+                  mock.patch.object(vr.os, "cpu_count", return_value=20),
+                  mock.patch.object(vr.subprocess, "run", side_effect=fake_run)):
+                rc = vr.main(["--report", str(report_root)])
+
+            self.assertEqual(rc, 1)
+            pytest_cmds = [cmd for cmd in seen_argvs if "-m" in cmd and "pytest" in cmd and "-n" in cmd]
+            self.assertEqual(len(pytest_cmds), 1)
+            self.assertEqual(pytest_cmds[0][-2:], ["-n", str(vr.DEFAULT_MAX_PYTEST_WORKERS)])
+            self.assertNotIn("-k", pytest_cmds[0])
+            self.assertNotIn("not slow", " ".join(pytest_cmds[0]))
+
+            run_name = (report_root / "latest.txt").read_text(encoding="utf-8").strip()
+            run_dir = report_root / run_name
+            summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+            report_md = (run_dir / "report.md").read_text(encoding="utf-8")
+            self.assertEqual(summary["pytest_workers"], str(vr.DEFAULT_MAX_PYTEST_WORKERS))
+            failed_steps = [s for s in summary["steps"] if s["returncode"] != 0]
+            self.assertEqual(len(failed_steps), 1)
+            self.assertIn("HEAD_MARKER", (run_dir / failed_steps[0]["stdout_log"]).read_text(encoding="utf-8"))
+            self.assertIn("CRASH_HEAD", (run_dir / failed_steps[0]["stderr_log"]).read_text(encoding="utf-8"))
+            self.assertIn(failed_steps[0]["stdout_log"], report_md)
+            self.assertIn(failed_steps[0]["stderr_log"], report_md)
+
 
 if __name__ == "__main__":
     unittest.main()

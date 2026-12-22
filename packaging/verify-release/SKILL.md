@@ -34,7 +34,7 @@ python -X utf8 packaging/verify_release.py
 This runs:
 - `packaging/foreign_machine_check.py`: builds the wheel, installs into a clean venv, and executes `F01`–`F15` across foreign profiles (`--only F10` runs one feature; F09 always runs). F11 checks Oh My Pi logins, F12 tray updates, F13 product layout, F14 remote delivery and Gemini Task, and F15 local Paseo IPC and Windows job behavior. Non-Windows hosts report the job checks as not executed.
 - `packaging/zero_dispatch_check.py`: verifies every dispatch surface (`D01`–`D13`) from the installed wheel.
-- One `pytest -n auto` regression from the repository root, then the separate Usage Float tests when installed.
+- One repository-wide `pytest` regression (capped at 8 local xdist workers by default; override with `--pytest-workers N|auto`), then the separate Usage Float tests when installed. Each step's full stdout and stderr are written under `logs/` inside the run report directory.
 
 ### 2. Installer check before a tag (GitHub Windows runner)
 
