@@ -36,13 +36,24 @@ class PluginStoreTests(unittest.TestCase):
     def test_stored_values_override_defaults_and_unknown_or_bad_entries_are_ignored(self):
         self.path.write_text(json.dumps({"v": 1, "plugins": {
             "dot2api": {"enabled": False}, "grok-bot": {"autostart": True},
-            "chatgpt-web": {"enabled": "no"}, "gemini-web": {"enabled": False}}}), encoding="utf-8")
+            "usage-float": {"enabled": "no"}, "chatgpt-web": {"enabled": False}, "gemini-web": {"enabled": False}}}), encoding="utf-8")
         config = plugins.load(self.path)
         self.assertFalse(config["dot2api"]["enabled"])
         self.assertTrue(config["dot2api"]["autostart"])
         self.assertTrue(config["grok-bot"]["autostart"])
-        self.assertTrue(config["chatgpt-web"]["enabled"])
-        self.assertNotIn("gemini-web", config)  # a service an earlier version hosted
+        self.assertTrue(config["usage-float"]["enabled"])
+        self.assertNotIn("chatgpt-web", config)
+        self.assertNotIn("gemini-web", config)  # services an earlier version hosted
+
+    def test_save_preserves_unknown_legacy_plugin_keys(self):
+        self.path.write_text(json.dumps({"v": 1, "plugins": {
+            "chatgpt-web": {"enabled": True, "autostart": False},
+            "dot2api": {"enabled": True, "autostart": True},
+        }}), encoding="utf-8")
+        plugins.set_flag("dot2api", "enabled", False, self.path)
+        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["plugins"]["chatgpt-web"], {"enabled": True, "autostart": False})
+        self.assertIs(saved["plugins"]["dot2api"]["enabled"], False)
 
     def test_save_is_atomic_and_round_trips(self):
         plugins.set_flag("easytier", "enabled", False, self.path)
@@ -59,7 +70,7 @@ class PluginStoreTests(unittest.TestCase):
     def test_only_enabled_plugins_with_a_window_are_menu_plugins_in_fixed_order(self):
         config = plugins.defaults()
         self.assertEqual([p.id for p in plugins.menu_plugins(config)],
-                         ["usage-float", "chatgpt-web", "easytier"])
+                         ["usage-float", "easytier"])
         config["usage-float"]["enabled"] = False
         self.assertNotIn("usage-float", [p.id for p in plugins.menu_plugins(config)])
         self.assertFalse(plugins.BY_ID["dot2api"].has_window_action)
@@ -68,7 +79,7 @@ class PluginStoreTests(unittest.TestCase):
         config = plugins.defaults()
         config["dot2api"]["enabled"] = False
         self.assertFalse(plugins.autostarts("dot2api", config))
-        self.assertTrue(plugins.autostarts("chatgpt-web", config))
+        self.assertTrue(plugins.autostarts("usage-float", config))
 
 
 class PluginsKeptAcrossUpdatesTests(unittest.TestCase):
@@ -89,7 +100,7 @@ class PluginsKeptAcrossUpdatesTests(unittest.TestCase):
                 config = plugins.load(self.path)
                 self.assertFalse(config["usage-float"]["autostart"])
                 self.assertTrue(config["usage-float"]["enabled"])
-                self.assertEqual(config["chatgpt-web"], plugins.defaults()["chatgpt-web"])
+                self.assertEqual(config["dot2api"], plugins.defaults()["dot2api"])
                 self.assertTrue(self.marker.exists())
                 self.assertEqual(self.path.exists(), content is not None)
 
@@ -116,7 +127,7 @@ class LifecycleTests(unittest.TestCase):
     def start_all(self, config):
         calls = []
         record = lambda name, result="": (lambda *a, **k: calls.append(name) or result or name)
-        with mock.patch.multiple(services, start_dot2api=record("dot"), start_chatgpt_web=record("web"),
+        with mock.patch.multiple(services, start_dot2api=record("dot"),
                                  start_usage_float=record("uf")), \
                 mock.patch.object(services, "USAGE_FLOAT_SCRIPT", mock.Mock(is_file=lambda: True)), \
                 mock.patch.object(services, "start_muse2api", side_effect=lambda: calls.append("muse") or "muse"), \
@@ -126,9 +137,9 @@ class LifecycleTests(unittest.TestCase):
 
     def test_login_starts_each_enabled_autostart_plugin(self):
         calls, _ = self.start_all(self.config())
-        self.assertEqual(calls, ["dot", "web", "uf", "et"])
+        self.assertEqual(calls, ["dot", "uf", "et"])
         calls, _ = self.start_all(self.config(muse2api={"enabled": True}))
-        self.assertEqual(calls, ["dot", "web", "muse", "uf", "et"])
+        self.assertEqual(calls, ["dot", "muse", "uf", "et"])
 
     def test_disabled_plugins_never_start(self):
         config = self.config()
@@ -140,16 +151,16 @@ class LifecycleTests(unittest.TestCase):
         config = self.config(dot2api={"autostart": False})
         calls, _ = self.start_all(config)
         self.assertNotIn("dot", calls)
-        self.assertIn("web", calls)
+        self.assertIn("uf", calls)
 
     def test_restart_touches_only_enabled_bridges(self):
         calls = []
         record = lambda name: (lambda *a, **k: calls.append(name) or name)
-        with mock.patch.multiple(services, stop_dot2api=record("stop_dot"), stop_chatgpt_web=record("stop_web"),
-                                 start_dot2api=record("start_dot"), start_chatgpt_web=record("start_web")), \
+        with mock.patch.multiple(services, stop_dot2api=record("stop_dot"), stop_muse2api=record("stop_muse"),
+                                 start_dot2api=record("start_dot"), start_muse2api=record("start_muse")), \
                 mock.patch.object(services.time, "sleep"):
-            services.restart_services(self.config(dot2api={"enabled": False}))
-        self.assertEqual(calls, ["stop_web", "start_web"])
+            services.restart_services(self.config(dot2api={"enabled": False}, muse2api={"enabled": True}))
+        self.assertEqual(calls, ["stop_muse", "start_muse"])
 
     def test_plugin_actions_stop_only_the_window_of_ui_plugins(self):
         with mock.patch.object(services, "stop_component_ui", return_value="closed") as stop:
@@ -165,11 +176,10 @@ class LifecycleTests(unittest.TestCase):
             with mock.patch.object(plugins, "PATH", path), \
                     mock.patch.object(updates, "product_notice", return_value=""), \
                     mock.patch.object(updates, "update_dot2api") as dot, \
-                    mock.patch.object(updates, "update_chatgpt_web", return_value="web"), \
                     mock.patch.object(updates, "update_usage_float", return_value="uf"):
                 message = updates.update_all()
         dot.assert_not_called()
-        self.assertEqual(message, "Dot2API 插件未启用，已跳过；web；uf")
+        self.assertEqual(message, "Dot2API 插件未启用，已跳过；uf")
 
 
     def test_plugin_root_resolves_user_data_directory_and_auto_clones_when_missing(self):

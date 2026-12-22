@@ -19,7 +19,6 @@ COMPONENTS = (
     "capacity_stats",
     "deploy",
     "easytier_setup",
-    "web_launcher",
     "network_status",
     "owned_command",
     "owned_process",

@@ -17,7 +17,6 @@ import time
 from typing import NamedTuple
 import uuid
 from host_placement import canonical_dir
-import env_vars
 import provider_inventory
 import public_data
 
@@ -843,70 +842,6 @@ def _stored_time(row, key):
         return None
 
 
-CONSULT_STAMP = '%Y%m%d-%H%M%S'
-# What the bridge's own `state.json` (skills/chatgpt-pro-consult consult_bridge.main) says of a consultation whose prompt
-# was never sent: written before the send is attempted, or when the Browser surface was not ready. Any other status
-# (`submission_attempted`, `completed`, `unresolved`) is a prompt that was submitted.
-CONSULT_NOT_SENT = ('prepared', 'ui_preflight_failed', 'ui_surface_busy', 'not_sent')
-CONSULT_FOLDER_SECONDS = 120    # how long before a row's launch roll named the folder, for a row that stored no folder
-# How long a consultation's row holds its seat while its client has written no record: the client's longest time before
-# it sends (up to 90 s starting the bridge and 600 s waiting for a busy surface, consult_bridge START_WAIT_SECONDS and
-# BUSY_WAIT_SECONDS) with a margin. A prompt the client then submits holds its seat by its submission line.
-CONSULT_SEND_SECONDS = 15 * 60
-
-
-def consult_folder(brief, when=None):
-    """The folder a consultation's bridge writes into, next to its brief: the one name roll gives it and the registry
-    finds it by."""
-    brief = Path(brief)
-    return brief.with_name(f'{brief.stem}-consult-{time.strftime(CONSULT_STAMP, when or time.localtime())}')
-
-
-def _consult_state(row):
-    """The bridge's record of this consultation (its `state.json`), or None when it cannot be read: the folder the row
-    stored, else, for a row written before it did, the folder roll named at the row's launch next to its brief."""
-    out = row.get('consult_out')
-    if not (isinstance(out, str) and out):
-        brief, launched = row.get('brief_path'), _stored_time(row, 'launched_at')
-        if not isinstance(brief, str) or launched is None:
-            return None
-        brief = Path(brief)
-        try:
-            names = [p for p in brief.parent.iterdir() if p.is_dir() and p.name.startswith(f'{brief.stem}-consult-')]
-        except OSError:
-            return None
-        gaps = {}
-        for folder in names:
-            try:
-                named = datetime.strptime(folder.name[len(brief.stem) + len('-consult-'):], CONSULT_STAMP).astimezone()
-            except ValueError:
-                continue
-            if 0 <= (launched - named).total_seconds() <= CONSULT_FOLDER_SECONDS:
-                gaps[folder] = (launched - named).total_seconds()
-        if not gaps:
-            return None
-        out = str(min(gaps, key=gaps.get))
-    try:
-        state = json.loads((Path(out) / 'state.json').read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return None
-    return state if isinstance(state, dict) else None
-
-
-def consult_not_sent(row, now):
-    """True when this consultation's row holds no seat: the bridge's own record says its prompt was never submitted, or
-    there is still no record to read CONSULT_SEND_SECONDS after its launch (a command handed over and never run, or a
-    client that ended before it wrote one). Until then a row with no record holds its seat; a prompt the client did
-    submit holds one by its submission line, from that time (launch_records)."""
-    if row.get('dispatch_mode') != 'chatgpt-web':
-        return False
-    state = _consult_state(row)
-    if state is None:
-        launched = _stored_time(row, 'launched_at')
-        return launched is not None and (now - launched).total_seconds() > CONSULT_SEND_SECONDS
-    return state.get('status') in CONSULT_NOT_SENT
-
-
 def launch_record(row, now, since=None):
     """One stored dispatch as the cadence count reads it (quota_pools.cadence_dispatches), whatever its surface or state:
     `at` is when it was launched, or None when it never was. A dispatch is launched from `launched_at` (the Paseo claim,
@@ -925,7 +860,7 @@ def launch_record(row, now, since=None):
     lease = _stored_time(row, 'lease_until')
     if not row.get('dispatch_id') or bundle is None or (row.get('launched_at') and launched is None):
         at = None
-    elif launched and row.get('state') != 'create_failed' and not row.get('not_sent') and not consult_not_sent(row, now):
+    elif launched and row.get('state') != 'create_failed' and not row.get('not_sent'):
         at = row['launched_at']
     elif row.get('state') in ACTIVE and not row.get('native_handover') and created and lease is not None and lease > now:
         at = row['created_at']
@@ -948,10 +883,7 @@ def launches(stored, accounts, now):
 
 
 def launch_records(accounts, now=None, path=None):
-    """launches() of the registry, read without writing or creating the file, with the prompts the consultation client
-    submitted (consult_submissions). A client's `submitted` line is the fact that a prompt was sent and its time is when
-    the seat starts: the registry row that stores the same folder (`consult_out`) is counted at that time, whatever its
-    own time or the `state.json` says; a prompt no row stands for is counted on the accounts that own its route."""
+    """launches() of the registry, read without writing or creating the file."""
     import quota_pools
     target = Path(path or db_path())
     horizon = quota_pools.cadence_horizon(accounts)
@@ -969,79 +901,7 @@ def launch_records(accounts, now=None, path=None):
                 raise
         finally:
             connection.close()
-    items = consult_submitted(since)
-    by_folder = {_folder_key(i['out']): i for i in items if isinstance(i.get('out'), str) and i['out']}
-    seated, rest, used = [], [], set()
-    for r in stored:
-        out = r.get('consult_out') if isinstance(r, dict) else None
-        item = by_folder.get(_folder_key(out)) if isinstance(out, str) and out else None
-        if item is not None and r.get('dispatch_id') and isinstance(r.get('bundle'), dict):
-            used.add(item['request_id'])
-            seated.append({'stage': 'launch', 'dispatch_id': r['dispatch_id'], 'decision_id': r.get('decision_id'),
-                           'bundle': r['bundle'], 'at': item['at']})
-        else:
-            rest.append(r)
-    return (launches(rest, accounts, now) + seated
-            + consult_submissions(accounts, since, [i for i in items if i['request_id'] not in used]))
-
-
-# Appended by skills/chatgpt-pro-consult consult_bridge.record_submission before each prompt it sends.
-CONSULT_SUBMISSIONS = 'submissions.jsonl'
-
-
-def _folder_key(value):
-    return os.path.normcase(os.path.abspath(value))
-
-
-def consult_submitted(since, home=None):
-    """The prompts the ChatGPT Web consultation client submitted at or after `since`, each once (its first `submitted`
-    line), less those it later recorded `not_sent`: dicts of the line (`request_id`, `at`, `model`, `out`) with `time`.
-    The record is in the bridge home the client writes to (env_vars.consult_home_setting, or the router's default
-    folder when none is configured). A line that cannot be read, decoded or placed is none: it costs that line only."""
-    web_home = Path(home) if home else env_vars.consult_home_setting() or provider_inventory.consult_home(
-        Path.home(), os.environ)
-    try:
-        data = (web_home / CONSULT_SUBMISSIONS).read_bytes()
-    except OSError:
-        return []
-    submitted, not_sent = {}, set()
-    for raw in data.splitlines():
-        try:
-            item = json.loads(raw.decode('utf-8'))
-        except ValueError:                  # a line torn inside a character or a record (UnicodeDecodeError included)
-            continue
-        if not isinstance(item, dict) or not isinstance(item.get('request_id'), str):
-            continue
-        if item.get('event') == 'not_sent':
-            not_sent.add(item['request_id'])
-        elif item.get('event') == 'submitted':
-            submitted.setdefault(item['request_id'], item)
-    found = []
-    for request_id, item in submitted.items():
-        at = _stored_time(item, 'at')
-        if request_id not in not_sent and at is not None and at >= since:
-            found.append(dict(item, time=at))
-    return found
-
-
-def consult_submissions(accounts, since, items=None, home=None):
-    """Each prompt of `items` (consult_submitted) as a launch the cadence count reads (`dispatch_id`
-    `consult:<request_id>`, `submission` set so a `record` row of the same named route is not a second seat), on each
-    account of `accounts` one of whose bundles is the route it was sent to (the line's `model`, `<provider>/<model>`)."""
-    found = []
-    for item in consult_submitted(since, home) if items is None else items:
-        route = item.get('model')
-        if not isinstance(route, str) or '/' not in route:
-            continue
-        provider, model = route.split('/', 1)
-        for account, spec in ((accounts or {}).get('accounts') or {}).items():
-            bundles = spec.get('bundles') if isinstance(spec, dict) else None
-            match = next((dict(b, bundle_id=name) for name, b in (bundles if isinstance(bundles, dict) else {}).items()
-                          if isinstance(b, dict) and b.get('provider') == provider and b.get('model') == model), None)
-            if match:
-                found.append({'stage': 'launch', 'dispatch_id': f"consult:{item['request_id']}", 'decision_id': None,
-                              'submission': True, 'bundle': dict(match, account=account), 'at': item['at']})
-    return found
+    return launches(stored, accounts, now)
 
 
 def paseo_agent_record(agent_id, paseo_home=None):
@@ -4028,12 +3888,11 @@ def release_external_claim(claim, *, path=None):
 
 
 def record_external_launch(dispatch_mode, external_id, decision_id, bundle, *, parent_id=None, task_id=None,
-                           profile=None, brief_path=None, cwd=None, completed=False, claim=None, consult_out=None,
+                           profile=None, brief_path=None, cwd=None, completed=False, claim=None,
                            now=None, path=None):
-    """Persist an external non-Paseo runner dispatch (`grok-bot`, `dot`) in `dispatches` without holding Paseo budget.
-    `claim` (claim_external_workspace) is the workspace this task writes into: the task's row takes the claim over.
-    `consult_out` is the folder a ChatGPT Web consultation's bridge writes into: its `state.json` says whether the prompt
-    was sent, and a dispatch that was not sent holds no seat of the account's cadence (launch_record)."""
+    """Persist an external non-Paseo runner dispatch (`grok-bot`, `dot`, `gemini-app`) in `dispatches` without holding
+    Paseo budget. `claim` (claim_external_workspace) is the workspace this task writes into: the task's row takes the
+    claim over."""
     if not external_id or not decision_id:
         return None
     import dispatch_ground_truth
@@ -4069,7 +3928,6 @@ def record_external_launch(dispatch_mode, external_id, decision_id, bundle, *, p
                 **launch_git,
                 **({'profile': profile} if isinstance(profile, dict) else {}),
                 **({'brief_path': brief_path} if brief_path else {}),
-                **({'consult_out': consult_out} if consult_out else {}),
                 **({'workspace': claim['workspace'], 'lease_until': claim['lease_until'],
                     'hold_seconds': claim.get('hold_seconds'), 'request': claim.get('request') or {}} if claim else {}),
             }

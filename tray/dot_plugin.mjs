@@ -1,14 +1,15 @@
-// Registers the Dot2API address as a custom MCP plugin in the logged-in ChatGPT web session of the bridge.
+// Registers the Dot2API address as a custom MCP plugin in the dedicated Dot Chrome + CDP session.
 //
 // ChatGPT cannot edit the URL of a plugin, and a quick tunnel gets a new address on every start, so after a
-// reboot a new plugin has to be added (and the dead ones removed). The bridge's ChatGPT view is hidden: its
-// document is `hidden`, screenshots hang and real mouse events do nothing, so the page is driven through its
-// DOM instead (native value setters, and pointer events because Radix menus open on pointerdown).
+// reboot a new plugin has to be added (and the dead ones removed). The dedicated Dot Chrome window may run
+// off-screen: its document can be `hidden`, so the page is driven through its DOM instead (native value
+// setters, and pointer events because Radix menus open on pointerdown).
 //
 // usage: node dot_plugin.mjs <cdp-endpoint> register <name> <description> <url-file>
 //        node dot_plugin.mjs <cdp-endpoint> remove <name>...
 //        node dot_plugin.mjs <cdp-endpoint> wake <message-file>
 //        node dot_plugin.mjs <cdp-endpoint> list
+//        node dot_plugin.mjs <cdp-endpoint> probe
 //        node dot_plugin.mjs <cdp-endpoint> eval <js>
 // The URL is read from a file so that it (it carries a secret) never appears in a process listing.
 // Prints one JSON line: {"ok": true, ...} or {"ok": false, "step": "...", "error": "..."}.
@@ -18,12 +19,14 @@ import { pathToFileURL } from "node:url";
 const [endpoint, command, ...rest] = process.argv.slice(2);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function connect() {
+async function connect({ allowAnyPage = false } = {}) {
   const pages = await (await fetch(new URL("/json/list", endpoint))).json();
-  // Never a conversation tab (/c/...): the Pro consultation runs its turns there.
-  const chatgpt = pages.filter((p) => p.type === "page" && p.url.startsWith("https://chatgpt.com"));
-  const page = chatgpt.find((p) => !p.url.startsWith("https://chatgpt.com/c/"));
-  if (!page) throw new Error("no ChatGPT tab outside a conversation in the bridge browser; it is tried again later");
+  const pageTargets = pages.filter((p) => p.type === "page" && p.webSocketDebuggerUrl);
+  const chatgpt = pageTargets.filter((p) => (p.url || "").startsWith("https://chatgpt.com"));
+  const page = chatgpt.find((p) => !p.url.startsWith("https://chatgpt.com/c/"))
+    || chatgpt[0]
+    || (allowAnyPage ? pageTargets[0] : null);
+  if (!page) throw new Error("no ChatGPT tab in the Dot Chrome browser; open ChatGPT login from the Dot2API card and try again");
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error("cannot open the debug socket")); });
   let nextId = 1;
@@ -42,10 +45,10 @@ async function connect() {
     if (reply.result?.exceptionDetails) throw new Error(reply.result.exceptionDetails.exception?.description?.split("\n")[0] ?? "script error");
     return reply.result?.result?.value;
   };
-  // The bridge window is off-screen, so the page counts as hidden and does not finish loading. Emulating focus
-  // makes it run as a focused page without bringing any window forward or taking the keyboard.
+  // The dedicated browser window may run off-screen, so the page counts as hidden and may throttle loading.
+  // Emulating focus makes it run as a focused page without bringing any window forward or taking the keyboard.
   await call("Emulation.setFocusEmulationEnabled", { enabled: true });
-  return { call, evaluate, close: () => ws.close() };
+  return { call, evaluate, page, close: () => ws.close() };
 }
 
 class Step extends Error {
@@ -259,7 +262,7 @@ async function wake(page, text) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 let page;
 try {
-  page = await connect();
+  page = await connect({ allowAnyPage: command === "probe" });
   let result;
   if (command === "register") {
     const [name, description, urlFile] = rest;
@@ -270,6 +273,9 @@ try {
     result = await wake(page, fs.readFileSync(rest[0], "utf8").trim());
   } else if (command === "list") {
     result = { installed: await listPlugins(page) };
+  } else if (command === "probe") {
+    const info = await page.evaluate(`({ url: location.href, title: document.title, readyState: document.readyState })`);
+    result = { ...info, chatgpt: String(info?.url || "").startsWith("https://chatgpt.com") };
   } else if (command === "eval") {
     result = { value: await page.evaluate(rest[0]) };
   } else {

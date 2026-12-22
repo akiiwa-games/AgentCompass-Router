@@ -207,181 +207,19 @@ class NamedProcessTests(unittest.TestCase):
                 mock.patch.object(services.psutil, "Process", return_value=process(12, "other.exe", [])):
             self.assertEqual(services.named_processes("cloudflared.exe"), [])
 
-class ChatGPTWebTests(unittest.TestCase):
-    def listing(self):
-        exe = str(services.chatgpt_exe())
-        main = process(50, "electron.exe", [exe, str(services.CHATGPT_LAUNCHER), "--hidden"])
-        return main, [process(51, "electron.exe", [exe, "--type=renderer"]),
-                      process(52, "electron.exe", [exe, "x/browser-helper.cjs"]),
-                      process(53, "electron.exe", ["C:\\Other\\electron.exe", "app"]),
-                      main]
-
-    def test_only_the_launchers_own_electron_binary_counts(self):
-        exe = str(services.chatgpt_exe())
-        self.assertTrue(services.launcher_process("electron.exe", [exe, "app"]))
-        self.assertTrue(services.launcher_process("Electron.exe", [exe.upper()]))
-        self.assertFalse(services.launcher_process("electron.exe", ["C:\\Other\\electron.exe"]))
-        self.assertFalse(services.launcher_process("python.exe", [exe]))
-        self.assertFalse(services.launcher_process("electron.exe", None))
-
-    def test_the_main_process_is_the_launchers_parent_of_the_bridge_runtime(self):
-        main, _ = self.listing()
-        runtime = process(60, "bun.exe", ["bun.exe"], parent=main)
-        with mock.patch.object(services, "bridge_port", return_value=17843), \
-                mock.patch.object(services, "listener_pid", return_value=60), \
-                mock.patch.object(services.psutil, "Process", return_value=runtime):
-            self.assertEqual(services.chatgpt_main_pid(), 50)
-
-    def test_a_bridge_runtime_of_another_parent_falls_back_to_the_process_list(self):
-        _, listing = self.listing()
-        stranger = process(70, "electron.exe", ["C:\\Other\\electron.exe", "app"])
-        runtime = process(60, "bun.exe", ["bun.exe"], parent=stranger)
-        with mock.patch.object(services, "bridge_port", return_value=17843), \
-                mock.patch.object(services, "listener_pid", return_value=60), \
-                mock.patch.object(services.psutil, "Process", return_value=runtime), \
-                mock.patch.object(services, "named_processes", return_value=listing):
-            self.assertEqual(services.chatgpt_main_pid(), 50)
-
-    def test_without_a_listener_the_main_process_is_the_one_that_is_no_helper(self):
-        _, listing = self.listing()
-        with mock.patch.object(services, "bridge_port", side_effect=RuntimeError), \
-                mock.patch.object(services, "named_processes", return_value=listing):
-            self.assertEqual(services.chatgpt_main_pid(), 50)
-        with mock.patch.object(services, "bridge_port", side_effect=RuntimeError), \
-                mock.patch.object(services, "named_processes", return_value=listing[:3]):
-            self.assertIsNone(services.chatgpt_main_pid())
-
-    def test_the_launcher_is_started_from_its_source_for_the_tray_and_never_twice(self):
-        with mock.patch.object(services, "hidden_popen") as popen, mock.patch.object(services, "chatgpt_ready", return_value=False), \
-                mock.patch.object(services, "chatgpt_built", return_value=True), \
-                mock.patch.object(services, "bun_exe", return_value=Path("Z:/tools/bun.exe")):
-            with mock.patch.object(services, "chatgpt_main_pid", return_value=None):
-                self.assertEqual(services.start_chatgpt_web(False), "已启动 ChatGPT Web")
-            args, env = popen.call_args.args[0], popen.call_args.args[1]
-            self.assertEqual(args, [str(services.chatgpt_exe()), str(services.CHATGPT_LAUNCHER), "--hidden"])
-            self.assertEqual(popen.call_args.args[2], services.CHATGPT_LAUNCHER)
-            self.assertEqual(env["CODEX_WEB_GPT_EXTERNAL_TRAY"], "1")
-            self.assertEqual(env["CODEX_CHATGPT_WEB_BUN"], str(Path("Z:/tools/bun.exe")))
-            self.assertEqual(env["CODEX_WEB_GPT_BUN"], str(Path("Z:/tools/bun.exe")))
-            self.assertTrue(env["CODEX_CHATGPT_WEB_HOME"].endswith(".codex-chatgpt-web-consult"))
-            popen.reset_mock()
-            with mock.patch.object(services, "chatgpt_main_pid", return_value=50):
-                self.assertEqual(services.start_chatgpt_web(False), "ChatGPT Web 正在启动")
-                popen.assert_not_called()
-                services.start_chatgpt_web(True)
-                self.assertEqual(popen.call_args.args[0][2:], [])
-
-    def test_an_unbuilt_launcher_is_not_started(self):
-        with mock.patch.object(services, "hidden_popen") as popen, mock.patch.object(services, "chatgpt_built", return_value=False), \
-                mock.patch.object(services, "chatgpt_main_pid", return_value=None):
-            self.assertIn("deploy.py install", services.start_chatgpt_web(False))
-        popen.assert_not_called()
-
-    def test_the_launcher_counts_as_built_only_with_everything_it_needs(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            launcher = root / "launcher"
-            files = [launcher / "node_modules" / "electron" / "dist" / "electron.exe", root / "bun.exe",
-                     launcher / "dist" / "index.html", root / ".launcher-runtime" / "browser-helper.cjs"]
-            with mock.patch.object(services, "CHATGPT_ROOT", root), mock.patch.object(services, "CHATGPT_LAUNCHER", launcher), \
-                    mock.patch.object(services, "bun_exe", return_value=root / "bun.exe"):
-                self.assertFalse(services.chatgpt_built())
-                for file in files:
-                    file.parent.mkdir(parents=True, exist_ok=True)
-                    file.write_bytes(b"x")
-                self.assertTrue(services.chatgpt_built())
-                files[2].unlink()
-                self.assertFalse(services.chatgpt_built())
-                files[2].write_bytes(b"x")
-                with mock.patch.object(services, "bun_exe", return_value=None):
-                    self.assertFalse(services.chatgpt_built())
-
-    def test_a_bun_found_through_the_runtime_paths_counts_without_a_workspace_copy(self):
-        with tempfile.TemporaryDirectory() as directory:
-            bun = Path(directory) / "bun.exe"
-            bun.write_bytes(b"x")
-            with mock.patch.object(runtime_paths, "bun_path", return_value=bun):
-                self.assertEqual(services.bun_exe(), bun)
-        with mock.patch.object(runtime_paths, "bun_path", side_effect=runtime_paths.ToolMissing("bun", "x", "y", "Z")):
-            self.assertIsNone(services.bun_exe())
-
-    def test_the_launcher_data_folder_follows_localappdata_and_the_users_choice(self):
-        with mock.patch.dict(services.os.environ, {"LOCALAPPDATA": "D:/Redirected/Local"}):
-            services.os.environ.pop("CODEX_WEB_GPT_LAUNCHER_DATA_DIR", None)
-            self.assertEqual(services.launcher_data_dir(), Path("D:/Redirected/Local") / "Codex Pro Consult")
-            services.os.environ["CODEX_WEB_GPT_LAUNCHER_DATA_DIR"] = "D:/My Launcher Data"
-            self.assertEqual(services.launcher_data_dir(), Path("D:/My Launcher Data"))
-            with mock.patch.object(services, "bridge_home", return_value=Path("D:/bridge")), \
-                    mock.patch.object(services, "bun_exe", return_value=None):
-                env = services.chatgpt_env()
-            self.assertEqual(env["CODEX_WEB_GPT_LAUNCHER_DATA_DIR"], str(Path("D:/My Launcher Data")))
-
-    def test_the_bridge_profile_can_be_chosen(self):
-        with mock.patch.dict(services.os.environ, {"AGENTCOMPASS_CHATGPT_CODEX_HOME": "D:/profiles/pro"}), \
-                mock.patch.object(services, "bridge_home", return_value=Path("D:/bridge")), \
-                mock.patch.object(services, "bun_exe", return_value=None):
-            self.assertEqual(services.chatgpt_env()["CODEX_HOME"], "D:/profiles/pro")
-
-    def test_stop_refuses_while_a_request_is_in_flight(self):
-        with mock.patch.object(services, "chatgpt_main_pid", return_value=50), \
-                mock.patch.object(services, "chatgpt_busy", return_value=True), \
-                mock.patch.object(services, "hidden_popen") as popen:
-            self.assertIn("正在处理请求", services.stop_chatgpt_web())
-            popen.assert_not_called()
-        with mock.patch.object(services, "chatgpt_main_pid", return_value=None):
-            self.assertEqual(services.stop_chatgpt_web(), "ChatGPT Web 未在运行")
-
-    def test_stop_asks_the_launcher_to_quit_and_only_forces_what_stays(self):
-        with mock.patch.object(services, "chatgpt_main_pid", return_value=50), \
-                mock.patch.object(services, "chatgpt_busy", return_value=False), \
-                mock.patch.object(services, "hidden_popen") as popen, mock.patch.object(services, "kill_pid") as kill, \
-                mock.patch.object(services, "listener_pid", return_value=None), \
-                mock.patch.object(services, "bridge_port", return_value=1), \
-                mock.patch.object(services.time, "sleep"):
-            with mock.patch.object(services.psutil, "pid_exists", side_effect=[True, False, False]):
-                self.assertEqual(services.stop_chatgpt_web(), "已停止 ChatGPT Web")
-            self.assertEqual(popen.call_args.args[0][2:], ["--quit"])
-            kill.assert_not_called()
-            with mock.patch.object(services.psutil, "pid_exists", return_value=True):
-                self.assertIn("强制", services.stop_chatgpt_web(wait=0))
-            kill.assert_called_once_with(50)
-
-    def test_labels_tell_running_starting_and_stopped_apart(self):
-        with mock.patch.object(services, "chatgpt_ready", return_value=True):
-            self.assertEqual(services.chatgpt_label(), "运行中")
-        with mock.patch.object(services, "chatgpt_ready", return_value=False), \
-                mock.patch.object(services, "chatgpt_main_pid", return_value=50):
-            self.assertEqual(services.chatgpt_label(), "启动中")
-        with mock.patch.object(services, "chatgpt_ready", return_value=False), \
-                mock.patch.object(services, "chatgpt_main_pid", return_value=None):
-            self.assertEqual(services.chatgpt_label(), "已停止")
-
-    def test_a_running_bridge_that_cannot_select_its_model_is_a_warning_not_green(self):
-        import provider_inventory
-        with mock.patch.object(services, "chatgpt_ready", return_value=True), \
-                mock.patch.object(provider_inventory, "consult_blocker", return_value="could not select"):
-            label = services.chatgpt_label()
-        self.assertEqual(label.kind, "warn")
-        for copied in (copy.copy(label), pickle.loads(pickle.dumps(label))):
-            self.assertEqual((copied, copied.kind), (label, "warn"))
-
-
 class CompositeActionTests(unittest.TestCase):
     def test_restart_keeps_the_tunnel_and_restarts_in_order(self):
         calls = []
         with mock.patch.object(services, "stop_dot2api", side_effect=lambda tunnel=True: calls.append(("stop_dot", tunnel)) or "a"), \
-                mock.patch.object(services, "stop_chatgpt_web", side_effect=lambda: calls.append(("stop_web",)) or "b"), \
                 mock.patch.object(services, "start_dot2api", side_effect=lambda: calls.append(("start_dot",)) or "c"), \
-                mock.patch.object(services, "start_chatgpt_web", side_effect=lambda show=False: calls.append(("start_web", show)) or "d"), \
                 mock.patch.object(services.time, "sleep"):
-            self.assertEqual(services.restart_services(), "a；b；c；d")
-        self.assertEqual(calls, [("stop_dot", False), ("stop_web",), ("start_dot",), ("start_web", False)])
+            self.assertEqual(services.restart_services(), "a；c")
+        self.assertEqual(calls, [("stop_dot", False), ("start_dot",)])
 
 
 class EasyTierLoginTests(unittest.TestCase):
     def start_all(self, easytier_result):
         with mock.patch.object(services, "start_dot2api", return_value="a"), \
-                mock.patch.object(services, "start_chatgpt_web", return_value="b"), \
                 mock.patch.object(services, "USAGE_FLOAT_SCRIPT", Path("missing-usage-float.py")), \
                 mock.patch.object(services.easytier, "start_if_stopped", return_value=easytier_result) as start:
             return services.start_all(), start
@@ -392,8 +230,8 @@ class EasyTierLoginTests(unittest.TestCase):
         start.assert_called_once_with()
 
     def test_restart_services_leaves_easytier_alone(self):
-        with mock.patch.object(services, "stop_dot2api", return_value="a"), mock.patch.object(services, "stop_chatgpt_web", return_value="b"), \
-                mock.patch.object(services, "start_dot2api", return_value="c"), mock.patch.object(services, "start_chatgpt_web", return_value="d"), \
+        with mock.patch.object(services, "stop_dot2api", return_value="a"), \
+                mock.patch.object(services, "start_dot2api", return_value="c"), \
                 mock.patch.object(services.time, "sleep"), \
                 mock.patch.object(services.easytier, "stop") as stop, mock.patch.object(services.easytier, "restart") as restart:
             services.restart_services()
@@ -526,34 +364,6 @@ class ToolMissingDegradesTests(unittest.TestCase):
         self.assertIn("已启动 Dot2API", message)
         self.assertIn("cloudflared", message)
         launch.assert_called_once()
-
-    def test_unbuilt_launcher_with_bun_keeps_the_install_sentence(self):
-        with tempfile.TemporaryDirectory() as directory:
-            bun = Path(directory) / "bun.exe"
-            bun.write_bytes(b"x")
-            with mock.patch.object(services, "chatgpt_built", return_value=False), \
-                    mock.patch.object(services, "chatgpt_main_pid", return_value=None), \
-                    mock.patch.object(services, "bun_exe", return_value=bun), \
-                    mock.patch.object(services, "hidden_popen") as popen:
-                message = services.start_chatgpt_web(False)
-        self.assertIn("deploy.py install", message)
-        self.assertNotIn("is not installed", message)
-        popen.assert_not_called()
-
-    def test_unbuilt_launcher_without_bun_names_the_tool(self):
-        missing = runtime_paths.ToolMissing(
-            "bun", "the ChatGPT Web bridge", "Install Bun.", "AGENTCOMPASS_BUN"
-        )
-        with mock.patch.object(services, "chatgpt_built", return_value=False), \
-                mock.patch.object(services, "chatgpt_main_pid", return_value=None), \
-                mock.patch.object(services, "bun_exe", return_value=None), \
-                mock.patch.object(runtime_paths, "bun_path", side_effect=missing), \
-                mock.patch.object(services, "hidden_popen") as popen:
-            message = services.start_chatgpt_web(False)
-        self.assertIn("deploy.py install", message)
-        self.assertIn("bun", message)
-        popen.assert_not_called()
-
 
 
 class DotStartIsHonestTests(unittest.TestCase):

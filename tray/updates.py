@@ -1,11 +1,9 @@
-"""Update Dot2API, ChatGPT Web and the enabled Git plugins (Usage Float, Muse2API).
+"""Update Dot2API and the enabled Git plugins (Usage Float, Muse2API).
 
     python updates.py check      fetch and show how far behind each clone is; changes nothing else
-    python updates.py build      install dependencies and build the ChatGPT Web launcher (deploy.py install does this)
-    python updates.py update     update Dot2API, ChatGPT Web and enabled Git plugins
+    python updates.py update     update Dot2API and enabled Git plugins
 
-Pulls are fast-forward only. ChatGPT Web's existing adapter edits are reversed selectively and rebuilt after
-pulling. An incompatible update recovers the prior version and runtime for that component.
+Pulls are fast-forward only. An incompatible update recovers the prior version and runtime for that component.
 """
 
 from __future__ import annotations
@@ -32,7 +30,6 @@ import uuid
 import zipfile
 from pathlib import Path
 
-import chatgpt_web_patch as web_patch
 import component_launch
 import gateways
 import plugins
@@ -104,31 +101,6 @@ def behind(root: Path) -> int:
 
 def changed(root: Path) -> list[str]:
     return git(root, "status", "--porcelain", "--untracked-files=no").splitlines()
-
-
-def install_dependencies() -> None:
-    bun = str(runtime_paths.bun_path())
-    root = services.CHATGPT_ROOT.resolve()
-    launcher = services.CHATGPT_LAUNCHER.resolve()
-    for directory in (root, launcher):
-        run([bun, "install", "--frozen-lockfile"], directory, env=services.chatgpt_env())
-    if not services.chatgpt_exe().is_file() and (launcher / "node_modules" / "electron" / "install.js").is_file():
-        run([bun, "run", "node_modules/electron/install.js"], launcher, env=services.chatgpt_env())
-
-
-def build() -> None:
-    """Dependencies, the launcher window, and the browser helper (which carries the patched source)."""
-    bun = str(runtime_paths.bun_path())
-    root = services.CHATGPT_ROOT.resolve()
-    launcher = services.CHATGPT_LAUNCHER.resolve()
-    install_dependencies()
-    run([bun, "run", "build:renderer"], launcher, env=services.chatgpt_env())
-    run([bun, "run", "scripts/build-browser-helper.ts"], root, env=services.chatgpt_env())
-
-
-def patch_and_build() -> None:
-    web_patch.apply(services.CHATGPT_ROOT)
-    build()
 
 
 def sync_dot2api() -> None:
@@ -245,8 +217,6 @@ def ensure_plugin(plugin_id: str, root: Path | None = None) -> str:
     services.refresh_plugin_roots()
     if plugin_id == "dot2api":
         sync_dot2api()
-    elif plugin_id == "chatgpt-web":
-        patch_and_build()
     elif plugin_id == "muse2api":
         prepare_gateway(plugin_id)
     warning = provision_usage_float_mpv(target) if plugin_id == "usage-float" else ""
@@ -378,43 +348,6 @@ def deploy_gateway(plugin_id: str, start: bool, progress=None) -> str:
         LOCK.release()
 
 
-def update_chatgpt_web() -> str:
-    root = services.CHATGPT_ROOT
-    if not (root / ".git").exists():
-        return ensure_plugin("chatgpt-web", root)
-    if services.chatgpt_busy():
-        return _set_status("deferred", _tr("ChatGPT Web 正在处理请求，稍后再更新"))
-    if behind(root) == 0:
-        return _set_status("current", _tr('ChatGPT Web 已是最新（{0}）').format(f'{version(root)}'))
-    was_running = services.chatgpt_main_pid() is not None
-    if was_running:
-        stopped = services.stop_chatgpt_web()
-        if services.chatgpt_main_pid() is not None:
-            return _set_status("failed", _tr('ChatGPT Web 没能停下，未更新：{0}').format(f'{stopped}'))
-    before, old = git(root, "rev-parse", "HEAD"), version(root)
-    try:
-        web_patch.revert(root)
-        if changed(root):
-            raise RuntimeError(_tr("工程里有补丁之外的本地改动"))
-        git(root, "pull", "--ff-only", timeout=300)
-        patch_and_build()
-    except Exception as error:
-        message = _tr('ChatGPT Web 更新失败：{0}').format(f'{error}')
-        try:
-            if git(root, "rev-parse", "HEAD") != before:
-                git(root, "reset", "--hard", before)
-            patch_and_build()
-            message += _tr("；已回到原版本")
-        except Exception as again:
-            message += _tr('；回退也失败了：{0}').format(f'{again}')
-        if was_running:
-            services.start_chatgpt_web()
-        return _set_status("failed", message)
-    if was_running:
-        services.start_chatgpt_web()
-    return _set_status("updated", _tr('ChatGPT Web 已更新：{0} → {1}').format(f'{old}', f'{version(root)}'))
-
-
 def _set_status(status: str, message: str) -> str:
     _progress.status = status
     return message
@@ -538,7 +471,6 @@ def update_all(progress=None) -> UpdateAllResult:
         _progress.status = None
         config = plugins.load()
         items = (("Dot2API", update_dot2api, "dot2api"),
-                 ("ChatGPT Web", update_chatgpt_web, "chatgpt-web"),
                  ("Usage Float", update_usage_float, "usage-float"),
                  ("Muse2API", lambda: update_gateway("muse2api"), "muse2api"))
         targets = [label for label, _, pid in items if plugins.enabled(pid, config) or plugins.BY_ID[pid].enabled_by_default]
@@ -2408,17 +2340,14 @@ def main() -> int:
             except Exception:
                 pass
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=("check", "build", "update", "update-agentcompass"))
+    parser.add_argument("action", choices=("check", "update", "update-agentcompass"))
     parser.add_argument("--release-file", type=Path, default=None)
     parser.add_argument("--state-dir", type=Path, default=None)
     parser.add_argument("--home", type=Path, default=None)
     parser.add_argument("--which-path", type=str, default=None)
     args = parser.parse_args()
     action = args.action
-    if action == "build":
-        build()
-        print(_tr("已构建"))
-    elif action == "update":
+    if action == "update":
         from update_status import record
         try:
             print(update_all(progress=record))
@@ -2454,7 +2383,7 @@ def main() -> int:
             print(dev_checkout_line(root))
         else:
             print(product_notice(root))
-        for name, root in (("Dot2API", services.DOT_ROOT), ("ChatGPT Web", services.CHATGPT_ROOT),
+        for name, root in (("Dot2API", services.DOT_ROOT),
                            ("Usage Float", services.USAGE_FLOAT_ROOT)):
             count = behind(root)
             print(f"{name}: {version(root)}" + (_tr('，落后上游 {0} 个提交').format(f'{count}') if count else _tr("，已是最新")))

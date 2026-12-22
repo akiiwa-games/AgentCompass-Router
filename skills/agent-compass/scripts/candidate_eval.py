@@ -59,16 +59,9 @@ CADENCE = 'cadence'
 AUTOMATIC_ROUTING_EXCLUSIONS = (OUT_OF_AUTOMATIC_ROUTING, UNCHECKED, EXTRA_CREDITS_LAST_RESORT)
 AUTOMATIC_ROUTING_WAITS = (CADENCE,)
 FAST_WAIT_REFUSAL = 'this candidate must wait for a window reset, and fast mode is offered only to one that can start now'
-# A row that declares itself an advisor for the task's kind (`advisor_only`, `advisor_for`) reads a read-only review as
-# its second opinion, which roll sends beside the worker (second_opinion), never as its worker: automatic routing does
-# not choose it, and a route the user names still does.
-SECOND_OPINION = ('an advisor of this read-only review: roll sends it the brief as a second opinion beside the worker, '
-                  'and does not choose it as the worker')
 NAMED_MODEL = 'explicit model constraint'
 NAMED_EFFORT = 'explicit effort constraint'
-# The exclusions that say which candidate is the worker of this brief, not whether a route can take work now: what an
-# advisor's second opinion is not held to (second_opinion.route).
-WORKER_CHOICE = (SECOND_OPINION, NAMED_MODEL, NAMED_EFFORT)
+WORKER_CHOICE = (NAMED_MODEL, NAMED_EFFORT)
 
 
 def said_exclusions(candidate):
@@ -421,9 +414,6 @@ def evaluate_bundle(bundle, task, ctx):
         or (task.get('profile') or {}).get('access') == 'write'
     ):
         exclude('advisor only; cannot execute')
-    elif (info.get('advisor_only') and task.get('read_only_review')
-          and not (user_named or pin_hit or task.get('pinned_bundle') == bundle['id'])):
-        task_exclude(SECOND_OPINION)
     account_out = bool(result['excluded'])      # out by the host, the checkbox, a hold or billing: not by this task
     workspace = task.get('workspace')
     deferred_workspace = False

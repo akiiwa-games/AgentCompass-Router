@@ -1,10 +1,13 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import dot_browser
 import dot_reconnect as dr
+import runtime_paths
 
 NOW = 1_800_000_000.0
 BASE = "https://new-address.trycloudflare.com"
@@ -33,7 +36,6 @@ class DueTests(unittest.TestCase):
         self.assertTrue(dr.due(state, BASE, NOW, BASE + "/mcp/renewed-token"))
 
     def test_a_record_without_a_fingerprint_does_not_show_the_link_was_given(self):
-        # Written by a released version: the same address may carry a renewed token. One reconnect settles it.
         self.assertTrue(dr.due({"url": BASE}, BASE, NOW, MCP))
 
     def test_a_dot_paused_in_chatgpt_is_looked_at_again_on_the_short_wait_not_the_slow_one(self):
@@ -45,19 +47,53 @@ class DueTests(unittest.TestCase):
         state = {"url": "https://old", "failed_url": "https://older", "failed_at": NOW, "tries": dr.MAX_TRIES}
         self.assertTrue(dr.due(state, BASE, NOW, MCP))
 
+    def test_pending_old_names_makes_same_address_due_for_cleanup_retry(self):
+        old = dr.BASE_NAME + " stale1"
+        state = {
+            "url": BASE,
+            "mcp_fp": dr.dot_health.mcp_fingerprint(MCP),
+            "name": dr.BASE_NAME + " curr",
+            "wake_pending": False,
+            "old_names": [old],
+            "failed_at": NOW,
+            "tries": 1,
+        }
+        self.assertFalse(dr.due(state, BASE, NOW + 60, MCP))
+        self.assertTrue(dr.due(state, BASE, NOW + dr.RETRY_SECONDS, MCP))
 
-class TurnTests(unittest.TestCase):
-    def log(self, directory, *events):
-        path = Path(directory) / "launcher.jsonl"
-        path.write_text("".join(json.dumps({"event": event}) + "\n" for event in events), encoding="utf-8")
-        return path
 
-    def test_a_turn_without_an_end_is_active(self):
+class NodeResolutionTests(unittest.TestCase):
+    def test_run_node_uses_runtime_paths_node_path_instead_of_bare_which(self):
         with tempfile.TemporaryDirectory() as directory:
-            self.assertTrue(dr.turn_active(self.log(directory, "browser.turn_started", "browser.turn_ended", "browser.turn_started")))
-            self.assertFalse(dr.turn_active(self.log(directory, "browser.turn_started", "browser.turn_ended")))
-            self.assertFalse(dr.turn_active(self.log(directory, "other")))
-            self.assertFalse(dr.turn_active(Path(directory) / "missing.jsonl"))
+            fake_node = Path(directory) / "node.exe"
+            fake_node.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"AGENTCOMPASS_NODE": str(fake_node)}), \
+                    mock.patch.object(dr.owned_process, "direct", side_effect=lambda argv: (argv, {})), \
+                    mock.patch.object(dr.subprocess, "run") as run_mock:
+                run_mock.return_value = mock.Mock(stdout='{"ok": true, "installed": []}\n', stderr="")
+                res = dr.run_node("http://127.0.0.1:17852", "list")
+            self.assertTrue(res["ok"])
+            self.assertEqual(Path(run_mock.call_args.args[0][0]), fake_node)
+
+        with mock.patch.object(runtime_paths, "node_path", side_effect=runtime_paths.ToolMissing("node", "f", "i", "AGENTCOMPASS_NODE")):
+            res = dr.run_node("http://127.0.0.1:17852", "list")
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["step"], "node")
+
+
+class DotBrowserUnitTests(unittest.TestCase):
+    def test_profile_dir_env_override_and_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prof = Path(directory) / "dot-profile"
+            with mock.patch.dict(os.environ, {"AGENTCOMPASS_DOT_BROWSER_PROFILE": str(prof)}), \
+                    mock.patch.object(dot_browser, "running", return_value=False), \
+                    mock.patch.object(dot_browser, "chrome_executable", return_value=Path(directory) / "chrome.exe"):
+                st = dot_browser.status(cdp_port=17852)
+                self.assertEqual(st["profile_dir"], str(prof))
+                self.assertFalse(st["profile_ready"])
+                self.assertFalse(st["running"])
+                (prof / "Default").mkdir(parents=True)
+                self.assertTrue(dot_browser.profile_initialized(prof))
 
 
 class ReconnectTests(unittest.TestCase):
@@ -68,11 +104,12 @@ class ReconnectTests(unittest.TestCase):
         patches = [
             mock.patch.object(dr, "STATE", self.state_path),
             mock.patch.object(dr, "published", return_value=(BASE, MCP)),
-            mock.patch.object(dr, "bridge_endpoint", return_value="http://127.0.0.1:1"),
-            mock.patch.object(dr, "turn_active", return_value=False),
+            mock.patch.object(dr.dot_browser, "running", return_value=True),
+            mock.patch.object(dr.dot_browser, "profile_initialized", return_value=True),
+            mock.patch.object(dr.dot_browser, "ensure_running", return_value=("http://127.0.0.1:17852", False)),
+            mock.patch.object(dr.dot_browser, "close", return_value=True),
             mock.patch.object(dr.services, "dot_ready", return_value=True),
             mock.patch.object(dr.services, "tunnel_pids", return_value=[5]),
-            mock.patch.object(dr.services, "chatgpt_ready", return_value=True),
             mock.patch.object(dr.services, "http_ok", return_value=True),
         ]
         for patch in patches:
@@ -92,34 +129,39 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual([c[0] for c in self.calls], ["register", "wake"])
         self.assertEqual(dr.load_state()["host"], dr.HOST)
 
-    def test_a_scratch_folder_that_cannot_be_removed_does_not_abort_the_reconnect(self):
-        import os
-        real_rmdir = os.rmdir
-        refused = []
+    def test_started_background_browser_is_closed_after_reconnect(self):
+        with mock.patch.object(dr.dot_browser, "ensure_running", return_value=("http://127.0.0.1:17852", True)), \
+                mock.patch.object(dr.dot_browser, "close") as close_mock, \
+                self.node({"register": {"ok": True}, "wake": {"ok": True}}):
+            dr.reconnect(NOW)
+        close_mock.assert_called_once_with("http://127.0.0.1:17852")
 
-        def rmdir(path, *args, **kwargs):
-            if Path(path).name.startswith("agentcompass-dot-") or Path(path).parent == Path(tempfile.gettempdir()):
-                refused.append(path)
-                raise OSError(145, "The directory is not empty", str(path))
-            return real_rmdir(path, *args, **kwargs)
-
-        try:
-            with self.node({"register": {"ok": True}, "wake": {"ok": True}}), mock.patch("os.rmdir", side_effect=rmdir):
-                self.assertIn("已自动更新", dr.reconnect(NOW))
-        finally:
-            for folder in refused:
-                real_rmdir(folder)
-        self.assertEqual(len(refused), 2)
-        self.assertFalse(dr.load_state()["wake_pending"])
+    def test_manual_reconnect_distinguishes_blocked_preconditions_from_up_to_date(self):
+        dr.save_state({"url": "https://old", "name": "old"})
+        with mock.patch.object(dr.services, "dot_ready", return_value=False), self.node({}):
+            self.assertIsNone(dr.reconnect(NOW))
+            detail = dr.reconnect_detailed(NOW, manual=True)
+            self.assertEqual(detail["status"], "blocked")
+            self.assertNotIn("隧道地址未变化", dr.reconnect_manual(NOW))
+        with mock.patch.object(dr.dot_browser, "running", return_value=False), \
+                mock.patch.object(dr.dot_browser, "profile_initialized", return_value=False), self.node({}):
+            detail = dr.reconnect_detailed(NOW, manual=True)
+            self.assertEqual(detail["status"], "blocked")
+            self.assertIn("登录 ChatGPT", detail["message"])
+        dr.save_state({"url": BASE, "mcp_fp": dr.dot_health.mcp_fingerprint(MCP), "name": dr.BASE_NAME + " cur",
+                       "wake_pending": False, "old_names": []})
+        detail = dr.reconnect_detailed(NOW, manual=True)
+        self.assertEqual(detail["status"], "up_to_date")
+        self.assertEqual(dr.reconnect_manual(NOW), "隧道地址未变化，无需重连")
+        self.assertEqual(self.calls, [])
 
     def test_nothing_runs_while_a_prerequisite_is_missing(self):
         dr.save_state({"url": "https://old", "name": "old"})
-        for target, value in (("turn_active", True), ("bridge_endpoint", None)):
-            with mock.patch.object(dr, target, return_value=value), self.node({}):
-                self.assertIsNone(dr.reconnect(NOW))
-        for target, value in (("dot_ready", False), ("tunnel_pids", []), ("chatgpt_ready", False), ("http_ok", False)):
+        for target, value in (("dot_ready", False), ("tunnel_pids", []), ("http_ok", False)):
             with mock.patch.object(dr.services, target, return_value=value), self.node({}):
                 self.assertIsNone(dr.reconnect(NOW))
+        with mock.patch.object(dr.dot_browser, "ensure_running", side_effect=FileNotFoundError("no chrome")), self.node({}):
+            self.assertIsNone(dr.reconnect(NOW))
         self.assertEqual(self.calls, [])
 
     def test_a_new_address_adds_the_plugin_wakes_the_dot_and_removes_the_dead_plugins(self):
@@ -152,7 +194,7 @@ class ReconnectTests(unittest.TestCase):
         state = dr.load_state()
         self.assertEqual((state["url"], state["failed_url"], state["tries"]), ("https://old", BASE, 2))
         self.assertEqual([call[0] for call in self.calls], ["register", "register"])
-        self.assertEqual(len(state["old_names"]), 1)   # the plugin the failed attempt may have created is removed later
+        self.assertEqual(len(state["old_names"]), 1)
 
     def test_a_failed_wake_is_reported_but_the_new_plugin_is_kept(self):
         dr.save_state({"url": "https://old", "name": "old"})
@@ -192,12 +234,24 @@ class ReconnectTests(unittest.TestCase):
             (Path(home) / ".dot2api/connect.json").write_text(json.dumps({"public_base_url": BASE, "mcp_url": MCP}))
             self.assertEqual(dr.dot_health.plugin_fault(home, dr.STATE.parent), dr.dot_health.DOT_PAUSED)
 
-    def test_dead_plugins_stay_on_the_list_when_removing_them_fails(self):
+    def test_dead_plugins_stay_on_the_list_when_removing_them_fails_and_retry_on_next_due_cycle(self):
         old = dr.BASE_NAME + " old"
         dr.save_state({"url": "https://old", "name": old})
-        with self.node({"register": {"ok": True}, "wake": {"ok": True}, "remove": {"ok": False, "step": "x", "error": "y"}}):
+        with self.node({"register": {"ok": True}, "wake": {"ok": True}, "remove": {"ok": False, "step": "delete", "error": "y"}}):
             dr.reconnect(NOW)
-        self.assertEqual(dr.load_state()["old_names"], [old])
+        state = dr.load_state()
+        self.assertEqual(state["old_names"], [old])
+        self.assertFalse(state["wake_pending"])
+        # Same URL/MCP: before retry backoff it is not due; after retry backoff it runs ONLY remove.
+        self.assertFalse(dr.due(state, BASE, NOW + 60, MCP))
+        self.assertTrue(dr.due(state, BASE, NOW + dr.RETRY_SECONDS, MCP))
+        self.calls.clear()
+        with self.node({"remove": {"ok": True}}):
+            cleaned = dr.reconnect(NOW + dr.RETRY_SECONDS)
+        self.assertEqual([call[0] for call in self.calls], ["remove"])
+        self.assertEqual(self.calls[0][1:], (old,))
+        self.assertIn("已清理", cleaned or "")
+        self.assertEqual(dr.load_state()["old_names"], [])
 
     def test_wake_preserves_other_hosts_and_does_not_cancel_their_subscriptions(self):
         message = dr.wake_message(dr.BASE_NAME + " new")
@@ -206,8 +260,6 @@ class ReconnectTests(unittest.TestCase):
         self.assertIn("只替换本主机", message)
 
     def test_reconnect_preserves_non_reconnect_fields_such_as_transfer_repo(self):
-        # Rule (dot_reconnect._save_reconnect_state): updating tunnel/plugin state must never wipe unrelated keys
-        # persisted in dot-plugin.json (such as a legacy transfer_repo setting).
         old = dr.BASE_NAME + " old"
         extras = {"transfer_repo": "owner/dot-transfer", "custom_flag": True}
         dr.save_state({"url": "https://old", "name": old, **extras})
@@ -231,9 +283,6 @@ class ReconnectTests(unittest.TestCase):
         self.assertIs(state.get("custom_flag"), True)
 
     def test_bom_file_corrupt_file_and_concurrent_extra_field_update_are_safe(self):
-        # Rule (dot_reconnect._read_state_strict, _save_reconnect_state): UTF-8 BOM JSON is read without losing
-        # unknown keys; a corrupt state file is never overwritten; a concurrent update to a non-reconnect key during
-        # register failure is not clobbered by the stale pre-call snapshot.
         self.state_path.write_bytes(
             b"\xef\xbb\xbf" + json.dumps({"url": "https://old", "name": "old", "transfer_repo": "owner/bom-repo"}).encode("utf-8")
         )
@@ -256,8 +305,6 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(self.state_path.read_text(encoding="utf-8"), corrupt)
 
     def test_state_save_failure_stops_cleanup_and_reports_failure(self):
-        # Rule (dot_reconnect.reconnect): if saving reconnect state fails (e.g. corrupt file guard), reconnect must not
-        # remove old plugins or report success.
         old_name = f"{dr.BASE_NAME} 000000"
         dr.save_state({"url": "https://old", "mcp_fp": "old", "name": old_name})
         calls = []

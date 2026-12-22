@@ -629,70 +629,19 @@ class DiscoveryTests(unittest.TestCase):
         connection.close()
         self.assertEqual(self.discover()['accounts']['dot']['status'], 'ready')
 
-    def test_AgentCompass_plugin_switch_pauses_dot_and_chatgpt_web_until_reenabled(self):
+    def test_AgentCompass_plugin_switch_pauses_dot_until_reenabled(self):
         self.write('.dot2api/client.json', {'base_url': 'http://127.0.0.1:8788', 'api_key': 'SECRET'})
-        self.write('.codex-chatgpt-web-consult/config.json', {'mode': 'browser-only', 'browserInteractionMode': 'automatic',
-                                                             'host': '127.0.0.1', 'port': 8790, 'proAvailable': True})
         accounts = self.discover()['accounts']
-        self.assertEqual((accounts['dot']['status'], accounts['chatgpt-web']['status']), ('ready', 'ready'))
-        for plugin_id, account in (('dot2api', 'dot'), ('chatgpt-web', 'chatgpt-web')):
-            with self.subTest(plugin_id):
-                self.write('.agent-compass/plugins.json', {'v': 1, 'plugins': {plugin_id: {'enabled': False, 'autostart': True}}})
-                accounts = self.discover()['accounts']
-                self.assertEqual(accounts[account]['status'], 'paused')
-                self.assertEqual(accounts[account]['reason'], 'plugin_disabled_in_agentcompass')
-                other = 'chatgpt-web' if account == 'dot' else 'dot'
-                self.assertEqual(accounts[other]['status'], 'ready')
-                bundles = self.apply(self.discover())['accounts'][account]['bundles'].values()
-                self.assertTrue(all('plugin_disabled_in_agentcompass' in b.get('discovery_unavailable', '') for b in bundles))
+        self.assertEqual(accounts['dot']['status'], 'ready')
+        self.assertNotIn('chatgpt-web', accounts)
+        self.write('.agent-compass/plugins.json', {'v': 1, 'plugins': {'dot2api': {'enabled': False, 'autostart': True}}})
+        accounts = self.discover()['accounts']
+        self.assertEqual(accounts['dot']['status'], 'paused')
+        self.assertEqual(accounts['dot']['reason'], 'plugin_disabled_in_agentcompass')
+        bundles = self.apply(self.discover())['accounts']['dot']['bundles'].values()
+        self.assertTrue(all('plugin_disabled_in_agentcompass' in b.get('discovery_unavailable', '') for b in bundles))
         self.write('.agent-compass/plugins.json', {'v': 1, 'plugins': {'dot2api': {'enabled': True}}})
         self.assertEqual(self.discover()['accounts']['dot']['status'], 'ready')
-
-    def test_chatgpt_web_failed_model_selection_is_surface_failing_until_the_bridge_version_changes(self):
-        # A bridge that could not select and verify its model is not `ready`; a new bridge version ends it by itself.
-        config = {'mode': 'browser-only', 'browserInteractionMode': 'automatic', 'host': '127.0.0.1', 'port': 8790,
-                  'proAvailable': True, 'releaseVersion': '6.1.18'}
-        self.write('.codex-chatgpt-web-consult/config.json', config)
-        self.write('.codex-chatgpt-web-consult/last-consultation.json', {
-            'at': '2026-12-07T10:13:00+00:00', 'outcome': 'failed', 'code': 'model_version_unavailable',
-            'bridge_version': '6.1.18', 'blocked_until': '2999-01-01T00:00:00+00:00'})
-        row = self.discover()['accounts']['chatgpt-web']
-        self.assertEqual(row['status'], 'surface_failing')
-        self.assertIn('6.1.18', row['reason'])
-        self.write('.codex-chatgpt-web-consult/config.json', {**config, 'releaseVersion': '6.2.1'})
-        self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'ready')
-
-    def test_chatgpt_web_whose_browser_surface_was_not_ready_to_send_is_surface_failing_with_the_helper_saying_why(self):
-        # Rule: readiness agrees with a real send. A consultation that found the Browser surface not ready (the bridge
-        # records `ui_preflight_failed` with the helper's own words) holds the account out until a send succeeds, the
-        # bridge version changes or its hold lapses: the same rule as a failed model selection.
-        config = {'mode': 'browser-only', 'browserInteractionMode': 'automatic', 'host': '127.0.0.1', 'port': 8790,
-                  'proAvailable': True, 'releaseVersion': '6.2.1'}
-        self.write('.codex-chatgpt-web-consult/config.json', config)
-        record = {'at': '2026-12-07T13:19:01+00:00', 'outcome': 'failed', 'code': 'ui_preflight_failed',
-                  'detail': 'Browser surface not ready', 'bridge_version': '6.2.1', 'blocked_until': '2999-01-01T00:00:00+00:00'}
-        self.write('.codex-chatgpt-web-consult/last-consultation.json', record)
-        # The hold ends by a fact: a surface observed ready, or only working on an answer (a send waits for it), is not failing.
-        record = dict(record, surface_status='error')
-        self.write('.codex-chatgpt-web-consult/last-consultation.json', record)
-        for seen, status in (('error', 'surface_failing'), (None, 'surface_failing'), ('ready', 'ready'), ('running', 'ready')):
-            with patch.object(inventory, 'observed_consult_surface', return_value=seen):
-                self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], status, seen)
-        with patch.object(inventory, 'observed_consult_surface', return_value='error'):
-            row = self.discover()['accounts']['chatgpt-web']
-        # A hold with no recorded status (the helper failed without one) is not lifted by looking at the surface; a busy hold
-        # ends when the surface is observed ready and not before its time.
-        self.write('.codex-chatgpt-web-consult/last-consultation.json', {k: v for k, v in record.items() if k != 'surface_status'})
-        with patch.object(inventory, 'observed_consult_surface', return_value='ready'):
-            self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'surface_failing')
-        self.write('.codex-chatgpt-web-consult/last-consultation.json', dict(record, code='ui_surface_busy', detail='it showed running'))
-        for seen, status in (('running', 'surface_failing'), (None, 'surface_failing'), ('ready', 'ready')):
-            with patch.object(inventory, 'observed_consult_surface', return_value=seen):
-                self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], status, seen)
-        self.write('.codex-chatgpt-web-consult/last-consultation.json', record)
-        self.assertIn('Browser surface not ready', row['reason'])
-        self.write('.codex-chatgpt-web-consult/last-consultation.json', dict(record, outcome='completed', code=None, blocked_until=None))
-        self.assertEqual(self.discover()['accounts']['chatgpt-web']['status'], 'ready')
 
     def test_cc_switch_identity_overrides_stale_current_flag_without_writing_products(self):
         db = self.cc([('a', 'codex', 'A', {'auth': self.codex_auth('account-A')}, 1),

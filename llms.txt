@@ -28,7 +28,7 @@
 
 ## System-Level Skill & Host Rollout (Mandatory on Every Host)
 
-- **Always load skills at the system level, never workspace-only**: Run `agentcompass setup` (`python -X utf8 setup/sync_host_globals.py` in a checkout) so `agent-compass`, `dot-subagent`, and `chatgpt-pro-consult` are registered globally across all local agent harnesses regardless of `cwd` (see [docs/technical-reference.md](docs/technical-reference.md#7-host-rollout--system-level-skill-loading-setup)).
+- **Always load skills at the system level, never workspace-only**: Run `agentcompass setup` (`python -X utf8 setup/sync_host_globals.py` in a checkout) so `agent-compass` and `dot-subagent` are registered globally across all local agent harnesses regardless of `cwd` (see [docs/technical-reference.md](docs/technical-reference.md#7-host-rollout--system-level-skill-loading-setup)).
 
 ## Enforcement & Auditing
 

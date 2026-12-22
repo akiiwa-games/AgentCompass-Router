@@ -289,13 +289,13 @@ class DiscoveredTierTests(unittest.TestCase):
         self.assertTrue(inventory.launch_verified(row, False))
         self.assertEqual(inventory.account_state_label(row), 'ready')
 
-    def test_ready_chatgpt_web_bridge_reports_a_pro_seat(self):
-        self.write('.codex-chatgpt-web-consult/config.json', {'mode': 'browser-only', 'browserInteractionMode': 'automatic',
-                                                             'host': '127.0.0.1', 'port': 8790, 'proAvailable': False})
-        self.assertNotIn('plan', self.discover()['chatgpt-web'])
-        self.write('.codex-chatgpt-web-consult/config.json', {'mode': 'browser-only', 'browserInteractionMode': 'automatic',
-                                                             'host': '127.0.0.1', 'port': 8790, 'proAvailable': True})
-        self.assertEqual(self.discover()['chatgpt-web']['plan'], 'pro')
+    def test_retired_chatgpt_web_in_schema_13_is_accepted_on_load_and_excluded_from_bundles(self):
+        # Rule (account_fleet.RETIRED_FAMILIES): schema-13 reference data still carries chatgpt-web/gpt-6-pro for
+        # v0.7.22/v0.7.23 compatibility; this code accepts the document without launch_problems and emits no bundles for it.
+        doc = account_fleet.fleet_document()
+        self.assertEqual(account_fleet.launch_problems(doc), [])
+        self.assertNotIn('chatgpt-web', {b['provider'] for b in account_fleet.bundles(doc).values()})
+        self.assertNotIn('chatgpt-web', self.discover())
 
 
 if __name__ == '__main__':

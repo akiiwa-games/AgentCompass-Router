@@ -1,4 +1,4 @@
-"""Start and stop Dot2API and ChatGPT Web without a console window."""
+"""Start and stop Dot2API and the tray-managed local services without a console window."""
 
 from __future__ import annotations
 
@@ -40,14 +40,11 @@ _SKILL_SCRIPTS = ROOT / "skills" / "agent-compass" / "scripts"
 if str(_SKILL_SCRIPTS) not in sys.path:
     sys.path.append(str(_SKILL_SCRIPTS))
 DOT_ROOT = plugins.plugin_root("dot2api")
-CHATGPT_ROOT = plugins.plugin_root("chatgpt-web")
-CHATGPT_LAUNCHER = CHATGPT_ROOT / "launcher"
 USAGE_FLOAT_ROOT = plugins.plugin_root("usage-float")
 USAGE_FLOAT_SCRIPT = USAGE_FLOAT_ROOT / "usage_float.py"
 _component_lock = threading.Lock()
 _component_children = {}
 UPDATING_COMPONENTS = set()
-BUN = ROOT / "tools" / "bun" / "bun.exe"   # workspace copy only; use bun_exe() for the one that runs
 STATE_DIR = Path.home() / ".agent-compass"
 LOG_DIR = Path.home() / ".dot2api"
 TUNNEL_URL = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
@@ -462,149 +459,6 @@ def capture_tunnel_url(timeout: float = 30) -> str:
     return ""
 
 
-def bridge_home() -> Path:
-    return Path.home() / ".codex-chatgpt-web-consult"
-
-
-def bridge_port() -> int:
-    config = json.loads((bridge_home() / "config.json").read_text(encoding="utf-8"))
-    if config.get("mode") != "browser-only" or config.get("host") != "127.0.0.1":
-        raise RuntimeError(_tr("ChatGPT Web 配置不是本机 Browser-only"))
-    return int(config["port"])
-
-
-def chatgpt_ready() -> bool:
-    try:
-        port = bridge_port()
-    except (OSError, json.JSONDecodeError, RuntimeError, ValueError):
-        return False
-    return http_ok(f"http://127.0.0.1:{port}/healthz")
-
-
-def chatgpt_exe() -> Path:
-    """The Electron binary that runs the launcher straight from its source tree."""
-    return CHATGPT_LAUNCHER / "node_modules" / "electron" / "dist" / "electron.exe"
-
-
-def chatgpt_command(*flags: str) -> list[str]:
-    return [str(chatgpt_exe()), str(CHATGPT_LAUNCHER), *flags]
-
-
-def bun_exe() -> Path | None:
-    """The Bun that will run: the workspace copy, AGENTCOMPASS_BUN, PATH or ~/.bun. None when there is none."""
-    try:
-        return runtime_paths.bun_path()
-    except runtime_paths.ToolMissing:
-        return None
-
-
-def chatgpt_built() -> bool:
-    """Everything the launcher needs before it can start: Electron, Bun, the built window and the browser helper."""
-    return bun_exe() is not None and all(path.is_file() for path in (
-        chatgpt_exe(), CHATGPT_LAUNCHER / "dist" / "index.html", CHATGPT_ROOT / ".launcher-runtime" / "browser-helper.cjs"))
-
-
-def launcher_data_dir() -> Path:
-    """The launcher's data folder: the user's choice, else under %LOCALAPPDATA% (which may be redirected)."""
-    configured = os.environ.get("CODEX_WEB_GPT_LAUNCHER_DATA_DIR")
-    if configured:
-        return Path(configured).expanduser()
-    base = os.environ.get("LOCALAPPDATA")
-    return (Path(base) if base else Path.home() / "AppData" / "Local") / "Codex Pro Consult"
-
-
-def chatgpt_env() -> dict[str, str]:
-    env = os.environ.copy()
-    # The bridge keeps its own Codex profile so it never touches the user's real ~/.codex.
-    env["CODEX_HOME"] = os.environ.get("AGENTCOMPASS_CHATGPT_CODEX_HOME") or str(Path.home() / ".codex-pro-consult")
-    env["CODEX_CHATGPT_WEB_HOME"] = str(bridge_home())
-    env["CODEX_WEB_GPT_LAUNCHER_DATA_DIR"] = str(launcher_data_dir())
-    bun = bun_exe()
-    if bun is not None:
-        env["CODEX_WEB_GPT_BUN"] = env["CODEX_CHATGPT_WEB_BUN"] = str(bun)
-    # The patched launcher then shows no tray icon of its own and hides, rather than quits, when its window closes.
-    env["CODEX_WEB_GPT_EXTERNAL_TRAY"] = "1"
-    return env
-
-
-def launcher_process(name: str | None, arguments: list[str] | None) -> bool:
-    """A process of the launcher's Electron binary: the main one, or one of its Chromium helpers."""
-    return (name or "").lower() == "electron.exe" and bool(arguments) and Path(arguments[0]) == chatgpt_exe()
-
-
-def chatgpt_main_pid() -> int | None:
-    """The launcher's main process: parent of the bridge runtime that owns the port, else the one that is no helper."""
-    try:
-        runtime = listener_pid(bridge_port())
-    except (OSError, json.JSONDecodeError, RuntimeError, ValueError):
-        runtime = None
-    if runtime:
-        try:
-            parent = psutil.Process(runtime).parent()
-            if parent is not None and launcher_process(parent.name(), parent.cmdline()):
-                return parent.pid
-        except psutil.Error:
-            pass
-    for proc in named_processes("electron.exe"):
-        try:
-            arguments = proc.cmdline()
-            if not launcher_process(proc.name(), arguments):
-                continue
-            if not any(part.startswith("--type=") or part.endswith("browser-helper.cjs") or part == "--quit" for part in arguments[1:]):
-                return proc.pid
-        except psutil.Error:
-            continue
-    return None
-
-
-def chatgpt_busy() -> bool:
-    try:
-        health = http_json(f"http://127.0.0.1:{bridge_port()}/healthz")
-    except (OSError, json.JSONDecodeError, RuntimeError, ValueError):
-        return False
-    return bool(health and (health.get("active_http_turns") or health.get("active_browser_turns")))
-
-
-def start_chatgpt_web(show: bool = False) -> str:
-    if not show and chatgpt_main_pid() is not None:
-        # Already running, or still starting: a second `--hidden` launch would raise its window.
-        return _tr("ChatGPT Web 已在运行") if chatgpt_ready() else _tr("ChatGPT Web 正在启动")
-    if not chatgpt_built():
-        message = _tr("ChatGPT Web 还没有构建，先运行 deploy.py install")
-        if bun_exe() is None:
-            try:
-                runtime_paths.bun_path()
-            except runtime_paths.ToolMissing as error:
-                return f"{message}；{error}"
-        return message
-    hidden_popen(chatgpt_command() if show else chatgpt_command("--hidden"), chatgpt_env(), CHATGPT_LAUNCHER,
-                 STATE_DIR / "chatgpt-web.log")
-    return _tr("已打开 ChatGPT Web 窗口") if show else _tr("已启动 ChatGPT Web")
-
-
-def stop_chatgpt_web(wait: float = 20.0) -> str:
-    """Ask the launcher to quit through its second-instance hook; end it if it ignores that (an unpatched launcher)."""
-    main = chatgpt_main_pid()
-    if main is None:
-        return _tr("ChatGPT Web 未在运行")
-    if chatgpt_busy():
-        return _tr("ChatGPT Web 正在处理请求，稍后再停")
-    hidden_popen(chatgpt_command("--quit"), chatgpt_env(), CHATGPT_LAUNCHER, STATE_DIR / "chatgpt-web.log")
-    deadline = time.monotonic() + wait
-    while time.monotonic() < deadline and psutil.pid_exists(main):
-        time.sleep(0.5)
-    forced = psutil.pid_exists(main)
-    if forced:
-        kill_pid(main)
-    try:
-        leftover = listener_pid(bridge_port())
-    except (OSError, json.JSONDecodeError, RuntimeError, ValueError):
-        leftover = None
-    if leftover:
-        kill_pid(leftover)
-    return _tr("已停止 ChatGPT Web（强制结束）") if forced else _tr("已停止 ChatGPT Web")
-
-
 def muse_ready() -> bool:
     return gateways.muse_ready(http_ok)
 
@@ -656,7 +510,7 @@ def dot_label() -> Status:
         return Status(_tr("已停止"), "stopped")
     import dot_health
     fault = dot_health.credential_fault(Path.home(), os.environ) or dot_health.plugin_fault(
-        Path.home(), STATE_DIR, bridge_installed=(bridge_home() / "config.json").is_file())
+        Path.home(), STATE_DIR)
     if fault:
         text, kind = DOT_FAULT_LABELS[fault]
         return Status(_tr(text), kind)
@@ -665,17 +519,6 @@ def dot_label() -> Status:
     if _tunnel_down_since is not None:
         return Status(_tr("隧道无响应，将自动重建"), "warn")
     return Status(_tr("运行中"), "ok")
-
-
-def chatgpt_label() -> Status:
-    if chatgpt_ready():
-        import provider_inventory
-        if provider_inventory.consult_blocker(bridge_home()):
-            return Status(_tr("运行中，模型选不上"), "warn")
-        return Status(_tr("运行中"), "ok")
-    if chatgpt_main_pid() is not None:
-        return Status(_tr("启动中"), "warn")
-    return Status(_tr("已停止"), "stopped")
 
 
 def node_path() -> Path:
@@ -754,8 +597,6 @@ def start_all(config: dict | None = None) -> str:
     messages = []
     if plugins.autostarts("dot2api", config):
         messages.append(start_dot2api())
-    if plugins.autostarts("chatgpt-web", config):
-        messages.append(start_chatgpt_web(False))
     if plugins.autostarts("muse2api", config):
         messages.append(start_muse2api())
     if plugins.autostarts("usage-float", config) and USAGE_FLOAT_SCRIPT.is_file():
@@ -770,20 +611,16 @@ def start_all(config: dict | None = None) -> str:
 def restart_services(config: dict | None = None) -> str:
     """Restart the enabled bridges but keep the tunnel: a new tunnel means a new public address."""
     config = config or plugins.load()
-    dot, web = plugins.enabled("dot2api", config), plugins.enabled("chatgpt-web", config)
+    dot = plugins.enabled("dot2api", config)
     muse = plugins.enabled("muse2api", config)
     messages = []
     if dot:
         messages.append(stop_dot2api(tunnel=False))
-    if web:
-        messages.append(stop_chatgpt_web())
     if muse:
         messages.append(stop_muse2api())
     time.sleep(1)
     if dot:
         messages.append(start_dot2api())
-    if web:
-        messages.append(start_chatgpt_web(False))
     if muse:
         messages.append(start_muse2api())
     return "；".join(messages) if messages else _tr("没有需要重启的服务")
@@ -791,10 +628,8 @@ def restart_services(config: dict | None = None) -> str:
 
 def refresh_plugin_roots() -> None:
     """Refresh module-level root paths after a plugin is cloned into ~/.agent-compass/plugins/."""
-    global DOT_ROOT, CHATGPT_ROOT, CHATGPT_LAUNCHER, USAGE_FLOAT_ROOT, USAGE_FLOAT_SCRIPT
+    global DOT_ROOT, USAGE_FLOAT_ROOT, USAGE_FLOAT_SCRIPT
     DOT_ROOT = plugins.plugin_root("dot2api")
-    CHATGPT_ROOT = plugins.plugin_root("chatgpt-web")
-    CHATGPT_LAUNCHER = CHATGPT_ROOT / "launcher"
     USAGE_FLOAT_ROOT = plugins.plugin_root("usage-float")
     USAGE_FLOAT_SCRIPT = USAGE_FLOAT_ROOT / "usage_float.py"
 
@@ -817,8 +652,6 @@ def plugin_start(plugin_id: str) -> str:
         updates.prepare_gateway(plugin_id)    # cloned earlier but the build did not finish
     if plugin_id == "dot2api":
         return start_dot2api()
-    if plugin_id == "chatgpt-web":
-        return start_chatgpt_web(False)
     if plugin_id == "muse2api":
         return start_muse2api()
     if plugin_id == "easytier":
@@ -832,8 +665,6 @@ def plugin_start(plugin_id: str) -> str:
 def plugin_stop(plugin_id: str) -> str:
     if plugin_id == "dot2api":
         return stop_dot2api()
-    if plugin_id == "chatgpt-web":
-        return stop_chatgpt_web()
     if plugin_id == "muse2api":
         return stop_muse2api()
     if plugin_id == "easytier":
@@ -848,7 +679,7 @@ def plugin_label(plugin_id: str) -> Status:
         import grok_bot_cli
         reading = grok_bot_cli.snapshot()
         return Status(reading['label'], reading['kind'])
-    return {"dot2api": dot_label, "chatgpt-web": chatgpt_label, "muse2api": muse_label,
+    return {"dot2api": dot_label, "muse2api": muse_label,
             "easytier": lambda: easytier.label(easytier.snapshot()), "usage-float": usage_float_label}[plugin_id]()
 
 

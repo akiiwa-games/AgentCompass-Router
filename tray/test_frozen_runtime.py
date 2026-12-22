@@ -34,9 +34,7 @@ class FrozenRuntimeTests(unittest.TestCase):
         self.assertFalse(deploy.startup_ok((sys.executable, '--run-component router_window')))
         with mock.patch.object(deploy, 'powershell', return_value=mock.Mock(stdout=sys.executable + '\n')):
             self.assertEqual(deploy.startup_fields(), (sys.executable, ''))
-        env = deploy.wanted_env()
-        self.assertEqual(env['PRO_CONSULT_LAUNCHER'], sys.executable)
-        self.assertEqual(env['PRO_CONSULT_LAUNCHER_ARGS'], '--run-component web_launcher')
+        self.assertEqual(deploy.wanted_env(), {})
 
     def test_only_main_tray_at_this_executable_is_restarted(self):
         commands = [[sys.executable], [sys.executable, '--attach-only'],

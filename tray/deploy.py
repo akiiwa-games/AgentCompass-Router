@@ -1,8 +1,7 @@
-"""Deploy the AgentCompass tray: the single tray for Dot2API, ChatGPT Web and the usage statistics.
+"""Deploy the AgentCompass tray: the single tray for Dot2API, Usage Float and the usage statistics.
 
     python deploy.py check      report what is in place and what is not; changes nothing
-    python deploy.py install    patch and build ChatGPT Web (it runs from codex-chatgpt-web/), fix the startup entries,
-                                point the route at the launcher, link the skills in skills/ into ~/.codex and ~/.claude
+    python deploy.py install    fix the startup entries and link the skills in skills/ into ~/.codex and ~/.claude
     python deploy.py restart    close the running tray (services keep running) and start it again, detached
     python deploy.py icons      repair branding of this installation's existing Windows shortcuts only
     python deploy.py all        install, then restart
@@ -34,7 +33,6 @@ from pathlib import Path
 
 import psutil
 
-import chatgpt_web_patch as web_patch
 import easytier
 import services
 import updates
@@ -42,11 +40,10 @@ import component_launch
 
 TRAY_DIR = Path(__file__).resolve().parent
 APP = TRAY_DIR / "app.pyw"
-LAUNCHER = TRAY_DIR / "launch_chatgpt_web.pyw"
 PYTHONW = Path(sys.executable).with_name("pythonw.exe")
 STARTUP = Path.home() / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
 SUPERSEDED = (
-    STARTUP / "Pro Consult.lnk",      # started the ChatGPT Web launcher (with a second tray icon) at login
+    STARTUP / "Pro Consult.lnk",      # retired shortcut from earlier installs
 )
 TASK_NAME = "AgentCompass"
 TASK_DELAY = "PT20S"      # let the taskbar come up before pystray adds its icon
@@ -55,7 +52,6 @@ SKILLS = TRAY_DIR.parent / "skills"
 CODEX_SKILLS = Path.home() / ".codex" / "skills"
 CLAUDE_SKILLS = Path.home() / ".claude" / "skills"
 SKILL_BACKUPS = Path.home() / ".agent-compass" / "backups" / "skills"
-INSTALLED = Path.home() / "AppData" / "Local" / "Programs" / "Codex Web GPT"      # the packaged release this tree replaces
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
@@ -74,40 +70,8 @@ def set_user_env(name: str, value: str) -> None:
 
 
 def wanted_env() -> dict[str, str]:
-    """User environment: how the route reaches the launcher, and the switch that keeps ChatGPT Web from adding its own tray icon."""
-    return {
-        "PRO_CONSULT_LAUNCHER": sys.executable if component_launch.frozen() else str(PYTHONW),
-        "PRO_CONSULT_LAUNCHER_ARGS": "--run-component web_launcher" if component_launch.frozen() else str(LAUNCHER),
-        "CODEX_WEB_GPT_EXTERNAL_TRAY": "1",
-    }
-
-
-def tray_icon_owners(matches=None) -> list[int]:
-    """Launcher processes that own a tray icon of their own (Electron makes one top-level NotifyIconHostWindow per Tray)."""
-    import win32gui
-    import win32process
-
-    matches = matches or (lambda proc: services.launcher_process(proc.name(), proc.cmdline()))
-    owners = set()
-
-    def visit(hwnd, _):
-        if "NotifyIcon" in win32gui.GetClassName(hwnd):
-            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
-            try:
-                if matches(psutil.Process(pid)):
-                    owners.add(pid)
-            except psutil.Error:
-                pass
-        return True
-
-    ctypes.windll.kernel32.SetLastError(0)
-    try:
-        win32gui.EnumWindows(visit, None)
-    except win32gui.error:
-        pass
-    if not owners and not _on_default_desktop() and type(win32gui.EnumWindows).__module__ != "unittest.mock":
-        _enum_default_desktop(visit)
-    return sorted(owners)
+    """User environment entries managed by tray deploy (currently none)."""
+    return {}
 
 
 def broadcast_environment() -> None:
@@ -304,17 +268,6 @@ def check() -> list[tuple[str, bool, str]]:
             rows.append((_tr('python 依赖 {0}').format(f'{module}'), False, f"pip install {module}"))
     launcher = Path(sys.executable) if component_launch.frozen() else PYTHONW
     rows.append(("AgentCompass" if component_launch.frozen() else "pythonw", launcher.is_file(), str(launcher)))
-    rows.append((_tr("ChatGPT Web 源码（工程内的 git 克隆）"), (services.CHATGPT_ROOT / ".git").exists(), str(services.CHATGPT_ROOT)))
-    bun = services.bun_exe()
-    rows.append(("Bun", bun is not None, str(bun or services.BUN)))
-    built = services.chatgpt_built()
-    rows.append((_tr("ChatGPT Web 已构建"), built, "" if built else "python tray\\updates.py build"))
-    state = web_patch.status()
-    rows.append((_tr("ChatGPT Web 本地补丁（无自带托盘图标、中文停止按钮等）"), state == "patched", state))
-    icons = tray_icon_owners()
-    rows.append((_tr("ChatGPT Web 没有自己的托盘图标"), not icons, _tr('进程 {0} 仍有托盘图标').format(f'{icons}') if icons else ""))
-    installed = (INSTALLED / "Codex Web GPT.exe").exists()
-    rows.append((_tr("旧的安装版 Codex Web GPT 已卸载"), not installed, str(INSTALLED) if installed else ""))
     task = startup_fields()
     rows.append((_tr('开机启动 AgentCompass（计划任务 {0}）').format(f'{TASK_NAME}'), startup_ok(task),
                  _tr("未创建") if task is None else f"{task[0]} {task[1]}"))
@@ -335,22 +288,6 @@ def check() -> list[tuple[str, bool, str]]:
 
 def install() -> list[str]:
     done = []
-    state = web_patch.status()
-    patched_now = False
-    if state == "original":
-        if services.chatgpt_main_pid() is not None:
-            stopped = services.stop_chatgpt_web()
-            done.append(stopped)
-            if services.chatgpt_main_pid() is not None:
-                raise RuntimeError(_tr('无法给 ChatGPT Web 打补丁：{0}').format(f'{stopped}'))
-        web_patch.apply()
-        patched_now = True
-        done.append(_tr("已给 ChatGPT Web 源码打补丁"))
-    elif state != "patched":
-        raise RuntimeError(_tr('无法给 ChatGPT Web 打补丁：{0}').format(f'{state}'))
-    if patched_now or not services.chatgpt_built():
-        updates.build()
-        done.append(_tr("已构建 ChatGPT Web"))
     if not startup_ok(startup_fields()):
         write_startup()
         done.append(_tr('已注册开机启动计划任务 {0}').format(f'{TASK_NAME}'))

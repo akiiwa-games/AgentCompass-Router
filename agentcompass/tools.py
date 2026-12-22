@@ -23,7 +23,7 @@ HINTS = {
     },
     "node.exe": {
         "tool": "node",
-        "feature": "Paseo worker dispatch (npm --prefix setup/paseo-bridge ci)",
+        "feature": "Paseo worker dispatch and Dot Chrome CDP reconnect",
         "install": "Install Node.js from https://nodejs.org or run: winget install OpenJS.NodeJS.LTS",
     },
 }

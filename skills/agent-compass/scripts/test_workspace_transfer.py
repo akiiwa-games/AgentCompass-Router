@@ -25,7 +25,6 @@ import gemini_task
 import host_placement
 import roll
 import scorer_client
-import second_opinion
 import task_intake
 import transfer_repo
 import test_dispatch as td
@@ -148,20 +147,6 @@ class OnlyLocalOnlyKeepsTheWorkHere(Base):
                 again = self.remote_plan({'workspace': stored}, accounts)
         self.assertEqual((again[0]['choice'], again[1]), (eager[0]['choice'], eager[1]))
         self.assertTrue(any(not reasons for reasons in eager[1].values()))
-
-    def test_the_advisor_with_a_named_model_stays_closed_on_a_workspace_that_cannot_reach_it(self):
-        # Rule (candidate_eval, second_opinion.route): an exclusion a reader sets aside (the worker choice) does not
-        # hide the workspace verdict the eager read gives.
-        ws, accounts = self.unpublished_remote()
-        local = next(m for m in accounts['models'] if m not in self.remote_rows(accounts)
-                     and isinstance(accounts['models'][m], dict))
-        review = tra.with_profile({'work_kind': 'code_audit', 'difficulty': 'hard', 'expected_hours': .1})
-        with patch.object(wt, 'answers_a_stranger', return_value=False):
-            plan, _ = self.remote_plan({'workspace': wt.facts(wt.read(ws, defer=True), 'read-only')}, accounts,
-                                       profile=review['profile'], work_kind='code_audit', constraints={'model': local})
-        found = second_opinion.route(plan, accounts)
-        self.assertIsNotNone(found)
-        self.assertIn('cannot reach', found['why'] or '')
 
     def test_local_only_work_goes_to_no_remote_runner_whatever_the_workspace_allows(self):
         # Rule (candidate_eval; decision d-7711a10328): the classifier's answer and --local-only keep the work off every
@@ -471,158 +456,23 @@ class TheRemoteWriterHoldsTheWorkspace(Base):
                 self.assertTrue(host_placement.place(surface, None)['ok'])
 
 
-class AReaderThatRunsNothingTakesReadOnlyReviewOfAWorkspace(Base):
-    def reader(self):
-        """The rows of the catalog that advise only and declare how they take a workspace."""
-        return {m: s for m, s in self.accounts['models'].items()
-                if isinstance(s, dict) and s.get('advisor_only') and s.get('workspace_access')}
-
-    def test_work_that_only_reads_may_go_to_it_and_work_that_runs_or_changes_code_never_does_and_the_plan_says_why(self):
-        # Rule (candidate_eval: advisor_for and workspace_transfer.transfer, read from the row's declaration): a read-only
-        # review of a workspace is not excluded for it; work of another kind (a run of the tests is not a review) and work
-        # that changes files are, with the reason in the plan; a workspace beyond its declared packet is refused.
-        rows = self.reader()
-        self.assertTrue(rows)
-        needs = {'workspace': dict(PUBLIC, changed=0, changed_bytes=0)}
-        reviewing = self.exclusions(needs, self.accounts, work_kind='code_audit', access='read-only', read_only_review=True,
-                                    needs_repo_files=True)
-        running = self.exclusions(needs, self.accounts, work_kind='exploration_forensics', access='read-only', needs_repo_files=True)
-        changing = self.exclusions(needs, self.accounts, work_kind='code_implementation', access='write', needs_repo_files=True)
-        # A workspace whose changes or files exceed the packet the row declares: refused with the reason in the plan.
-        bound = {model: spec['workspace_access']['packet_bytes'] for model, spec in rows.items()}
-        dirty = {model: self.exclusions({'workspace': dict(PUBLIC, changed_bytes=size + 1)}, self.accounts,
-                                        work_kind='code_audit', read_only_review=True, access='read-only',
-                                        needs_repo_files=True)[model] for model, size in bound.items()}
-        for model, spec in rows.items():
-            with self.subTest(model=model):
-                # The test host allows only some accounts: that exclusion is the setting's, not this task's. The review
-                # reaches it as its second opinion (candidate_eval.SECOND_OPINION), not as its worker.
-                self.assertEqual([r for r in reviewing[model] if r != candidate_eval.OUT_OF_AUTOMATIC_ROUTING],
-                                 [candidate_eval.SECOND_OPINION])
-                self.assertIn('advisor only; cannot execute', running[model])
-                self.assertIn('advisor only; cannot execute', changing[model])
-                self.assertIn('cannot return files', ' '.join(changing[model]))
-                self.assertTrue(spec['workspace_access']['receives_files'])
-                self.assertIn('do not fit', ' '.join(dirty[model]))
-
-    def test_automatic_routing_never_makes_an_advisor_the_worker_of_a_read_only_review_it_advises_and_a_named_route_does(self):
-        # Rule (candidate_eval.SECOND_OPINION): a row that declares itself an advisor for the kind of a read-only review
-        # is not chosen as its worker by automatic routing; read-only work of its kinds that is not a review keeps it as a
-        # candidate, and a route that names its model still reaches it.
-        rows = self.reader()
-        needs = {'workspace': dict(PUBLIC, changed=0, changed_bytes=0)}
-        thinking = self.exclusions(needs, self.accounts, work_kind='architecture_reasoning', access='read-only',
-                                   needs_repo_files=True)
-        reviewing = self.exclusions(needs, self.accounts, work_kind='code_audit', access='read-only', read_only_review=True,
-                                    needs_repo_files=True)
-        for model in rows:
-            with self.subTest(model=model):
-                self.assertIn(candidate_eval.SECOND_OPINION, reviewing[model])
-                self.assertNotIn(candidate_eval.SECOND_OPINION, thinking[model])
-                task = dict(tra.with_profile({'work_kind': 'code_audit', 'difficulty': 'hard', 'expected_hours': 0.5}),
-                            needs=needs, constraints={'model': model})
-                task['profile'] = dict(task['profile'], work_kind='code_audit', access='read-only',
-                                       read_only_review=True, needs_repo_files=True)
-                plan = allocator.plan(task, self.usage, self.now, accounts=self.accounts)
-                named = [c for c in plan['ranking'] if c['bundle']['model'] == model]
-                self.assertTrue(named)
-                self.assertFalse([c for c in named if candidate_eval.SECOND_OPINION in c['excluded']])
-
-    def test_a_remote_route_keeps_work_that_needs_files_only_when_its_launcher_carries_them(self):
-        # Rule (account_fleet.HARNESS_CAPABILITIES, candidate_eval): `--file` lifts the "needs the repository's files"
-        # exclusion only for a route whose launcher sends files. Every remote surface declares that, none by default, and
-        # a consultation (it carries no `--file`) stays excluded with the reason in the plan.
+class RemoteSurfaceFileTransferDeclarations(Base):
+    def test_every_remote_surface_declares_transfers_local_files(self):
+        # Rule (account_fleet.HARNESS_CAPABILITIES): every remote surface declares whether its launcher carries `--file`.
         for surface in host_placement.REMOTE_SURFACES:
             self.assertIn('transfers_local_files', account_fleet.HARNESS_CAPABILITIES[surface])
         self.assertTrue(account_fleet.harness_transfers_files('dot'))
-        asked = dict(work_kind='architecture_reasoning', access='read-only', needs_repo_files=True)
-        with_files = self.exclusions({'file_transfer': True}, self.accounts, **asked)
-        without = self.exclusions({}, self.accounts, **asked)
-        for model in self.reader():
-            with self.subTest(model=model):
-                self.assertIn(candidate_eval.NEEDS_REPO_FILES_UNSENT, without[model])
-                self.assertTrue([r for r in with_files[model] if 'cannot transfer' in r])
-
-    def capable(self):
-        """The row's declared abilities, with a packet declared: the rows of the shipped data declare none until one is
-        measured, and the packet path is the rule under test."""
-        return dict(next(iter(self.reader().values()))['workspace_access'], receives_files=True, packet_bytes=40000,
-                    packet_bytes_reason='a test bound')
-
-    def workspace(self):
-        import tempfile
-        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='ws-consult-')))
-        ws = repository(root / 'r', {'calc.py': 'x = 1\n', 'gone.py': 'y = 1\n', '.env': 'KEY=1\n'}, ignore=('local.cfg',))
-        git(ws, 'remote', 'add', 'origin', 'https://git.example.org/o/r.git')
-        git(ws, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
-        (Path(ws) / 'calc.py').write_text('x = 2  # changed here\n', encoding='utf-8')
-        (Path(ws) / 'gone.py').unlink()
-        (Path(ws) / '.env').write_text('KEY=2\n', encoding='utf-8')
-        (Path(ws) / 'local.cfg').write_text('secret = 1\n', encoding='utf-8')
-        return root, ws
-
-    def test_the_consultation_names_the_commit_says_what_it_cannot_see_and_asks_which_access_each_fact_came_from(self):
-        # Rule (workspace_transfer.consult_section, consult_said): a consultation reading a pushed commit is given its
-        # address and full commit id and the changed files as text, is told what it cannot see (what git ignores, what was
-        # held back, what was deleted), is asked to name its access and to mark what it could not read, and the parent is
-        # told the answer is advice from a reader that ran nothing. Without a pushed commit the files are all it has.
-        _, ws = self.workspace()
-        ability = self.capable()
-        state = wt.read(ws, probe=lambda address: True)
-        chosen = wt.transfer(ability, wt.facts(state, 'read-only'), False)
-        self.assertEqual(chosen['mode'], 'fetch')
-        text = wt.consult_section(state, chosen, ability)
-        for fact in (state['fetch']['url'], state['commit'], 'x = 2  # changed here', 'gone.py', '.env', 'git ignores',
-                     'not read', ability['reads_repository_by']):
-            self.assertIn(fact, text)
-        for never in ('KEY=2', 'secret = 1', 'git fetch'):
-            self.assertNotIn(never, text)
-        self.assertIn(wt.RAN_NOTHING, ' '.join(wt.consult_said(state, chosen, ability, 'a reader')))
-        whole = wt.consult_section(state, {'mode': 'packet'}, ability)
-        self.assertNotIn(state['commit'], whole)
-        for fact in ('x = 2  # changed here', '=== FILE: calc.py', 'Nothing else of it reaches you'):
-            self.assertIn(fact, whole)
 
     def test_the_packet_size_a_plan_reads_is_never_less_than_the_packet_text_the_prompt_carries(self):
         # Rule (workspace_transfer._packed): the bound is compared with what is placed in the prompt as packet text, each
         # name counted as often as it is written (two lines name a file), so a long name cannot slip a packet past it.
         import tempfile
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='ws-size-')))
-        # 120 characters: long against the content, and short enough that the path stays under the 260 characters a
-        # Windows git without core.longpaths accepts, whatever the temporary directory is.
         names = {'d' * 120 + '.py': 'x = 1\n', 'sub/' + 'e' * 110 + '.md': 'no final newline', 'f' * 120 + '.py': 'y = 2\n'}
         ws = repository(root / 'r', names)
         state = wt.read(ws, probe=lambda address: False)
         written = wt.packet_text(state, {'mode': 'packet'}).encode('utf-8')
         self.assertGreaterEqual(wt._packed(state, state['files']), len(written))
-
-    def test_the_read_grant_is_given_only_to_a_reader_of_a_commit_and_a_consultation_without_a_workspace_stays_advice_only(self):
-        # Rule (roll.consult, host_placement.TRANSFER_SURFACES): with a workspace the consultation carries the note that its
-        # answer ran nothing, and the grant to read the repository only when it reads a commit by itself (a packet is
-        # text in the prompt); without a workspace it is sent as before, with neither.
-        root, ws = self.workspace()
-        ability = self.capable()
-        state = wt.read(ws, probe=lambda address: True)
-        args = argparse.Namespace(brief=root / 'b.md', file=[], apply_to=None)
-        self.assertTrue(host_placement.place('chatgpt-web', ws, transfer={'mode': 'packet'})['ok'])
-        self.assertEqual(host_placement.place('chatgpt-web', ws, transfer={'refused': 'too big'})['error'],
-                         'host_cannot_place_directory')
-        for chosen, reads in (({'mode': 'fetch', 'overlay': True}, True), ({'mode': 'packet'}, False)):
-            with self.subTest(mode=chosen['mode']):
-                prompt = root / f"{chosen['mode']}.md"
-                prompt.write_text('# brief\n', encoding='utf-8')
-                out, _ = roll.consult(args, {}, prompt, remote={'state': state, 'chosen': chosen, 'abilities': ability,
-                                                                'label': 'a reader'})
-                argv = out['next_argv']
-                self.assertEqual('--read-repository' in argv, reads)
-                self.assertEqual(argv[argv.index('--answer-note') + 1], wt.RAN_NOTHING)
-                self.assertFalse(out['remote_workspace']['writes'])
-                self.assertIn('## Workspace', prompt.read_text(encoding='utf-8'))
-        plain = root / 'plain.md'
-        plain.write_text('# brief\n', encoding='utf-8')
-        out, _ = roll.consult(args, {}, plain)
-        self.assertFalse({'--read-repository', '--answer-note', '--native-capabilities'} & set(out['next_argv']))
-        self.assertEqual(plain.read_text(encoding='utf-8'), '# brief\n')
 
 
 if __name__ == '__main__':

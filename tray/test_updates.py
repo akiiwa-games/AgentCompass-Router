@@ -7,13 +7,9 @@ from unittest import mock
 
 import pytest
 
-import chatgpt_web_patch as web_patch
-
-pytestmark = pytest.mark.slow
 import plugins
 import services
 import updates
-from test_chatgpt_web_patch import FILES
 
 
 
@@ -79,7 +75,6 @@ def setUpModule():
     TEMPLATES["directory"] = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
     base = Path(TEMPLATES["directory"].name)
     TEMPLATES["dot"] = Upstream(base, "dot2api", {"pyproject.toml": "[project]\n", "src/app.py": "print(1)\n"})
-    TEMPLATES["web"] = Upstream(base, "codex-chatgpt-web", {**FILES, "README.md": "readme\n"})
 
 
 def tearDownModule():
@@ -94,11 +89,8 @@ class UpdateTestCase(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.base = Path(self.directory.name)
         self.dot = Upstream(self.base, "dot2api", template=TEMPLATES["dot"])
-        self.web = Upstream(self.base, "codex-chatgpt-web", template=TEMPLATES["web"])
-        web_patch.apply(self.web.clone)
         patches = [
             mock.patch.object(services, "DOT_ROOT", self.dot.clone),
-            mock.patch.object(services, "CHATGPT_ROOT", self.web.clone),
         ]
         for patcher in patches:
             patcher.start()
@@ -107,7 +99,6 @@ class UpdateTestCase(unittest.TestCase):
         uf_update = mock.patch.object(updates, "update_usage_float", return_value="Usage Float 已是最新")
         uf_update.start()
         self.addCleanup(uf_update.stop)
-        self.build_failures = 0
         self.sync_failures = 0
 
         def record(name, result=None, after=None):
@@ -118,12 +109,6 @@ class UpdateTestCase(unittest.TestCase):
                 return result
             return fake
 
-        def build():
-            self.calls.append("build")
-            if self.build_failures:
-                self.build_failures -= 1
-                raise RuntimeError("vite failed")
-
         def sync():
             self.calls.append("sync")
             if self.sync_failures:
@@ -132,18 +117,14 @@ class UpdateTestCase(unittest.TestCase):
 
         for target, name, value in (
             (services, "stop_dot2api", record("stop_dot")), (services, "start_dot2api", record("start_dot")),
-            (services, "stop_chatgpt_web", record("stop_web", "已停止 ChatGPT Web", lambda: self.state.update(web_pid=None))),
-            (services, "start_chatgpt_web", record("start_web", None, lambda: self.state.update(web_pid=60))),
-            (updates, "build", build), (updates, "sync_dot2api", sync),
+            (updates, "sync_dot2api", sync),
         ):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.state = {"dot_ready": True, "web_pid": 50, "busy": False}
+        self.state = {"dot_ready": True}
         for target, name, function in (
             (services, "dot_ready", lambda: self.state["dot_ready"]),
-            (services, "chatgpt_busy", lambda: self.state["busy"]),
-            (services, "chatgpt_main_pid", lambda: self.state["web_pid"]),
         ):
             patcher = mock.patch.object(target, name, function)
             patcher.start()
@@ -196,105 +177,18 @@ class DotUpdateTests(UpdateTestCase):
         self.assertEqual(self.calls[-1], "start_dot")
 
 
-class ChatGPTWebUpdateTests(UpdateTestCase):
-    def patched(self) -> bool:
-        return web_patch.status(self.web.clone) == "patched"
-
-    def test_extra_features_in_an_adapter_file_are_not_discarded_on_update(self):
-        self.web.publish("README.md", "new\n")
-        file = self.web.clone / web_patch.MAIN
-        file.write_bytes(file.read_bytes() + b'\nfunction myExistingFeature() { return 42; }\n')
-        message = updates.update_chatgpt_web()
-        self.assertIn("本地改动", message)
-        self.assertIn("myExistingFeature", file.read_text())
-        self.assertTrue(self.patched())
-
-    def test_an_up_to_date_clone_is_left_alone(self):
-        self.assertIn("已是最新", updates.update_chatgpt_web())
-        self.assertEqual(self.calls, [])
-
-    def test_a_request_in_flight_postpones_the_update(self):
-        self.state["busy"] = True
-        self.web.publish("README.md", "new\n")
-        before = self.web.head()
-        self.assertIn("正在处理请求", updates.update_chatgpt_web())
-        self.assertEqual(self.web.head(), before)
-        self.assertEqual(self.calls, [])
-
-    def test_a_newer_upstream_is_pulled_patched_again_built_and_started(self):
-        before = self.web.head()
-        self.web.publish("README.md", "new\n")
-        message = updates.update_chatgpt_web()
-        self.assertNotEqual(self.web.head(), before)
-        self.assertTrue(self.patched())
-        self.assertEqual(self.calls, ["stop_web", "build", "start_web"])
-        self.assertIn("已更新", message)
-
-    def test_a_launcher_that_was_down_stays_down(self):
-        self.state["web_pid"] = None
-        self.web.publish("README.md", "new\n")
-        updates.update_chatgpt_web()
-        self.assertEqual(self.calls, ["build"])
-
-    def test_a_launcher_that_will_not_stop_is_not_updated(self):
-        before = self.web.head()
-        self.web.publish("README.md", "new\n")
-        with mock.patch.object(services, "stop_chatgpt_web", return_value="busy") as stop:
-            message = updates.update_chatgpt_web()
-        stop.assert_called_once()
-        self.assertIn("没能停下", message)
-        self.assertEqual(self.web.head(), before)
-        self.assertTrue(self.patched())
-
-    def test_upstream_moving_a_patched_line_rolls_back_to_the_working_version(self):
-        before = self.web.head()
-        moved = FILES[web_patch.SESSION].replace("aria-label=\"Stop\"", "aria-label=\"Halt\"")
-        self.web.publish(web_patch.SESSION, moved)
-        message = updates.update_chatgpt_web()
-        self.assertEqual(self.web.head(), before)
-        self.assertTrue(self.patched())
-        self.assertIn("失败", message)
-        self.assertIn("已回到原版本", message)
-        self.assertEqual(self.calls[-1], "start_web")
-
-    def test_a_failed_build_rolls_back_too(self):
-        before = self.web.head()
-        self.web.publish("README.md", "new\n")
-        self.build_failures = 1
-        message = updates.update_chatgpt_web()
-        self.assertIn("vite failed", message)
-        self.assertIn("已回到原版本", message)
-        self.assertEqual(self.web.head(), before)
-        self.assertEqual((self.web.clone / "README.md").read_text(), "readme\n")
-        self.assertTrue(self.patched())
-
-    def test_changes_beyond_the_patches_are_kept_and_stop_the_update(self):
-        self.web.publish("README.md", "new\n")
-        (self.web.clone / "README.md").write_text("mine\n")
-        before = self.web.head()
-        message = updates.update_chatgpt_web()
-        self.assertEqual(self.web.head(), before)
-        self.assertEqual((self.web.clone / "README.md").read_text(), "mine\n")
-        self.assertTrue(self.patched())
-        self.assertIn("本地改动", message)
-
-
 class UpdateAllTests(UpdateTestCase):
     def test_both_clones_are_updated_one_after_the_other(self):
         self.dot.publish("src/app.py", "print(2)\n")
-        self.web.publish("README.md", "new\n")
         message = updates.update_all()
         self.assertIn("Dot2API 已更新", message)
-        self.assertIn("ChatGPT Web 已更新", message)
         self.assertIn("Usage Float 已是最新", message)
-        self.assertLess(self.calls.index("start_dot"), self.calls.index("stop_web"))
 
     def test_one_failure_does_not_stop_the_other_update(self):
-        self.web.publish("README.md", "new\n")
         with mock.patch.object(updates, "update_dot2api", side_effect=RuntimeError("offline")):
             message = updates.update_all()
         self.assertIn("Dot2API 更新出错：offline", message)
-        self.assertIn("ChatGPT Web 已更新", message)
+        self.assertIn("Usage Float 已是最新", message)
 
     def test_a_second_update_started_meanwhile_is_refused(self):
         self.assertTrue(updates.LOCK.acquire(blocking=False))
@@ -307,11 +201,9 @@ class UpdateAllTests(UpdateTestCase):
         with mock.patch.object(updates.plugins, "PATH", self.base / "plugins.json"), \
                 mock.patch.object(updates, "product_notice", return_value=""), \
                 mock.patch.object(updates, "update_dot2api", return_value="dot") as dot, \
-                mock.patch.object(updates, "update_chatgpt_web", return_value="web") as web, \
                 mock.patch.object(updates, "update_usage_float", return_value="uf") as uf:
-            self.assertEqual(updates.update_all(), "dot；web；uf")
+            self.assertEqual(updates.update_all(), "dot；uf")
         dot.assert_called_once()
-        web.assert_called_once()
         uf.assert_called_once()
 
 

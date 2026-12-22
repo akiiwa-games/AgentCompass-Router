@@ -2704,25 +2704,6 @@ class RollTests(unittest.TestCase):
         self.assertEqual(result['worker'], receipt)
         self.assertIn(receipt['task_id'], result['continuation_argv'])
 
-    def test_consult_route_hands_over_the_brief_alone_without_the_worker_contract(self):
-        decision = dict(stage='plan', choice='gpt_pro', selected_bundle={
-            'provider': 'chatgpt-web', 'account': 'codex', 'model': 'gpt-6-pro'}, decision={'action': 'start'})
-        (result, code), _ = self.roll(decision)
-        self.assertEqual((code, result['launched']), (0, False))
-        command = result['next_argv']
-        self.assertEqual(command[command.index('--prompt') + 1], result['worker_prompt_file'])
-        self.assertEqual(command[4], 'chatgpt-web')
-        # A consultant is not a worker: the prompt is the brief, with no worker contract and no parent address.
-        prompt = Path(result['worker_prompt_file']).read_bytes().decode('utf-8')
-        self.assertEqual(prompt, self.brief.rstrip() + chr(10))
-        self.assertNotIn('Parent session agent ID', prompt)
-        self.assertNotIn('## 无完成监视', prompt)
-        # The handover is the launch roll sees: the registry holds it, so the account's dispatch cadence counts it.
-        stored = [r for r in registry.read_dispatches() if r.get('dispatch_mode') == 'chatgpt-web']
-        self.assertEqual(len(stored), 1)
-        self.assertEqual(stored[0]['bundle']['account'], 'codex')
-        self.assertIsNotNone(registry.launch_record(stored[0], registry.utcnow())['at'])
-
     def test_named_model_without_user_quote_is_refused(self):
         with self.assertRaisesRegex(ValueError, '--basis'):
             self.roll({}, model='claude-opus-5-5')

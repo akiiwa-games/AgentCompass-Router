@@ -122,10 +122,19 @@ class PluginsPage:
                 import grok_bot_cli
                 widgets["info"].set(grok_bot_cli.info())
             elif plugin.id == "dot2api":
+                import dot_browser
+
                 dot = self.data_module().dot_details()
                 self.tunnel_url = dot.get("tunnel_url") or ""
+                browser = dot_browser.status()
+                browser_note = (
+                    _tr("CDP 已连接") if browser["running"]
+                    else _tr("已配置独立 Chrome") if browser["profile_ready"]
+                    else _tr("缺 Chrome") if not browser["chrome_found"]
+                    else _tr("未登录 ChatGPT")
+                )
                 widgets["info"].set(
-                    (self.tunnel_url or _tr("隧道未发布"))
+                    f"{self.tunnel_url or _tr('隧道未发布')} · {browser_note}"
                     if (deployed or self.tunnel_url)
                     else _tr("未下载 · 启用后自动部署")
                 )
@@ -158,9 +167,11 @@ class PluginsPage:
         start = lambda: services.plugin_start(plugin_id)
         stop = lambda: services.plugin_stop(plugin_id)
         if plugin_id == "dot2api":
+            import dot_browser
             import dot_reconnect
 
-            return ((_tr("启动"), start), (_tr("停止"), stop), (_tr("重连"), lambda: dot_reconnect.reconnect() or _tr("隧道地址未变化，无需重连")),
+            return ((_tr("启动"), start), (_tr("停止"), stop), (_tr("登录 ChatGPT"), dot_browser.open_login),
+                    (_tr("重连"), dot_reconnect.reconnect_manual),
                     (_tr("日志"), log(lambda: services.LOG_DIR / "serve.log")))
         if plugin_id == "muse2api":
             import gateways
@@ -174,10 +185,6 @@ class PluginsPage:
 
             return ((_tr("局域网"), lambda: network_status.open_window() or _tr("已打开局域网状态")), (_tr("启动"), start),
                     (_tr("停止"), stop), (_tr("重启"), easytier.restart))
-        if plugin_id == "chatgpt-web":
-            return ((_tr("打开"), lambda: services.start_chatgpt_web(True)), (_tr("启动"), start), (_tr("停止"), stop),
-                    (_tr("重启"), lambda: f"{services.stop_chatgpt_web()}；{services.start_chatgpt_web(False)}"),
-                    (_tr("日志"), log(lambda: services.STATE_DIR / "chatgpt-web.log")))
         if plugin_id == "usage-float":
             return ((_tr("悬浮窗"), lambda: services.component_action("usage-float", "show")), (_tr("启动"), start),
                     (_tr("停止"), stop), (_tr("刷新"), lambda: services.component_action("usage-float", "refresh")),
@@ -418,10 +425,19 @@ class PluginsPage:
             widgets["enabled"].set(row["enabled"])
             widgets["autostart"].set(row["autostart"])
             if plugin.id == "dot2api":
+                import dot_browser
+
                 dot = extras["dot2api"]
                 self.tunnel_url = dot.get("tunnel_url") or ""
+                browser = dot_browser.status()
+                browser_note = (
+                    _tr("CDP 已连接") if browser["running"]
+                    else _tr("已配置独立 Chrome") if browser["profile_ready"]
+                    else _tr("缺 Chrome") if not browser["chrome_found"]
+                    else _tr("未登录 ChatGPT")
+                )
                 if deployed or self.tunnel_url or raw_kind == "ok":
-                    widgets["info"].set(f"{self.tunnel_url or _tr('隧道未发布')} · {dot.get('subscription')}")
+                    widgets["info"].set(f"{self.tunnel_url or _tr('隧道未发布')} · {dot.get('subscription')} · {browser_note}")
                 else:
                     widgets["info"].set(_tr("未下载 · 启用后自动部署"))
             elif plugin.id == "easytier":

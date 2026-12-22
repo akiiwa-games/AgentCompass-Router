@@ -112,7 +112,7 @@ def detect(home: Path, environ: dict | None = None) -> dict:
             signed_in = False
         rows.append({"name": name, "family": family, "status": status, "signed_in": signed_in,
                      "plan": row.get("plan"), "home": row.get("home")})
-    others = {name: inventory["accounts"][name].get("status") for name in ("dot", "chatgpt-web", "grok-bot")
+    others = {name: inventory["accounts"][name].get("status") for name in ("dot", "grok-bot")
               if name in inventory["accounts"]}
     paseo_cfg = Path(env["PASEO_HOME"]) / "config.json"
     paseo = {"installed": bool(shutil.which("paseo", path=env["PATH"])), "config": paseo_cfg.is_file()}

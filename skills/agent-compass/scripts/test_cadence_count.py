@@ -177,157 +177,6 @@ class RegistryLaunchRecords(unittest.TestCase):
             registry.save(connection, stored)
         self.assertEqual(self.counted(), 0)
 
-    def test_a_consultation_the_bridge_did_not_send_holds_no_seat_and_one_with_no_record_only_while_it_could_send(self):
-        # Rule (dispatch_registry.launch_record, consult_not_sent): a seat is used by a prompt that was submitted. The
-        # bridge's own `state.json` says which (`prepared` and `ui_preflight_failed` were never sent); a row whose
-        # record cannot be read keeps its seat only for the client's time to send (CONSULT_SEND_SECONDS), so a command
-        # handed over and never run holds none after it. A row written before it stored its folder is read from the
-        # folder roll named next to its brief at its launch.
-        base = Path(self.path).parent
-        launched = NOW - timedelta(hours=1)
-        brief = base / 'brief.md'
-
-        def consult(name, status, *, stored=True, offset=3):
-            folder = (base / f'{name}-out' if stored else registry.consult_folder(
-                brief, time.localtime(launched.timestamp() - offset)))
-            if status:
-                folder.mkdir(exist_ok=True)
-                (folder / 'state.json').write_text(f'{{"status": "{status}"}}', encoding='utf-8')
-            return registry.record_external_launch(
-                'chatgpt-web', name, f'decision-{name}', BUNDLE, brief_path=str(brief),
-                consult_out=str(folder) if stored else None, now=launched, path=self.path)
-
-        sent = ('submission_attempted', 'completed', 'unresolved', 'incomplete')
-        held = 0
-        for status in (*sent, None, 'prepared', 'ui_preflight_failed', 'ui_surface_busy', 'not_sent'):   # None: no record
-            row = consult(f'stored-{status}', status)
-            held += status in sent
-            self.assertEqual(registry.launch_record(row, NOW)['at'] is not None, status in sent, status)
-        old = consult('old-failed', 'ui_preflight_failed', stored=False)
-        self.assertIsNone(registry.launch_record(old, NOW)['at'])
-        self.assertEqual(self.counted(), held)
-        # No record yet (a handed-over command not run, or no folder next to its brief): held while the client could
-        # still send, and not after.
-        unrun = consult('stored-unrun', None)
-        lost = registry.record_external_launch('chatgpt-web', 'lost', 'decision-lost', BUNDLE, brief_path=str(base / 'gone.md'),
-                                               now=launched, path=self.path)
-        sending = launched + timedelta(seconds=registry.CONSULT_SEND_SECONDS - 60)
-        for row in (unrun, lost):
-            self.assertIsNotNone(registry.launch_record(row, sending)['at'])
-            self.assertIsNone(registry.launch_record(row, NOW)['at'])
-
-    def test_every_prompt_the_consultation_client_submitted_holds_a_seat_whichever_entry_ran_it(self):
-        # Rule (consult_bridge.record_submission, dispatch_registry.consult_submissions): the count holds every prompt the
-        # client submitted to a route of the account, run directly or by roll's next_argv, each once; a prompt the bridge
-        # said it never sent holds none.
-        spec = Path(__file__).resolve().parents[2] / 'chatgpt-pro-consult' / 'scripts' / 'consult_bridge.py'
-        module = importlib.util.spec_from_file_location('consult_bridge_for_cadence', spec)
-        bridge = importlib.util.module_from_spec(module)
-        module.loader.exec_module(bridge)
-        home = Path(self.path).parent / 'bridge-home'
-        home.mkdir()
-        (home / 'prompt.md').write_text('question', encoding='utf-8')
-        done = {'id': 'r', 'status': 'completed', 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'ok'}]}]}
-        completed = b'data: ' + json.dumps({'type': 'response.completed', 'response': done}).encode() + b'\n\n'
-        refused = (b'data: ' + json.dumps({'type': 'response.failed', 'response': {'id': 'r', 'error': {
-            'code': 'chatgpt_effort_locked', 'message': 'locked'}}}).encode() + b'\n\n')
-
-        def run(name, wire):
-            argv = ['consult_bridge.py', '--prompt', str(home / 'prompt.md'), '--out', str(home / name)]
-            with contextlib.ExitStack() as stack:
-                stack.enter_context(patch.object(sys, 'argv', argv))
-                stack.enter_context(patch.object(bridge, 'bridge_home', return_value=home))
-                stack.enter_context(patch.object(bridge, 'ensure_connection',
-                                                 return_value=('http://127.0.0.1:1', {'version': '1'})))
-                stack.enter_context(patch.object(bridge.urllib.request, 'urlopen',
-                                                 return_value=contextlib.nullcontext(io.BytesIO(wire))))
-                stack.enter_context(patch('sys.stdout', new=io.StringIO()))
-                bridge.main()
-
-        accounts = {'accounts': {ACCOUNT: dict(SPEC, bundles={'pro_max': {
-            'provider': bridge.MODEL.split('/')[0], 'model': bridge.MODEL.split('/', 1)[1]}})}}
-        run('direct', completed)                                  # `agentcompass chatgpt-web --prompt` by hand
-        with self.assertRaises(bridge.NotSent):
-            run('refused', refused)                               # the bridge said nothing was sent
-        registry.record_external_launch('chatgpt-web', 'by-roll', 'decision-by-roll', BUNDLE,
-                                        consult_out=str(home / 'by-roll'), now=NOW - timedelta(hours=1), path=self.path)
-        run('by-roll', completed)                                 # roll's next_argv: its registry row already counts it
-        with patch.dict(os.environ, {'PRO_CONSULT_HOME': str(home)}):
-            records = registry.launch_records(accounts, datetime.now(timezone.utc), path=self.path)
-        _, state, cap = quota_pools.cadence_window_state(ACCOUNT, accounts['accounts'][ACCOUNT], records,
-                                                         datetime.now(timezone.utc))
-        self.assertEqual(round(cap * (100.0 - state['remaining']) / 100.0, 9), 2)
-
-    def submissions(self, *lines, raw=b''):
-        """A bridge home whose submissions record holds `lines` (dicts) then `raw`; the registry reads it from there."""
-        home = Path(self.path).parent / 'bridge-home'
-        home.mkdir(exist_ok=True)
-        (home / 'submissions.jsonl').write_bytes(
-            b''.join(json.dumps(line, ensure_ascii=False).encode('utf-8') + b'\n' for line in lines) + raw)
-        return home
-
-    def sent(self, request_id, hours_ago, out):
-        return {'event': 'submitted', 'at': (NOW - timedelta(hours=hours_ago)).isoformat(), 'request_id': request_id,
-                'model': 'chatgpt-web/gpt-6-pro', 'out': str(out)}
-
-    def count_with(self, home, records=()):
-        accounts = {'accounts': {ACCOUNT: dict(SPEC, bundles={'pro_max': {'provider': 'chatgpt-web', 'model': 'gpt-6-pro'}})}}
-        with patch.dict(os.environ, {'PRO_CONSULT_HOME': str(home)}):
-            return used([*records, *registry.launch_records(accounts, NOW, path=self.path)])
-
-    def test_a_named_consultation_the_client_submitted_holds_one_seat_with_its_record_row(self):
-        # Rule: the client's `submitted` line is the seat; the `record` row of the route the user named before it is the
-        # same consultation (quota_pools._recorded_before_submission). A record row nothing was submitted for keeps its seat.
-        named = ledger_row('record', 0, age_h=2.0)
-        home = self.submissions(self.sent('q1', 1.0, 'by-hand'))
-        self.assertEqual(self.count_with(home, [named]), 1)
-        self.assertEqual(self.count_with(self.submissions(), [named]), 1)
-        self.assertEqual(self.count_with(home, [named, ledger_row('record', 1, age_h=3.0)]), 2)
-
-    def test_a_damaged_submissions_record_costs_only_the_damaged_line(self):
-        # Rule: a line that cannot be decoded or parsed is none; the lines around it count.
-        torn = '{"event": "submitted", "out": "D:/work/\u8bba'.encode('utf-8')[:-1]       # cut inside a character
-        home = self.submissions(self.sent('q1', 1.0, 'one'), raw=b'\xff\xfe\n' + torn + b'\n')
-        (home / 'submissions.jsonl').write_bytes((home / 'submissions.jsonl').read_bytes()
-                                                 + json.dumps(self.sent('q2', 2.0, 'two')).encode() + b'\n' + torn)
-        self.assertEqual(self.count_with(home), 2)
-
-    def test_a_registered_consultation_counts_from_the_clients_submission_not_its_hand_over(self):
-        # Rule: the seat of a registered consultation starts when the client submitted, whatever the row or its
-        # `state.json` says (a crash between the two writes leaves `prepared`); until then the row's own seat stands.
-        out = Path(self.path).parent / 'consult-out'
-        out.mkdir()
-        registry.record_external_launch('chatgpt-web', 'by-roll', 'decision-by-roll', BUNDLE, consult_out=str(out),
-                                        now=NOW - timedelta(hours=3), path=self.path)
-        accounts = {'accounts': {ACCOUNT: dict(SPEC, bundles={'pro_max': {'provider': 'chatgpt-web', 'model': 'gpt-6-pro'}})}}
-
-        def seats(home, state):
-            (out / 'state.json').write_text(json.dumps({'status': state}), encoding='utf-8')
-            with patch.dict(os.environ, {'PRO_CONSULT_HOME': str(home)}):
-                return [r['at'] for r in registry.launch_records(accounts, NOW, path=self.path) if r['at']]
-
-        handed_over = (NOW - timedelta(hours=3)).isoformat()
-        submitted = (NOW - timedelta(hours=0.5)).isoformat()
-        self.assertEqual(seats(self.submissions(), 'submission_attempted'), [handed_over])   # reserved, not yet submitted
-        self.assertEqual(seats(self.submissions(), 'prepared'), [])                          # the bridge says not sent
-        later = self.submissions(self.sent('q1', 0.5, out))
-        self.assertEqual(seats(later, 'submission_attempted'), [submitted])
-        self.assertEqual(seats(later, 'prepared'), [submitted])        # a crash between the two writes: still submitted
-
-    def test_the_client_and_the_router_resolve_the_bridge_home_in_one_place(self):
-        # Rule (env_vars.consult_home_setting): a home set only in the user environment is the one both use.
-        spec = Path(__file__).resolve().parents[2] / 'chatgpt-pro-consult' / 'scripts' / 'consult_bridge.py'
-        module = importlib.util.spec_from_file_location('consult_bridge_for_home', spec)
-        bridge = importlib.util.module_from_spec(module)
-        module.loader.exec_module(bridge)
-        home = self.submissions()
-        with patch.dict(os.environ), patch('env_vars.user_env', side_effect=lambda name: str(home)
-                                           if name == 'PRO_CONSULT_HOME' else None):
-            os.environ.pop('PRO_CONSULT_HOME', None)
-            bridge.record_submission(bridge.bridge_home(), 'submitted', 'q1', home / 'o')
-            found = registry.consult_submitted(datetime.now(timezone.utc) - timedelta(hours=1))
-        self.assertEqual([i['request_id'] for i in found], ['q1'])
-
     def test_a_native_handover_counts_once_consumed_and_not_when_abandoned(self):
         fields = {'model': BUNDLE['model'], **({'reasoning_effort': BUNDLE['effort']} if BUNDLE.get('effort') else {})}
         fresh = registry.record_host_claim('native', {'decision_id': 'dec-fresh'},
@@ -493,10 +342,10 @@ class NamedRoutesReachPastTheCadence(unittest.TestCase):
         return [w for w in answer.get('warnings') or () if 'cadence window' in w]
 
     def test_record_alone_launches_with_the_warning_once(self):
-        result, _ = self.record('chatgpt-web', 'under')
+        result, _ = self.record('claude', 'under')
         self.assertEqual(self.cadence_warnings(result), [])             # under the limit: nothing to reach past
-        self.fill('chatgpt-web')
-        result, _ = self.record('chatgpt-web', 'at-the-limit')
+        self.fill('claude')
+        result, _ = self.record('claude', 'at-the-limit')
         self.assertEqual(result['choice'], 'constraint')
         self.assertNotIn('status', result)
         said = self.cadence_warnings(result)
@@ -504,12 +353,9 @@ class NamedRoutesReachPastTheCadence(unittest.TestCase):
         self.assertIn(f'of {LIMIT} dispatches', said[0])
         self.assertTrue(said[0].endswith('launched because the user named it in this request'), said[0])
         self.assertTrue(registry.decision_record(result['decision_id'])['dispatchable'])
-        # The router by itself would not choose it now: the automatic plan holds the account on cadence.
         import candidate_eval
-        self.assertNotEqual(result['router_choice'], 'pro_max')
         self.assertEqual(result['override_cost']['waiting_on'], candidate_eval.CADENCE)
         self.assertGreater(result['override_cost']['available_in_hours'], 0.0)
-        # Two channels, one source: the warning the caller passes on is the alert's own sentence.
         alert = [a['message'] for a in result['alerts'] if a['code'] == 'advisor_cadence']
         self.assertEqual([f'{alert[0]}; launched because the user named it in this request'], said)
 
@@ -517,12 +363,12 @@ class NamedRoutesReachPastTheCadence(unittest.TestCase):
         # Rule (decision_ledger.automatic_routing_marker): `outside_automatic_routing` names the cadence for a launch row
         # at the limit, from the count the alert reads; below the limit there is nothing to reach past.
         import decision_ledger as ledger
-        self.fill('chatgpt-web', LIMIT - 1)
-        result, _ = self.record('chatgpt-web', 'below')
+        self.fill('claude', LIMIT - 1)
+        result, _ = self.record('claude', 'below')
         row = ledger.read_ledger()[-1]
         self.assertEqual((row['decision_id'], row.get('outside_automatic_routing')), (result['decision_id'], None))
         # That record row is itself a launch outside roll: the next named one is at the limit.
-        result, _ = self.record('chatgpt-web', 'at-the-limit')
+        result, _ = self.record('claude', 'at-the-limit')
         row = ledger.read_ledger()[-1]
         self.assertEqual((row['decision_id'], row.get('outside_automatic_routing')), (result['decision_id'], ['cadence']))
 
@@ -567,7 +413,7 @@ class NamedRoutesReachPastTheCadence(unittest.TestCase):
         # Rule (router-internals.md, Pins): a project rule does not reach past a pace of automatic routing. At the limit
         # `record` refuses it, as it refuses one on an unchecked model, and writes nothing; below the limit it records.
         import decision_ledger as ledger
-        for account in ('chatgpt-web', 'claude'):
+        for account in ('claude',):
             for constraint in ('hard_constraint', 'dot_closed_loop'):
                 with self.subTest(account=account, constraint=constraint):
                     (self.root / 'ledger.jsonl').unlink(missing_ok=True)
@@ -590,16 +436,17 @@ class NamedRoutesReachPastTheCadence(unittest.TestCase):
         """record at `n` of the limit with a launch written after its reading of the cadence, before finalize (in
         `_compare_with_router`): the answer and the ledger row of that record."""
         import decision_ledger as ledger
-        self.fill('chatgpt-web', n)
+        self.fill('claude', n)
         compare = self.router._compare_with_router
 
         def compare_then_launch(*a, **k):
             out = compare(*a, **k)
-            registry.record_external_launch('chatgpt-web', 'between', 'between', dict(BUNDLE, account='chatgpt-web'),
+            registry.record_external_launch('dot', 'between', 'between',
+                                            {'provider': 'claude', 'account': 'claude', 'model': 'claude-opus-5-5'},
                                             parent_id='parent-a', now=registry.utcnow())
             return out
         with patch.object(self.router, '_compare_with_router', side_effect=compare_then_launch):
-            result, _ = self.record('chatgpt-web', f'between-{n}')
+            result, _ = self.record('claude', f'between-{n}')
         return result, ledger.read_ledger()[-1]
 
     def test_the_warning_and_the_alert_are_one_reading(self):
@@ -671,34 +518,6 @@ class NamedRoutesReachPastTheCadence(unittest.TestCase):
         parsed = self.router.build_parser().parse_args(['roll', '--task', 'Advise', '--constraint', 'hard_constraint'])
         parsed.stage = 'roll'
         self.assertEqual(self.router.unread_flags(parsed), ['--constraint'])
-
-    def test_roll_named_to_a_consult_hands_it_over_with_the_warning_once(self):
-        import argparse
-        import roll
-        from router_test_support import profile_for
-        self.fill('chatgpt-web')
-        brief = self.root / 'brief.md'
-        brief.write_text('# Fixture\n\nAdvise on the plan.\n', encoding='utf-8', newline='\n')
-        args = argparse.Namespace(brief=brief, file=[], apply_to=None, local_only=None, hours=0.5, title=None,
-                                  workspace=None, task_id='consult', parent_id=None, parent_host=None,
-                                  parent_address=None, dry_run=False, verbose=True, task=None, new_worker=False,
-                                  resume=None, fast=False, keep_whole=None, access=None,
-                                  **vars(self.args('chatgpt-web')))
-
-        def classified(task, _args):
-            return {'task': {**task, 'work_kind': 'architecture_reasoning', 'profile': profile_for(
-                {'work_kind': 'architecture_reasoning', 'expected_hours': 0.5})}, 'scorer': None,
-                'hours_estimate': None, 'alerts': []}
-        import usage_reading
-        with patch.dict(registry.os.environ, {'PASEO_AGENT_ID': 'parent-a'}), \
-                patch.object(self.router, 'classify_pinned', side_effect=classified), \
-                patch.object(usage_reading, 'usage_snapshot', return_value=self.usage), \
-                patch.object(roll, 'WORKER_PROMPTS_DIR', self.root / 'worker-prompts'), \
-                patch.object(roll, 'RESULTS_DIR', self.root / 'roll-results'):
-            result, code = roll.run(args, self.router)
-        self.assertEqual((code, result['dispatch_mode']), (0, 'chatgpt-web'), result)
-        self.assertEqual(len(self.cadence_warnings(result['route'])), 1, result['route'].get('warnings'))
-        self.assertEqual(len([w for w in result.get('warnings') or () if 'cadence window' in w]), 0)
 
 
 if __name__ == '__main__':

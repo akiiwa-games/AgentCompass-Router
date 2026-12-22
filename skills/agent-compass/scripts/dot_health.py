@@ -28,7 +28,7 @@ NEXT = {
     CREDENTIAL_EXPIRED: 'open the AgentCompass tray: the updated build renews the caller key by itself',
     CREDENTIAL_REVOKED: 'restart Dot2API from the AgentCompass tray: the updated build issues a new caller key',
     CREDENTIAL_UNKNOWN: 'the caller key is not in the local Dot2API database: run the Dot2API setup again',
-    PLUGIN_NOT_CONNECTED: 'the Dot was not given the current address: the tray gives it when the ChatGPT Web bridge is open',
+    PLUGIN_NOT_CONNECTED: 'the Dot was not given the current address: open the AgentCompass tray, sign in to ChatGPT in the Dot2API card if needed, and reconnect',
     DOT_PAUSED: 'resume the Dot in ChatGPT (继续运行 你的 dot); the tray then sends the connection message again',
 }
 
@@ -84,19 +84,18 @@ def credential_fault(home, environ=None, now=None):
     return CREDENTIAL_REVOKED if revoked else CREDENTIAL_EXPIRED if expires <= now else None
 
 
-def plugin_fault(home, state_dir, bridge_installed=True):
+def plugin_fault(home, state_dir):
     """A reason when the address and MCP link connect.json publishes are not the ones the Dot was last given, else None.
 
     A record without a fingerprint was written before links were fingerprinted: it cannot show that the link is the
-    current one, so it counts as not given. Without the ChatGPT Web bridge on this machine nothing here can give the
-    link, and the fault is not listed."""
+    current one, so it counts as not given."""
     connect = _json(Path(home) / '.dot2api/connect.json')
     base, mcp = connect.get('public_base_url'), connect.get('mcp_url')
     if not base or not mcp:
         return None
     state = _json(Path(state_dir) / 'dot-plugin.json')
-    if not state or not bridge_installed:
-        return None   # no record: connected by hand, not managed by the tray; no bridge: the tray cannot repair it
+    if not state:
+        return None   # no record: connected by hand, not managed by the tray
     if state.get('wake_pending') and str(state.get('last_error') or '').startswith('paused:'):
         return DOT_PAUSED   # the Dot is paused in ChatGPT; its account owner resumes it, and the next resent wake ends this
     if state.get('url') != base or state.get('wake_pending') or state.get('mcp_fp') != mcp_fingerprint(mcp):

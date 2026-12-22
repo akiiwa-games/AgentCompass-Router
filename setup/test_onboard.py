@@ -1016,6 +1016,43 @@ class UnifiedDiscoveryAndParityTests(HomeCase):
         self.assertFalse([k for k in manifest["hooks"] if "retired-claude" in k])
         self.assertFalse([k for k in manifest["junctions"] if "retired-claude" in k])
 
+    def test_sync_retires_manifest_chatgpt_pro_consult_links_without_touching_user_directory(self):
+        self.cli = {"claude": "claude", "codex": "codex"}
+        self.write(".claude/.credentials.json", CLAUDE_CREDENTIALS)
+        self.write(".codex/auth.json", {"tokens": {"account_id": "c1", "access_token": "SECRET-c1"}})
+        old_target = self.write("old-install/skills/chatgpt-pro-consult/SKILL.md", "---\nname: chatgpt-pro-consult\n---\n").parent
+        codex_link = self.home / ".codex" / "skills" / "chatgpt-pro-consult"
+        claude_link = self.home / ".claude" / "skills" / "chatgpt-pro-consult"
+        sg.make_link(codex_link, old_target)
+        sg.make_link(claude_link, codex_link)
+        self.write(".agent-compass/setup-manifest.json", {
+            "schema": 1,
+            "docs": {},
+            "hooks": {},
+            "files": {},
+            "materialized": {},
+            "paseo": {},
+            "runs": [],
+            "junctions": {
+                str(codex_link): {"target": str(old_target), "previous_target": None, "backup": None},
+                str(claude_link): {"target": str(codex_link), "previous_target": None, "backup": None},
+            },
+        })
+        skill = self.write("checkout-skills/agent-compass/SKILL.md", "---\nname: agent-compass\n---\n").parent
+        with patch.object(sg, "REPO_SKILLS", skill.parent):
+            self.sync(hooks=False, link_repo_skills=True)
+        self.assertFalse(codex_link.exists() or sg.is_reparse_point(codex_link))
+        self.assertFalse(claude_link.exists() or sg.is_reparse_point(claude_link))
+        manifest = sg.load_manifest()
+        self.assertNotIn(str(codex_link), manifest["junctions"])
+        self.assertNotIn(str(claude_link), manifest["junctions"])
+        # A user-owned directory of the same name (not a manifest link) is left completely untouched.
+        user_dir = self.write(".codex/skills/chatgpt-pro-consult/SKILL.md", "user custom skill").parent
+        with patch.object(sg, "REPO_SKILLS", skill.parent):
+            self.sync(hooks=False, link_repo_skills=True)
+        self.assertTrue(user_dir.is_dir())
+        self.assertEqual((user_dir / "SKILL.md").read_text(encoding="utf-8"), "user custom skill")
+
 
 if __name__ == "__main__":
     unittest.main()

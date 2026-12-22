@@ -30,7 +30,6 @@ import caller_input
 import host_job
 import public_data
 import scorer_client
-import second_opinion
 import subscription_cli
 import turn_refusal
 import usage_reading
@@ -631,10 +630,10 @@ def defer_next(decision, wait, *, named=False):
 
 
 def paseo_choice(provider, parent_host, args):
-    """`(use_paseo, why_not)`: whether this launch goes through Paseo, and the first condition that says no. Dot, ChatGPT
-    web and Grok Bot return before a Paseo launch and never grow a completion watcher; reachability is not asked for
-    them, so a remote roll does not dial the daemon."""
-    if provider in ('dot', 'chatgpt-web', 'grok-bot', 'gemini-app'):
+    """`(use_paseo, why_not)`: whether this launch goes through Paseo, and the first condition that says no. Dot,
+    Gemini Task and Grok Bot return before a Paseo launch and never grow a completion watcher; reachability is not asked
+    for them, so a remote roll does not dial the daemon."""
+    if provider in ('dot', 'grok-bot', 'gemini-app'):
         return False, None
     if parent_host in ('herdr', *NATIVE_HOSTS):
         return False, f'the parent runs on {parent_host}, not on Paseo'
@@ -748,16 +747,6 @@ def prepare_worker_prompt(text, parent, host='paseo', address=None, watched=Fals
     return prompt, path
 
 
-def prepare_consult_prompt(text):
-    """A consultation's prompt: the brief alone. A consultant is not a worker: it has no parent to message and no report
-    to send, so it gets neither the worker-communication contract nor the parent's address."""
-    prompt = strip_injected_contract(text).rstrip() + '\n'
-    WORKER_PROMPTS_DIR.mkdir(parents=True, exist_ok=True)
-    path = WORKER_PROMPTS_DIR / f'{uuid.uuid4()}.md'
-    path.write_bytes(prompt.encode('utf-8'))
-    return prompt, path
-
-
 def prepare_resume_prompt(text, parent, host='paseo', address=None, output_path=None, ref_workspaces=None):
     """Resumed turns already received worker-communication.md in turn 1; send only the brief and parent address footer."""
     base = strip_injected_contract(text)
@@ -790,18 +779,6 @@ def dry_run_answer(out, args, decision, workspace):
                 *out.get('assumptions', []),
                 f'Inferred current Git repository {effective_ws} as a read-only workspace for remote transfer (no --workspace was passed).',
             ])
-    declined = getattr(args, 'no_second_opinion', False)
-    try:
-        found = second_opinion.route(decision)
-    except Exception as exc:    # noqa: BLE001 - as at a launch (with_second_opinion): the dry run's answer stands
-        found = None
-        out = dict(out, second_opinion={'sent': False, 'said': f'No second opinion: it could not be prepared '
-                                                               f'({type(exc).__name__}: {str(exc)[:200]}).'})
-    if found is not None:
-        out = dict(out, second_opinion={'sent': False, 'said': (
-            second_opinion.DECLINED if declined else
-            second_opinion.held_line(found) if found['why'] else
-            f"A launch would also send this brief to {found['label']} as a second opinion beside the worker.")})
     return dict(out, launched=False, dispatch_mode='dry_run', caller_action='none',
                 next='Dry run: nothing recorded, pushed or launched.')
 
@@ -1260,173 +1237,6 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
                       f'{gemini_task.WAIT_SECONDS // 60} min for the task{out_note} and prints what became of it (exit 0 done, 3 still '
                       'running: run it again to collect, 4 needs the owner: tell the user its owner_action, 1 failed). '
                       'Running it again never sends the brief twice. Do NOT also launch another worker for this brief.')), 0
-
-
-def consult_reading(prompt_file, remote, before=''):
-    """Work on --workspace for a consultation: the consultation reads the commit (public, or pushed to the transfer
-    repository) by its own connector (and only then is given that read-only grant) and receives the rest as text in the
-    prompt. It writes nothing, and its answer says that it ran nothing (workspace_transfer.RAN_NOTHING). Appends `before`
-    and what the reader is told of the workspace to the prompt; returns (the client's arguments for it, the chosen
-    transfer as the reader is told it)."""
-    state, chosen, abilities = remote['state'], remote['chosen'], remote['abilities']
-    given = []
-    if chosen['mode'] == 'transfer':
-        # The push happens in the consultation's own command, right before it sends (transfer_repo.push_planned):
-        # a consultation that is never run pushes nothing.
-        job = uuid.uuid4().hex[:16]
-        working_tree = bool(chosen.get('working_tree'))
-        plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
-                                        state['dir'], state['commit'], state['held_back'], state['transfer']['repo'],
-                                        abilities['transfer_repository'], job,
-                                        working_tree=working_tree, include_diff=working_tree,
-                                        ref_repos=_transfer_ref_repos(state, working_tree=working_tree),
-                                        alias=state.get('alias'))
-        chosen = dict(chosen, planned={'repo': state['transfer']['repo'],
-                                       'branch': transfer_repo.BRANCH_PREFIX + job})
-        given += ['--transfer-plan', str(plan)]
-    prompt_file.write_bytes(prompt_file.read_bytes() + b'\n' + (before + (before and '\n')).encode('utf-8')
-                            + workspace_transfer.consult_section(state, chosen, abilities).encode('utf-8'))
-    given += [*(['--read-repository'] if chosen['mode'] in ('fetch', 'transfer') else []),
-              '--answer-note', workspace_transfer.RAN_NOTHING]
-    return given, chosen
-
-
-def consult(args, out, prompt_file, *, task=None, decision=None, remote=None):
-    base = args.brief if args.brief is not None else prompt_file
-    target = registry.consult_folder(base)
-    given = ['--prompt', str(prompt_file), '--out', str(target)]
-    if remote:
-        state, abilities = remote['state'], remote['abilities']
-        reading, chosen = consult_reading(prompt_file, remote)
-        given += reading
-        out = dict(out, assumptions=[*out.get('assumptions', []),
-                                     *workspace_transfer.consult_said(state, chosen, abilities, remote['label'])],
-                   remote_workspace={'mode': chosen['mode'], 'sent': workspace_transfer.packet(state, chosen),
-                                     'held_back': state['held_back'], 'runs_on': abilities.get('runs_on'),
-                                     'writes': False})
-        if args.file or args.apply_to:
-            out['warnings'] = [*out.get('warnings', []),
-                               '--file/--apply-to were not used: for work on --workspace the workspace\'s own files are '
-                               'read or sent (assumptions says which).']
-    command = entry.argv('chatgpt-web', *given)
-    if isinstance(decision, dict) and decision.get('decision_id'):
-        # The one command that sends this consultation is handed over here and roll sees no later step, so the registry
-        # records the launch now: the account's dispatch cadence counts it (dispatch_registry.launch_record).
-        try:
-            registry.record_external_launch(
-                'chatgpt-web',
-                decision['decision_id'],
-                decision['decision_id'],
-                decision.get('selected_bundle') or {},
-                parent_id=out.get('parent_id'),
-                task_id=(task or {}).get('task_id'),
-                profile=decision.get('task_profile') or (task or {}).get('profile'),
-                brief_path=(task or {}).get('brief_path'),
-                cwd=None,
-                consult_out=str(target),
-            )
-        except OSError:
-            pass
-    # A browser consultation blocks for up to 30 minutes; hand over the one command instead of backgrounding it.
-    unsupported_out = getattr(args, '_validated_output', None) or out.get('output_path')
-    clean_out = {k: v for k, v in out.items() if k != 'output_path'}
-    if unsupported_out:
-        clean_out['warnings'] = [
-            *clean_out.get('warnings', []),
-            f'--output ({unsupported_out}) is not supported by chatgpt-web; read <out>/response.md or copy it after collection.',
-        ]
-        clean_out['output_unsupported'] = True
-    next_msg = 'Run next_argv (blocks until the answer is in <out>/response.md).'
-    if unsupported_out:
-        next_msg += f' Note: chatgpt-web does not support --output ({unsupported_out}); copy <out>/response.md manually.'
-    return dict(clean_out, launched=False, dispatch_mode='chatgpt-web', caller_action='run_next_argv', next_argv=command,
-                next=next_msg), 0
-
-
-def with_second_opinion(args, res, code, decision, task, text, parent, parent_host, workspace):
-    """`res` with the second opinion of a read-only review (second_opinion): sent beside the worker when the advisor of
-    its kind is open for the brief, else the one line saying why not. The worker's launch is done before this and never
-    depends on it: whatever happens here, `res` and `code` stand."""
-    if status_of(res, code) not in ('launched', 'pending', 'native'):
-        return res, code        # no worker was launched: nothing to give a second opinion beside
-    try:
-        found = second_opinion.route(decision)
-        if found is None:
-            return res, code
-        if getattr(args, 'no_second_opinion', False):
-            return dict(res, second_opinion={'sent': False, 'said': second_opinion.DECLINED}), code
-        if found['why']:
-            return dict(res, second_opinion={'sent': False, 'said': second_opinion.held_line(found)}), code
-        sent = send_second_opinion(args, found, decision, task, text, parent, parent_host, workspace)
-    except BaseException as exc:    # noqa: BLE001 - the worker is launched: whatever stops its second opinion, even an
-        # interrupt while it is prepared, is only said, and the worker's answer still reaches the caller
-        sent = {'sent': False, 'said': f'No second opinion: it could not be prepared ({type(exc).__name__}: '
-                                       f'{str(exc)[:200]}); the worker is not affected.'}
-    return dict(res, second_opinion=sent), code
-
-
-def send_second_opinion(args, found, decision, task, text, parent, parent_host, workspace):
-    """Compose the advisor's prompt (the brief, what a second reader is asked for, the change and how to read it, the
-    workspace as a consultation reads it), record the seat it takes and start, or hand over, the one command that sends
-    it (second_opinion.run)."""
-    bundle = found['bundle']
-    effective_ws, inferred_ws = effective_remote_workspace(args, decision, workspace)
-    remote = remote_workspace(args, decision, bundle, effective_ws, inferred=inferred_ws)
-    _, prompt_file = prepare_consult_prompt(text)
-    job_id = uuid.uuid4().hex[:16]
-    # Its own folder, also for two rolls of one brief in the same second: the seat row and the answer are matched to it.
-    target = registry.consult_folder(args.brief if args.brief is not None else prompt_file)
-    target = target.with_name(f'{target.name}-{job_id[:8]}')
-    before = second_opinion.SECTION
-    given = ['--prompt', str(prompt_file), '--out', str(target)]
-    if remote:
-        if not remote['state'].get('ref_repos') and (change := workspace_transfer.review_change(remote['state'])) is not None:
-            before += '\n' + workspace_transfer.review_section(change, remote['chosen'])
-        reading, chosen = consult_reading(prompt_file, remote, before)
-        given += reading
-    else:
-        prompt_file.write_bytes(prompt_file.read_bytes() + b'\n' + before.encode('utf-8'))
-        given += ['--answer-note', workspace_transfer.RAN_NOTHING]
-        chosen = None
-    public_data.effect('chatgpt-web second opinion')    # its seat is recorded and its command started: never repeated
-    # The seat is held from now while the client could still send; its own submission line later sets its time, and a
-    # prompt the client records as not sent, or no record past its time to send, frees it (dispatch_registry.launch_records,
-    # consult_not_sent); a runner that never starts, or that ends with nothing sent, releases it at once
-    # (second_opinion.release_seat).
-    seat = registry.record_external_launch(
-        'chatgpt-web', job_id, f"{decision['decision_id']}/second-opinion", bundle, parent_id=parent,
-        task_id=f"{task.get('task_id')}/second-opinion", profile=decision.get('task_profile'),
-        brief_path=task.get('brief_path'), consult_out=str(target)) if decision.get('decision_id') else None
-    notify = parent_host == 'paseo' and bool(parent)
-    background = notify and not host_job.ends_children()
-    try:
-        job = second_opinion.write_job(job_id, entry.argv('chatgpt-web', *given), target, parent_id=parent,
-                                       notify=notify, label=found['label'],
-                                       title=getattr(args, 'title', None) or title_of(text),
-                                       dispatch_id=(seat or {}).get('dispatch_id'))
-        argv = entry.argv('second-opinion', '--job', str(job))
-        pid = second_opinion.start(argv) if background else None
-    except BaseException as exc:
-        second_opinion.release_seat((seat or {}).get('dispatch_id'), parent,
-                                    f'the runner did not start: {type(exc).__name__}: {exc}')
-        raise
-    reads = (f" and commit {remote['state']['commit'][:10]}" + (
-        f" through branch {chosen['planned']['branch']} of the private transfer repository {chosen['planned']['repo']} "
-        '(pushed right before it sends, removed when the answer is complete)' if chosen.get('mode') == 'transfer' else
-        f" of {remote['state']['fetch']['url']}" if chosen.get('mode') == 'fetch' else ' as files in its prompt')
-             if remote else '')
-    head = f"Second opinion: {found['label']} reads this brief{reads}."
-    out = {'sent': None, 'job': str(job), 'out': str(target), 'prompt_file': str(prompt_file)}
-    if background:
-        return dict(out, sent=True, pid=pid, said=(
-            f'{head} Sent in the background (pid {pid}); its answer comes to you as a message when it is complete '
-            f'(GPT-6 Pro takes about 10 minutes or more). {second_opinion.ADVICE}'))
-    why = ('this host ends the processes of a command when it returns' if notify
-           else 'nothing can message this parent when it ends')
-    return dict(out, next_argv=argv, said=(
-        f'{head} Not started ({why}): run second_opinion_argv once, in the background; it sends the brief once, waits '
-        f'for the complete answer and prints where it is ({target / "response.md"}). Running it again sends nothing. '
-        f'{second_opinion.ADVICE}'))
 
 
 def grok_bot(args, out, prompt_file, task, bundle, *, decision=None):
@@ -2363,10 +2173,6 @@ def compact(result, status, detail_path):
         out['readings'] = result['decision_readings']     # what the route was decided on, and the route a reading passed over
     if result.get('continuation'):
         out['continuation'] = result['continuation']
-    if (opinion := result.get('second_opinion')):
-        out['second_opinion'] = opinion.get('said')
-        if opinion.get('next_argv'):
-            out['second_opinion_argv'] = opinion['next_argv']
     out['details'] = detail_path
     return {k: v for k, v in out.items() if v is not None}
 
@@ -2911,9 +2717,8 @@ def _run(args, judge):
         wait = (decision.get('decision') or {}).get('start_after_hours')
         return dict(out, launched=False, dispatch_mode='defer', caller_action='wait_for_reset',
                     start_after_hours=wait, next=defer_next(decision, wait, named=bool(named_route_given(args)))), 2
-    res, code = _launch(args, judge, out, decision, task, text, parent, parent_host, parent_address, canonical_ws,
-                        parent_model)
-    return with_second_opinion(args, res, code, decision, task, text, parent, parent_host, canonical_ws)
+    return _launch(args, judge, out, decision, task, text, parent, parent_host, parent_address, canonical_ws,
+                   parent_model)
 
 
 def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_address, canonical_ws, parent_model):
@@ -2934,22 +2739,19 @@ def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_
                 f'Inferred current Git repository {effective_ws} as a read-only workspace for remote transfer (no --workspace was passed).',
             ])
     out = files_not_sent(out, args, provider)
-    if provider in ('dot', 'chatgpt-web', 'grok-bot', 'gemini-app'):
+    if provider in ('dot', 'grok-bot', 'gemini-app'):
         remote_watched = (
             provider in ('dot', 'gemini-app')
             and parent_host == 'paseo'
             and bool(parent)
             and not host_job.ends_children()
         )
-        text, prompt_file = (prepare_consult_prompt(text) if provider == 'chatgpt-web'
-                             else prepare_worker_prompt(text, parent, parent_host, parent_address, watched=remote_watched))
+        text, prompt_file = prepare_worker_prompt(text, parent, parent_host, parent_address, watched=remote_watched)
         out['worker_prompt_file'] = str(prompt_file)
         if provider == 'dot':
             return dot(args, out, prompt_file, task=task, decision=decision, remote=remote)
         if provider == 'gemini-app':
             return gemini_task_launch(args, out, prompt_file, task=task, decision=decision, remote=remote)
-        if provider == 'chatgpt-web':
-            return consult(args, out, prompt_file, task=task, decision=decision, remote=remote)
         return grok_bot(args, out, prompt_file, task, bundle, decision=decision)
     import account_fleet
     fleet = account_fleet.load_accounts()
