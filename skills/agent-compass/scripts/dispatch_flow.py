@@ -39,6 +39,9 @@ def paseo_config():
     return config if isinstance(config, dict) else {}
 
 
+PROBE_PROCESS_TIMEOUT = 5
+
+
 def paseo_reachable(timeout=1.0):
     """Probe the bridge's selected local endpoint without reading credentials or starting a client."""
     try:
@@ -52,7 +55,10 @@ def paseo_reachable(timeout=1.0):
             if port and 0 < int(port[1]) <= 65535:
                 with socket.create_connection(('127.0.0.1', int(port[1])), timeout=timeout):
                     return True
-        probe = subprocess.run(['node', str(_DEFAULT_BRIDGE), '--probe-local'], timeout=timeout,
+        # `timeout` is a connect's allowance. A node probe has to start first, which alone can outlast it on a busy
+        # machine; it exits as soon as the daemon answers or refuses.
+        probe = subprocess.run(['node', str(_DEFAULT_BRIDGE), '--probe-local'],
+                               timeout=max(timeout, PROBE_PROCESS_TIMEOUT),
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         return probe.returncode == 0
