@@ -213,6 +213,27 @@ class CleanInstallParityTests(unittest.TestCase):
                          {'claude-opus-4-8', 'claude-haiku-4-5', 'gpt-6-sol', 'gpt-5.6-terra', 'grok-4.6'})
         self.assertFalse(auto['claude', 'claude-opus-9-1'])  # newer than the data: checked
 
+    def test_claude_56_release_ids_and_launch_efforts_have_their_own_calibration(self):
+        fleet = demo_plan.priced_fleet(shipped_template())
+        rows = demo_plan.plan(demo_plan.sample_document(), fleet)['ranking']
+        scores = axis_scores.load_five_axis()['models']
+        for line in ('opus', 'sonnet'):
+            model = f'claude-{line}-5-6'
+            self.assertEqual(account_fleet.resolve_model(model, fleet)['source'], 'exact')
+            for name in (f'anthropic/claude-{line}-5.6', 'global.anthropic.' + model):
+                self.assertEqual(account_fleet.row_key(name, fleet), model)
+            efforts = ('low', 'medium', 'high', 'xhigh', 'max')
+            for provider in ('claude', 'pi'):
+                bundle = {'model': model, 'provider': provider}
+                self.assertEqual(account_fleet.dispatch_allowed_efforts(bundle, fleet), efforts)
+            # Mode B: every advertised effort needs demand scores and time, not just the default.
+            score = scores[model]
+            for cell in [*score['axes'].values(), score['duration_multiplier']]:
+                self.assertTrue(set(efforts) <= cell['by_effort'].keys())
+            offered = [r for r in rows if r['bundle']['model'] == model]
+            self.assertTrue(offered)
+            self.assertFalse([e for r in offered for e in r['excluded'] if e.startswith('data error:')])
+
     def test_astra_63_has_calibration_and_a_named_pi_route(self):
         fleet = demo_plan.priced_fleet(shipped_template())
         model = 'gpt-6.3-astra'
