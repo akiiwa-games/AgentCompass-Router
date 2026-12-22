@@ -764,19 +764,10 @@ def _expand_home(value, home):
     return Path(os.path.expandvars(text)).expanduser()
 
 
-def consult_home(home, environ):
-    """The ChatGPT Web bridge profile the consultation client uses: PRO_CONSULT_HOME, else the default folder."""
-    value = str(environ.get('PRO_CONSULT_HOME') or '').strip()
-    return _expand_home(value, home) if value else Path(home) / '.codex-chatgpt-web-consult'
-
-
 def is_consult_home(path, home, environ=None):
-    """True when `path` is an isolated ChatGPT Web / Pro consultation profile rather than a Codex worker home."""
-    environ = os.environ if environ is None else environ
+    """True when `path` is a leftover isolated ChatGPT Web / Pro consultation folder rather than a Codex worker home."""
     p = Path(path)
-    if p.name.lstrip('.').startswith(('codex-chatgpt-web', 'codex-pro-consult')):
-        return True
-    return _resolved(p) == _resolved(consult_home(home, environ))
+    return p.name.lstrip('.').startswith(('codex-chatgpt-web', 'codex-pro-consult'))
 
 
 def orca_user_data_dirs(home=None):
@@ -811,57 +802,6 @@ def dot_configuration(home, environ):
     valid = (isinstance(base, str) and base.strip().startswith(('http://', 'https://'))
              and isinstance(key, str) and bool(key.strip()))
     return 'ready' if valid else 'invalid_configuration'
-
-
-def consult_configuration(web_home):
-    """The same local checks the consultation client applies before it contacts the bridge."""
-    config, error = read_json(web_home / 'config.json')
-    if error:
-        return 'missing_configuration' if error == 'missing' else 'invalid_configuration'
-    valid = (config.get('mode') == 'browser-only' and config.get('browserInteractionMode') == 'automatic'
-             and config.get('host') == '127.0.0.1' and isinstance(config.get('port'), int)
-             and not isinstance(config.get('port'), bool) and config.get('proAvailable') is True)
-    return 'ready' if valid else 'invalid_configuration'
-
-
-CONSULT_LAST_FILE = 'last-consultation.json'   # written by skills/chatgpt-pro-consult/scripts/consult_bridge.py
-
-
-def observed_consult_surface(web_home):
-    """What the bridge app's Browser surface says it is now (`ready`, `running`, ...), read-only through the client's own
-    `chatgpt-web --observe`, or None when it cannot be observed."""
-    import entry
-    try:
-        done = subprocess.run(entry.argv('chatgpt-web', '--observe'), capture_output=True, timeout=30,
-                              env={**os.environ, 'PRO_CONSULT_HOME': str(web_home)})
-        return json.loads(done.stdout.decode('utf-8').strip().splitlines()[-1]).get('surface') if done.returncode == 0 else None
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-        return None
-
-
-def consult_blocker(web_home):
-    """Why the bridge cannot send, or None: the last consultation failed to select and verify its model, or found the
-    Browser surface not ready, on this bridge version, and its hold (`blocked_until`) has not lapsed. A new bridge version or the time ends it; nobody clears it."""
-    record, error = read_json(web_home / CONSULT_LAST_FILE)
-    config, _ = read_json(web_home / 'config.json')
-    until = account_state._time(record.get('blocked_until')) if not error else None
-    if until is None or datetime.now(timezone.utc) >= until or record.get('bridge_version') != config.get('releaseVersion'):
-        return None
-    if record.get('code') == 'ui_preflight_failed':      # consult_bridge.PREFLIGHT_FAILED
-        # Only a hold whose recorded cause was a status the surface showed ends by that status changing (ready, or working
-        # on an answer: a send waits for it); a helper failure without one ends by its time or by a send that gets through.
-        if record.get('surface_status') and observed_consult_surface(web_home) in ('ready', 'running', 'loading'):
-            return None
-        return (f"the ChatGPT Web Browser surface was not ready to send ({record.get('detail') or 'no detail'}; "
-                f"{record.get('at')}, bridge {record.get('bridge_version')}); restart ChatGPT Web from the tray, or it "
-                f"clears at the next consultation that is sent or at {until.isoformat()}")
-    if record.get('code') == 'ui_surface_busy':          # consult_bridge.SURFACE_BUSY
-        if observed_consult_surface(web_home) == 'ready':
-            return None
-        return (f"the ChatGPT Web Browser surface was still working on an earlier answer ({record.get('detail') or 'busy'}; "
-                f"{record.get('at')}); the route is out until {until.isoformat()} or until the surface is observed ready")
-    return (f"could not select and verify GPT-6 Pro in the ChatGPT page ({record.get('at')}, bridge "
-            f"{record.get('bridge_version')}); update ChatGPT Web from the tray, or it clears at {until.isoformat()}")
 
 
 def _harness_slots(home, environ, definitions):
@@ -1161,9 +1101,7 @@ def _discover(home=None, environ=None, now=None):
     override_doc = _load_accounts_override(environ, state_dir)
     _merge(result, bindings, **_override_meters(override_doc, cache.rows, accounts))
     # Configuration validity only; whether the local service answers is checked at dispatch.
-    web_home = consult_home(home, environ)
-    result['source_paths']['chatgpt-web'] = str(web_home)
-    _merge(result, bindings, accounts=_web_bridges(home, environ, web_home))
+    _merge(result, bindings, accounts=_web_bridges(home, environ))
     _merge(result, bindings, **_discover_grok_bot(state_dir, environ))
     _merge(result, bindings, **_discover_gemini_app(home, environ, cache.rows))
     _merge(result, bindings, accounts=_discover_gateway_vendors(cache.rows, accounts))
@@ -1171,7 +1109,7 @@ def _discover(home=None, environ=None, now=None):
     read_magpie(home, environ, result, bindings)
     previous = previous_inventory(state_dir / 'provider-inventory.json')
     apply_removals(result, previous)
-    _pause_unusable_dot(result, home, environ, state_dir, now, web_home)
+    _pause_unusable_dot(result, home, environ, state_dir, now)
     _pause_disabled_plugins(result, state_dir)
     _sync_launcher_status(result)
     # One subscription can be exposed through multiple launchers/products. Keep
@@ -1685,18 +1623,10 @@ def _override_meters(override_doc, cache_rows, accounts):
     return {'accounts': found, 'launchers': launchers}
 
 
-def _web_bridges(home, environ, web_home):
-    """Dot and the ChatGPT Web bridge, from their local configuration."""
-    found = {name: {'family': name, 'provider': name, 'sources': ['native'], 'status': status}
-             for name, status in (('dot', dot_configuration(home, environ)),
-                                  ('chatgpt-web', consult_configuration(web_home)))}
-    # The bridge is only ready when its config reports proAvailable: a ready bridge is a Pro web seat.
-    if found['chatgpt-web']['status'] == 'ready':
-        found['chatgpt-web']['plan'] = 'pro'
-        reason = consult_blocker(web_home)
-        if reason:
-            found['chatgpt-web'].update(status=account_state.SURFACE_FAILING, reason=reason)
-    return found
+def _web_bridges(home, environ):
+    """Dot remote queue bridge, from its local configuration."""
+    return {'dot': {'family': 'dot', 'provider': 'dot', 'sources': ['native'],
+                    'status': dot_configuration(home, environ)}}
 
 
 def _discover_grok_bot(state_dir, environ):
@@ -1815,14 +1745,14 @@ def read_cc_switch(home, environ, definitions, result, bindings):
                                 'plan': facts.get('plan'), 'status': 'paused' if entry.get('healthy') is False else 'bound' if matched else 'saved'})
 
 
-def _pause_unusable_dot(result, home, environ, state_dir, now, web_home):
+def _pause_unusable_dot(result, home, environ, state_dir, now):
     """Dot stays `ready` on its configuration alone; a rejected credential or a plugin that was not given the published
     address takes it out of routing, and the account says why (dot_health reads local files only and ends by itself)."""
     row = result['accounts'].get('dot')
     if not row or row['status'] != 'ready':
         return
     import dot_health
-    reason = dot_health.credential_fault(home, environ, now.timestamp()) or dot_health.plugin_fault(home, state_dir, bridge_installed=(web_home / 'config.json').is_file())
+    reason = dot_health.credential_fault(home, environ, now.timestamp()) or dot_health.plugin_fault(home, state_dir)
     if reason:
         row.update(status='paused', reason=reason)
 
@@ -1831,7 +1761,7 @@ def _pause_disabled_plugins(result, state_dir):
     """A plugin the user switched off in the AgentCompass panel takes its account out of routing at once."""
     plugin_state, _ = read_json(state_dir / 'plugins.json')
     plugin_rows = obj(plugin_state.get('plugins'))
-    for plugin_id, account in (('dot2api', 'dot'), ('chatgpt-web', 'chatgpt-web')):
+    for plugin_id, account in (('dot2api', 'dot'),):
         if obj(plugin_rows.get(plugin_id)).get('enabled') is False and account in result['accounts']:
             result['accounts'][account].update(status='paused', reason='plugin_disabled_in_agentcompass')
 
@@ -2178,7 +2108,7 @@ def current():
     return result
 
 
-INDEPENDENT_HARNESSES = ('claude', 'codex', 'pi', 'omp', 'opencode', 'grok', 'dot', 'chatgpt-web', 'grok-bot', 'gemini-app')
+INDEPENDENT_HARNESSES = ('claude', 'codex', 'pi', 'omp', 'opencode', 'grok', 'dot', 'grok-bot', 'gemini-app')
 # Paseo names the Antigravity launcher `antigravity-resilient` while its discovered/template family is `antigravity` (_discover_antigravity).
 LAUNCHER_PRODUCT_FAMILIES = {'antigravity-resilient': 'antigravity'}
 

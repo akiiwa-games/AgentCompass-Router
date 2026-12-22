@@ -36,13 +36,24 @@ class PluginStoreTests(unittest.TestCase):
     def test_stored_values_override_defaults_and_unknown_or_bad_entries_are_ignored(self):
         self.path.write_text(json.dumps({"v": 1, "plugins": {
             "dot2api": {"enabled": False}, "grok-bot": {"autostart": True},
-            "chatgpt-web": {"enabled": "no"}, "gemini-web": {"enabled": False}}}), encoding="utf-8")
+            "usage-float": {"enabled": "no"}, "chatgpt-web": {"enabled": False}, "gemini-web": {"enabled": False}}}), encoding="utf-8")
         config = plugins.load(self.path)
         self.assertFalse(config["dot2api"]["enabled"])
         self.assertTrue(config["dot2api"]["autostart"])
         self.assertTrue(config["grok-bot"]["autostart"])
-        self.assertTrue(config["chatgpt-web"]["enabled"])
-        self.assertNotIn("gemini-web", config)  # a service an earlier version hosted
+        self.assertTrue(config["usage-float"]["enabled"])
+        self.assertNotIn("chatgpt-web", config)
+        self.assertNotIn("gemini-web", config)  # services an earlier version hosted
+
+    def test_save_preserves_unknown_legacy_plugin_keys(self):
+        self.path.write_text(json.dumps({"v": 1, "plugins": {
+            "chatgpt-web": {"enabled": True, "autostart": False},
+            "dot2api": {"enabled": True, "autostart": True},
+        }}), encoding="utf-8")
+        plugins.set_flag("dot2api", "enabled", False, self.path)
+        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["plugins"]["chatgpt-web"], {"enabled": True, "autostart": False})
+        self.assertIs(saved["plugins"]["dot2api"]["enabled"], False)
 
     def test_save_is_atomic_and_round_trips(self):
         plugins.set_flag("easytier", "enabled", False, self.path)
@@ -59,7 +70,7 @@ class PluginStoreTests(unittest.TestCase):
     def test_only_enabled_plugins_with_a_window_are_menu_plugins_in_fixed_order(self):
         config = plugins.defaults()
         self.assertEqual([p.id for p in plugins.menu_plugins(config)],
-                         ["usage-float", "chatgpt-web", "easytier"])
+                         ["usage-float", "easytier"])
         config["usage-float"]["enabled"] = False
         self.assertNotIn("usage-float", [p.id for p in plugins.menu_plugins(config)])
         self.assertFalse(plugins.BY_ID["dot2api"].has_window_action)
@@ -68,7 +79,7 @@ class PluginStoreTests(unittest.TestCase):
         config = plugins.defaults()
         config["dot2api"]["enabled"] = False
         self.assertFalse(plugins.autostarts("dot2api", config))
-        self.assertTrue(plugins.autostarts("chatgpt-web", config))
+        self.assertTrue(plugins.autostarts("usage-float", config))
 
 
 class PluginsKeptAcrossUpdatesTests(unittest.TestCase):
@@ -89,7 +100,7 @@ class PluginsKeptAcrossUpdatesTests(unittest.TestCase):
                 config = plugins.load(self.path)
                 self.assertFalse(config["usage-float"]["autostart"])
                 self.assertTrue(config["usage-float"]["enabled"])
-                self.assertEqual(config["chatgpt-web"], plugins.defaults()["chatgpt-web"])
+                self.assertEqual(config["dot2api"], plugins.defaults()["dot2api"])
                 self.assertTrue(self.marker.exists())
                 self.assertEqual(self.path.exists(), content is not None)
 
@@ -116,7 +127,7 @@ class LifecycleTests(unittest.TestCase):
     def start_all(self, config):
         calls = []
         record = lambda name, result="": (lambda *a, **k: calls.append(name) or result or name)
-        with mock.patch.multiple(services, start_dot2api=record("dot"), start_chatgpt_web=record("web"),
+        with mock.patch.multiple(services, start_dot2api=record("dot"),
                                  start_usage_float=record("uf")), \
                 mock.patch.object(services, "USAGE_FLOAT_SCRIPT", mock.Mock(is_file=lambda: True)), \
                 mock.patch.object(services, "start_muse2api", side_effect=lambda: calls.append("muse") or "muse"), \
@@ -126,9 +137,9 @@ class LifecycleTests(unittest.TestCase):
 
     def test_login_starts_each_enabled_autostart_plugin(self):
         calls, _ = self.start_all(self.config())
-        self.assertEqual(calls, ["dot", "web", "uf", "et"])
+        self.assertEqual(calls, ["dot", "uf", "et"])
         calls, _ = self.start_all(self.config(muse2api={"enabled": True}))
-        self.assertEqual(calls, ["dot", "web", "muse", "uf", "et"])
+        self.assertEqual(calls, ["dot", "muse", "uf", "et"])
 
     def test_disabled_plugins_never_start(self):
         config = self.config()
@@ -140,16 +151,16 @@ class LifecycleTests(unittest.TestCase):
         config = self.config(dot2api={"autostart": False})
         calls, _ = self.start_all(config)
         self.assertNotIn("dot", calls)
-        self.assertIn("web", calls)
+        self.assertIn("uf", calls)
 
     def test_restart_touches_only_enabled_bridges(self):
         calls = []
         record = lambda name: (lambda *a, **k: calls.append(name) or name)
-        with mock.patch.multiple(services, stop_dot2api=record("stop_dot"), stop_chatgpt_web=record("stop_web"),
-                                 start_dot2api=record("start_dot"), start_chatgpt_web=record("start_web")), \
+        with mock.patch.multiple(services, stop_dot2api=record("stop_dot"), stop_muse2api=record("stop_muse"),
+                                 start_dot2api=record("start_dot"), start_muse2api=record("start_muse")), \
                 mock.patch.object(services.time, "sleep"):
-            services.restart_services(self.config(dot2api={"enabled": False}))
-        self.assertEqual(calls, ["stop_web", "start_web"])
+            services.restart_services(self.config(dot2api={"enabled": False}, muse2api={"enabled": True}))
+        self.assertEqual(calls, ["stop_muse", "start_muse"])
 
     def test_plugin_actions_stop_only_the_window_of_ui_plugins(self):
         with mock.patch.object(services, "stop_component_ui", return_value="closed") as stop:
@@ -165,11 +176,10 @@ class LifecycleTests(unittest.TestCase):
             with mock.patch.object(plugins, "PATH", path), \
                     mock.patch.object(updates, "product_notice", return_value=""), \
                     mock.patch.object(updates, "update_dot2api") as dot, \
-                    mock.patch.object(updates, "update_chatgpt_web", return_value="web"), \
                     mock.patch.object(updates, "update_usage_float", return_value="uf"):
                 message = updates.update_all()
         dot.assert_not_called()
-        self.assertEqual(message, "Dot2API 插件未启用，已跳过；web；uf")
+        self.assertEqual(message, "Dot2API 插件未启用，已跳过；uf")
 
 
     def test_plugin_root_resolves_user_data_directory_and_auto_clones_when_missing(self):
@@ -315,7 +325,6 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
         root.withdraw()
         label_map = {
             "usage-float": "运行中",
-            "chatgpt-web": "运行中",
             "dot2api": "运行中",
             "muse2api": "未安装",
         }
@@ -410,7 +419,7 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
             self.assertEqual(loaded[p.id]["enabled"], idx % 2 == 0)
 
     def test_checkbox_toggles_persist_across_reopen_and_in_flight_load_never_reverts_ui(self):
-        self._mark_deployed("usage-float", "chatgpt-web", "dot2api")
+        self._mark_deployed("usage-float", "dot2api")
         jobs = []
 
         def queued_run(panel_self, work, done=None, message=None, long=False):
@@ -426,21 +435,21 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
             initial_work, initial_done = jobs.pop(0)
             stale_snapshot = initial_work()
 
-            # User unchecks dot2api enabled and chatgpt-web autostart while initial load is in flight
+            # User unchecks dot2api enabled and usage-float autostart while initial load is in flight
             panel.plugin_widgets["dot2api"]["enabled"].set(False)
             panel.toggle_enabled("dot2api", False)
-            panel.plugin_widgets["chatgpt-web"]["autostart"].set(False)
-            panel.toggle_autostart("chatgpt-web", False)
+            panel.plugin_widgets["usage-float"]["autostart"].set(False)
+            panel.toggle_autostart("usage-float", False)
 
             # Even if the stale initial load callback runs before toggle jobs finish, UI checkboxes must not revert
             initial_done(stale_snapshot)
             self.assertFalse(panel.plugin_widgets["dot2api"]["enabled"].get())
-            self.assertFalse(panel.plugin_widgets["chatgpt-web"]["autostart"].get())
+            self.assertFalse(panel.plugin_widgets["usage-float"]["autostart"].get())
 
             # Settings file must already be updated with pure booleans on disk
             saved = json.loads(self.plugins_path.read_text(encoding="utf-8"))
             self.assertIs(saved["plugins"]["dot2api"]["enabled"], False)
-            self.assertIs(saved["plugins"]["chatgpt-web"]["autostart"], False)
+            self.assertIs(saved["plugins"]["usage-float"]["autostart"], False)
 
             # Drain the queued toggle jobs and their follow-up load_plugins refreshes
             while jobs:
@@ -450,7 +459,7 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
                     d(res)
 
             self.assertFalse(panel.plugin_widgets["dot2api"]["enabled"].get())
-            self.assertFalse(panel.plugin_widgets["chatgpt-web"]["autostart"].get())
+            self.assertFalse(panel.plugin_widgets["usage-float"]["autostart"].get())
             self.assertTrue(panel.plugin_widgets["usage-float"]["enabled"].get())
             self.assertIn("已停用 Dot2API", panel.status.get())
 
@@ -458,10 +467,10 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
             service_calls = []
             with mock.patch.object(services, "plugin_stop", side_effect=lambda pid: service_calls.append("stop") or "已停止"), \
                     mock.patch.object(services, "plugin_start", side_effect=lambda pid: service_calls.append("start") or "已启动"):
-                plugins.set_flag("chatgpt-web", "enabled", False, self.plugins_path)
-                panel.toggle_enabled("chatgpt-web", True)
-                panel.plugin_widgets["chatgpt-web"]["enabled"].set(False)
-                panel.toggle_enabled("chatgpt-web", False)
+                plugins.set_flag("usage-float", "enabled", False, self.plugins_path)
+                panel.toggle_enabled("usage-float", True)
+                panel.plugin_widgets["usage-float"]["enabled"].set(False)
+                panel.toggle_enabled("usage-float", False)
                 (w1, d1), (w2, d2) = jobs[:2]
                 del jobs[:2]
                 r2 = w2()
@@ -473,15 +482,15 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
                     v = w()
                     if d:
                         d(v)
-            self.assertIs(plugins.load(self.plugins_path)["chatgpt-web"]["enabled"], False)
-            self.assertFalse(panel.plugin_widgets["chatgpt-web"]["enabled"].get())
+            self.assertIs(plugins.load(self.plugins_path)["usage-float"]["enabled"], False)
+            self.assertFalse(panel.plugin_widgets["usage-float"]["enabled"].get())
             self.assertEqual(service_calls, ["stop"])
 
         # Reopen a fresh Panel instance to simulate tray / window restart: state must persist
         panel2 = self._make_panel(sync_run=True)
         self.assertFalse(panel2.plugin_widgets["dot2api"]["enabled"].get())
-        self.assertFalse(panel2.plugin_widgets["chatgpt-web"]["autostart"].get())
-        self.assertTrue(panel2.plugin_widgets["usage-float"]["enabled"].get())
+        self.assertFalse(panel2.plugin_widgets["usage-float"]["autostart"].get())
+        self.assertFalse(panel2.plugin_widgets["usage-float"]["enabled"].get())
         self.assertIn("未启用", panel2.plugin_widgets["dot2api"]["status"].cget("text"))
 
     def test_displayed_status_reflects_actual_installation_enablement_and_peers(self):
@@ -490,7 +499,6 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
             sync_run=True,
             labels={
                 "usage-float": "已停止",
-                "chatgpt-web": "已停止",
                 "dot2api": "已停止",
                 "muse2api": "未安装",
             },
@@ -498,17 +506,17 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
             tunnel_url="",
         )
         # Uncloned repo plugins must show '未安装' (or '未启用 · 未安装'), never '已停止'
-        for pid in ("usage-float", "chatgpt-web", "dot2api"):
+        for pid in ("usage-float", "dot2api"):
             self.assertEqual(panel.plugin_widgets[pid]["status"].cget("text").strip(), "未安装", pid)
             self.assertEqual(panel.plugin_widgets[pid]["info"].get(), "未下载 · 启用后自动部署", pid)
         self.assertEqual(panel.plugin_widgets["muse2api"]["status"].cget("text").strip(), "未启用 · 未安装")
         self.assertEqual(panel.plugin_widgets["easytier"]["info"].get(), "对端读取失败")
 
         # Mark plugins deployed and running
-        self._mark_deployed("usage-float", "chatgpt-web", "dot2api")
+        self._mark_deployed("usage-float", "dot2api")
         panel2 = self._make_panel(sync_run=True)
         self.assertEqual(panel2.plugins_pill.cget("text").strip(), "正常")
-        self.assertEqual(panel2.plugins_status.get(), "托管服务：4 已启用 · 4 运行中")
+        self.assertEqual(panel2.plugins_status.get(), "托管服务：3 已启用 · 3 运行中")
         self.assertEqual(panel2.plugin_widgets["easytier"]["info"].get(), "可见对端 2 个")
         self.assertIn("https://demo.trycloudflare.com", panel2.plugin_widgets["dot2api"]["info"].get())
 
@@ -525,21 +533,21 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
 
     def test_enabling_an_undownloaded_service_deploys_it_and_autostart_starts_it(self):
         panel = self._make_panel(sync_run=True)
-        with mock.patch.object(updates, "ensure_plugin", return_value="ChatGPT Web 已下载并部署（v1）") as ensure, \
-                mock.patch.object(services, "plugin_start", return_value="已启动 ChatGPT Web") as start:
+        with mock.patch.object(updates, "ensure_plugin", return_value="Usage Float 已下载并部署（v1）") as ensure, \
+                mock.patch.object(services, "plugin_start", return_value="已启动 Usage Float") as start:
             # Autostart off: enabling a service that is not cloned deploys it and starts nothing
-            panel.toggle_autostart("chatgpt-web", False)
-            panel.toggle_enabled("chatgpt-web", True)
-            ensure.assert_called_once_with("chatgpt-web")
+            panel.toggle_autostart("usage-float", False)
+            panel.toggle_enabled("usage-float", True)
+            ensure.assert_called_once_with("usage-float")
             start.assert_not_called()
-            self.assertIn("已启用 ChatGPT Web；ChatGPT Web 已下载并部署（v1）", panel.status.get())
+            self.assertIn("已启用 Usage Float；Usage Float 已下载并部署（v1）", panel.status.get())
 
             # Autostart on: enabling starts it
-            self._mark_deployed("chatgpt-web")
-            panel.toggle_autostart("chatgpt-web", True)
-            panel.toggle_enabled("chatgpt-web", True)
-            start.assert_called_once_with("chatgpt-web")
-            self.assertIn("已启用 ChatGPT Web；已启动 ChatGPT Web", panel.status.get())
+            self._mark_deployed("usage-float")
+            panel.toggle_autostart("usage-float", True)
+            panel.toggle_enabled("usage-float", True)
+            start.assert_called_once_with("usage-float")
+            self.assertIn("已启用 Usage Float；已启动 Usage Float", panel.status.get())
 
     def test_account_badge_immediately_reflects_plugin_config_switch(self):
         import host_policy
@@ -562,7 +570,7 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
         import subprocess
         import sys
 
-        self._mark_deployed("usage-float", "chatgpt-web", "dot2api")
+        self._mark_deployed("usage-float", "dot2api")
         plugins.save(plugins.defaults(), self.plugins_path)
         panel = self._make_panel(sync_run=True)
 
@@ -615,11 +623,11 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
                 stop_fn.assert_not_called()
                 start_fn.assert_not_called()
 
-                panel.plugin_widgets["chatgpt-web"]["autostart"].set(False)
-                panel.toggle_autostart("chatgpt-web", False)
+                panel.plugin_widgets["usage-float"]["autostart"].set(False)
+                panel.toggle_autostart("usage-float", False)
                 self.assertIn("操作失败：", panel.status.get())
-                self.assertTrue(panel.plugin_widgets["chatgpt-web"]["autostart"].get())
-                self.assertIs(plugins.load(self.plugins_path)["chatgpt-web"]["autostart"], True)
+                self.assertTrue(panel.plugin_widgets["usage-float"]["autostart"].get())
+                self.assertIs(plugins.load(self.plugins_path)["usage-float"]["autostart"], True)
                 self.assertEqual(list(self.state_dir.glob("*.tmp")), [])
         finally:
             if long_reader.stdin:
@@ -634,7 +642,7 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
                 long_reader.stdout.close()
 
     def test_update_components_covers_progress_up_to_date_updated_partial_fail_network_fail_and_disabled_skip(self):
-        self._mark_deployed("usage-float", "chatgpt-web", "dot2api")
+        self._mark_deployed("usage-float", "dot2api")
         panel = self._make_panel(sync_run=True)
 
         # Prepare an installed-product root (no .git) so real product_notice -> release_notice runs with fake GitHub responses
@@ -669,7 +677,7 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
 
         real_product_notice = updates.product_notice
 
-        # Disable dot2api; keep chatgpt-web and usage-float enabled; muse2api is disabled by default
+        # Disable dot2api; keep usage-float enabled; muse2api is disabled by default
         plugins.set_flag("dot2api", "enabled", False, self.plugins_path)
 
         # 1a. Installed product matching GitHub release ("matches" notice, product_status='current')
@@ -677,7 +685,6 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
         matches_notice = updates.release_notice(inst_root, opener=_fake_opener("v0.4.2"))
         self.assertIn("AgentCompass 0.4.2 已是最新（GitHub 发布 v0.4.2）", matches_notice)
         with mock.patch.object(updates, "update_dot2api") as up_dot, \
-                mock.patch.object(updates, "update_chatgpt_web", return_value="ChatGPT Web 已是最新（1111111）"), \
                 mock.patch.object(updates, "update_usage_float", return_value="Usage Float 已是最新（2222222）"), \
                 mock.patch.object(updates, "update_gateway") as up_muse, \
                 mock.patch.object(
@@ -693,14 +700,14 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
         self.assertEqual(panel.plugins_update_button.cget("text"), "检查更新")
         self.assertEqual(panel.plugins_pill.cget("text").strip(), "已是最新")
         self.assertIn("Dot2API 插件未启用，已跳过", panel.plugins_status.get())
-        self.assertIn("ChatGPT Web 已是最新", panel.plugins_status.get())
+        self.assertIn("Usage Float 已是最新", panel.plugins_status.get())
         self.assertIn("已是最新（GitHub 发布 v0.4.2）", panel.plugins_status.get())
         self.assertEqual(panel.status.get(), panel.plugins_status.get())
         self.assertEqual(matches_notice.status, "current")
         self.assertFalse(res.busy)
         self.assertEqual(
             res.statuses,
-            {"Dot2API": "skipped", "ChatGPT Web": "current", "Usage Float": "current"},
+            {"Dot2API": "skipped", "Usage Float": "current"},
         )
         self.assertEqual(res.product_status, "current")
         self.assertEqual(res.product_notice, matches_notice)
@@ -709,7 +716,6 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
         ahead_notice = updates.release_notice(inst_root, opener=_fake_opener("v0.3.0"))
         self.assertIn("AgentCompass 0.4.2 比 GitHub 发布 v0.3.0 更新", ahead_notice)
         with mock.patch.object(updates, "update_dot2api"), \
-                mock.patch.object(updates, "update_chatgpt_web", return_value="ChatGPT Web 已是最新（1111111）"), \
                 mock.patch.object(updates, "update_usage_float", return_value="Usage Float 已是最新（2222222）"), \
                 mock.patch.object(updates, "update_gateway"), \
                 mock.patch.object(
@@ -730,7 +736,6 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
         self.assertEqual(newer_notice.status, "newer")
         self.assertIn("GitHub 已发布 v0.4.3", newer_notice)
         with mock.patch.object(updates, "update_dot2api"), \
-                mock.patch.object(updates, "update_chatgpt_web", return_value="ChatGPT Web 已是最新（1111111）"), \
                 mock.patch.object(updates, "update_usage_float", return_value="Usage Float 已是最新（2222222）"), \
                 mock.patch.object(updates, "update_gateway"), \
                 mock.patch.object(
@@ -752,7 +757,6 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
         self.assertEqual(failed_notice.status, "failed")
         self.assertIn("读不到 GitHub 发布（github api timeout）", failed_notice)
         with mock.patch.object(updates, "update_dot2api"), \
-                mock.patch.object(updates, "update_chatgpt_web", return_value="ChatGPT Web 已是最新（1111111）"), \
                 mock.patch.object(updates, "update_usage_float", return_value="Usage Float 已是最新（2222222）"), \
                 mock.patch.object(updates, "update_gateway"), \
                 mock.patch.object(
@@ -778,13 +782,13 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
         self.assertEqual(panel.plugins_status.get(), "正在更新，请稍候")
 
         # 2. Partial component failure -> pill shows '部分异常' ('warn') and summary persists after load_plugins
-        with mock.patch.object(updates, "update_dot2api") as up_dot, \
-                mock.patch.object(updates, "update_chatgpt_web", return_value="ChatGPT Web 更新失败：构建失败；已回到原版本"), \
+        plugins.set_flag("dot2api", "enabled", True, self.plugins_path)
+        with mock.patch.object(updates, "update_dot2api", return_value="Dot2API 更新失败：构建失败；已回到原版本"), \
                 mock.patch.object(updates, "update_usage_float", return_value="Usage Float 已更新：111 → 222"), \
                 mock.patch.object(updates, "product_notice", return_value=""):
             panel.update_components()
         self.assertEqual(panel.plugins_pill.cget("text").strip(), "部分异常")
-        self.assertIn("ChatGPT Web 更新失败", panel.plugins_status.get())
+        self.assertIn("Dot2API 更新失败", panel.plugins_status.get())
         self.assertIn("Usage Float 已更新：111 → 222", panel.status.get())
 
         # 3. Network failure / unhandled exception in update_all -> button recovers, pill shows '部分异常'
@@ -798,14 +802,14 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
         self.assertIn("检查更新失败：network unreachable", panel.status.get())
 
     def test_all_other_page_controls_preserve_action_feedback_and_resolve_isolated_paths(self):
-        self._mark_deployed("usage-float", "chatgpt-web", "dot2api", "muse2api")
+        self._mark_deployed("usage-float", "dot2api", "muse2api")
         panel = self._make_panel(sync_run=True, tunnel_url="https://tunnel.trycloudflare.com")
 
         # 1. Header '重启服务' button preserves restart summary
-        with mock.patch.object(services, "restart_services", return_value="已重启 Dot2API 与 ChatGPT Web") as restart_fn:
+        with mock.patch.object(services, "restart_services", return_value="已重启 Dot2API 与 Usage Float") as restart_fn:
             panel.restart_services()
             restart_fn.assert_called_once_with()
-            self.assertEqual(panel.status.get(), "已重启 Dot2API 与 ChatGPT Web")
+            self.assertEqual(panel.status.get(), "已重启 Dot2API 与 Usage Float")
 
         # 2. Toolbar '更新进度' and '更新日志' buttons
         with mock.patch.object(self.update_status, "open_window") as open_win, \
@@ -837,7 +841,6 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
 
         # 4. Per-card action buttons and isolated log paths
         (self.dot_dir / "serve.log").write_text("dot log", encoding="utf-8")
-        (self.state_dir / "chatgpt-web.log").write_text("web log", encoding="utf-8")
         with mock.patch.object(os, "startfile", create=True) as startfile:
             dot_actions = dict(panel.plugin_actions("dot2api"))
             panel.plugin_act("dot2api", dot_actions["日志"])
@@ -853,6 +856,19 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
         with mock.patch.object(self.grok_bot_cli, "check", return_value="Grok Bot 连接正常"):
             panel.check_grok_bot()
             self.assertEqual(panel.status.get(), "Grok Bot 连接正常")
+
+        # 6. UI-thread prefill and plugins_loaded never probe the Dot Chrome CDP port synchronously
+        import dot_browser
+        with mock.patch.object(dot_browser, "running", side_effect=AssertionError("UI thread must not probe CDP port")):
+            panel._prefill_plugins_info()
+            panel.plugins_loaded((
+                plugins.load(self.plugins_path),
+                {p.id: i18n.Status("运行中", "ok") for p in plugins.PLUGINS},
+                {"dot2api": {"tunnel_url": "https://demo.trycloudflare.com", "subscription": "订阅正常",
+                             "browser": {"chrome_found": True, "profile_ready": True, "running": False}},
+                 "easytier": 2,
+                 "grok-bot": {"installed": False, "label": "CLI 未安装", "kind": "idle", "detail": ""}},
+            ))
 
 
 if __name__ == "__main__":

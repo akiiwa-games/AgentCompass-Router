@@ -473,14 +473,6 @@ class ABranchIsPushedOnlyForALaunchThatHappens(Configured):
             roll.dot(args, {}, prompt, decision={'decision_id': 'd-2'}, remote=remote)
         removed.assert_called_once_with('owner/dot-transfer', 'agentcompass/j')
         released.assert_called_once()
-        reader = self.remote(writing=False)
-        with patch.object(roll.transfer_repo, 'push', side_effect=AssertionError('pushed')), \
-                patch.object(roll, 'WORKSPACE_TRANSFERS_DIR', self.root / 'wt'), \
-                patch.object(roll.registry, 'consult_folder', return_value=self.root / 'answer'):
-            out, _ = roll.consult(args, {}, prompt, remote=reader)
-        argv = out['next_argv']
-        plan = json.loads(Path(argv[argv.index('--transfer-plan') + 1]).read_text(encoding='utf-8'))
-        self.assertIn(tr.BRANCH_PREFIX + plan['job'], prompt.read_text(encoding='utf-8'))
         # A dry run says what the launch would push, where and in which form, and pushes nothing (roll.dry_run_answer).
         dry = argparse.Namespace(_workspace_state=remote['state'], access='write')
         bundle = {'provider': 'dot', 'account': 'dot', 'model': 'dot'}
@@ -491,9 +483,9 @@ class ABranchIsPushedOnlyForALaunchThatHappens(Configured):
         self.assertEqual((shown['mode'], shown['form'], shown['repo']), ('transfer', 'archive', 'owner/dot-transfer'))
         self.assertEqual(roll.compact({'remote_workspace': shown}, 'dry_run', None)['remote_workspace'], shown)
         # A surface whose launcher pushes nothing (host_placement.TRANSFER_REPOSITORY_SURFACES) takes no transfer.
-        with patch.object(roll.host_placement, 'TRANSFER_REPOSITORY_SURFACES', ('chatgpt-web',)):
+        with patch.object(roll.host_placement, 'TRANSFER_REPOSITORY_SURFACES', ('gemini-app',)):
             self.assertFalse(roll.host_placement.place('dot', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
-            self.assertTrue(roll.host_placement.place('chatgpt-web', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
+            self.assertTrue(roll.host_placement.place('gemini-app', 'D:/work/repo', transfer={'mode': 'transfer'})['ok'])
 
 
 

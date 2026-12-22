@@ -57,11 +57,10 @@ def _protected_roots():
 PROTECTED = _protected_roots()
 # State locations a shell may carry into the run; under test they come from the temporary home.
 STATE_VARIABLES = ('ROUTER_STATE_DIR', 'AGENTCOMPASS_APP_DIR', 'TYPESAFE_KEY_FILE',
-                   'AGENTCOMPASS_CHATGPT_CODEX_HOME',
                    # Every provider_inventory.ACCOUNT_DIR_VARIABLES name: one left behind makes the product treat the run
                    # as another account's process, which publishes no shared file.
                    'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'PI_CODING_AGENT_DIR',
-                   'PASEO_HOME', 'PRO_CONSULT_HOME')
+                   'PASEO_HOME')
 # Session and worker markers a parent/worker shell may carry into pytest; cleared at startup and before every test.
 WORKER_VARIABLES = (
     'PASEO_AGENT_ID', 'AGENTCOMPASS_WORKER', 'PASEO_AGENT_CWD',

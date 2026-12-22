@@ -14,7 +14,7 @@ from pathlib import Path
 
 DEFAULTS = {
     "dot2api": 8788,
-    "chatgpt_web": 17843,
+    "dot_browser": 17852,
     "account_login": 17851,
     "easytier_rpc": 15888,
     "muse2api": 18610,
@@ -22,7 +22,7 @@ DEFAULTS = {
 
 FEATURES = {
     "dot2api": "Dot2API local server",
-    "chatgpt_web": "ChatGPT Web bridge",
+    "dot_browser": "Dot Chrome CDP",
     "account_login": "account-login Chrome CDP",
     "easytier_rpc": "EasyTier RPC portal",
     "muse2api": "Muse2API",
@@ -30,7 +30,7 @@ FEATURES = {
 
 ENV_KEYS = {
     "dot2api": ("AGENTCOMPASS_PORT_DOT2API",),
-    "chatgpt_web": ("AGENTCOMPASS_PORT_CHATGPT_WEB",),
+    "dot_browser": ("AGENTCOMPASS_PORT_DOT_BROWSER",),
     "account_login": ("AGENTCOMPASS_PORT_ACCOUNT_LOGIN",),
     "easytier_rpc": ("AGENTCOMPASS_PORT_EASYTIER",),
     "muse2api": ("AGENTCOMPASS_PORT_MUSE2API",),

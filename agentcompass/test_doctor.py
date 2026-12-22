@@ -240,19 +240,20 @@ class DoctorTests(unittest.TestCase):
             }), encoding="utf-8")
             self.assertEqual(doctor._hook_installed(claude_cfg), "installed")
 
-    @unittest.skipUnless(os.name == "nt", "checks the Windows bun.exe installer location")
+    @unittest.skipUnless(os.name == "nt", "checks the Windows uv.exe installer location")
     def test_without_a_checkout_a_tool_in_its_installers_own_location_is_found_off_path(self):
-        # Bun's installer puts bun.exe in ~/.bun/bin; the tray finds it there, so doctor must not call it missing.
+        # uv's installer puts uv.exe in ~/.local/bin; the tray finds it there, so doctor must not call it missing.
         from unittest import mock
         with TemporaryDirectory() as tmp:
-            bun = Path(tmp) / ".bun" / "bin" / "bun.exe"
-            bun.parent.mkdir(parents=True)
-            bun.write_bytes(b"")
+            uv = Path(tmp) / ".local" / "bin" / "uv.exe"
+            uv.parent.mkdir(parents=True)
+            uv.write_bytes(b"")
             with mock.patch.object(doctor, "_which", return_value=None), \
-                    mock.patch.object(Path, "home", return_value=Path(tmp)):
+                    mock.patch.object(Path, "home", return_value=Path(tmp)), \
+                    mock.patch.dict(os.environ, {"ProgramFiles": tmp, "ProgramFiles(x86)": tmp}):
                 lines = doctor._tool_lines(None)
-        self.assertIn(f"  bun: {bun}", lines)
-        self.assertTrue(any(line.startswith("  uv: missing") for line in lines))
+        self.assertIn(f"  uv: {uv}", lines)
+        self.assertTrue(any(line.startswith("  cloudflared: missing") for line in lines))
 
     def test_transfer_repo_line_reports_states_read_only(self):
         import json

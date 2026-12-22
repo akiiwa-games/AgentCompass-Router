@@ -22,9 +22,7 @@ STAGES = ("roll", "plan", "providers", "score", "scorer", "record", "override", 
 
 RUNNERS = {"continuation-verdict": ("agent-compass", "worker_sessions.py"),
            "dot": ("dot-subagent", "run_dot_task.py"), "grok-bot": ("agent-compass", "run_grok_bot.py"),
-           "herdr": ("agent-compass", "host_herdr.py"), "gemini-task": ("agent-compass", "gemini_task.py"),
-           "chatgpt-web": ("chatgpt-pro-consult", "consult_bridge.py"),
-           "second-opinion": ("agent-compass", "second_opinion.py")}
+           "herdr": ("agent-compass", "host_herdr.py"), "gemini-task": ("agent-compass", "gemini_task.py")}
 
 HELP = """usage: agentcompass <command> [arguments]
 
@@ -45,7 +43,7 @@ install and health:
   data        show, check or publish the fixed reference set; `data --refresh` checks now
 
 other stages: score, scorer, dispatch, launch
-follow-up of a roll result (its next_argv already spells these): dot status, grok-bot status, chatgpt-web, gemini-task run, herdr status, second-opinion
+follow-up of a roll result (its next_argv already spells these): dot status, grok-bot status, gemini-task run, herdr status
 Options of one command: agentcompass <command> -h   (every option: --help-all)
 """
 
@@ -166,7 +164,7 @@ def score_command(args: list[str]) -> int:
 
 
 def runner_command(name: str, args: list[str]) -> int:
-    """Follow-up of an external runner (Dot, Grok Bot, ChatGPT web) that roll handed back; the caller never sees the script."""
+    """Follow-up of an external runner (Dot, Grok Bot, Gemini Task, Herdr) that roll handed back; the caller never sees the script."""
     folder, script = RUNNERS[name]
     path = locations.skill_root() / folder / "scripts" / script
     if not path.is_file():

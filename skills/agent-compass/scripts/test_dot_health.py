@@ -59,12 +59,11 @@ class DotHealthTests(unittest.TestCase):
         record.write_text(json.dumps({'url': connect['public_base_url'], 'mcp_fp': dot_health.mcp_fingerprint(connect['mcp_url'])}))
         self.assertIsNone(dot_health.plugin_fault(self.home, self.state))
 
-    def test_a_record_without_a_fingerprint_or_without_a_bridge_on_this_machine(self):
+    def test_a_record_without_a_fingerprint_reports_fault_without_any_bridge(self):
         connect = {'public_base_url': 'https://a.example', 'mcp_url': 'https://a.example/mcp/t'}
         (self.home / '.dot2api/connect.json').write_text(json.dumps(connect))
         (self.state / 'dot-plugin.json').write_text(json.dumps({'url': connect['public_base_url']}))
         self.assertEqual(dot_health.plugin_fault(self.home, self.state), dot_health.PLUGIN_NOT_CONNECTED)
-        self.assertIsNone(dot_health.plugin_fault(self.home, self.state, bridge_installed=False))
 
     def test_a_paused_dot_is_named_and_the_refusal_says_to_resume_it(self):
         connect = {'public_base_url': 'https://a.example', 'mcp_url': 'https://a.example/mcp/t'}

@@ -338,7 +338,7 @@ class SkillUpgradeTests(HomeCase):
 
     def test_a_managed_link_to_a_skill_no_longer_shipped_is_removed_with_its_copies(self):
         # The hub links two skills of the install; Claude links them and Antigravity holds real copies.
-        name = "chatgpt-pro-consult"
+        name = "dot-subagent"
         shipped = self.write(f"install/skills/{name}/SKILL.md", "companion").parent
         self.write(f"install/skills/{name}/scripts/tool.py", "tool")
         kept = self.write("install/skills/agent-compass/SKILL.md", "router").parent
@@ -416,34 +416,34 @@ class SkillUpgradeTests(HomeCase):
     def test_links_into_another_install_are_taken_over_and_restored_on_uninstall(self):
         # A checkout-era hub: links made by hand (no manifest) into the checkout's skills/.
         self.write("checkout/setup/sync_host_globals.py", "")
-        for name in ("agent-compass", "chatgpt-pro-consult"):
+        for name in ("agent-compass", "gate-design-reflection"):
             self.write(f"checkout/skills/{name}/SKILL.md", f"checkout {name}")
         self.write("bundle/setup/sync_host_globals.py", "")
-        for name in ("agent-compass", "chatgpt-pro-consult", "dot-subagent"):
+        for name in ("agent-compass", "gate-design-reflection", "dot-subagent"):
             self.write(f"bundle/skills/{name}/SKILL.md", f"bundle {name}")
-        foreign = self.write("elsewhere/skills/chatgpt-pro-consult/SKILL.md", "user's").parent
+        foreign = self.write("elsewhere/skills/gate-design-reflection/SKILL.md", "user's").parent
         hub = self.home / ".codex/skills"
         hub.mkdir(parents=True)
         sg.make_link(hub / "agent-compass", self.home / "checkout/skills/agent-compass")
-        sg.make_link(hub / "chatgpt-pro-consult", self.home / "checkout/skills/chatgpt-pro-consult")
+        sg.make_link(hub / "gate-design-reflection", self.home / "checkout/skills/gate-design-reflection")
         bundle = self.home / "bundle/skills"
         with patch.object(sg, "REPO_SKILLS", bundle):
             self.sync(docs=False, dry_run=True)
             self.assertEqual((hub / "agent-compass").resolve(), (self.home / "checkout/skills/agent-compass").resolve())
             self.sync(docs=False, link_repo_skills=True)
         self.assertEqual((hub / "agent-compass").resolve(), (bundle / "agent-compass").resolve())
-        self.assertEqual((hub / "chatgpt-pro-consult").resolve(), (bundle / "chatgpt-pro-consult").resolve())
+        self.assertEqual((hub / "gate-design-reflection").resolve(), (bundle / "gate-design-reflection").resolve())
         self.assertFalse((hub / "dot-subagent").exists())  # shipped, but a new link is only made for SKILLS_FROM_REPO
         self.quiet(sg.uninstall)
         self.assertEqual((hub / "agent-compass").resolve(), (self.home / "checkout/skills/agent-compass").resolve())
-        self.assertEqual((hub / "chatgpt-pro-consult").resolve(), (self.home / "checkout/skills/chatgpt-pro-consult").resolve())
+        self.assertEqual((hub / "gate-design-reflection").resolve(), (self.home / "checkout/skills/gate-design-reflection").resolve())
 
         # A link into a directory that is not an AgentCompass install stays the user's.
-        sg.remove_dir_or_junction(hub / "chatgpt-pro-consult")
-        sg.make_link(hub / "chatgpt-pro-consult", foreign)
+        sg.remove_dir_or_junction(hub / "gate-design-reflection")
+        sg.make_link(hub / "gate-design-reflection", foreign)
         with patch.object(sg, "REPO_SKILLS", bundle):
             self.sync(docs=False, link_repo_skills=True)
-        self.assertEqual((hub / "chatgpt-pro-consult").resolve(), foreign.resolve())
+        self.assertEqual((hub / "gate-design-reflection").resolve(), foreign.resolve())
 
 
 @pytest.mark.slow
@@ -1015,6 +1015,43 @@ class UnifiedDiscoveryAndParityTests(HomeCase):
         self.assertFalse([k for k in manifest["docs"] if "retired-claude" in k])
         self.assertFalse([k for k in manifest["hooks"] if "retired-claude" in k])
         self.assertFalse([k for k in manifest["junctions"] if "retired-claude" in k])
+
+    def test_sync_retires_manifest_chatgpt_pro_consult_links_without_touching_user_directory(self):
+        self.cli = {"claude": "claude", "codex": "codex"}
+        self.write(".claude/.credentials.json", CLAUDE_CREDENTIALS)
+        self.write(".codex/auth.json", {"tokens": {"account_id": "c1", "access_token": "SECRET-c1"}})
+        old_target = self.write("old-install/skills/chatgpt-pro-consult/SKILL.md", "---\nname: chatgpt-pro-consult\n---\n").parent
+        codex_link = self.home / ".codex" / "skills" / "chatgpt-pro-consult"
+        claude_link = self.home / ".claude" / "skills" / "chatgpt-pro-consult"
+        sg.make_link(codex_link, old_target)
+        sg.make_link(claude_link, codex_link)
+        self.write(".agent-compass/setup-manifest.json", {
+            "schema": 1,
+            "docs": {},
+            "hooks": {},
+            "files": {},
+            "materialized": {},
+            "paseo": {},
+            "runs": [],
+            "junctions": {
+                str(codex_link): {"target": str(old_target), "previous_target": None, "backup": None},
+                str(claude_link): {"target": str(codex_link), "previous_target": None, "backup": None},
+            },
+        })
+        skill = self.write("checkout-skills/agent-compass/SKILL.md", "---\nname: agent-compass\n---\n").parent
+        with patch.object(sg, "REPO_SKILLS", skill.parent):
+            self.sync(hooks=False, link_repo_skills=True)
+        self.assertFalse(codex_link.exists() or sg.is_reparse_point(codex_link))
+        self.assertFalse(claude_link.exists() or sg.is_reparse_point(claude_link))
+        manifest = sg.load_manifest()
+        self.assertNotIn(str(codex_link), manifest["junctions"])
+        self.assertNotIn(str(claude_link), manifest["junctions"])
+        # A user-owned directory of the same name (not a manifest link) is left completely untouched.
+        user_dir = self.write(".codex/skills/chatgpt-pro-consult/SKILL.md", "user custom skill").parent
+        with patch.object(sg, "REPO_SKILLS", skill.parent):
+            self.sync(hooks=False, link_repo_skills=True)
+        self.assertTrue(user_dir.is_dir())
+        self.assertEqual((user_dir / "SKILL.md").read_text(encoding="utf-8"), "user custom skill")
 
 
 if __name__ == "__main__":

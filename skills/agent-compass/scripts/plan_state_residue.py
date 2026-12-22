@@ -43,9 +43,6 @@ def inventory_findings(rows):
             found.append(_finding('plan_differs_from_owner', name,
                                   f"plan {row['plan']}, its subscription {owner} has {owner_plan}",
                                   'the next discovery shares the usage API plan across the subscription'))
-        if name == 'chatgpt-web' and row.get('plan'):
-            found.append(_finding('plan_not_verified', name, f"plan {row['plan']} is a constant for a ready bridge, not a reading",
-                                  'not by itself: check the seat in ChatGPT'))
         home = row.get('home')
         if name in ('claude', 'codex') and home and Path(home).name != f'.{name}':
             found.append(_finding('home_rewritten_by_caller', name, f'inventory points at {Path(home).name}',

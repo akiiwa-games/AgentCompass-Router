@@ -869,9 +869,8 @@ class LanguageTests(unittest.TestCase):
                          "Running (2 peers)")
         self.assertEqual(network_status.peer_values({"cost": "Local"})[2], "Local")
         self.assertEqual(plugins.PLUGINS[0].description, "Desktop quota floating window")
-        with mock.patch.object(services, "chatgpt_ready", return_value=False), \
-                mock.patch.object(services, "chatgpt_main_pid", return_value=None):
-            self.assertEqual(services.chatgpt_label(), "Stopped")
+        with mock.patch.object(services, "dot_ready", return_value=False):
+            self.assertEqual(services.dot_label(), "Stopped")
         i18n.set_language("zh")
         self.assertEqual(router_window.PAGES[0][1], "决策罗盘")
         self.assertEqual(radar_chart.DNA_AXES[0][1], "创意")

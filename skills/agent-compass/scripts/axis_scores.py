@@ -609,8 +609,8 @@ def five_axis_overlay(accounts, data=None, *, read_local_state=True, public_scor
             continue
         spec.pop('observed', None)          # never feed 3h/24h historical rates into five-axis economics
         # A free pool is OpenCode's free starter allowance, declared by the account's own `free_allowance` field (or a
-        # free plan), never by its name. `unmetered` alone does not make one: Dot and ChatGPT Web are purpose-limited
-        # channels that usually cannot be used up, and stay in automatic routing (owner, 2026-11-10).
+        # free plan), never by its name. `unmetered` alone does not make one: Dot is a purpose-limited
+        # channel that usually cannot be used up, and stays in automatic routing (owner, 2026-11-10).
         is_free_pool = bool(spec.get('free_allowance') or str(spec.get('plan') or '') == 'free')
         family = families_by_account[name]
         # A free pool whose plan the vendor sizes nowhere (plan-templates `capacity_unpublished`, a dated vendor

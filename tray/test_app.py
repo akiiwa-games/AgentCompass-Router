@@ -15,7 +15,7 @@ SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 app = importlib.util.module_from_spec(SPEC)
 LOADER.exec_module(app)
 
-ALL_RUNNING = dict(dot=app.Status("运行中", "ok"), web=app.Status("运行中", "ok"), float=app.Status("运行中", "ok"),
+ALL_RUNNING = dict(dot=app.Status("运行中", "ok"), float=app.Status("运行中", "ok"),
                    easytier=app.Status("运行中（2 个对端）", "ok"), muse=app.Status(app.DISABLED, "idle"))
 STOPPED = app.Status("已停止", "stopped")
 
@@ -84,7 +84,7 @@ class MenuTests(TrayTestCase):
     def test_core_actions_and_enabled_plugin_windows_are_available(self):
         self.assertCountEqual(self.shown(), [
             "打开 AgentCompass", "重置前优先", "Usage Float：运行中",
-            "ChatGPT Web：运行中", "EasyTier：运行中（2 个对端）",
+            "EasyTier：运行中（2 个对端）",
             "检查更新（当前 0.3.8）", "退出"])
         items = self.items()
         self.assertTrue(items[0].default)
@@ -95,10 +95,8 @@ class MenuTests(TrayTestCase):
         self.assertFalse(any("Dot" in text for text in self.shown()))
 
     def test_a_disabled_plugin_leaves_the_menu(self):
-        app.PLUGINS["chatgpt-web"]["enabled"] = False
         app.PLUGINS["easytier"]["enabled"] = False
         shown = self.shown()
-        self.assertNotIn("ChatGPT Web：运行中", shown)
         self.assertFalse(any(text.startswith("EasyTier") for text in shown))
         self.assertIn("Usage Float：运行中", shown)
 
@@ -117,7 +115,7 @@ class MenuTests(TrayTestCase):
     def test_opening_the_menu_reads_no_file_or_service(self):
         guard = mock.Mock(side_effect=AssertionError("menu must use cached snapshots"))
         with mock.patch.object(app.plugins, "load", guard), mock.patch.object(app.router_priority, "snapshot", guard), \
-                mock.patch.multiple(app.services, dot_label=guard, chatgpt_label=guard,
+                mock.patch.multiple(app.services, dot_label=guard,
                                     usage_float_label=guard), \
                 mock.patch.object(app.easytier, "snapshot", guard), \
                 mock.patch.object(app.updates, "inspect_installs", guard), \
@@ -231,8 +229,7 @@ class MenuTests(TrayTestCase):
         window.assert_called_once_with()
 
     def test_each_plugin_line_opens_its_window(self):
-        cases = (("Usage Float：运行中", "component_action", ("usage-float", "show")),
-                 ("ChatGPT Web：运行中", "start_chatgpt_web", (True,)))
+        cases = (("Usage Float：运行中", "component_action", ("usage-float", "show")),)
         for text, name, arguments in cases:
             with self.subTest(text), mock.patch.object(app.services, name, return_value="ok") as target:
                 act = self.click(self.by_text()[text])
@@ -302,10 +299,10 @@ class MenuTests(TrayTestCase):
 
     def test_switching_a_plugin_off_in_the_panel_rebuilds_the_menu(self):
         icon = mock.Mock()
-        app.plugins.set_flag("chatgpt-web", "enabled", False)
+        app.plugins.set_flag("usage-float", "enabled", False)
         self.addCleanup(app.plugins.PATH.unlink)
         app.refresh_plugins(icon)
-        self.assertNotIn("ChatGPT Web：运行中", [i.text for i in icon.menu.items])
+        self.assertNotIn("Usage Float：运行中", [i.text for i in icon.menu.items])
         menu = icon.menu
         app.refresh_plugins(icon)
         self.assertIs(icon.menu, menu)  # unchanged switches do not rebuild
@@ -354,12 +351,12 @@ class IconTests(TrayTestCase):
         self.assertEqual(app.health(), "ok")
 
     def test_title_lists_only_enabled_plugins_within_the_windows_limit(self):
-        app.PLUGINS["chatgpt-web"]["enabled"] = False
+        app.PLUGINS["easytier"]["enabled"] = False
         title = app.title()
         self.assertTrue(title.startswith("AgentCompass · 正常"))
-        self.assertNotIn("Web", title)
+        self.assertNotIn("ET", title)
         self.assertIn("Dot 运行中", title)
-        app.STATE.update({key: app.Status("x" * 40, "ok") for key in ALL_RUNNING if key != "monitor"})
+        app.STATE.update({key: app.Status("x" * 40, "ok") for key in app.STATE})
         self.assertLessEqual(len(app.title()), app.TITLE_LIMIT)
 
     def test_on_demand_grok_bot_has_no_runtime_status_in_title(self):
@@ -379,7 +376,7 @@ class RefreshTests(TrayTestCase):
 
     def labels(self, **overrides):
         running = app.Status("运行中", "ok")
-        values = {"dot_label": running, "chatgpt_label": running,
+        values = {"dot_label": running,
                   "usage_float_label": running}
         values.update(overrides)
         return mock.patch.multiple(app.services, **{name: (lambda v=value: v) for name, value in values.items()})
@@ -392,10 +389,10 @@ class RefreshTests(TrayTestCase):
 
     def test_a_change_redraws_the_icon_retitles_it_and_rebuilds_the_menu(self):
         icon = mock.Mock()
-        with self.labels(chatgpt_label=STOPPED):
+        with self.labels(usage_float_label=STOPPED):
             app.refresh(icon)
-        self.assertEqual(app.STATE["web"], "已停止")
-        self.assertIn("Web 已停止", icon.title)
+        self.assertEqual(app.STATE["float"], "已停止")
+        self.assertIn("UF 已停止", icon.title)
         icon.update_menu.assert_called_once()
 
     def test_a_disabled_plugin_is_not_probed(self):

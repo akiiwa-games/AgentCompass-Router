@@ -11,7 +11,7 @@ dist/AgentCompass/runtime-info.json      runtime fingerprint and build input bre
 The command line is a separate folder because Windows file names ignore case (agentcompass.exe would be AgentCompass.exe)
 and because only cli/ goes on PATH: the tray folder on PATH would make `agentcompass` start the tray.
 
-Do not add codex-chatgpt-web or any node_modules tree as data. Do not run the
+Do not add any node_modules tree as data. Do not run the
 built AgentCompass.exe from a developer machine: it starts the tray services.
 """
 
@@ -42,7 +42,7 @@ if Path(ICON) != ICON_FILE:
 
 # Tray modules the executable runs as helpers: AgentCompass.exe --run-component <name> (tray/component_launch.py).
 HELPER_MODULES = [
-    "capacity_stats", "deploy", "easytier_setup", "web_launcher", "network_status", "owned_command", "owned_process", "router_setup", "router_window", "update_status", "usage_collect", "usage_float_host", "updates",
+    "capacity_stats", "deploy", "easytier_setup", "network_status", "owned_command", "owned_process", "router_setup", "router_window", "update_status", "usage_collect", "usage_float_host", "updates",
 ]
 
 a = Analysis(

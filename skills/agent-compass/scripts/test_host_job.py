@@ -15,7 +15,6 @@ import gemini_task
 import host_job
 import public_data
 import roll
-import second_opinion
 
 # conftest.py replaces host_job.ends_children per test so host job state never leaks into unrelated tests;
 # keep a reference to the real function so this module can test its rules directly.
@@ -224,16 +223,7 @@ class CallerBreakawayWiringTests(unittest.TestCase):
                 gemini_task.start_background(['agentcompass', 'gemini-task', 'run'], td)
             self.assertEqual(seen[0]['creationflags'], expected_win)
 
-        # 3. second_opinion.start
-        seen = []
-        fake_proc = mock.Mock(pid=103)
-        with mock.patch.object(host_job.os, 'name', 'nt'), \
-                mock.patch.object(second_opinion.os, 'name', 'nt'), \
-                mock.patch.object(host_job.subprocess, 'Popen', side_effect=lambda a, **kw: (seen.append(kw), fake_proc)[1]):
-            second_opinion.start(['agentcompass', 'second-opinion', '--job', 'j.json'])
-        self.assertEqual(seen[0]['creationflags'], expected_win)
-
-        # 4. dispatch_flow.start_followup_watch
+        # 3. dispatch_flow.start_followup_watch
         seen = []
         with mock.patch.object(host_job.os, 'name', 'nt'), \
                 mock.patch.object(dispatch_flow.os, 'name', 'nt'), \

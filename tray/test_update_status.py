@@ -30,8 +30,7 @@ class UpdateProgressTests(unittest.TestCase):
                 mock.patch.object(update_status, "DIRECTORY", Path(directory)), \
                 mock.patch.object(plugins, "PATH", Path(directory) / "plugins.json"), \
                 mock.patch.object(updates, "product_notice", return_value=""), \
-                mock.patch.object(updates, "update_dot2api", return_value="Dot2API 已是最新"), \
-                mock.patch.object(updates, "update_chatgpt_web", side_effect=RuntimeError("offline")), \
+                mock.patch.object(updates, "update_dot2api", side_effect=RuntimeError("offline")), \
                 mock.patch.object(updates, "update_usage_float", return_value="Usage Float 已更新"):
             observed = []
             def progress(event):
@@ -40,8 +39,8 @@ class UpdateProgressTests(unittest.TestCase):
             updates.update_all(progress=progress)
             self.assertTrue(observed[0]["running"])
             self.assertFalse(observed[-1]["running"])
-            self.assertEqual(list(observed[-1]["results"]), ["Dot2API", "ChatGPT Web", "Usage Float"])
-            self.assertIn("offline", observed[-1]["results"]["ChatGPT Web"])
+            self.assertEqual(list(observed[-1]["results"]), ["Dot2API", "Usage Float"])
+            self.assertIn("offline", observed[-1]["results"]["Dot2API"])
             self.assertIn("Usage Float 已更新", (Path(directory) / "updates.log").read_text(encoding="utf-8"))
 
     @unittest.skipUnless(os.name == "nt", "Windows readers temporarily block replacement")

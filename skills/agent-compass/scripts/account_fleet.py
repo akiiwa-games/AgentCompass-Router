@@ -478,7 +478,7 @@ def bundle_harness(bundle, account=None, bundle_id=None, *, family=None):
         return 'pi'
     if launch_m.startswith('opencode/'):
         return 'opencode'
-    if prov in ('dot', 'chatgpt-web', 'gemini-app'):
+    if prov in ('dot', 'gemini-app'):
         return prov
     if 'claude' in model:
         return 'claude'
@@ -501,6 +501,8 @@ def bundles(accounts):
     inventory = accounts.get('_discovery') or {}
     for account, spec in accounts['accounts'].items():
         if not isinstance(spec, dict):
+            continue
+        if (account_family(spec) or re.sub(r'[-_]\d+$', '', str(account))) in RETIRED_FAMILIES:
             continue
         for bundle_id, bundle in (spec.get('bundles') or {}).items():
             if not isinstance(bundle, dict) or not (bundle.get('model') or bundle.get('launch_model')):
@@ -556,11 +558,14 @@ def dispatch_allowed_efforts(bundle, accounts, model=None):
     return tuple(own) if isinstance(own, (list, tuple)) else ()
 
 
-# The account families whose bundles the launch code can start (roll.CLI_RUNS, Paseo providers, the Dot, ChatGPT Web and
-# Gemini Task runners). A reference row of another family, or an effort the family's launch contract does not offer, needs a release.
+# The account families whose bundles the launch code can start (roll.CLI_RUNS, Paseo providers, the Dot and Gemini Task
+# runners). A reference row of another family, or an effort the family's launch contract does not offer, needs a release.
 CLI_FAMILIES = ('claude', 'codex', 'pi', 'omp', 'opencode', 'grok', 'grok-bot', 'antigravity')
-LAUNCH_FAMILIES = (*CLI_FAMILIES, 'dot', 'chatgpt-web', 'gemini-app')
+LAUNCH_FAMILIES = (*CLI_FAMILIES, 'dot', 'gemini-app')
 LAUNCH_HARNESSES = (*(f for f in LAUNCH_FAMILIES if f != 'antigravity'), 'antigravity-resilient')
+# Retired families still present in published schema-13 reference data (v0.7.22/v0.7.23 readers still read them);
+# accepted on load for schema-13 compatibility, skipped from launchable bundles.
+RETIRED_FAMILIES = ('chatgpt-web',)
 
 
 def agy_cli_model(model, effort):
@@ -595,6 +600,8 @@ def launch_problems(doc):
             found.append(f'account {account!r} is not an object')
             continue
         family = account_family(spec) or re.sub(r'[-_]\d+$', '', str(account))
+        if family in RETIRED_FAMILIES:
+            continue
         if family not in LAUNCH_FAMILIES:
             found.append(f'account {account!r} has family {family!r}, which this code does not launch')
         rows = spec.get('bundles') if spec.get('bundles') is not None else {}
@@ -830,11 +837,6 @@ HARNESS_CAPABILITIES = {
     # Every remote surface declares whether its launcher carries `--file` (host_placement.REMOTE_SURFACES): a surface
     # nobody declared would otherwise read as carrying them, and work that needs files would reach it without them.
     'dot': {'transfers_local_files': True},
-    'chatgpt-web': {
-        # A consultation receives the brief's text, and for work on `--workspace` the workspace's files by roll.consult;
-        # it carries no `--file`.
-        'transfers_local_files': False,
-    },
     'grok-bot': {
         # Remote web bot transport takes prompt text and images on the web channel, but cannot transfer or apply local files.
         'transfers_local_files': False,

@@ -35,7 +35,7 @@ DISABLED = "未启用"
 TITLE_LIMIT = 127
 
 # What the menu and icon show. Built by the watcher threads so that opening the menu never waits on a service.
-STATE = {key: Status("检测中", "idle") for key in ("dot", "web", "float", "easytier", "muse")}
+STATE = {key: Status("检测中", "idle") for key in ("dot", "float", "easytier", "muse")}
 EASYTIER = {"state": easytier.MISSING, "pids": [], "peers": None}
 PRIORITY = {"label": "重置前优先", "entries": [], "targets": []}
 PLUGINS = plugins.defaults()
@@ -52,7 +52,7 @@ VERSION = {
 _NOTIFIED_RELEASE_TAG = ""
 
 # plugin id -> STATE key of its label. Each of them is expected to keep running once started.
-PLUGIN_STATE = {"usage-float": "float", "chatgpt-web": "web",
+PLUGIN_STATE = {"usage-float": "float",
                 "easytier": "easytier", "dot2api": "dot", "muse2api": "muse"}
 
 
@@ -167,7 +167,7 @@ def redraw(icon) -> None:
 def refresh(icon: pystray.Icon) -> None:
     """Re-read the states of the enabled plugins; redraw only when something changed."""
     config = PLUGINS
-    probes = {"dot": ("dot2api", services.dot_label), "web": ("chatgpt-web", services.chatgpt_label),
+    probes = {"dot": ("dot2api", services.dot_label),
               "float": ("usage-float", services.usage_float_label),
               "muse": ("muse2api", services.muse_label)}
     latest = {}
@@ -237,9 +237,6 @@ def act(icon: pystray.Icon, work) -> None:
     threading.Thread(target=runner, daemon=not is_update_job).start()
 
 
-RECONNECTING = threading.Lock()
-
-
 FAILING: dict[str, str] = {}    # watcher step -> the failure already logged for it
 
 
@@ -268,13 +265,13 @@ def say(icon: pystray.Icon, name: str, step) -> None:
 
 def reconnect_dot(icon: pystray.Icon) -> None:
     """Give the Dot the new tunnel address when it changed; takes a minute or two, so it runs off the watcher thread."""
-    if not RECONNECTING.acquire(blocking=False):
+    if not dot_reconnect.RECONNECTING.acquire(blocking=False):
         return
     try:
         say(icon, "tunnel", services.repair_tunnel)
         say(icon, "reconnect", dot_reconnect.reconnect)
     finally:
-        RECONNECTING.release()
+        dot_reconnect.RECONNECTING.release()
 
 
 def watch(icon: pystray.Icon) -> None:
@@ -421,7 +418,6 @@ def notify_if_rolled_back(icon: pystray.Icon) -> bool:
 
 PLUGIN_ACTIONS = {
     "usage-float": lambda: services.component_action("usage-float", "show"),
-    "chatgpt-web": lambda: services.start_chatgpt_web(True),
 }
 
 

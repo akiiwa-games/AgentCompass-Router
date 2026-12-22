@@ -110,7 +110,7 @@ class NativeHandOffTests(unittest.TestCase):
                 self.assertEqual(placed['cwd'], canon)
                 self.assertEqual(placed['workspace'], canon)
                 self.assertIn(canon, placed['next'])
-            for remote in ('dot', 'chatgpt-web', 'grok-bot'):
+            for remote in ('dot', 'grok-bot'):
                 refused = host_placement.place(remote, canon)
                 self.assertEqual((refused['ok'], refused['error']), (False, 'host_cannot_place_directory'))
 

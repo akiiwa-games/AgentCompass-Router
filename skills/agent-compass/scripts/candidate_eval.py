@@ -59,16 +59,9 @@ CADENCE = 'cadence'
 AUTOMATIC_ROUTING_EXCLUSIONS = (OUT_OF_AUTOMATIC_ROUTING, UNCHECKED, EXTRA_CREDITS_LAST_RESORT)
 AUTOMATIC_ROUTING_WAITS = (CADENCE,)
 FAST_WAIT_REFUSAL = 'this candidate must wait for a window reset, and fast mode is offered only to one that can start now'
-# A row that declares itself an advisor for the task's kind (`advisor_only`, `advisor_for`) reads a read-only review as
-# its second opinion, which roll sends beside the worker (second_opinion), never as its worker: automatic routing does
-# not choose it, and a route the user names still does.
-SECOND_OPINION = ('an advisor of this read-only review: roll sends it the brief as a second opinion beside the worker, '
-                  'and does not choose it as the worker')
 NAMED_MODEL = 'explicit model constraint'
 NAMED_EFFORT = 'explicit effort constraint'
-# The exclusions that say which candidate is the worker of this brief, not whether a route can take work now: what an
-# advisor's second opinion is not held to (second_opinion.route).
-WORKER_CHOICE = (SECOND_OPINION, NAMED_MODEL, NAMED_EFFORT)
+WORKER_CHOICE = (NAMED_MODEL, NAMED_EFFORT)
 
 
 def said_exclusions(candidate):
@@ -421,9 +414,6 @@ def evaluate_bundle(bundle, task, ctx):
         or (task.get('profile') or {}).get('access') == 'write'
     ):
         exclude('advisor only; cannot execute')
-    elif (info.get('advisor_only') and task.get('read_only_review')
-          and not (user_named or pin_hit or task.get('pinned_bundle') == bundle['id'])):
-        task_exclude(SECOND_OPINION)
     account_out = bool(result['excluded'])      # out by the host, the checkbox, a hold or billing: not by this task
     workspace = task.get('workspace')
     deferred_workspace = False
@@ -644,7 +634,7 @@ def evaluate_bundle(bundle, task, ctx):
     if boost:
         result['components']['boost'] = round(boost, 3)
         result['notes'].append(f'temporary boost {boost:+.2f} from a user override')
-    # An account declared `unmetered` or `unlimited` (Dot, ChatGPT Web) has no subscription quota window to relieve: it
+    # An account declared `unmetered` or `unlimited` (such as Dot) has no subscription quota window to relieve: it
     # is first among equal net scores and waits (`candidate_ranking.five_axis_order`).
     result['unmetered'] = bool(spec.get('unmetered') or spec.get('unlimited'))
     # The full-capacity rule does not refuse a route the user named in this request (`user_override`: prepare sets
@@ -1174,7 +1164,7 @@ def evaluate_bundle(bundle, task, ctx):
         else:
             exclude(FAST_WAIT_REFUSAL)
     # The probe is asked only when its answer can show: the candidate is open, or held only by reasons a reader sets
-    # aside (the worker choice: second_opinion.route; the user's local settings: local_settings, roll.none_next).
+    # aside (the worker choice or the user's local settings: local_settings, roll.none_next).
     if deferred_workspace and all(r in WORKER_CHOICE or r in setting_reasons for r in result['excluded']):
         check_workspace()
     if not result['excluded'] and not result.get('_five_fast_candidate') and 'fast_not_offered' not in result:

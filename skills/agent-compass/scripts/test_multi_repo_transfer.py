@@ -146,9 +146,6 @@ class MultiRepoAndDiffTests(unittest.TestCase):
         self.assertIn('`service/`', sec)
         self.assertIn('`service-2/`', sec)
         self.assertNotIn(transfer_repo.DIFF_PATCH_NAME, sec)
-        consult_sec = workspace_transfer.consult_section(state, chosen, IMPORT_ABILITIES)
-        self.assertIn('`service/`', consult_sec)
-        self.assertNotIn(transfer_repo.DIFF_PATCH_NAME, consult_sec)
 
     def test_readonly_working_tree_diff_respects_bound_and_excludes_secrets(self):
         repo = self.tmp / 'single'
@@ -432,12 +429,6 @@ class MultiRepoAndDiffTests(unittest.TestCase):
             IMPORT_ABILITIES, writing=False,
         )
         self.assertNotIn(transfer_repo.DIFF_PATCH_NAME, sec_planned)
-        consult_planned = workspace_transfer.consult_section(
-            d_state, {'mode': 'transfer', 'working_tree': True, 'form': 'import',
-                      'planned': {'repo': 'owner/dot-transfer', 'branch': 'agentcompass/j', 'executable': []}},
-            IMPORT_ABILITIES,
-        )
-        self.assertNotIn(transfer_repo.DIFF_PATCH_NAME, consult_planned)
 
     def test_deferred_resolved_preserves_ref_repos_and_local_only_passes_ref_contract(self):
         repo_a = self.tmp / 'res_a'

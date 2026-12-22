@@ -454,15 +454,22 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
 
     def test_unsupported_output_routes_do_not_silently_echo_output_path(self):
         prompt = self.root / 'prompt.md'
-        prompt.write_text('Consult\n', encoding='utf-8', newline='\n')
+        prompt.write_text('Research\n', encoding='utf-8', newline='\n')
         out_file = str(self.root / '_tmp' / 'unsupported.md')
         args = argparse.Namespace(brief=None, file=[], apply_to=None, local_only=None, workspace=None,
                                   output=out_file, _validated_output=out_file)
-        res, code = roll.consult(args, {'parent_id': 'p1', 'output_path': out_file}, prompt)
+        bundle = {'provider': 'grok-bot', 'account': 'grok-bot', 'model': 'grok-bot', 'bundle_id': 'grok_bot'}
+        decision = {'decision_id': 'dec-gb-1', 'selected_bundle': bundle, 'task_profile': {}}
+        import run_grok_bot
+        fake_receipt = {'task_id': 'gb-1', 'state': 'completed', 'delivery': 'accepted', 'reply': 'done'}
+        with mock.patch.object(run_grok_bot, 'submit', return_value=fake_receipt), \
+                mock.patch.object(roll.registry, 'record_external_launch'):
+            res, code = roll.grok_bot(args, {'parent_id': 'p1', 'output_path': out_file}, prompt,
+                                      {'task_id': 'gb-task-1'}, bundle, decision=decision)
         self.assertEqual(code, 0)
         self.assertNotIn('output_path', res)
         self.assertTrue(res.get('output_unsupported'))
-        self.assertTrue(any('not supported by chatgpt-web' in w for w in res.get('warnings', [])))
+        self.assertTrue(any('not supported by grok-bot' in w for w in res.get('warnings', [])))
 
 
 class LocalOutputContractTests(unittest.TestCase):

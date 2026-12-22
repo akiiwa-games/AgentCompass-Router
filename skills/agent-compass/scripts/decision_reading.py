@@ -32,7 +32,7 @@ ROLL_READ_SECONDS = 20
 
 
 def reads_quota(account, accounts):
-    """An account declared `unmetered` or `unlimited` (Dot, ChatGPT Web) has no quota window to read."""
+    """An account declared `unmetered` or `unlimited` (such as Dot) has no quota window to read."""
     spec = ((accounts or {}).get('accounts') or {}).get(account) or {}
     return bool(account) and not (spec.get('unmetered') or spec.get('unlimited'))
 

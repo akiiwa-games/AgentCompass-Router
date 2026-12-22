@@ -28,42 +28,6 @@ class TrayProcessTests(unittest.TestCase):
             self.assertEqual([p.pid for p in deploy.tray_processes()], [1])
 
 
-class LauncherTrayTests(unittest.TestCase):
-    EXE = str(deploy.services.chatgpt_exe())
-    CLASSES = {101: "Electron_NotifyIconHostWindow", 102: "Chrome_WidgetWin_0", 103: "Electron_NotifyIconHostWindow",
-               104: "Electron_NotifyIconHostWindow", 105: "Electron_PowerMonitorHostWindow"}
-    PIDS = {101: 11, 102: 11, 103: 12, 104: 13, 105: 11}
-    PROCESSES = {11: ("electron.exe", [EXE, "launcher"]), 12: ("electron.exe", ["C:\\Other\\electron.exe", "app"])}
-
-    def owners(self, *arguments):
-        def named(pid):
-            if pid not in self.PROCESSES:
-                raise deploy.psutil.NoSuchProcess(pid)
-            name, command = self.PROCESSES[pid]
-            return SimpleNamespace(name=lambda: name, cmdline=lambda: command)
-
-        def enumerate_windows(visit, extra):
-            for hwnd in self.CLASSES:
-                visit(hwnd, extra)
-
-        import win32gui
-        import win32process
-        with mock.patch.object(win32gui, "EnumWindows", side_effect=enumerate_windows), \
-                mock.patch.object(win32gui, "GetClassName", side_effect=lambda hwnd: self.CLASSES[hwnd]), \
-                mock.patch.object(win32process, "GetWindowThreadProcessId", side_effect=lambda hwnd: (0, self.PIDS[hwnd])), \
-                mock.patch.object(deploy.psutil, "Process", side_effect=named):
-            return deploy.tray_icon_owners(*arguments)
-
-    def test_only_the_launchers_own_electron_with_a_tray_icon_host_counts(self):
-        self.assertEqual(self.owners(), [11])
-
-    def test_another_kind_of_process_can_be_asked_for(self):
-        self.assertEqual(self.owners(lambda proc: proc.name() == "electron.exe"), [11, 12])
-
-    def test_the_switch_that_removes_the_launchers_own_icon_is_part_of_the_environment(self):
-        self.assertEqual(deploy.wanted_env()["CODEX_WEB_GPT_EXTERNAL_TRAY"], "1")
-
-
 @pytest.mark.slow
 class SkillLinkTests(unittest.TestCase):
     def setUp(self):
@@ -128,70 +92,35 @@ class InstallTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def run_install(self, patch_state="original", running=None, link=None, env=None, built=False):
+    def run_install(self, link=None, env=None):
         env = env or {}
         with mock.patch.object(deploy, "brand_shortcuts", return_value=[]), \
-                mock.patch.object(deploy.web_patch, "status", return_value=patch_state), \
-                mock.patch.object(deploy.web_patch, "apply") as apply, \
-                mock.patch.object(deploy.services, "chatgpt_built", return_value=built), \
-                mock.patch.object(deploy.updates, "build") as build, \
-                mock.patch.object(deploy.services, "chatgpt_main_pid", side_effect=[running, None]), \
-                mock.patch.object(deploy.services, "stop_chatgpt_web", return_value="已停止 ChatGPT Web") as stop, \
                 mock.patch.object(deploy, "startup_fields", return_value=link), \
                 mock.patch.object(deploy, "write_startup") as write, \
                 mock.patch.object(deploy, "user_env", side_effect=lambda name: env.get(name)), \
                 mock.patch.object(deploy, "set_user_env") as set_env, \
                 mock.patch.object(deploy, "broadcast_environment") as broadcast, \
-                mock.patch.object(deploy, "adopt_usage_float_startup", return_value=[]),                 mock.patch.object(deploy, "link_skills", return_value=[]):
+                mock.patch.object(deploy, "adopt_usage_float_startup", return_value=[]), \
+                mock.patch.object(deploy, "link_skills", return_value=[]):
             done = deploy.install()
-        self.build = build
-        return done, apply, stop, write, set_env, broadcast
+        return done, write, set_env, broadcast
 
     def test_a_fresh_machine_gets_every_step(self):
-        done, apply, stop, write, set_env, broadcast = self.run_install()
-        apply.assert_called_once()
-        stop.assert_not_called()
+        done, write, set_env, broadcast = self.run_install()
         write.assert_called_once()
-        self.assertEqual({call.args[0] for call in set_env.call_args_list},
-                         {"PRO_CONSULT_LAUNCHER", "PRO_CONSULT_LAUNCHER_ARGS", "CODEX_WEB_GPT_EXTERNAL_TRAY"})
-        broadcast.assert_called_once()
+        set_env.assert_not_called()
+        broadcast.assert_not_called()
         self.assertFalse(self.old.exists())
         self.assertTrue((deploy.BACKUPS / "Pro Consult.lnk").is_file())
-        self.build.assert_called_once()
-        self.assertEqual(len(done), 7)
-
-    def test_a_running_launcher_is_stopped_before_it_is_patched(self):
-        _, apply, stop, *_ = self.run_install(running=50)
-        stop.assert_called_once()
-        apply.assert_called_once()
-
-    def test_a_tree_that_is_patched_but_not_built_is_built(self):
-        self.old.unlink()
-        self.run_install(patch_state="patched", built=False)
-        self.build.assert_called_once()
-
-    def test_a_launcher_that_will_not_stop_blocks_the_patch(self):
-        with mock.patch.object(deploy.web_patch, "status", return_value="original"), \
-                mock.patch.object(deploy.web_patch, "apply") as apply, \
-                mock.patch.object(deploy.services, "chatgpt_main_pid", return_value=50), \
-                mock.patch.object(deploy.services, "stop_chatgpt_web", return_value="ChatGPT Web 正在处理请求，稍后再停"):
-            with self.assertRaisesRegex(RuntimeError, "正在处理请求"):
-                deploy.install()
-        apply.assert_not_called()
+        self.assertEqual(len(done), 2)
 
     def test_everything_in_place_changes_nothing(self):
         self.old.unlink()
         link = (str(deploy.PYTHONW), f'"{deploy.APP}"')
-        env = deploy.wanted_env()
-        done, apply, stop, write, set_env, broadcast = self.run_install(patch_state="patched", link=link, env=env, built=True)
+        done, write, set_env, broadcast = self.run_install(link=link)
         self.assertEqual(done, ["无需改动"])
-        for mocked in (apply, write, set_env, broadcast, self.build):
+        for mocked in (write, set_env, broadcast):
             mocked.assert_not_called()
-
-    def test_a_half_patched_tree_is_an_error(self):
-        with mock.patch.object(deploy.web_patch, "status", return_value="partial"):
-            with self.assertRaisesRegex(RuntimeError, "partial"):
-                deploy.install()
 
 
 class ShortcutBrandingTests(unittest.TestCase):

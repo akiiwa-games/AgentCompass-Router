@@ -552,7 +552,7 @@ def _sync_environ(home: Path | None = None) -> dict:
     )
     try:
         if target.resolve() == Path.home().resolve():
-            for key in ("PASEO_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PRO_CONSULT_HOME"):
+            for key in ("PASEO_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"):
                 if source.get(key):
                     env[key] = source[key]
     except OSError:
@@ -581,7 +581,7 @@ def account_home_eligible(row: dict, home: Path | None = None) -> bool:
 
     Rule (derived strictly from the account row, never from the account name):
     1. `row['family']` must be in `FAMILY_SPECS` and `row['home']` must be a non-empty directory path
-       (virtual/remote accounts such as LiteLLM proxies, Dot, ChatGPT Web and Grok Bot carry no local harness home).
+       (virtual/remote accounts such as LiteLLM proxies, Dot and Grok Bot carry no local harness home).
     2. When operating on a custom `--home`, `row['home']` must resolve inside that home.
     3. The home gets rules, skills and hooks if:
        - its directory already exists on disk (including disabled, paused, saved or signed-out homes that the user
@@ -783,7 +783,8 @@ def update_paseo_config() -> None:
 
 # --- skills ----------------------------------------------------------------------------------------------------------
 
-SKILLS_TO_CODEX = ["agent-compass", "dot-subagent", "chatgpt-pro-consult", "gate-design-reflection"]
+SKILLS_TO_CODEX = ["agent-compass", "dot-subagent", "gate-design-reflection"]
+RETIRED_SKILLS = frozenset({"chatgpt-pro-consult"})
 SKILLS_TO_AGENTS = ["paseo", "paseo-advisor", "paseo-committee", "paseo-handoff", "paseo-help", "paseo-plugin"]
 
 
@@ -1073,13 +1074,15 @@ def _retire_links_to_nothing() -> None:
     for key in sorted(list(MANIFEST["junctions"])):
         link, entry = Path(key), MANIFEST["junctions"][key]
         current = junction_target(link)
-        if current is None or Path(current) != Path(entry["target"]).resolve() or Path(current).exists():
+        if current is None or Path(current) != Path(entry["target"]).resolve():
+            continue
+        if Path(current).exists() and link.name not in RETIRED_SKILLS:
             continue
         try:
             if _within_home(link):
                 _uninstall_one_junction(link, entry)
         except failures as exc:
-            report(f"[skills] {link} points at nothing and could not be removed ({exc}); left as is")
+            report(f"[skills] {link} could not be removed ({exc}); left as is")
             continue
         if not DRY_RUN:
             MANIFEST["junctions"].pop(key, None)

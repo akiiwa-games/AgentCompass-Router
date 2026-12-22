@@ -1068,26 +1068,27 @@ class LaunchBlockersTests(unittest.TestCase):
             self.assertEqual(quota_pools.launch_blockers({'account': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'high'}, accounts, usage, NOW), [], flag)
 
 
-class ChatGPTWebCadenceTests(unittest.TestCase):
-    """Owner decision (2026-11-11): ChatGPT Web's cadence window (5 per 12h in accounts.json) is priced like any other quota
-    window from the current-period used count and time left in the cadence period; Dot stays unmetered as-is."""
+class CadenceWindowTests(unittest.TestCase):
+    """Owner decision (2026-11-11): a declared rolling cadence window (e.g. 5 per 12h) is priced like any other quota
+    window from the current-period used count and time left in the cadence period; an account without a cadence stays
+    unmetered as-is."""
+
+    CADENCE = {'limit': 5, 'window_seconds': 12 * 3600}
 
     @classmethod
     def setUpClass(cls):
         cls.accounts = sim.fresh_accounts(shipped_template(), snapshot())
-        # The precondition of these tests, set here: ChatGPT Web's model carries a Time/Task, so its bundle is a routable
-        # candidate whose cadence price can be read. These tests are about the cadence window, not about data coverage;
-        # whether the shipped data has a Time for gpt-6-pro is the coverage check's (audit/gateway_coverage.py).
-        five = copy.deepcopy(axis_scores.load_five_axis())
-        five['models']['gpt-6-pro']['duration_multiplier'] = copy.deepcopy(five['models']['gpt-6-astra']['duration_multiplier'])
-        cls.five = five
+        cls.five = copy.deepcopy(axis_scores.load_five_axis())
 
     def _plan(self, *, claude_plan='pro', codex_plan='plus', claude_used=0.15, codex_used=0.15,
               claude_reset_h=84.0, codex_reset_h=84.0, seats_used=0, cadence_reset_h=9.0,
-              creativity=1, hours=0.3, local_only=False, records=None, cadence_on=None):
+              creativity=1, hours=0.3, local_only=False, records=None, cadence_on='dot'):
         acc = copy.deepcopy(self.accounts)
         if cadence_on:
-            acc['accounts'][cadence_on]['cadence'] = copy.deepcopy(acc['accounts']['chatgpt-web']['cadence'])
+            acc['accounts'][cadence_on]['cadence'] = copy.deepcopy(self.CADENCE)
+            if cadence_on == 'dot':
+                acc['accounts']['dot']['unmetered'] = True
+                acc['accounts']['dot'].pop('unlimited', None)
         acc['accounts']['claude']['plan'] = claude_plan
         acc['accounts']['codex']['plan'] = codex_plan
         usage = sim.snapshot(sim.synthetic_document(acc, NOW, sim.STATES['ample']), acc, NOW)
@@ -1108,7 +1109,7 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
             age_h = 12.0 - cadence_reset_h
             recs = [
                 {'stage': 'launch', 'dispatch_id': f'cw-{i}', 'decision_id': f'cw-decision-{i}',
-                 'bundle': {'account': 'chatgpt-web', 'model': 'gpt-6-pro'},
+                 'bundle': {'account': 'dot', 'model': 'dot'},
                  'at': (NOW - timedelta(hours=age_h) + timedelta(minutes=5 * i)).isoformat()}
                 for i in range(seats_used)
             ]
@@ -1126,25 +1127,24 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
             return allocator.plan(
                 {'objective': 'research', 'hours': hours, 'profile': profile},
                 usage, NOW, accounts=acc, overrides=[], records=recs,
-                host_policy_config={'allowed_accounts': ['claude', 'codex', 'chatgpt-web', 'dot']},
+                host_policy_config={'allowed_accounts': ['claude', 'codex', 'dot']},
             )
 
     def test_the_cadence_cost_rises_with_used_seats_and_never_gains_rank(self):
-        # The work is not local-only: local-only work is kept off ChatGPT Web (accounts.json `excluded_when`).
         # AGENTS.md: quota cost is non-decreasing in used share, here from 0 seats used to the last free one.
         costs = []
         for seats in range(5):
             d = self._plan(claude_plan='pro', codex_plan='plus', claude_used=0.35, codex_used=0.35,
                            seats_used=seats, cadence_reset_h=9.0, creativity=1, hours=0.3)
-            cw = window_reports(d)['chatgpt-web/cadence']
+            cw = window_reports(d)['dot/cadence']
             self.assertEqual(cw['capacity_usd'], 5.0)
             self.assertEqual(cw['used_usd'], float(seats))
-            pro = row(d, 'pro_max')
-            self.assertEqual(pro['capacity']['spend_ratio'], 1)  # one seat vs one dispatch
-            costs.append(pro['components']['opportunity_cost'])
+            dot_row = row(d, 'dot_text')
+            self.assertEqual(dot_row['capacity']['spend_ratio'], 1)  # one seat vs one dispatch
+            costs.append(dot_row['components']['opportunity_cost'])
         self.assertTrue(all(b > a for a, b in zip(costs, costs[1:])), costs)
 
-        # Monotonicity in used seats: with all else equal, one more used seat never lowers pro_max's C and never
+        # Monotonicity in used seats: with all else equal, one more used seat never lowers dot_text's C and never
         # raises its rank. Asserted as a property, not as which bundle wins.
         for cl_plan, cx_plan, used in (('pro', 'plus', 0.10), ('pro', 'plus', 0.35), ('max_20x', 'pro', 0.10)):
             prev = None
@@ -1152,16 +1152,16 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
                 d = self._plan(claude_plan=cl_plan, codex_plan=cx_plan, claude_used=used, codex_used=used,
                                seats_used=seats, cadence_reset_h=9.0, creativity=1, hours=0.3)
                 ids = [c['id'] for c in eligible(d)]
-                pro = row(d, 'pro_max')
-                now_ = (pro['components']['opportunity_cost'], ids.index('pro_max') if 'pro_max' in ids else len(ids))
+                dot_row = row(d, 'dot_text')
+                now_ = (dot_row['components']['opportunity_cost'], ids.index('dot_text') if 'dot_text' in ids else len(ids))
                 if prev is not None:
                     self.assertGreaterEqual(now_[0] + 1e-12, prev[0], (cl_plan, cx_plan, used, seats))
                     self.assertGreaterEqual(now_[1], prev[1], (cl_plan, cx_plan, used, seats))
                 prev = now_
 
-        # Dot stays unmetered (no cadence window, zero opportunity cost).
+        # Without a declared cadence, Dot stays unmetered (no cadence window, zero opportunity cost).
         d_remote = self._plan(claude_plan='pro', codex_plan='plus', claude_used=0.35, codex_used=0.35,
-                              seats_used=4, cadence_reset_h=9.0, creativity=1, hours=0.3)
+                              seats_used=4, cadence_reset_h=9.0, creativity=1, hours=0.3, cadence_on=None)
         dot_row = row(d_remote, 'dot_text')
         self.assertEqual(dot_row['components']['opportunity_cost'], 0.0)
         self.assertNotIn('dot/cadence', window_reports(d_remote))
@@ -1172,19 +1172,19 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
         import candidate_eval
         for seats in range(7):
             d = self._plan(seats_used=seats, cadence_reset_h=9.0)
-            pro = next(c for c in d['ranking'] if c['id'] == 'pro_max' and not c['bundle'].get('fast'))
+            dot_row = next(c for c in d['ranking'] if c['id'] == 'dot_text' and not c['bundle'].get('fast'))
             with self.subTest(seats=seats):
-                self.assertEqual(pro['excluded'], [], pro['excluded'])
-                self.assertEqual(pro['available_in_hours'] is not None, seats >= 5, pro)
-                self.assertEqual(pro['waiting_on'], candidate_eval.CADENCE if seats >= 5 else None)
-                self.assertEqual(any('cadence frees' in n for n in pro['notes']), seats >= 5, pro['notes'])
+                self.assertEqual(dot_row['excluded'], [], dot_row['excluded'])
+                self.assertEqual(dot_row['available_in_hours'] is not None, seats >= 5, dot_row)
+                self.assertEqual(dot_row['waiting_on'], candidate_eval.CADENCE if seats >= 5 else None)
+                self.assertEqual(any('cadence frees' in n for n in dot_row['notes']), seats >= 5, dot_row['notes'])
 
     def test_a_free_seat_of_a_rolling_limit_never_expires(self):
         # A rolling limit gives a seat back one window after its dispatch, whatever the others did: while a seat is free
         # the price does not depend on when the oldest dispatch leaves (no free seat is quota about to expire).
         for used in (0.10, 0.35):
             costs = {round(reset, 2): row(self._plan(claude_used=used, codex_used=used, seats_used=2,
-                                                     cadence_reset_h=reset), 'pro_max')['components']['opportunity_cost']
+                                                     cadence_reset_h=reset), 'dot_text')['components']['opportunity_cost']
                      for reset in (1 / 6, 6.0, 11.9)}
             with self.subTest(used=used):
                 self.assertEqual(len(set(costs.values())), 1, costs)
@@ -1193,12 +1193,12 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
         # Five dispatches spread over the window: the account can start when the oldest leaves, and then one seat is free
         # (limit 5 less the 4 still inside), not the full allowance.
         recs = [{'stage': 'launch', 'dispatch_id': f'cw-{i}', 'decision_id': f'cw-decision-{i}',
-                 'bundle': {'account': 'chatgpt-web', 'model': 'gpt-6-pro'},
+                 'bundle': {'account': 'dot', 'model': 'dot'},
                  'at': (NOW - timedelta(hours=age)).isoformat()} for i, age in enumerate((11.5, 9.5, 7.5, 5.5, 3.5))]
-        pro = next(c for c in self._plan(records=recs)['ranking'] if c['id'] == 'pro_max' and not c['bundle'].get('fast'))
-        self.assertAlmostEqual(pro['available_in_hours'], 0.5)
-        self.assertTrue(any('cadence frees 1 of 5 dispatches in 0.5h' in n for n in pro['notes']), pro['notes'])
-        self.assertFalse(any('full renewal' in n for n in pro['notes']), pro['notes'])
+        dot_row = next(c for c in self._plan(records=recs)['ranking'] if c['id'] == 'dot_text' and not c['bundle'].get('fast'))
+        self.assertAlmostEqual(dot_row['available_in_hours'], 0.5)
+        self.assertTrue(any('cadence frees 1 of 5 dispatches in 0.5h' in n for n in dot_row['notes']), dot_row['notes'])
+        self.assertFalse(any('full renewal' in n for n in dot_row['notes']), dot_row['notes'])
 
     def test_an_account_with_quota_windows_is_held_to_its_cadence(self):
         # One rule for every account that declares a cadence: the plan defers on `cadence` at `limit`, and below it the
@@ -1209,7 +1209,7 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
             return [{'stage': 'launch', 'dispatch_id': f'cx-{i}', 'decision_id': f'cx-decision-{i}',
                      'bundle': {'account': 'codex', 'model': 'gpt-6.1-sol'},
                      'at': (NOW - timedelta(hours=1 + i)).isoformat()} for i in range(n)]
-        plain = codex_rows(self._plan(records=recs(4)))
+        plain = codex_rows(self._plan(records=recs(4), cadence_on=None))
         held = codex_rows(self._plan(records=recs(4), cadence_on='codex'))
         self.assertTrue(plain)
         for bid, c in plain.items():
