@@ -205,7 +205,7 @@ def economy_tip(windows: list[dict] | None, grid_n: int | None = None) -> str:
     lines = [_tr("{0}：已用 {1} / {2} · 恢复线 {3} · H {4}").format(*_window_terms(w))
              for w in (windows or ()) if isinstance(w, dict) and w.get("label")]
     lines.append(_tr(
-        "候选成本 = D × H × B。D 是需求加权的一档；H 是窗口压力，B 是本次消耗相对标准任务的扣分比例。多个窗口只扣最高项，低于恢复线仍计价。"))
+        "候选成本 = D × P。D 是需求加权的一档；H 显示标准任务的窗口压力，P 是按本次相对消耗的平方根折算剩余时间后算出的压力。多个窗口只扣最高项。"))
     return "\n".join(lines)
 
 

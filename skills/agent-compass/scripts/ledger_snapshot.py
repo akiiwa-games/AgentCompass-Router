@@ -9,7 +9,7 @@ SNAPSHOT_FULL, SNAPSHOT_COMPACT, SNAPSHOT_EXCLUDED = 6, 8, 16
 SNAPSHOT_CAPACITY_KEYS = ('window', 'remaining', 'after', 'step_pct', 'chain_pct', 'capacity_usd', 'remaining_usd',
                           'expected_usd', 'reset_hours', 'end_hours', 'expires_first',
                           'opportunity_cost', 'line_now_usd', 'used_usd', 'quota_source', 'period_hours', 'elapsed_hours',
-                          'priced', 'cost', 'step_sd', 'reference_spend', 'health_factor', 'burn_factor', 'quota_price',
+                          'priced', 'cost', 'step_sd', 'reference_spend', 'health_factor', 'spend_ratio', 'effective_pressure', 'quota_price',
                           'need_start', 'need_end', 'spend_before_reset', 'spend_after_reset', 'stale')
 SNAPSHOT_DECISION_KEYS = ('action', 'margin', 'reason', 'alternatives', 'continuity',
                           'fast', 'fast_reason', 'start_after_hours', 'starts_now', 'better_if_waiting', 'warnings')

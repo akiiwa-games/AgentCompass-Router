@@ -392,7 +392,8 @@ def explain(top, system):
             f" (${cap['remaining_usd']:.2f})" if cap.get('remaining_usd') is not None else "")
         exp_usd_str = " (1 dispatch)" if count else (
             f" (~${top['expected_usd']:.2f})" if top.get('expected_usd') is not None else "")
-        priced = (f"quota D={cap['step_sd']:.4f} x H={cap['health_factor']:.4f} x B={cap['burn_factor']:.4f}"
+        priced = (f"quota D={cap['step_sd']:.4f} x P={cap['effective_pressure']:.4f} "
+                  f"(relative spend r={cap['spend_ratio']:.4f})"
                   if cap.get('priced') else 'not priced')
         members = round(cap['full'] / 100.0)
         left = (f"{cap['remaining']:.0f}% left" if members == 1

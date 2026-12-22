@@ -81,22 +81,24 @@ on a provider that declares nothing must be the default's row or repeat the name
 another row on a listing that only repeats the name is refused (`declaration_violations`), counted on each run as listings
 under a default, under a provider's declaration and under neither.
 
-**Quota economy** (decision `d-be893564ab`). Each window charges `Q = D × H × B` in the same panel SDs as fit.
-Only the largest Q counts. The task pays for its own resource use, not an outstanding debt shared by every model.
+**Quota economy** (decision `d-798d68faa6`). Each window charges `Q = D × P` in the same panel SDs as fit.
+Only the largest Q counts. Zero spend costs nothing; a window can charge at most one demand level D.
 
 - At the start of a segment let `t` be the fraction of the period left and `a` the fraction of quota left
-  (after in-flight reservations). Pressure `H = (t / (t + a))²` is 1 at exhaustion. At steady pace it is 1/4;
-  at fixed positive t it rises strictly and convexly with usage. Even unused room below the line has a price.
-  A clock starting on first use ignores prior waits. Non-resetting balances and free rolling seats have t = 1.
-- `B = S / (S + S0)`, where S is the candidate's task spend after effort duration, context, fast mode and the
-  window's quota weight, before display rounding. S0 is the task's **base** hours times the public panel anchor's
+  after in-flight reservations. A clock starting on first use ignores prior waits. Non-resetting balances and
+  free rolling seats have t = 1.
+- Relative spend `r = S / S0` compares the candidate's spend after effort duration, context, fast mode and the
+  window's quota weight (before display rounding) with the task's **base** hours times the public panel anchor's
   `usd_per_hour` at unit weight. Both are quota-equivalent dollars. When a rolling cadence is the only quota,
-  both are instead one dispatch, charged instantly. Zero draw costs nothing; no finite draw costs more than D.
-- For uniform burn across a reset, split S and S0 by the same time fractions. B stays fixed; H is the
-  time-weighted mean of the first segment and all fresh segments. Account pools average member pressure
-  before multiplying by B (see [Account pools](../skills/agent-compass/references/router-internals.md#2-how-the-allocator-scores-candidates)).
-  `step_sd`, `health_factor`, `burn_factor` and `reference_spend` explain the window cost. `quota_price` is
-  Q per unit of draw, quoted at the zero-draw limit in the live overview. Pace excess remains diagnostic.
+  both are instead one dispatch, charged instantly.
+- Task-adjusted pressure `P = (t√r / (a + t√r))²` scales the clock for pricing only. At fixed positive t and r,
+  pressure rises convexly with usage and reaches 1 at exhaustion. The live window's `health_factor` H is pressure
+  for a standard task (r = 1), not a separate multiplier. It is 1/4 at steady pace.
+- Uniform burn splits S and S0 in the same proportions across a reset. Compute P with the same r on each segment
+  (fresh segments start at t = a = 1), then average by duration, then equally across the counted members of
+  [account pools](../skills/agent-compass/references/router-internals.md#2-how-the-allocator-scores-candidates).
+  `step_sd`, `effective_pressure`, `spend_ratio` and `reference_spend` record D, P, r and S0. `quota_price` is Q/S;
+  the live overview quotes its zero-spend limit `D × (t/a)² / S0`, or null when a counted member has no finite limit.
 
 Equal net scores `N` go to the candidate that starts sooner (shorter wait before reset), then the one whose account is declared
 `unmetered` or `unlimited` (a `cadence` such an account carries is already priced in `N`; a metered API account is not one),

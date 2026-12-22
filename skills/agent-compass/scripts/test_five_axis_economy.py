@@ -1,5 +1,6 @@
 """Quota health, task burn and the rules that rank candidates."""
 import copy
+import math
 from datetime import datetime, timedelta, timezone
 import os
 import tempfile
@@ -118,7 +119,7 @@ def assert_ranking_follows_the_documented_order(decision):
 
 
 class PaceCostTests(unittest.TestCase):
-    """Health × task burn, decision d-be893564ab."""
+    """Task-adjusted pressure, decision d-798d68faa6."""
 
     def test_healthy_window_still_prices_different_burn_and_uses_the_same_step_as_resume(self):
         plan = Fleet().plan(.2, .2, axes=MID, allowed=('codex',))
@@ -132,7 +133,24 @@ class PaceCostTests(unittest.TestCase):
             cap = c['capacity']
             self.assertAlmostEqual(cap['reference_spend'], reference)
             self.assertAlmostEqual(cap['step_sd'], step)
-            self.assertAlmostEqual(cap['cost'], step * cap['health_factor'] * cap['burn_factor'])
+            self.assertAlmostEqual(cap['cost'], step * cap['effective_pressure'])
+
+    def test_task_scales_time_before_squaring_pressure(self):
+        rec = rec_of(1000, .8, .5)
+        spend, reference, step = 5., 20., .9
+        got = quota_economy.five_axis_pace_cost(rec, spend, 1., step, reference_spend=reference)
+        t = .5 * math.sqrt(spend / reference)
+        self.assertAlmostEqual(got['cost'], step * (t / (.2 + t)) ** 2)
+        self.assertEqual(got['spend_ratio'], spend / reference)
+        self.assertAlmostEqual(got['health_factor'], (.5 / (.2 + .5)) ** 2)
+
+    def test_zero_draw_quotes_the_limit_or_no_price_for_an_empty_window(self):
+        def quote(used, spend):
+            return quota_economy.five_axis_pace_cost(rec_of(100, used, .5), spend, 1., .9, reference_spend=20.)
+        self.assertAlmostEqual(quote(.8, 0)['quota_price'], .9 * (.5 / .2) ** 2 / 20.)
+        self.assertEqual(quote(1, 0)['cost'], 0.)
+        self.assertIsNone(quote(1, 0)['quota_price'])
+        self.assertEqual(quote(1, 1)['cost'], .9)  # no low-spend ceiling at exhaustion
 
     def test_pressure_is_strictly_increasing_and_convex_in_used_share(self):
         p = [quota_economy.health_factor(.5, room) for room in (1., .75, .5, .25, 0.)]
@@ -149,7 +167,7 @@ class PaceCostTests(unittest.TestCase):
                      for s in (0, 10, 20, 50)]
             self.assertEqual(costs[0], 0)
             self.assertTrue(all(a < b < .9 for a, b in zip(costs, costs[1:])))
-            self.assertAlmostEqual(costs[2], .9 * (.5 / (.5 + 1 - used)) ** 2 / 2)
+            self.assertAlmostEqual(costs[2], .9 * (.5 / (.5 + 1 - used)) ** 2)
 
     def test_changing_the_unit_of_both_draw_and_reference_does_not_change_cost(self):
         def cost(unit):
@@ -161,10 +179,13 @@ class PaceCostTests(unittest.TestCase):
         rec = rec_of(1000., .9, 0., reset_hours=2., period=5.)
         # One hour to reset after the delay, then two fresh windows and a tail.
         for h in (1., 2., 11., 12.):
-            got = quota_economy.five_axis_pace_cost(rec, 120., h, 1., reference_spend=120., start_offset_hours=1.)
+            got = quota_economy.five_axis_pace_cost(rec, 120., h, 1., reference_spend=30., start_offset_hours=1.)
             self.assertAlmostEqual(got['spend_before'], 120. / h)
             self.assertAlmostEqual(got['spend_after'], 120. - 120. / h)
-            self.assertAlmostEqual(got['cost'], ((.2 / .3) ** 2 + (h - 1) * .25) / h / 2)
+            scale = math.sqrt(120. / 30.)
+            first = (.2 * scale / (.1 + .2 * scale)) ** 2
+            fresh = (scale / (1 + scale)) ** 2
+            self.assertAlmostEqual(got['cost'], (first + (h - 1) * fresh) / h)
 
     def test_wait_does_not_age_a_clock_that_starts_on_first_use(self):
         rec = dict(rec_of(100., 0., 0., period=5.), unstarted=True)
@@ -273,7 +294,7 @@ class FleetEconomyTests(unittest.TestCase):
         self.assertEqual(plain['components']['fit'], fast['components']['fit'])
         self.assertGreater(fast['expected_usd'], plain['expected_usd'])
         self.assertLess(fast['duration_hours'], plain['duration_hours'])
-        self.assertGreater(fast['capacity']['burn_factor'], plain['capacity']['burn_factor'])
+        self.assertGreater(fast['capacity']['spend_ratio'], plain['capacity']['spend_ratio'])
         assert_ranking_follows_the_documented_order(d)
 
     def test_the_order_is_n_then_wait_then_speed_then_usd_with_no_earliest_reset_tiebreak(self):
@@ -372,9 +393,14 @@ class FleetEconomyTests(unittest.TestCase):
         self.assertTrue(rows)
         top = rows[0]
         self.assertIn('decided_by', top['economy'])
+        selected = next(r for r in rows if r['id'] == snap['choice'])
+        cap = selected['capacity']
+        self.assertIn(f"x P={cap['effective_pressure']:.4f} (relative spend r={cap['spend_ratio']:.4f})",
+                      snap['decision']['reason'])
         window = top['economy']['windows'][0]
         for key in ('window', 'quota_source', 'capacity_usd', 'used_usd', 'elapsed_hours', 'reset_in_hours', 'spend_usd', 'cost',
-                    'need_start', 'need_end', 'quota_price', 'health_factor', 'burn_factor', 'reference_spend', 'step_sd'):
+                    'need_start', 'need_end', 'quota_price', 'health_factor', 'spend_ratio', 'effective_pressure',
+                    'reference_spend', 'step_sd'):
             self.assertIn(key, window, key)
         blocks = snap['decision']['system']['quota_windows']
         self.assertEqual({b['window'] for b in blocks}, {'seven_day', 'weekly_fable', 'usage', 'five_hour'})
@@ -1114,7 +1140,7 @@ class ChatGPTWebCadenceTests(unittest.TestCase):
             self.assertEqual(cw['capacity_usd'], 5.0)
             self.assertEqual(cw['used_usd'], float(seats))
             pro = row(d, 'pro_max')
-            self.assertEqual(pro['capacity']['burn_factor'], 1 / (1 + 1))  # one seat vs one dispatch
+            self.assertEqual(pro['capacity']['spend_ratio'], 1)  # one seat vs one dispatch
             costs.append(pro['components']['opportunity_cost'])
         self.assertTrue(all(b > a for a, b in zip(costs, costs[1:])), costs)
 
