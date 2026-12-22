@@ -25,6 +25,8 @@ sys.path.insert(1, str(TRAY))
 import allocator  # noqa: E402
 import account_fleet
 import candidate_eval
+import fast_modes  # noqa: E402
+import model_resolution  # noqa: E402
 import provider_inventory  # noqa: E402
 import quota_economy  # noqa: E402
 import usage_reading  # noqa: E402
@@ -32,6 +34,7 @@ import usage_reading  # noqa: E402
 STATE = Path(os.environ["ROUTER_STATE_DIR"])
 NOW = dt.datetime.now(dt.timezone.utc)
 SHIPPED = json.loads((SCRIPTS.parent / "references" / "accounts.json").read_text(encoding="utf-8-sig"))
+SHIPPED_SCORES = json.loads((SCRIPTS.parent / "references" / "five-axis-scores.json").read_text(encoding="utf-8-sig"))
 OLDER, NEWER = "claude-haiku-4-5", "claude-haiku-5-5"   # fixture names: an older generation and its successor
 checks: dict[str, dict] = {}
 
@@ -153,5 +156,43 @@ first = left / duration
 fresh = (scale / (1 + scale)) ** 2
 check('a reset weights current and fresh task-adjusted pressure by duration',
       math.isclose(cost(used, spend, left if BROKEN else duration), step * (first * pressure + (1 - first) * fresh)))
+
+# --- 5. Installed artifacts include Claude 5.6 canonical IDs, five claude/pi efforts, facet/axis statuses & no Fast ---
+if BROKEN:
+    broken_document(lambda d: d["models"].pop("claude-opus-5-6", None))
+installed_accounts = account_fleet.load_accounts()
+expected_efforts = ["low", "medium", "high", "xhigh", "max"]
+expected_measured = {("coding", "execution"), ("tool_operation", "responsiveness")}
+expected_estimated = {("creativity", "creative_writing"), ("coding", "faithfulness"),
+                      ("aesthetics", "design"), ("tool_operation", "image_recognition")}
+c56_detail = {}
+c56_ok = True
+for model_id in ("claude-opus-5-6", "claude-sonnet-5-6"):
+    resolved = model_resolution.resolve_in(model_id, installed_accounts)
+    in_models = model_id in (installed_accounts.get("models") or {})
+    not_superseded = model_id not in (installed_accounts.get("superseded") or {})
+    dispatch_efforts = installed_accounts.get("dispatch_efforts") or {}
+    efforts_ok = (dispatch_efforts.get("claude", {}).get(model_id) == expected_efforts
+                  and dispatch_efforts.get("pi", {}).get(model_id) == expected_efforts)
+    score_row = (SHIPPED_SCORES.get("models") or {}).get(model_id) or {}
+    axes = score_row.get("axes") or {}
+    axis_statuses = {cat: (axes.get(cat) or {}).get("status") for cat in ("creativity", "coding", "aesthetics", "tool_operation")}
+    facet_statuses = {(cat, facet): ((axes.get(cat) or {}).get("facets") or {}).get(facet, {}).get("status")
+                      for cat, facet in (expected_measured | expected_estimated)}
+    status_ok = (all(st == "estimated" for st in axis_statuses.values())
+                 and all(facet_statuses[k] == "measured" for k in expected_measured)
+                 and all(facet_statuses[k] == "estimated" for k in expected_estimated))
+    fast_ok = ((score_row.get("fast_mode") or {}).get("status") == "unsupported"
+               and not fast_modes.supported("claude", model_id, score_row)
+               and not fast_modes.supported("pi", model_id, score_row))
+    model_ok = (in_models and not_superseded and resolved.get("key") == model_id and resolved.get("source") == "exact"
+                and efforts_ok and status_ok and fast_ok)
+    c56_ok = c56_ok and model_ok
+    c56_detail[model_id] = {"in_models": in_models, "resolved": resolved, "efforts_ok": efforts_ok,
+                            "axis_statuses": axis_statuses, "facet_statuses": {f"{c}.{f}": s for (c, f), s in facet_statuses.items()},
+                            "fast_ok": fast_ok}
+check("installed artifacts cover claude-opus-5-6 and claude-sonnet-5-6 (canonical IDs, claude/pi 5 efforts, "
+      "measured/estimated statuses, Fast unsupported)", c56_ok, c56_detail)
+shipped_document()
 
 OUT.write_text(json.dumps(checks, indent=1, default=str), encoding="utf-8")
