@@ -1657,9 +1657,9 @@ class DispatchNoticeIntegrationTests(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 proc.kill()
         reset_dispatch_notice()
-        notif_dir = self.state_dir / "paseo-notifications"
-        if notif_dir.is_dir():
-            for item in notif_dir.glob("*.json"):
+        # A test may give a case its own state directory below the root; its watchers are this test's too.
+        if self.root.is_dir():
+            for item in self.root.rglob("paseo-notifications/*.json"):
                 try:
                     pid = json.loads(item.read_text(encoding="utf-8")).get("pid")
                 except (OSError, ValueError):
@@ -1693,7 +1693,7 @@ class DispatchNoticeIntegrationTests(unittest.TestCase):
         state_dir: Path | None = None,
     ) -> Path:
         dead = subprocess.Popen([sys.executable, "-c", "pass"])
-        dead.wait(timeout=5)
+        dead.wait(timeout=self.WAIT)
         dead_pid = dead.pid
         notif_dir = (state_dir or self.state_dir) / "paseo-notifications"
         notif_dir.mkdir(parents=True, exist_ok=True)
@@ -2103,32 +2103,27 @@ class DispatchNoticeIntegrationTests(unittest.TestCase):
                 }
             )
             # Settle attempt 1 (`provider_turn_failed`) and schedule its transient retry at `retry_due_dt` while the
-            # clock is set to `before_retry_dt`; terminate `--watch` (and any child step it started) to simulate a tray
-            # restart killing the watcher mid-backoff.
+            # clock is set to `before_retry_dt`, then kill its watcher, as a tray restart mid-backoff does.
             receipt_path = self.write_dead_watcher_receipt(first_id, agent_id="w-sched-1")
             registry.observe(first_id, failed_agent, now=failed_dt, path=self.db_path, terminal=terminal)
+            # The watcher lives while `handle` runs, so `handle` starts none. A started one would follow the fake host's
+            # `clock_ms` while the fallback step it runs reads the real clock, finds the retry due and claims it.
+            watcher = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+            self.addCleanup(watcher.wait)
+            self.addCleanup(watcher.kill)
+            receipt_path.write_text(
+                json.dumps({**json.loads(receipt_path.read_text(encoding="utf-8")), "pid": watcher.pid}), encoding="utf-8"
+            )
             with mock.patch.object(registry, "utcnow", return_value=before_retry_dt):
                 scheduled = dispatch_fallback.handle(first_id)
             self.assertEqual(scheduled["action"], "scheduled")
             retry_at_iso = scheduled["retry_at"]
             self.assertEqual(registry.parse(retry_at_iso), retry_due_dt)
             saved_receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-            initial_watcher_pid = saved_receipt["pid"]
-            hermetic_run._started.add(initial_watcher_pid)
-            try:
-                proc_obj = psutil.Process(initial_watcher_pid)
-                children = proc_obj.children(recursive=True)
-                for child in children:
-                    hermetic_run._started.add(child.pid)
-                proc_obj.terminate()
-                for child in children:
-                    try:
-                        child.terminate()
-                    except psutil.Error:
-                        pass
-                psutil.wait_procs([proc_obj, *children], timeout=5)
-            except psutil.Error:
-                pass
+            initial_watcher_pid = watcher.pid
+            self.assertEqual(saved_receipt["pid"], initial_watcher_pid)
+            watcher.kill()
+            watcher.wait(timeout=5)
             self.assertFalse(psutil.pid_exists(initial_watcher_pid))
             saved_receipt.update(
                 seen=True,
@@ -2586,17 +2581,21 @@ fs.appendFileSync = (file, ...args) => {
                     (state_dir / "fake-paseo-host.json").write_text(
                         json.dumps({"parent_id": "parent-1", "agents": agents}), encoding="utf-8"
                     )
-                    # First pass starts the `count` live watchers.
-                    self.assertTrue(services.dispatch_notice_tick(force=True))
-                    rc = services._dispatch_notice["proc"].wait(timeout=self.WAIT)
-                    self.assertEqual(rc, 0)
-                    watcher_pids = [
-                        json.loads((state_dir / "paseo-notifications" / f"d-live-{count}-{i}.json").read_text(encoding="utf-8"))["pid"]
-                        for i in range(1, count + 1)
-                    ]
+                    # Passes start the `count` live watchers. The bridge gives a new watcher 10 s to report ready and
+                    # leaves one that needs longer (a loaded machine) to the next pass, so one pass may not start all.
+                    def every_watcher_lives():
+                        pids = [
+                            json.loads((state_dir / "paseo-notifications" / f"d-live-{count}-{i}.json").read_text(encoding="utf-8"))["pid"]
+                            for i in range(1, count + 1)
+                        ]
+                        if all(psutil.pid_exists(pid) for pid in pids):
+                            return pids
+                        self.run_pass_and_wait(force=True)
+
+                    self.run_pass_and_wait(force=True)
+                    watcher_pids = self.wait_until(every_watcher_lives)
                     for pid in watcher_pids:
                         hermetic_run._started.add(pid)
-                        self.assertTrue(psutil.pid_exists(pid))
 
                     try:
                         conn_path = state_dir / "connections.jsonl"
