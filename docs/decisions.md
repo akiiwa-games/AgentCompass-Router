@@ -30,3 +30,4 @@
 - **2026-12-22 · unified-quota-formula · 压力与消耗合一计分，选哪套公式？**：采用等效压力平方曲线 Q = D · [t√r / (a + t√r)]²（更早保护紧池） <!-- kd:d-798d68faa6 -->
 - **2026-12-22 · remove-pro-consult-scope · 移除 pro-consult 的范围与 v0.7.23 发版节奏怎么定？**：未选预设选项，本人原话：dot我感觉不应该依赖这个东西。 <!-- kd:d-da29fd4148 -->
 - **2026-12-22 · remove-pro-consult-decouple-dot · 彻底删桥后 Dot 重连怎么解耦、v0.7.23 节奏怎么定？**：先发 v0.7.23；v0.7.24 彻底删桥与 pro-consult，Dot 改用独立 Chrome+CDP 自动重连 <!-- kd:d-b5ac565344 -->
+- **2026-12-22 · v0723-local-xdist-crash-gate · 本地全量门禁遇原生崩溃，v0.7.23 如何调整门禁与推进？**：改 verify_release 落盘完整日志并限制本地并发，修完两处超时后重跑全量门禁 <!-- kd:d-de3ae5b0e8 -->
