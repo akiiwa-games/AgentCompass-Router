@@ -8,6 +8,7 @@ One entry per released tag, newest first. The full notes of each release are on 
 - Price quota as demand level times task-adjusted squared pressure (`D × P`), so one formula covers a window's room, the time to its reset and the task's relative spend.
 - On Windows a CLI worker's wrapper owns its process tree before the worker starts, so cancelling right after launch ends the whole tree. A launch the host refuses to own is recorded as failed. The release check verifies process identity before ending a process, so a reused PID is left alone.
 - A failure the completion watcher reports after a live status check already saw the error is now recorded once, so the account is held.
+- A busy machine no longer reads a running Paseo daemon as offline: the local probe gets at least five seconds, so the tray still sends due notices and `roll` does not fall back to a CLI worker for that reason.
 - The README recovery-line description matches the new formula, and the tray says the level-3 cap and facet best come from the frozen calibration panel.
 
 ## v0.7.22 - 2026-12-21
