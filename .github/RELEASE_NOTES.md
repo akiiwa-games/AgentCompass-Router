@@ -1,8 +1,7 @@
-AgentCompass v0.7.22 brings related Git repositories into one read-only review and makes quota cost depend on both the state of the window and the work a task is expected to consume.
+AgentCompass v0.7.23 adds Claude Opus 5.6 and Sonnet 5.6, prices quota with a single pressure formula and tightens worker cancellation and failure recording.
 
-- Pass the main Git directory with `--workspace` and repeat `--ref-workspace` for other repositories a reviewer needs. Eligible read-only tasks can infer the current Git directory. A private transfer repository can carry tracked, uncommitted changes and, when space allows, a review patch. AgentCompass remembers the transfer repository across reconnects.
-- Use `--output` to save a report locally. Dot and Gemini Web Task collectors validate workspace replies before replacing the target file atomically. A rejected reply leaves the target untouched. Repeating a live Paseo task with a conflicting target now returns an error instead of changing the destination.
-- Quota cost distinguishes lighter and heavier tasks even when plenty of quota remains. If Codex or Pi runs out of subscription quota, a named or resumed worker can use confirmed extra credits. Automatic routing uses those credits only as a last resort, and the classifier skips exhausted subscriptions.
-- Gemini Web Task uses Neon (high) and reference schema 13. Background usage collection can refresh a reading through a temporary headless bridge. It does not stop a bridge when it cannot verify lock ownership.
-- Paseo 0.22 and later use the local owner connection. Older installations retain the previous connection method. Background workers can survive a Windows host job closing when it permits breakaway. OpenCode launches support the command-line changes in 2.5.
-- AgentCompass rechecks exclusive access before a writer starts and no longer treats error-like text in a worker's reply as a provider failure.
+- Claude Opus 5.6 and Sonnet 5.6 are in reference schema 13, for Claude and Pi accounts at their five launch efforts. Facets that no public leaderboard lists are marked as estimates.
+- Quota cost is now the task's demand level times a squared pressure adjusted for the task's relative spend. A window under its recovery line still has a price, and a nearly used-up window is held back earlier.
+- On Windows, cancelling a CLI worker ends its whole process tree, including right after launch. If the host does not let AgentCompass own that tree, the launch is recorded as failed and no worker starts.
+- A provider failure that reaches the completion watcher after a live status check saw the same error is now recorded once, so the account is held instead of chosen again.
+- The README and tray wording about the quota recovery line and the frozen calibration panel matches the new behaviour.

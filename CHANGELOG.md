@@ -2,6 +2,14 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.23 - 2026-12-22
+
+- Added Claude Opus 5.6 and Sonnet 5.6 to reference schema 13, with their launch efforts and calibrated scores. Facets no leaderboard lists are marked as estimates.
+- Price quota as demand level times task-adjusted squared pressure (`D × P`), so one formula covers a window's room, the time to its reset and the task's relative spend.
+- On Windows a CLI worker's wrapper owns its process tree before the worker starts, so cancelling right after launch ends the whole tree. A launch the host refuses to own is recorded as failed. The release check verifies process identity before ending a process, so a reused PID is left alone.
+- A failure the completion watcher reports after a live status check already saw the error is now recorded once, so the account is held.
+- The README recovery-line description matches the new formula, and the tray says the level-3 cap and facet best come from the frozen calibration panel.
+
 ## v0.7.22 - 2026-12-21
 
 - Price a task by quota window health and relative consumption. Codex and Pi can use verified extra credits when subscription quota runs out, as a last resort for automatic routing.
