@@ -2823,18 +2823,22 @@ def _receipt_agent_matches(row, receipt):
     return True
 
 
-def has_later_dispatch(row, path=None):
-    """True when another dispatch has taken over this row's bound host agent."""
+def has_later_dispatch(row, path=None, *, timeout=0.5):
+    """True when another dispatch has taken over this row's bound host agent, or when the registry cannot be read."""
     if not isinstance(row, dict) or not row.get('agent_id'):
         return False
     target = Path(path or db_path())
     if not target.exists():
         return False
     try:
-        with closing(_read_only(target, timeout=0)) as connection:
+        with closing(_read_only(target, timeout=timeout)) as connection:
             return bool(_later_dispatch_ids(connection, row))
+    except sqlite3.OperationalError as exc:
+        if 'no such table' in str(exc):
+            return False
+        return True
     except (OSError, sqlite3.Error):
-        return False
+        return True
 
 
 def admits_provider_failure(row, terminal, *, receipt=None, superseded=False):

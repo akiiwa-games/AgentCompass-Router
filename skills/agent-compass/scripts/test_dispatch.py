@@ -5537,6 +5537,85 @@ class ProviderRetryTests(unittest.TestCase):
         self.assertEqual(self.asked, [])
         self.assertEqual(provider_retry.active(now=at), {})
 
+    def test_has_later_dispatch_fails_closed_under_sqlite_lock_contention(self):
+        """Rule: when the registry SQLite file is locked by an exclusive writer, has_later_dispatch must fail closed
+        (True) rather than returning False and letting a superseded dispatch backfill a provider failure."""
+        import sqlite3
+        import provider_retry
+        notifications = self.root / 'paseo-notifications'
+        notifications.mkdir(exist_ok=True)
+        at = self.now + timedelta(seconds=15)
+        terminal = {'reason': 'error', 'status': 'error', 'attentionReason': 'error', 'at': at.isoformat(),
+                    'failure_code': 'provider_turn_failed', 'provider_message': self.V2_MESSAGE}
+
+        row_a = self.launched('lock-superseded')
+        registry.observe(row_a['dispatch_id'], self.snapshot(row_a, id='agent-lock'), now=self.now)
+        registry.observe(row_a['dispatch_id'],
+                         self.snapshot(row_a, id='agent-lock', status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=16))
+        next_task = {**self.task, 'task_id': 'lock-superseded-next'}
+        next_dec = self.issue(task=next_task)
+        next_row = registry.prepare(next_dec['decision_id'], next_task, self.launch, self.usage,
+                                    accounts=self.accounts, now=self.now + timedelta(seconds=18),
+                                    resume_agent_id='agent-lock')
+        registry.claim(next_row['request'], now=self.now + timedelta(seconds=18))
+        settled_a = registry.inspect(row_a['dispatch_id'])
+        (notifications / f"{row_a['dispatch_id']}.json").write_text(json.dumps({
+            'dispatch_id': row_a['dispatch_id'], 'agent_id': 'agent-lock',
+            'bound_agent': {'id': 'agent-lock', 'at': self.now.isoformat()},
+            'terminal': terminal,
+        }), encoding='utf-8')
+
+        lock_conn = sqlite3.connect(registry.db_path(), isolation_level=None)
+        try:
+            lock_conn.execute('BEGIN EXCLUSIVE')
+            self.assertTrue(registry.has_later_dispatch(settled_a))
+            with patch.object(registry, 'inspect', return_value=settled_a):
+                self.assertEqual(provider_retry.ingest(notifications=notifications, accounts=self.accounts), [])
+                self.assertIsNone(registry.classify_provider_failure(row_a['dispatch_id'], terminal))
+        finally:
+            lock_conn.rollback()
+            lock_conn.close()
+        self.assertEqual(self.asked, [])
+        self.assertEqual(provider_retry.active(now=at), {})
+
+    def test_resumed_at_blocks_late_terminal_when_no_pending_fallback_exists(self):
+        """Rule: when a failed live-observe dispatch with no pending fallback is resumed by a new turn, its last failed
+        event still carries HOST_ERROR_KIND, so resumed_at alone must block late failure backfill."""
+        import provider_retry
+        notifications = self.root / 'paseo-notifications'
+        notifications.mkdir(exist_ok=True)
+        at = self.now + timedelta(seconds=15)
+        terminal = {'reason': 'error', 'status': 'error', 'attentionReason': 'error', 'at': at.isoformat(),
+                    'failure_code': 'provider_turn_failed', 'provider_message': self.V2_MESSAGE}
+
+        row = self.launched('resumed-no-pending-fallback')
+        registry.observe(row['dispatch_id'], self.snapshot(row, id='agent-resumed-clean'), now=self.now)
+        registry.observe(row['dispatch_id'],
+                         self.snapshot(row, id='agent-resumed-clean', status='error', updatedAt=at.isoformat()),
+                         now=self.now + timedelta(seconds=16))
+        with registry.transaction() as conn:
+            stored = registry.get(conn, 'dispatches', row['dispatch_id'])
+            stored['fallback'] = {'state': 'final', 'outcome': {'result': 'exhausted', 'next_action': 'done'}}
+            registry.save(conn, stored)
+        registry.observe(row['dispatch_id'],
+                         self.snapshot(row, id='agent-resumed-clean', status='running',
+                                       updatedAt=(self.now + timedelta(seconds=18)).isoformat()),
+                         now=self.now + timedelta(seconds=20))
+        after_resume = registry.inspect(row['dispatch_id'])
+        self.assertTrue(after_resume.get('resumed_at'))
+        last_failed = next(e for e in reversed(after_resume['events']) if e.get('state') == 'failed')
+        self.assertEqual(last_failed.get('kind'), registry.HOST_ERROR_KIND)
+        (notifications / f"{row['dispatch_id']}.json").write_text(json.dumps({
+            'dispatch_id': row['dispatch_id'], 'agent_id': 'agent-resumed-clean',
+            'bound_agent': {'id': 'agent-resumed-clean', 'at': self.now.isoformat()},
+            'terminal': terminal,
+        }), encoding='utf-8')
+        registry.finalize_dispatch(row['dispatch_id'], now=self.now + timedelta(seconds=21))
+        self.assertEqual(provider_retry.ingest(notifications=notifications, accounts=self.accounts), [])
+        self.assertEqual(self.asked, [])
+        self.assertEqual(provider_retry.active(now=at), {})
+
 
 class LiveModelCheckTests(unittest.TestCase):
     """2026-11-10: `roll` picked `argon_high` (`antigravity-resilient/gemini-4-argon-high`) when Antigravity offered only
