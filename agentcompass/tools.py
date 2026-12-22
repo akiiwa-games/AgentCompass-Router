@@ -11,11 +11,6 @@ HINTS = {
         "feature": "Dot2API and Muse2API (install and run their Python tools)",
         "install": "Install uv from https://docs.astral.sh/uv/ and put it on PATH.",
     },
-    "bun.exe": {
-        "tool": "bun",
-        "feature": "the ChatGPT Web bridge (build and run its launcher)",
-        "install": "Install Bun from https://bun.sh and put it on PATH, or place bun.exe at tools/bun/bun.exe in a checkout.",
-    },
     "cloudflared.exe": {
         "tool": "cloudflared",
         "feature": "the Dot2API public quick tunnel",
@@ -36,7 +31,6 @@ def known_locations(name: str) -> list[Path]:
     program_files_x86 = Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)"))
     return {
         "uv.exe": [home / ".local/bin/uv.exe"],
-        "bun.exe": [home / ".bun/bin/bun.exe"],
         "cloudflared.exe": [program_files_x86 / "cloudflared/cloudflared.exe", program_files / "cloudflared/cloudflared.exe"],
         "node.exe": [program_files / "nodejs/node.exe"],
     }.get(name, [])

@@ -1164,7 +1164,7 @@ def evaluate_bundle(bundle, task, ctx):
         else:
             exclude(FAST_WAIT_REFUSAL)
     # The probe is asked only when its answer can show: the candidate is open, or held only by reasons a reader sets
-    # aside (the worker choice: second_opinion.route; the user's local settings: local_settings, roll.none_next).
+    # aside (the worker choice or the user's local settings: local_settings, roll.none_next).
     if deferred_workspace and all(r in WORKER_CHOICE or r in setting_reasons for r in result['excluded']):
         check_workspace()
     if not result['excluded'] and not result.get('_five_fast_candidate') and 'fast_not_offered' not in result:

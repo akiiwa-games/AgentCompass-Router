@@ -1082,7 +1082,7 @@ def _retire_links_to_nothing() -> None:
             if _within_home(link):
                 _uninstall_one_junction(link, entry)
         except failures as exc:
-            report(f"[skills] {link} could not be retired ({exc}); left as is")
+            report(f"[skills] {link} could not be removed ({exc}); left as is")
             continue
         if not DRY_RUN:
             MANIFEST["junctions"].pop(key, None)

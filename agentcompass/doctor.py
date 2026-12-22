@@ -144,7 +144,6 @@ def _tool_lines(checkout: Path | None) -> list[str]:
         lines = []
         for label, fn in (
             ("uv", runtime_paths.uv_path),
-            ("bun", runtime_paths.bun_path),
             ("cloudflared", runtime_paths.cloudflared_path),
             ("node", runtime_paths.node_path),
         ):

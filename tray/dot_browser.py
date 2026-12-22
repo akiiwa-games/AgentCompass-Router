@@ -7,9 +7,12 @@ independent of the user's daily browser and with no Electron bridge or cookie mi
   and ensures a `https://chatgpt.com` tab exists so `dot_plugin.mjs` can drive it over CDP.
 - One-time sign-in (`open_login()`) launches (or raises) a visible Chrome window on the same profile so the
   user can sign in to ChatGPT once; subsequent reconnects reuse that persistent profile unattended.
+- Shutdown uses `dot_plugin.mjs close` over Node's built-in WebSocket (zero third-party Python dependencies),
+  with process-tree termination fallback for instances we launched.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 import subprocess
@@ -19,6 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,14 +30,34 @@ if str(ROOT) not in sys.path:
     sys.path.append(str(ROOT))
 
 import gateways
+import owned_process
 import runtime_paths
 from agentcompass import ports
 from i18n import translate as _tr
 
 CREATE_NO_WINDOW = 0x08000000
 CHATGPT_URL = "https://chatgpt.com/"
+SCRIPT = Path(__file__).resolve().parent / "dot_plugin.mjs"
 _LOCK = threading.RLock()
-_BACKGROUND_PIDS: set[int] = set()
+
+
+class LoginWindowActiveError(RuntimeError):
+    """Raised when background reconnect is blocked by an open visible login window."""
+
+
+@dataclass
+class BrowserInstance:
+    """Ownership record for a Chrome instance launched (or claimed for login) on a CDP port."""
+
+    token: str
+    port: int
+    endpoint: str
+    mode: str  # "background" | "login"
+    pid: int | None = None
+    proc: subprocess.Popen | None = None
+
+
+_ACTIVE: dict[int, BrowserInstance] = {}
 
 
 def port() -> int:
@@ -42,6 +66,11 @@ def port() -> int:
 
 def endpoint(cdp_port: int | None = None) -> str:
     return f"http://127.0.0.1:{port() if cdp_port is None else int(cdp_port)}"
+
+
+def _port_from_endpoint(cdp: str) -> int:
+    parsed = urllib.parse.urlparse(cdp)
+    return parsed.port if parsed.port is not None else port()
 
 
 def profile_dir() -> Path:
@@ -105,35 +134,111 @@ def _has_chatgpt_tab(cdp: str) -> bool:
     )
 
 
-def _cdp_command(cdp: str, method: str, params: dict | None = None) -> dict:
-    from websockets.sync.client import connect
+def _terminate_process(proc: subprocess.Popen | None, pid: int | None = None) -> None:
+    """Force-terminate a Chrome process we started, including its process tree on Windows."""
+    target_pid = proc.pid if (proc is not None and getattr(proc, "pid", None)) else pid
+    if proc is not None:
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+        except OSError:
+            pass
+    if os.name == "nt" and target_pid:
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(target_pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                creationflags=CREATE_NO_WINDOW,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
-    version = _get(f"{cdp}/json/version")
-    if not isinstance(version, dict) or not version.get("webSocketDebuggerUrl"):
-        raise RuntimeError(_tr("Dot 浏览器未在运行"))
-    with connect(version["webSocketDebuggerUrl"], max_size=None, open_timeout=5) as sock:
-        sock.send(json.dumps({"id": 1, "method": method, "params": params or {}}))
-        while True:
-            message = json.loads(sock.recv(timeout=10))
-            if message.get("id") == 1:
-                if "error" in message:
-                    raise RuntimeError(f"CDP {method}: {message['error'].get('message')}")
-                return message.get("result", {})
 
-
-def close(cdp: str | None = None, wait: float = 5.0) -> bool:
-    """Gracefully close the dedicated Chrome via CDP Browser.close."""
-    base = endpoint() if cdp is None else cdp
-    if not running(base):
+def _cdp_close_via_node(cdp: str) -> bool:
+    """Send CDP Browser.close through Node's built-in WebSocket via `dot_plugin.mjs close`."""
+    try:
+        node = str(runtime_paths.node_path())
+        argv, env = owned_process.direct([node, str(SCRIPT), cdp, "close"])
+        done = subprocess.run(
+            argv,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+            check=False,
+        )
+    except (runtime_paths.ToolMissing, owned_process.OwnedProcessError, subprocess.TimeoutExpired, OSError):
+        return False
+    lines = [line for line in (done.stdout or "").splitlines() if line.startswith("{")]
+    if not lines:
         return False
     try:
-        _cdp_command(base, "Browser.close")
-    except Exception:
+        return bool(json.loads(lines[-1]).get("ok"))
+    except ValueError:
         return False
-    deadline = time.monotonic() + wait
-    while time.monotonic() < deadline and running(base):
-        time.sleep(0.2)
-    return not running(base)
+
+
+def login_window_open(cdp_port: int | None = None) -> bool:
+    """True while a user-initiated visible login window is active on the dedicated port."""
+    with _LOCK:
+        target_port = port() if cdp_port is None else int(cdp_port)
+        current = _ACTIVE.get(target_port)
+        if current is None or current.mode != "login":
+            return False
+        if not running(current.endpoint):
+            _ACTIVE.pop(target_port, None)
+            return False
+        return True
+
+
+def close(cdp: str | None = None, wait: float = 5.0, *, owner: BrowserInstance | None = None) -> bool:
+    """Close the dedicated Chrome via CDP Browser.close (Node), falling back to terminating our owned process.
+
+    When ``owner`` is supplied, only closes if that exact instance still owns the port; if a visible
+    login window has since replaced a background instance, refuses to touch it and returns ``False``.
+    """
+    with _LOCK:
+        base = endpoint() if cdp is None else cdp
+        target_port = _port_from_endpoint(base)
+        current = _ACTIVE.get(target_port)
+        if owner is not None and (current is None or current.token != owner.token):
+            return False
+        if not running(base):
+            if current is not None and (owner is None or current.token == owner.token):
+                _ACTIVE.pop(target_port, None)
+            return False
+
+        if _cdp_close_via_node(base):
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline and running(base):
+                time.sleep(0.2)
+
+        if running(base):
+            target = owner if owner is not None else current
+            if target is not None and (target.proc is not None or target.pid is not None):
+                _terminate_process(target.proc, target.pid)
+                deadline = time.monotonic() + min(wait, 3.0)
+                while time.monotonic() < deadline and running(base):
+                    time.sleep(0.2)
+
+        closed = not running(base)
+        if closed and current is not None and (owner is None or current.token == owner.token):
+            _ACTIVE.pop(target_port, None)
+        return closed
 
 
 def _launch_args(chrome: Path, cdp_port: int, profile: Path, url: str, *, background: bool) -> list[str]:
@@ -158,19 +263,26 @@ def ensure_running(
     timeout: float = 20.0,
     cdp_port: int | None = None,
     profile: Path | None = None,
-) -> tuple[str, bool]:
+    allow_login_reuse: bool = False,
+) -> tuple[str, BrowserInstance | None]:
     """Ensure the dedicated Chrome + CDP is up with a ChatGPT tab.
 
-    Returns ``(cdp_endpoint, started_by_us)``. Raises ``FileNotFoundError`` if Chrome is missing
-    or ``RuntimeError`` if the debugging port does not respond in time.
+    Returns ``(cdp_endpoint, owner)`` where ``owner`` is a ``BrowserInstance`` when this call
+    started Chrome and ``None`` when an existing session was reused. Raises ``LoginWindowActiveError``
+    if ``background=True`` and a visible login window is active (unless ``allow_login_reuse=True``),
+    ``FileNotFoundError`` if Chrome is missing, or ``RuntimeError`` (after terminating the launched
+    Chrome process) if the debugging port does not respond in time.
     """
     with _LOCK:
         target_port = port() if cdp_port is None else int(cdp_port)
         cdp = endpoint(target_port)
+        if background and not allow_login_reuse and login_window_open(target_port):
+            raise LoginWindowActiveError(_tr("Dot 登录窗口正在打开中，请先完成登录并关闭窗口后再重连"))
         if running(cdp):
             if url.startswith("https://chatgpt.com") and not _has_chatgpt_tab(cdp):
                 _open_tab(cdp, url)
-            return cdp, False
+            return cdp, None
+        _ACTIVE.pop(target_port, None)
         chrome = chrome_executable()
         if chrome is None:
             raise FileNotFoundError(_tr("找不到 Chrome，无法启动 Dot 专用浏览器"))
@@ -184,16 +296,24 @@ def ensure_running(
             creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
             close_fds=True,
         )
-        if background and proc.pid:
-            _BACKGROUND_PIDS.add(proc.pid)
         deadline = time.monotonic() + timeout
         while not running(cdp):
             if time.monotonic() >= deadline:
+                _terminate_process(proc, proc.pid)
                 raise RuntimeError(_tr("Dot 专用浏览器没有启动（调试端口无响应）"))
             time.sleep(0.3)
+        instance = BrowserInstance(
+            token=uuid.uuid4().hex,
+            port=target_port,
+            endpoint=cdp,
+            mode="background" if background else "login",
+            pid=proc.pid,
+            proc=proc,
+        )
+        _ACTIVE[target_port] = instance
         if url.startswith("https://chatgpt.com") and not _has_chatgpt_tab(cdp):
             _open_tab(cdp, url)
-        return cdp, True
+        return cdp, instance
 
 
 def open_login(url: str = CHATGPT_URL, *, cdp_port: int | None = None, profile: Path | None = None) -> str:
@@ -201,19 +321,31 @@ def open_login(url: str = CHATGPT_URL, *, cdp_port: int | None = None, profile: 
     with _LOCK:
         target_port = port() if cdp_port is None else int(cdp_port)
         cdp = endpoint(target_port)
+        current = _ACTIVE.get(target_port)
         if running(cdp):
-            if _BACKGROUND_PIDS:
-                close(cdp)
-                _BACKGROUND_PIDS.clear()
+            if current is not None and current.mode == "background":
+                close(cdp, owner=current)
             else:
+                if current is None:
+                    _ACTIVE[target_port] = BrowserInstance(
+                        token=uuid.uuid4().hex,
+                        port=target_port,
+                        endpoint=cdp,
+                        mode="login",
+                    )
                 _open_tab(cdp, url)
                 return _tr("已在 Dot 专用浏览器打开 ChatGPT 页面")
+        else:
+            _ACTIVE.pop(target_port, None)
         ensure_running(url, background=False, cdp_port=target_port, profile=profile)
         return _tr("已打开 Dot 专用浏览器，请在里面登录 ChatGPT（登录一次后即可自动重连）")
 
 
-def status(cdp_port: int | None = None, profile: Path | None = None) -> dict:
-    """Read-only status summary for tray UI and diagnostics."""
+def status(cdp_port: int | None = None, profile: Path | None = None, *, probe_running: bool = True) -> dict:
+    """Read-only status summary for tray UI and diagnostics.
+
+    Pass ``probe_running=False`` on the UI thread to avoid a synchronous loopback port probe.
+    """
     target_port = port() if cdp_port is None else int(cdp_port)
     cdp = endpoint(target_port)
     chrome = chrome_executable()
@@ -223,6 +355,6 @@ def status(cdp_port: int | None = None, profile: Path | None = None) -> dict:
         "chrome_path": str(chrome) if chrome is not None else "",
         "profile_dir": str(target_profile),
         "profile_ready": profile_initialized(target_profile),
-        "running": running(cdp),
+        "running": running(cdp) if probe_running else False,
         "endpoint": cdp,
     }

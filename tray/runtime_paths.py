@@ -1,6 +1,6 @@
 """Resolve host executables without usernames or a fixed Python minor version.
 
-A missing bun, cloudflared, or node raises ToolMissing (a FileNotFoundError) whose
+A missing uv, cloudflared, or node raises ToolMissing (a FileNotFoundError) whose
 message names the feature and how to install it. Callers that start the tray catch
 it and leave that feature off.
 """
@@ -82,14 +82,6 @@ def uv_path() -> Path:
         user_scripts / 'uv.exe', Path.home() / '.local/bin/uv.exe',
         ROOT / 'tools/uv/uv.exe',
     ))
-
-
-def bun_path() -> Path:
-    """Workspace copy first, so a dev checkout keeps using tools/bun/bun.exe."""
-    return executable('bun.exe', 'AGENTCOMPASS_BUN', (
-        ROOT / 'tools/bun/bun.exe',
-        Path.home() / '.bun/bin/bun.exe',
-    ), prefer_candidates=True)
 
 
 def cloudflared_path() -> Path:

@@ -182,18 +182,17 @@ whose page also reads "ULTRA"); otherwise it is declared unmeasured (`capacity_u
 same Antigravity track on Ultra 5x, where only the Gemini bundles are routed automatically, and the Gemini app on Pro). Antigravity and Grok have no default plan: when their subscription tier cannot be read or is
 not in `plan-templates.json`, the account enters Mode B (`capacity_unknown` with `plan_unknown_reason`, surfaced in routing
 notes and on the tray quota card). An unrecognized Claude or Codex plan is priced at that family's smallest paid plan with a
-warning (`plan_unknown`, `plan_priced_as`). Unknown quota is distinct from unlimited access. Intrinsically unmetered services (Dot, the
-ChatGPT Pro web bridge) are marked so in the template; observed
+warning (`plan_unknown`, `plan_priced_as`). Unknown quota is distinct from unlimited access. Intrinsically unmetered services (Dot) are marked so in the template; observed
 telemetry retains its source and freshness. An optional account `cadence` (`window_seconds`, `limit`) is a pace declared
 for automatic routing: at most `limit` dispatches on the account per `window_seconds`, counted from this machine's
 launches. It proves nothing about the vendor's remaining quota, and a route the user names reaches past it (**Pins**,
 the switches of automatic routing). A dispatch counts once, from its launch until the window has passed over that moment, whoever chose the route and whether
-or not it has ended (`quota_pools.cadence_dispatches`). The launches are the rows of `dispatch.sqlite3` and the ChatGPT Web consultation client's submissions
-(`dispatch_registry.launch_record`: `launched_at`, unless the host refused the create or the ChatGPT Web bridge's own record of that consultation (`state.json` in its `--out` folder) says nothing was sent: `prepared`, `ui_preflight_failed`, `ui_surface_busy` or `not_sent`, read by `consult_not_sent`; a reservation still holding its
+or not it has ended (`quota_pools.cadence_dispatches`). The launches are the rows of `dispatch.sqlite3`
+(`dispatch_registry.launch_record`: `launched_at`, unless the host refused the create; a reservation still holding its
 lease counts from its creation). A CLI, Herdr or native-handover claim (`native_tool` + `launch_fields` for a route the caller's own host tool can express) holds the workspace before its worker starts and carries
 `launched_at` only once the worker started (`dispatch_registry.host_claim_launched`, or `claim_native_handovers` when the spawn gate consumes `roll`'s one-use `native` hand-over; a Herdr send whose outcome is unknown
 counts). A `--resume` turn is a row of its own and counts, as each turn is a request the vendor counts. A `record` row
-stands for its launch only when the registry holds no dispatch of its decision (a named route launched outside `roll`, which is also the only ledger row the spawn gate accepts for a native worker launch; a `plan` row authorizes only Paseo schedule creation/re-targeting). ChatGPT Web's consultation is recorded as launched when `roll` hands over its `next_argv`, a seat reserved until the client submits, for at most the client's time to send (`dispatch_registry.CONSULT_SEND_SECONDS`, 15 minutes): a handed-over command nobody runs holds no seat after that. The consultation client counts every prompt it submits, whichever entry ran it: before sending it appends a `submitted` line to `submissions.jsonl` in the bridge home (the one folder `env_vars.consult_home_setting` names for the client and the router; it sends nothing when it cannot write), and a `not_sent` line when the bridge then says nothing was sent. A `submitted` line without a `not_sent` line is the seat, from its own time: `dispatch_registry.consult_submitted` reads them (a line it cannot decode costs that line only), the registry row that stores the same folder (`consult_out`) counts at that time whatever its `state.json` says, a `record` row of the same named route before it adds no seat (`quota_pools.cadence_dispatches`), and a prompt no row stands for counts on every account with a bundle on that route (`consult_submissions`). Automatic routing on every account that declares a cadence is held to it, by the plan, the re-plan
+stands for its launch only when the registry holds no dispatch of its decision (a named route launched outside `roll`, which is also the only ledger row the spawn gate accepts for a native worker launch; a `plan` row authorizes only Paseo schedule creation/re-targeting). Automatic routing on every account that declares a cadence is held to it, by the plan, the re-plan
 in `dispatch_registry.prepare` (which reads the ledger as the plan does, without the decision it prepares) and the
 ledger's `advisor_cadence` alert (at `limit` or more), all from this one count: with no seat free the account waits until
 enough dispatches have left the window for one seat, deferred on the window `cadence` (`available_in_hours`, `waiting_on: "cadence"`,
@@ -201,8 +200,7 @@ with the freed count and wait in the candidate's notes). The cadence is a rollin
 window after its launch, so while a seat is free nothing of the allowance expires (the window is priced with a full
 period to its reset), and what comes back after a wait is `limit` less the dispatches still inside the window then. It is
 priced in the quota economy only on an unmetered account, where it is the whole quota; beside an account's quota windows
-it is a gate, and those windows price the task. Known limits: a ChatGPT Web consult has no `prepare`, so two rolls that
-both plan with one seat left before either hands over can both take it. A host claim whose `roll` died between the
+it is a gate, and those windows price the task. Known limits: a host claim whose `roll` died between the
 claim and the start stops counting when its 300 s lease ends, and a late `host_claim_launched` on it revives the row.
 A local `capability_policy.remote_reroute_guard.enabled` may retain a remote adapter's
 reroute policy; the public catalogue does not enable a remote-first loop.

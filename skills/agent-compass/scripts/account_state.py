@@ -8,8 +8,8 @@
                  running (SURFACE_DOWN, a web bridge that starts only for a run): the last reading stands, a window
                  before its reset holding what it showed and one past it read as renewed (quota_pools.renewed_after_reset).
 `auth_failed`    the provider refused the credentials (401/403): excluded at once.
-`surface_failing` a web surface (ChatGPT Web) could not select and verify its model on the last try: excluded at once,
-                 until the bridge version changes or the hold lapses (provider_inventory.consult_blocker).
+`surface_failing` a web surface could not select and verify its model on the last try: excluded at once,
+                 until the hold lapses.
 
 A good reading returns the account to `ready`; nobody has to clear anything. Only provider and collector facts decide
 a state, never task text. A launch's subscription error is latched in <state dir>/plan-inactive.json until a good

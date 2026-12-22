@@ -237,9 +237,6 @@ def act(icon: pystray.Icon, work) -> None:
     threading.Thread(target=runner, daemon=not is_update_job).start()
 
 
-RECONNECTING = threading.Lock()
-
-
 FAILING: dict[str, str] = {}    # watcher step -> the failure already logged for it
 
 
@@ -268,13 +265,13 @@ def say(icon: pystray.Icon, name: str, step) -> None:
 
 def reconnect_dot(icon: pystray.Icon) -> None:
     """Give the Dot the new tunnel address when it changed; takes a minute or two, so it runs off the watcher thread."""
-    if not RECONNECTING.acquire(blocking=False):
+    if not dot_reconnect.RECONNECTING.acquire(blocking=False):
         return
     try:
         say(icon, "tunnel", services.repair_tunnel)
         say(icon, "reconnect", dot_reconnect.reconnect)
     finally:
-        RECONNECTING.release()
+        dot_reconnect.RECONNECTING.release()
 
 
 def watch(icon: pystray.Icon) -> None:

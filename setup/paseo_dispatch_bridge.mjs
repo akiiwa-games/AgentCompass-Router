@@ -1078,9 +1078,9 @@ export async function notifyEnd(client, input, now = Date.now()) {
   return {ok: true, sent: true, ...id, ...(result.outcome === 'resent' ? {outcome: 'resent'} : {})};
 }
 
-// One message to a parent that is not about a dispatch of its own (a read-only review's second opinion,
-// second_opinion.py): sent once under the caller's id, which Paseo records it by. When Paseo answers that the outcome of
-// that id is unknown, the parent's timeline says whether it arrived; it is never sent under another id.
+// One message to a parent that is not about a dispatch of its own: sent once under the caller's id, which Paseo
+// records it by. When Paseo answers that the outcome of that id is unknown, the parent's timeline says whether it
+// arrived; it is never sent under another id.
 export async function sendNotice(client, input, now = Date.now()) {
   if (typeof input.parent_id !== 'string' || !input.parent_id.trim() || input.parent_id === 'top-level'
       || typeof input.text !== 'string' || !input.text || typeof input.message_id !== 'string'

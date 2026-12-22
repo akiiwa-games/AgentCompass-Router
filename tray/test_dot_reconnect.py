@@ -82,6 +82,10 @@ class NodeResolutionTests(unittest.TestCase):
 
 
 class DotBrowserUnitTests(unittest.TestCase):
+    def setUp(self):
+        dot_browser._ACTIVE.clear()
+        self.addCleanup(dot_browser._ACTIVE.clear)
+
     def test_profile_dir_env_override_and_status(self):
         with tempfile.TemporaryDirectory() as directory:
             prof = Path(directory) / "dot-profile"
@@ -95,6 +99,94 @@ class DotBrowserUnitTests(unittest.TestCase):
                 (prof / "Default").mkdir(parents=True)
                 self.assertTrue(dot_browser.profile_initialized(prof))
 
+    def test_status_probe_running_false_never_probes_loopback_port(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prof = Path(directory) / "dot-profile"
+            with mock.patch.object(dot_browser, "running", side_effect=AssertionError("must not probe port")), \
+                    mock.patch.object(dot_browser, "chrome_executable", return_value=Path(directory) / "chrome.exe"):
+                st = dot_browser.status(cdp_port=17852, profile=prof, probe_running=False)
+        self.assertFalse(st["running"])
+        self.assertTrue(st["chrome_found"])
+
+    def test_ensure_running_timeout_terminates_launched_chrome(self):
+        fake_proc = mock.Mock(pid=4242)
+        fake_proc.poll.return_value = None
+        with tempfile.TemporaryDirectory() as directory:
+            chrome = Path(directory) / "chrome.exe"
+            chrome.write_text("", encoding="utf-8")
+            with mock.patch.object(dot_browser, "chrome_executable", return_value=chrome), \
+                    mock.patch.object(dot_browser, "running", return_value=False), \
+                    mock.patch.object(dot_browser.subprocess, "Popen", return_value=fake_proc), \
+                    mock.patch.object(dot_browser, "_terminate_process") as term_mock:
+                with self.assertRaises(RuntimeError):
+                    dot_browser.ensure_running(background=True, timeout=0.0, cdp_port=17991, profile=Path(directory) / "p")
+            term_mock.assert_called_once_with(fake_proc, 4242)
+            self.assertNotIn(17991, dot_browser._ACTIVE)
+
+    def test_close_respects_owner_and_never_closes_visible_login_window(self):
+        fake_bg = mock.Mock(pid=1001)
+        fake_login = mock.Mock(pid=1002)
+        is_up = [False]
+        with tempfile.TemporaryDirectory() as directory:
+            chrome = Path(directory) / "chrome.exe"
+            chrome.write_text("", encoding="utf-8")
+            launched = iter([fake_bg, fake_login])
+
+            def fake_popen(*args, **kwargs):
+                is_up[0] = True
+                return next(launched)
+
+            def fake_cdp_close(cdp):
+                is_up[0] = False
+                return True
+
+            with mock.patch.object(dot_browser, "chrome_executable", return_value=chrome), \
+                    mock.patch.object(dot_browser, "running", side_effect=lambda cdp=None: is_up[0]), \
+                    mock.patch.object(dot_browser, "_has_chatgpt_tab", return_value=True), \
+                    mock.patch.object(dot_browser, "_open_tab", return_value=True) as open_tab, \
+                    mock.patch.object(dot_browser.subprocess, "Popen", side_effect=fake_popen), \
+                    mock.patch.object(dot_browser, "_cdp_close_via_node", side_effect=fake_cdp_close) as cdp_close:
+                cdp, bg_owner = dot_browser.ensure_running(background=True, cdp_port=17992, profile=Path(directory) / "p")
+                self.assertIsNotNone(bg_owner)
+                # User clicks "登录 ChatGPT" while background reconnect is in flight:
+                # background instance is closed and replaced by a visible login window.
+                dot_browser.open_login(cdp_port=17992, profile=Path(directory) / "p")
+                self.assertEqual(cdp_close.call_count, 1)
+                self.assertTrue(dot_browser.login_window_open(17992))
+
+                # Background reconnect's finally block tries to close using its stale bg_owner:
+                # MUST refuse and leave the visible login window running!
+                self.assertFalse(dot_browser.close(cdp, owner=bg_owner))
+                self.assertEqual(cdp_close.call_count, 1)
+                self.assertTrue(is_up[0])
+                self.assertTrue(dot_browser.login_window_open(17992))
+
+                # Second click on "登录 ChatGPT" while login window is already open:
+                # MUST NOT close/reopen it, only open/reuse a tab.
+                dot_browser.open_login(cdp_port=17992, profile=Path(directory) / "p")
+                self.assertEqual(cdp_close.call_count, 1)
+                open_tab.assert_called()
+
+    def test_close_falls_back_to_terminate_when_node_cdp_close_fails(self):
+        fake_proc = mock.Mock(pid=2020)
+        is_up = [True]
+
+        def kill_side_effect(proc, pid):
+            is_up[0] = False
+
+        inst = dot_browser.BrowserInstance(
+            token="tok-1", port=17993, endpoint="http://127.0.0.1:17993",
+            mode="background", pid=2020, proc=fake_proc,
+        )
+        dot_browser._ACTIVE[17993] = inst
+        with mock.patch.object(dot_browser, "running", side_effect=lambda cdp=None: is_up[0]), \
+                mock.patch.object(dot_browser, "_cdp_close_via_node", return_value=False), \
+                mock.patch.object(dot_browser, "_terminate_process", side_effect=kill_side_effect) as term_mock:
+            closed = dot_browser.close("http://127.0.0.1:17993", wait=0.1, owner=inst)
+        self.assertTrue(closed)
+        term_mock.assert_called_once_with(fake_proc, 2020)
+        self.assertNotIn(17993, dot_browser._ACTIVE)
+
 
 class ReconnectTests(unittest.TestCase):
     def setUp(self):
@@ -106,7 +198,8 @@ class ReconnectTests(unittest.TestCase):
             mock.patch.object(dr, "published", return_value=(BASE, MCP)),
             mock.patch.object(dr.dot_browser, "running", return_value=True),
             mock.patch.object(dr.dot_browser, "profile_initialized", return_value=True),
-            mock.patch.object(dr.dot_browser, "ensure_running", return_value=("http://127.0.0.1:17852", False)),
+            mock.patch.object(dr.dot_browser, "login_window_open", return_value=False),
+            mock.patch.object(dr.dot_browser, "ensure_running", return_value=("http://127.0.0.1:17852", None)),
             mock.patch.object(dr.dot_browser, "close", return_value=True),
             mock.patch.object(dr.services, "dot_ready", return_value=True),
             mock.patch.object(dr.services, "tunnel_pids", return_value=[5]),
@@ -119,6 +212,8 @@ class ReconnectTests(unittest.TestCase):
 
     def node(self, results):
         def run(endpoint, *arguments):
+            if arguments[0] == "probe" and "probe" not in results:
+                return {"ok": True, "chatgpt": True, "signedIn": True}
             self.calls.append(arguments)
             return results[arguments[0]]
         return mock.patch.object(dr, "run_node", side_effect=run)
@@ -129,12 +224,55 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual([c[0] for c in self.calls], ["register", "wake"])
         self.assertEqual(dr.load_state()["host"], dr.HOST)
 
-    def test_started_background_browser_is_closed_after_reconnect(self):
-        with mock.patch.object(dr.dot_browser, "ensure_running", return_value=("http://127.0.0.1:17852", True)), \
+    def test_started_background_browser_is_closed_with_its_owner_after_reconnect(self):
+        owner = dot_browser.BrowserInstance(token="bg-1", port=17852, endpoint="http://127.0.0.1:17852", mode="background")
+        with mock.patch.object(dr.dot_browser, "ensure_running", return_value=("http://127.0.0.1:17852", owner)), \
                 mock.patch.object(dr.dot_browser, "close") as close_mock, \
                 self.node({"register": {"ok": True}, "wake": {"ok": True}}):
             dr.reconnect(NOW)
-        close_mock.assert_called_once_with("http://127.0.0.1:17852")
+        close_mock.assert_called_once_with("http://127.0.0.1:17852", owner=owner)
+
+    def test_login_window_open_blocks_background_reconnect_without_backoff_or_navigation(self):
+        dr.save_state({"url": "https://old", "name": "old"})
+        with mock.patch.object(dr.dot_browser, "login_window_open", return_value=True), \
+                mock.patch.object(dr.dot_browser, "ensure_running", side_effect=AssertionError("must not hijack login")), \
+                self.node({}):
+            detail = dr.reconnect_detailed(NOW, manual=False)
+        self.assertEqual(detail["status"], "blocked")
+        self.assertEqual(detail["reason"], "login_window_open")
+        self.assertNotIn("failed_at", dr.load_state())
+        self.assertEqual(self.calls, [])
+
+    def test_unsigned_in_profile_is_blocked_without_entering_retry_backoff(self):
+        dr.save_state({"url": "https://old", "name": "old"})
+        with self.node({"probe": {"ok": True, "chatgpt": True, "signedIn": False}}):
+            detail = dr.reconnect_detailed(NOW, manual=False)
+        self.assertEqual(detail["status"], "blocked")
+        self.assertEqual(detail["reason"], "not_signed_in")
+        self.assertEqual([c[0] for c in self.calls], ["probe"])
+        self.assertNotIn("failed_at", dr.load_state())
+
+    def test_manual_and_background_reconnect_share_mutex_lock(self):
+        import threading
+        entered = threading.Event()
+        release = threading.Event()
+        results = {}
+
+        def slow_probe(endpoint, *arguments):
+            entered.set()
+            release.wait(timeout=5)
+            return {"ok": True, "chatgpt": True, "signedIn": False}
+
+        with mock.patch.object(dr, "run_node", side_effect=slow_probe):
+            t = threading.Thread(target=lambda: results.__setitem__("bg", dr.reconnect_detailed(NOW, manual=False)))
+            t.start()
+            self.assertTrue(entered.wait(timeout=5))
+            manual_res = dr.reconnect_detailed(NOW, manual=True)
+            release.set()
+            t.join(timeout=5)
+        self.assertEqual(manual_res["status"], "blocked")
+        self.assertEqual(manual_res["reason"], "already_reconnecting")
+        self.assertIn("正在进行中", manual_res["message"])
 
     def test_manual_reconnect_distinguishes_blocked_preconditions_from_up_to_date(self):
         dr.save_state({"url": "https://old", "name": "old"})
@@ -289,6 +427,8 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(dr.load_state()["transfer_repo"], "owner/bom-repo")
 
         def update_extra_during_register(endpoint, *arguments):
+            if arguments[0] == "probe":
+                return {"ok": True, "chatgpt": True, "signedIn": True}
             self.state_path.write_text(
                 json.dumps({"url": "https://old", "name": "old", "transfer_repo": "owner/newer-repo"}),
                 encoding="utf-8",
@@ -310,6 +450,8 @@ class ReconnectTests(unittest.TestCase):
         calls = []
 
         def corrupt_on_wake(endpoint, *arguments):
+            if arguments[0] == "probe":
+                return {"ok": True, "chatgpt": True, "signedIn": True}
             calls.append(arguments[0])
             if arguments[0] == "wake":
                 self.state_path.write_text("{corrupt", encoding="utf-8")

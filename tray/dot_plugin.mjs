@@ -10,6 +10,7 @@
 //        node dot_plugin.mjs <cdp-endpoint> wake <message-file>
 //        node dot_plugin.mjs <cdp-endpoint> list
 //        node dot_plugin.mjs <cdp-endpoint> probe
+//        node dot_plugin.mjs <cdp-endpoint> close
 //        node dot_plugin.mjs <cdp-endpoint> eval <js>
 // The URL is read from a file so that it (it carries a secret) never appears in a process listing.
 // Prints one JSON line: {"ok": true, ...} or {"ok": false, "step": "...", "error": "..."}.
@@ -259,27 +260,83 @@ async function wake(page, text) {
   return { sent: true };
 }
 
+async function closeBrowser() {
+  const res = await fetch(new URL("/json/version", endpoint));
+  if (!res.ok) throw new Step("close", `HTTP ${res.status} reading /json/version`);
+  const version = await res.json();
+  if (!version?.webSocketDebuggerUrl) throw new Step("close", "no webSocketDebuggerUrl");
+  const ws = new WebSocket(version.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Step("close", "timed out opening browser debug socket")), 5000);
+    ws.onopen = () => { clearTimeout(timer); resolve(); };
+    ws.onerror = () => { clearTimeout(timer); reject(new Step("close", "cannot open browser debug socket")); };
+  });
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 4000);
+    ws.onmessage = (event) => {
+      try {
+        const message = JSON.parse(event.data);
+        if (message.id === 1) { clearTimeout(timer); resolve(); }
+      } catch {}
+    };
+    ws.onclose = () => { clearTimeout(timer); resolve(); };
+    ws.send(JSON.stringify({ id: 1, method: "Browser.close", params: {} }));
+  });
+  try { ws.close(); } catch {}
+  return { closed: true };
+}
+
+async function probe(page) {
+  return await page.evaluate(`(async () => {
+    const url = location.href;
+    const title = document.title;
+    const readyState = document.readyState;
+    const chatgpt = url.startsWith("https://chatgpt.com");
+    let signedIn = false;
+    let authStatus = null;
+    if (chatgpt && !url.includes("/auth/")) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 8000);
+        const resp = await fetch("/api/auth/session", { credentials: "include", signal: ctrl.signal });
+        clearTimeout(timer);
+        authStatus = resp.status;
+        if (resp.ok) {
+          const data = await resp.json();
+          signedIn = Boolean(data && (data.user?.id || data.user?.email || data.accessToken));
+        }
+      } catch {
+        signedIn = false;
+      }
+    }
+    return { url, title, readyState, chatgpt, signedIn, authStatus };
+  })()`);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 let page;
 try {
-  page = await connect({ allowAnyPage: command === "probe" });
   let result;
-  if (command === "register") {
-    const [name, description, urlFile] = rest;
-    result = await register(page, name, description, fs.readFileSync(urlFile, "utf8").trim());
-  } else if (command === "remove") {
-    result = await remove(page, rest);
-  } else if (command === "wake") {
-    result = await wake(page, fs.readFileSync(rest[0], "utf8").trim());
-  } else if (command === "list") {
-    result = { installed: await listPlugins(page) };
-  } else if (command === "probe") {
-    const info = await page.evaluate(`({ url: location.href, title: document.title, readyState: document.readyState })`);
-    result = { ...info, chatgpt: String(info?.url || "").startsWith("https://chatgpt.com") };
-  } else if (command === "eval") {
-    result = { value: await page.evaluate(rest[0]) };
+  if (command === "close") {
+    result = await closeBrowser();
   } else {
-    throw new Step("usage", `unknown command ${command}`);
+    page = await connect({ allowAnyPage: command === "probe" });
+    if (command === "register") {
+      const [name, description, urlFile] = rest;
+      result = await register(page, name, description, fs.readFileSync(urlFile, "utf8").trim());
+    } else if (command === "remove") {
+      result = await remove(page, rest);
+    } else if (command === "wake") {
+      result = await wake(page, fs.readFileSync(rest[0], "utf8").trim());
+    } else if (command === "list") {
+      result = { installed: await listPlugins(page) };
+    } else if (command === "probe") {
+      result = await probe(page);
+    } else if (command === "eval") {
+      result = { value: await page.evaluate(rest[0]) };
+    } else {
+      throw new Step("usage", `unknown command ${command}`);
+    }
   }
   console.log(JSON.stringify({ ok: true, ...result }));
 } catch (error) {

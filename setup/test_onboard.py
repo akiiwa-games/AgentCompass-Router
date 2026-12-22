@@ -338,7 +338,7 @@ class SkillUpgradeTests(HomeCase):
 
     def test_a_managed_link_to_a_skill_no_longer_shipped_is_removed_with_its_copies(self):
         # The hub links two skills of the install; Claude links them and Antigravity holds real copies.
-        name = "chatgpt-pro-consult"
+        name = "dot-subagent"
         shipped = self.write(f"install/skills/{name}/SKILL.md", "companion").parent
         self.write(f"install/skills/{name}/scripts/tool.py", "tool")
         kept = self.write("install/skills/agent-compass/SKILL.md", "router").parent
@@ -416,34 +416,34 @@ class SkillUpgradeTests(HomeCase):
     def test_links_into_another_install_are_taken_over_and_restored_on_uninstall(self):
         # A checkout-era hub: links made by hand (no manifest) into the checkout's skills/.
         self.write("checkout/setup/sync_host_globals.py", "")
-        for name in ("agent-compass", "chatgpt-pro-consult"):
+        for name in ("agent-compass", "gate-design-reflection"):
             self.write(f"checkout/skills/{name}/SKILL.md", f"checkout {name}")
         self.write("bundle/setup/sync_host_globals.py", "")
-        for name in ("agent-compass", "chatgpt-pro-consult", "dot-subagent"):
+        for name in ("agent-compass", "gate-design-reflection", "dot-subagent"):
             self.write(f"bundle/skills/{name}/SKILL.md", f"bundle {name}")
-        foreign = self.write("elsewhere/skills/chatgpt-pro-consult/SKILL.md", "user's").parent
+        foreign = self.write("elsewhere/skills/gate-design-reflection/SKILL.md", "user's").parent
         hub = self.home / ".codex/skills"
         hub.mkdir(parents=True)
         sg.make_link(hub / "agent-compass", self.home / "checkout/skills/agent-compass")
-        sg.make_link(hub / "chatgpt-pro-consult", self.home / "checkout/skills/chatgpt-pro-consult")
+        sg.make_link(hub / "gate-design-reflection", self.home / "checkout/skills/gate-design-reflection")
         bundle = self.home / "bundle/skills"
         with patch.object(sg, "REPO_SKILLS", bundle):
             self.sync(docs=False, dry_run=True)
             self.assertEqual((hub / "agent-compass").resolve(), (self.home / "checkout/skills/agent-compass").resolve())
             self.sync(docs=False, link_repo_skills=True)
         self.assertEqual((hub / "agent-compass").resolve(), (bundle / "agent-compass").resolve())
-        self.assertEqual((hub / "chatgpt-pro-consult").resolve(), (bundle / "chatgpt-pro-consult").resolve())
+        self.assertEqual((hub / "gate-design-reflection").resolve(), (bundle / "gate-design-reflection").resolve())
         self.assertFalse((hub / "dot-subagent").exists())  # shipped, but a new link is only made for SKILLS_FROM_REPO
         self.quiet(sg.uninstall)
         self.assertEqual((hub / "agent-compass").resolve(), (self.home / "checkout/skills/agent-compass").resolve())
-        self.assertEqual((hub / "chatgpt-pro-consult").resolve(), (self.home / "checkout/skills/chatgpt-pro-consult").resolve())
+        self.assertEqual((hub / "gate-design-reflection").resolve(), (self.home / "checkout/skills/gate-design-reflection").resolve())
 
         # A link into a directory that is not an AgentCompass install stays the user's.
-        sg.remove_dir_or_junction(hub / "chatgpt-pro-consult")
-        sg.make_link(hub / "chatgpt-pro-consult", foreign)
+        sg.remove_dir_or_junction(hub / "gate-design-reflection")
+        sg.make_link(hub / "gate-design-reflection", foreign)
         with patch.object(sg, "REPO_SKILLS", bundle):
             self.sync(docs=False, link_repo_skills=True)
-        self.assertEqual((hub / "chatgpt-pro-consult").resolve(), foreign.resolve())
+        self.assertEqual((hub / "gate-design-reflection").resolve(), foreign.resolve())
 
 
 @pytest.mark.slow

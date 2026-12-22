@@ -23,7 +23,7 @@ _process = None
 _state = {}
 
 
-DEFAULT_TARGETS = ("Dot2API", "ChatGPT Web", "Usage Float")
+DEFAULT_TARGETS = ("Dot2API", "Usage Float")
 
 
 def _write_snapshot(target: Path, state: dict) -> None:

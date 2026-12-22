@@ -17,6 +17,7 @@ import os
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -36,6 +37,7 @@ RETRY_SECONDS = 20 * 60
 MAX_TRIES = 4
 SLOW_RETRY_SECONDS = 6 * 60 * 60   # after MAX_TRIES the attempts go on, slowly: a failure never ends by itself otherwise
 RUN_SECONDS = 300
+RECONNECTING = threading.RLock()
 _RECONNECT_KEYS = frozenset({
     "host", "url", "mcp_fp", "name", "at", "old_names", "wake_pending",
     "failed_url", "failed_at", "tries", "last_error",
@@ -178,6 +180,15 @@ def reconnect_detailed(now: float | None = None, *, manual: bool = False) -> dic
       - ``failed``: an action ran and failed (recorded for retry).
     """
     now = time.time() if now is None else now
+    if not RECONNECTING.acquire(blocking=False):
+        return {"status": "blocked", "reason": "already_reconnecting", "message": _tr("Dot 重连正在进行中，请稍候")}
+    try:
+        return _reconnect_locked(now=now, manual=manual)
+    finally:
+        RECONNECTING.release()
+
+
+def _reconnect_locked(now: float, *, manual: bool) -> dict:
     if not services.dot_ready():
         return {"status": "blocked", "reason": "dot_not_ready", "message": _tr("Dot2API 服务未运行，无法重连")}
     if not services.tunnel_pids():
@@ -200,6 +211,12 @@ def reconnect_detailed(now: float | None = None, *, manual: bool = False) -> dic
     if not manual and not due(state, base, now, mcp):
         return {"status": "blocked", "reason": "retry_backoff", "message": _tr("正在等待退避重试，稍后自动重连")}
 
+    if not manual and dot_browser.login_window_open():
+        return {
+            "status": "blocked",
+            "reason": "login_window_open",
+            "message": _tr("Dot 登录窗口正在打开中，请先完成登录并关闭窗口后再重连"),
+        }
     if not dot_browser.running() and not dot_browser.profile_initialized():
         return {
             "status": "blocked",
@@ -210,11 +227,26 @@ def reconnect_detailed(now: float | None = None, *, manual: bool = False) -> dic
         return {"status": "blocked", "reason": "tunnel_unreachable", "message": _tr("隧道公网地址暂不可达（/readyz 未通过），稍后重试")}
 
     try:
-        endpoint, started_by_us = dot_browser.ensure_running(background=True)
+        endpoint, browser_owner = dot_browser.ensure_running(background=True, allow_login_reuse=manual)
+    except dot_browser.LoginWindowActiveError as exc:
+        return {"status": "blocked", "reason": "login_window_open", "message": str(exc)}
     except (FileNotFoundError, RuntimeError, OSError) as exc:
         return {"status": "blocked", "reason": "browser_unavailable", "message": str(exc)}
 
     try:
+        probe = run_node(endpoint, "probe")
+        if not probe.get("ok"):
+            return {
+                "status": "blocked",
+                "reason": "browser_probe_failed",
+                "message": _tr("Dot 专用浏览器暂不可用（{0}），请稍后重试").format(probe.get("step") or "probe"),
+            }
+        if not probe.get("signedIn"):
+            return {
+                "status": "blocked",
+                "reason": "not_signed_in",
+                "message": _tr("Dot 专用浏览器尚未登录 ChatGPT，请先点“登录 ChatGPT”"),
+            }
         if cleanup_only:
             cleaned = run_node(endpoint, "remove", *pending_old)
             reconnect_prev = {k: v for k, v in state.items() if k in _RECONNECT_KEYS}
@@ -293,8 +325,8 @@ def reconnect_detailed(now: float | None = None, *, manual: bool = False) -> dic
             })
         return {"status": "updated", "message": _tr('Dot 连接已自动更新到新地址（插件“{0}”）').format(f'{name}')}
     finally:
-        if started_by_us:
-            dot_browser.close(endpoint)
+        if browser_owner:
+            dot_browser.close(endpoint, owner=browser_owner)
 
 
 def reconnect(now: float | None = None) -> str | None:

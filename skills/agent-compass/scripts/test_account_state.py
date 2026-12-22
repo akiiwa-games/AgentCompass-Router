@@ -994,7 +994,6 @@ class ResidueTests(Machine):
             'codex': {'family': 'codex', 'plan': 'plus', 'home': str(self.home / '.codex'), 'credential_key': 'DIGEST'},
             'codex-2': {'family': 'codex', 'plan': 'pro', 'quota_account': 'codex'},
             'pi': {'family': 'pi', 'quota_family': 'codex', 'plan': 'pro', 'quota_account': 'codex'},
-            'chatgpt-web': {'family': 'chatgpt-web', 'plan': 'pro'},
             'claude': {'family': 'claude', 'plan': None, 'home': str(self.home / '.claude-2')}}}), encoding='utf-8')
         pooled = [{'id': 'seven_day', 'used_pct': 36, 'accounts': 2}]
         own = [{'id': 'seven_day', 'used_pct': 18}]
@@ -1008,7 +1007,7 @@ class ResidueTests(Machine):
         self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.home.rglob('*') if p.is_file()})
         kinds = {(row['kind'], row['account']) for row in found}
         self.assertEqual(kinds, {('plan_differs_from_owner', 'codex-2'), ('plan_differs_from_owner', 'pi'),
-                                 ('plan_not_verified', 'chatgpt-web'), ('home_rewritten_by_caller', 'claude'),
+                                 ('home_rewritten_by_caller', 'claude'),
                                  ('ledger_readings_from_another_account', 'claude')})
         self.assertNotIn('DIGEST', json.dumps(found))
         ledger = next(row for row in found if row['kind'].startswith('ledger'))
