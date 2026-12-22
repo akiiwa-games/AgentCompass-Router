@@ -103,6 +103,13 @@ class UnpublishedFreePoolTests(unittest.TestCase):
         acc['accounts'] = {n: s for n, s in acc['accounts'].items() if n in names}
         return acc
 
+    def opus_route(self, acc):
+        """The named Claude row of these tests, by model: tf.document prices only claude-opus-5-5 at its own rate ($15/h),
+        and the demo fleet dispatch_registry.issue loads (setUpModule) has that row; a newer Opus listed first in the
+        shipped fleet has neither."""
+        return next((b, row) for b, row in acc['accounts']['claude']['bundles'].items()
+                    if row['model'] == 'claude-opus-5-5')
+
     def plan(self, acc, now=None, usage_extra=None, **task):
         now = now or self.now
         acc = copy.deepcopy(acc)
@@ -883,7 +890,7 @@ class UnpublishedFreePoolTests(unittest.TestCase):
         import route_judge
         from types import SimpleNamespace
         acc = self.only('claude')
-        bid, bundle = next((b, row) for b, row in acc['accounts']['claude']['bundles'].items() if 'opus' in b)
+        bid, bundle = self.opus_route(acc)
         quota_bundle = {**bundle, 'id': bid, 'bundle_id': bid, 'account': 'claude', 'provider': 'claude'}
         task = {'objective': 't', 'profile': dict(tf.PROFILE), 'expected_hours': 0.3, 'parent_agent_id': 'parent-named',
                 'task_id': 'named-no-reset'}
@@ -926,7 +933,7 @@ class UnpublishedFreePoolTests(unittest.TestCase):
         import usage_reading
         from types import SimpleNamespace
         acc = self.only('claude')
-        bid, bundle = next((b, row) for b, row in acc['accounts']['claude']['bundles'].items() if 'opus' in b)
+        bid, bundle = self.opus_route(acc)
         quota_bundle = {**bundle, 'id': bid, 'bundle_id': bid, 'account': 'claude', 'provider': 'claude'}
         for n, (wid, used, hours) in enumerate((('five_hour', 100.0, 2), ('seven_day', 100.0, 50),
                                                 ('seven_day', 98.0, 50), ('five_hour', 100.0, -1))):
@@ -964,7 +971,7 @@ class UnpublishedFreePoolTests(unittest.TestCase):
         from types import SimpleNamespace
         acc = self.only('claude')
         acc['accounts']['claude']['expires_at'] = (self.now + timedelta(hours=10)).isoformat()
-        bid, bundle = next((b, row) for b, row in acc['accounts']['claude']['bundles'].items() if 'opus' in b)
+        bid, bundle = self.opus_route(acc)
         quota_bundle = {**bundle, 'id': bid, 'bundle_id': bid, 'account': 'claude', 'provider': 'claude'}
         task = {'objective': 't', 'profile': dict(tf.PROFILE), 'expected_hours': 8.0, 'parent_agent_id': 'parent-named',
                 'task_id': 'named-excluded'}
