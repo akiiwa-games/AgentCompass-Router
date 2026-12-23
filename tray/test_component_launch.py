@@ -1,3 +1,6 @@
+import concurrent.futures
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -27,6 +30,24 @@ class CommandTests(unittest.TestCase):
         folder = Path(launch.__file__).resolve().parent
         for name in launch.COMPONENTS:
             self.assertTrue((folder / f"{name}.py").is_file(), name)
+
+    def test_the_tray_and_each_component_load_on_the_path_the_installed_app_gives_them(self):
+        # packaging/app_bootstrap.py configure_sys_path puts the tray folder and the app root on sys.path, nothing else. The test
+        # session has the router scripts on it too (conftest.py), so each load runs in a process of its own.
+        folder = Path(launch.__file__).resolve().parent
+        env = {key: value for key, value in os.environ.items() if key.upper() != "PYTHONPATH"}
+
+        def load(path):
+            code = (f"import runpy, sys; sys.path[:] = [{str(folder)!r}, {str(folder.parent)!r}] + [p for p in sys.path if p]; "
+                    f"runpy.run_path({str(path)!r}, run_name='loaded')")
+            return subprocess.run([sys.executable, "-X", "utf8", "-c", code], env=env, cwd=Path.home(), capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace", timeout=60)
+
+        paths = [folder / "app.pyw", *(folder / f"{name}.py" for name in launch.COMPONENTS)]
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            for path, done in zip(paths, pool.map(load, paths)):
+                with self.subTest(path.name):
+                    self.assertEqual(done.returncode, 0, done.stderr[-600:])
 
 
 class DispatchTests(unittest.TestCase):

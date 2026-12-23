@@ -653,6 +653,18 @@ def kill_trays():
     return wait_for(lambda: not tray_processes(), 15)
 
 
+def installed_tray_stays_up(exe):
+    """The tray a person starts after the install. Setup's own start is not enough: it exits 0 when the tray it started ended at once."""
+    kill_trays()
+    tray = subprocess.Popen([str(exe)], cwd=str(HOME), env=base_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(15)
+    log = HOME / ".agent-compass" / "tray-errors.log"      # app_bootstrap.log_exception; setup's start writes here too
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    check("the installed tray is still running 15 s after it is started, and no start of it failed",
+          tray.poll() is None and "tray startup failed" not in text and "tray import failed" not in text, f"exit {tray.poll()} {text[-900:]}")
+    kill_trays()
+
+
 def prepare_router_state():
     """Dummy sign-ins (as in the setup step), the router skill from the wheel, and one real plan row in the ledger."""
     (HOME / ".codex").mkdir(exist_ok=True)
@@ -1574,6 +1586,7 @@ def g_product():
           doc.returncode == 0 and "active: Windows installer" in doc.stdout, doc.stdout[-600:] + doc.stderr[-300:])
     demo = shell("agentcompass plan --demo --dry-run", env, label="plan-demo")
     check("`agentcompass plan --demo --dry-run` runs", demo.returncode == 0 and demo.stdout.strip(), demo.stdout[-300:] + demo.stderr[-300:])
+    installed_tray_stays_up(INSTALL_DIR / "AgentCompass.exe")
 
     log = HOME / ".agent-compass" / "installer-setup.log"
     log_text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
