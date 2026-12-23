@@ -135,6 +135,19 @@ class BlockedAnswers(Plain):
                 self.assertIn('roll again then', res['next_action'].lower())
                 self.setUp()
 
+    def test_a_dry_run_carries_the_wait_its_roll_would_defer_for(self):
+        # Rule (roll.dry_run_answer): a dry run says what the roll would do, so a route that has to wait carries the
+        # `start_after_hours` the roll answers with, and a route that starts now carries none.
+        for five, waits in ((1, True), (100, False)):
+            with self.subTest(five=five):
+                self.set_remaining(five, 100, five_hours=3.0)
+                dry, code = self.run_roll(task_id='t-dry', dry_run=True)
+                self.assertEqual((code, dry['status']), (0, 'dry_run'))
+                self.assertEqual('start_after_hours' in dry, waits)
+                if waits:
+                    rolled, _ = self.run_roll(task_id='t-roll')
+                    self.assertEqual(dry['start_after_hours'], rolled['start_after_hours'])
+                self.setUp()
 
     def test_a_dry_run_writes_no_details_file_whatever_its_answer(self):
         # Rule (roll.run, roll-reference.md): a dry run records and launches nothing; when its answer is not `dry_run`

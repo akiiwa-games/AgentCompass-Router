@@ -779,6 +779,9 @@ def dry_run_answer(out, args, decision, workspace):
                 *out.get('assumptions', []),
                 f'Inferred current Git repository {effective_ws} as a read-only workspace for remote transfer (no --workspace was passed).',
             ])
+    plan = decision.get('decision') or {}
+    if plan.get('action') == 'defer':
+        out = dict(out, start_after_hours=plan.get('start_after_hours'))     # the roll itself would defer, not launch
     return dict(out, launched=False, dispatch_mode='dry_run', caller_action='none',
                 next='Dry run: nothing recorded, pushed or launched.')
 
