@@ -1,1 +1,1 @@
-ChatGPT Web bridge removed; Dot reconnects through its own Chrome
+Fixes the tray that would not start in v0.7.24

@@ -2,6 +2,11 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.25 - 2026-12-23
+
+- Fixed the tray of v0.7.24, which ended at once on every install (`No module named 'override_store'`). A machine on v0.7.24 has no running tray to update from: run the v0.7.25 installer once. The installer check now starts the installed tray and requires it to stay up.
+- `roll --dry-run` says when its route has to wait for a quota reset (`start_after_hours`).
+
 ## v0.7.24 - 2026-12-23
 
 - Removed the ChatGPT Web bridge, the `chatgpt-pro-consult` skill and the second opinion on read-only reviews. An update retires the skill links AgentCompass installed and leaves user-owned folders alone.
