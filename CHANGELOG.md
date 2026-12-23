@@ -2,6 +2,12 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.24 - 2026-12-23
+
+- Removed the ChatGPT Web bridge, the `chatgpt-pro-consult` skill and the second opinion on read-only reviews. An update retires the skill links AgentCompass installed and leaves user-owned folders alone.
+- Dot reconnects through a dedicated Chrome profile that the tray manages, signed in once from the Dot2API card. The tray and the panel share one reconnect lock, an open sign-in window is never closed, and a page that is still loading is no longer read as signed out.
+- Read agy's `antigravity-unified` keyring entry, used by sign-ins from agy 1.5.30 on, so the Antigravity plan is known again (#3).
+
 ## v0.7.23 - 2026-12-22
 
 - Added Claude Opus 5.6 and Sonnet 5.6 to reference schema 13, with their launch efforts and calibrated scores. Facets no leaderboard lists are marked as estimates.
