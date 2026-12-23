@@ -336,9 +336,15 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
         # the answer hands it a command that waits for the task instead.
         prompt = self.root / 'prompt.md'
         prompt.write_text('Research\n', encoding='utf-8', newline='\n')
-        args = argparse.Namespace(file=[], apply_to=None, title='T', output=None, parent_id=None)
+        for given in (None, 'claude-session'):      # not named, or named by the caller as its own session id
+            with self.subTest(given=given):
+                self._dot_without_callback(prompt, given)
+
+    def _dot_without_callback(self, prompt, given):
+        args = argparse.Namespace(file=[], apply_to=None, title='T', output=None, parent_id=given)
         fake_proc = mock.Mock(returncode=0, stdout='', stderr='task_id=dot-task-98\n')
-        with mock.patch.object(roll.subprocess, 'run', return_value=fake_proc), \
+        with mock.patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'claude-session'}), \
+             mock.patch.object(roll.subprocess, 'run', return_value=fake_proc), \
              mock.patch.object(roll, '_start_dot_watcher') as start_watch, \
              mock.patch.object(host_job, 'ends_children', return_value=False):
             res, code = roll.dot(args, {'parent_id': 'claude-session', 'parent_host': 'paseo'}, prompt)

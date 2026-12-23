@@ -181,7 +181,7 @@ class RollNotificationTests(unittest.TestCase):
                     'parent_address': 'inbox'}, {'provider': 'codex', 'model': 'fixture'}, 'fixture')
             self.assertEqual(code, 0)
             self.assertIn('No automatic completion notification', result['next'])
-            self.assertIn('must watch worker.output and worker.stderr', result['next'])
+            self.assertIn('read worker.output and worker.stderr', result['next'])
             self.assertIn('1234', result['next'])
 
 

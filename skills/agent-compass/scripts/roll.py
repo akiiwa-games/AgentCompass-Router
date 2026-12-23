@@ -37,7 +37,7 @@ import worker_context
 import worker_sessions
 import transfer_repo
 import workspace_transfer
-from worker_context import NATIVE_HOSTS, harness_session, require_parent_id, resolve_parent
+from worker_context import NATIVE_HOSTS, harness_session, own_session_ids, require_parent_id, resolve_parent
 
 # Launcher families a configured Paseo provider may use: the dispatch adapter's own table, so a ready Grok/ACP
 # definition is launched by Paseo instead of falling through to the CLI.
@@ -632,7 +632,10 @@ def defer_next(decision, wait, *, named=False):
 def has_paseo_parent(args, parent_host):
     """Whether Paseo can carry a message to the parent. `paseo` is also the host resolve_parent names for a session it
     only knows by its harness's own id (Claude Code or Codex in a terminal), and Paseo has no such agent."""
-    return parent_host == 'paseo' and bool(os.environ.get('PASEO_AGENT_ID', '').strip() or getattr(args, 'parent_id', None))
+    if parent_host != 'paseo':
+        return False
+    given = (getattr(args, 'parent_id', None) or '').strip()
+    return bool(os.environ.get('PASEO_AGENT_ID', '').strip() or (given and given not in own_session_ids()))
 
 
 def paseo_choice(provider, parent_host, args):
@@ -1984,8 +1987,8 @@ def cli(args, out, bundle, text, *, native_spec=None, why_not_native=''):
     return dict(out, launched=True, dispatch_mode='cli', caller_action='already_launched_do_not_respawn',
                 worker=worker,
                 next='No automatic completion notification is installed for this CLI worker. '
-                     f'The worker runs as PID {process.pid}; the caller must watch worker.output and worker.stderr. To be woken '
-                     f'when it ends, run `{wait_text(process.pid)}` now as a background command of your own host. You own this process: '
+                     f'The worker runs as PID {process.pid}: run `{wait_text(process.pid)}` now as a background command of your '
+                     'own host, so that its end wakes you, and then read worker.output and worker.stderr. You own this process: '
                      'wait for it, or stop it with its child processes before you finish '
                      f'({stop_tree_text(process.pid)}).'), 0
 
@@ -2028,7 +2031,8 @@ def launched_next(result, worker, argv):
         return f"Herdr operation is {worker['state']}; run next_argv to inspect the existing receipt. Nothing new was launched."
     if mode == 'cli':
         if exit_code is None:
-            return (f"Worker is running as PID {worker.get('pid')} and nothing calls back: watch worker_output until it exits, "
+            return (f"Worker is running as PID {worker.get('pid')} and nothing calls back: run `{wait_text(worker.get('pid'))}` "
+                    "now as a background command of your own host, so that its end wakes you, and then read worker_output; "
                     f"or stop it with its child processes before you finish ({stop_tree_text(worker.get('pid'))}).")
         return 'Worker finished; read worker_output.' if exit_code == 0 else f'Worker exited with code {exit_code}; read worker_output and worker_stderr.'
     notif_status = dispatch_flow.notice_promised(worker.get('completion_notification'))
@@ -2039,6 +2043,10 @@ def launched_next(result, worker, argv):
     if notif_status == 'delivered':
         return ('Worker launched; do not launch another. Its completion notification has been delivered; '
                 'read that notification instead of waiting or polling.')
+    if argv and mode == 'dot':
+        return ('Worker launched; do not launch another. Nothing calls back: run next_argv now as a background command of '
+                'your own host, so that its end wakes you. It waits for the task and collects the result (exit 3: still '
+                'open, run it again).')
     if argv:
         return 'Worker launched; do not launch another. No completion notification is confirmed: run next_argv to collect the result.'
     return result.get('next') or 'Worker launched; do not launch another.'

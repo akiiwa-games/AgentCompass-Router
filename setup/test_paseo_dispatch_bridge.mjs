@@ -3398,6 +3398,10 @@ test('a retried second-opinion notice whose id is already in the parent timeline
   assert.deepEqual(await sendNotice(client, {...notice, check_first: true}),
     {ok: true, sent: false, already: true, message_id: id});
   assert.equal(sent.length, 0);
+  // The same notice under a later id: the id it went out with before counts too.
+  assert.deepEqual(await sendNotice(client, {...notice, message_id: 'b'.repeat(64), earlier_ids: [id], check_first: true}),
+    {ok: true, sent: false, already: true, message_id: id});
+  assert.equal(sent.length, 0);
   assert.equal((await sendNotice(client, notice)).sent, true);
   assert.equal(sent.length, 1);
 });

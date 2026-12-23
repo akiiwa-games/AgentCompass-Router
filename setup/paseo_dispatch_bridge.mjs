@@ -1091,12 +1091,13 @@ export async function notifyEnd(client, input, now = Date.now()) {
 export async function sendNotice(client, input, now = Date.now()) {
   if (typeof input.parent_id !== 'string' || !input.parent_id.trim() || input.parent_id === 'top-level'
       || typeof input.text !== 'string' || !input.text || typeof input.message_id !== 'string'
-      || !/^[0-9a-f]{64}$/.test(input.message_id)) throw new BridgeError('invalid_notice');
+      || !/^[0-9a-f]{64}$/.test(input.message_id)
+      || !(input.earlier_ids ?? []).every(id => /^[0-9a-f]{64}$/.test(id))) throw new BridgeError('invalid_notice');
+  const ids = [input.message_id, ...(input.earlier_ids ?? [])];   // the same notice under the ids it went out with before
   const parent = (await client.fetchAgent(input.parent_id))?.agent;
   if (parentGone(parent)) return {ok: true, sent: false, error: 'parent_unavailable'};
   // A retry (check_first) first looks for its id: an earlier attempt whose outcome the caller never learned may have landed.
-  const prior = input.check_first
-    ? await noticeInTimeline(client, input.parent_id, [input.message_id], now - NOTICE_LOOKBACK_MS) : null;
+  const prior = input.check_first ? await noticeInTimeline(client, input.parent_id, ids, now - NOTICE_LOOKBACK_MS) : null;
   if (prior) return {ok: true, sent: false, already: true, message_id: prior};
   try {
     await client.sendMessage(input.parent_id, input.text, {messageId: input.message_id, activeTurnBehavior: 'steer'});
@@ -1104,7 +1105,7 @@ export async function sendNotice(client, input, now = Date.now()) {
   } catch (error) {
     if (!outcomeUnknown(error)) throw error;
   }
-  const found = await noticeInTimeline(client, input.parent_id, [input.message_id], now - NOTICE_LOOKBACK_MS);
+  const found = await noticeInTimeline(client, input.parent_id, ids, now - NOTICE_LOOKBACK_MS);
   return found ? {ok: true, sent: false, already: true, message_id: found}
     : {ok: false, sent: false, error: OUTCOME_UNKNOWN, message_id: input.message_id};
 }
