@@ -2,7 +2,8 @@
 
 `agy -p /usage` reports only bucket fractions; the tier that sizes those buckets arrives when agy calls
 cloudcode's loadCodeAssist at start-up and is never written to disk. This module makes the same call with
-agy's own signed-in token (the OS keyring entry service "gemini", user "antigravity") and keeps the answer
+agy's own signed-in token (the OS keyring entry service "gemini", user "antigravity-unified" for a sign-in made by agy
+1.5.30 or later, "antigravity" for an older one; `keyring_users`) and keeps the answer
 in <state dir>/antigravity-plan.json. Discovery reads only that file; routing commands refresh it beside the
 run (refresh_in_background), never on the routing thread. Nothing is stored except the tier id and name.
 
@@ -38,7 +39,9 @@ import urllib.error
 import urllib.request
 
 ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist'
-KEYRING_SERVICE, KEYRING_USER = 'gemini', 'antigravity'
+KEYRING_SERVICE, UNIFIED_USER, LEGACY_USER = 'gemini', 'antigravity-unified', 'antigravity'
+# agy writes this file under ~/.gemini when the current sign-in is the unified one.
+UNIFIED_MARKER = 'antigravity-unified-session'
 CACHE_FILE = 'antigravity-plan.json'
 INTERVAL_HOURS = 12
 PLAN_MAX_AGE_HOURS = 48
@@ -160,8 +163,20 @@ def _write_cache(state_dir, document):
     os.replace(temporary, path)
 
 
+def keyring_users():
+    """agy's keyring users in the order agy reads them: the unified entry first when its session marker exists, else the
+    older entry first; the other one is read when the first is absent."""
+    marked = (Path.home() / '.gemini' / UNIFIED_MARKER).exists()
+    return (UNIFIED_USER, LEGACY_USER) if marked else (LEGACY_USER, UNIFIED_USER)
+
+
 def _keyring_blob():
     """agy's go-keyring entry as text, or None."""
+    return next((blob for blob in map(_keyring_entry, keyring_users()) if blob), None)
+
+
+def _keyring_entry(user):
+    """One go-keyring entry of agy's service as text, or None."""
     if sys.platform == 'win32':
         import ctypes
         from ctypes import wintypes as w
@@ -174,16 +189,16 @@ def _keyring_blob():
                         ('UserName', w.LPWSTR)]
         advapi = ctypes.WinDLL('advapi32')
         pointer = ctypes.POINTER(CREDENTIAL)()
-        if not advapi.CredReadW(f'{KEYRING_SERVICE}:{KEYRING_USER}', 1, 0, ctypes.byref(pointer)):
+        if not advapi.CredReadW(f'{KEYRING_SERVICE}:{user}', 1, 0, ctypes.byref(pointer)):
             return None
         try:
             entry = pointer.contents
             return bytes(entry.CredentialBlob[:entry.CredentialBlobSize]).decode('utf-8', 'replace')
         finally:
             advapi.CredFree(pointer)
-    command = (['security', 'find-generic-password', '-s', KEYRING_SERVICE, '-a', KEYRING_USER, '-w']
+    command = (['security', 'find-generic-password', '-s', KEYRING_SERVICE, '-a', user, '-w']
                if sys.platform == 'darwin' else
-               ['secret-tool', 'lookup', 'service', KEYRING_SERVICE, 'username', KEYRING_USER])
+               ['secret-tool', 'lookup', 'service', KEYRING_SERVICE, 'username', user])
     try:
         done = subprocess.run(command, capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):

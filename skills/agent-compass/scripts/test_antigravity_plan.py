@@ -1,7 +1,9 @@
 import base64
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 import urllib.error
 
 import antigravity_plan as plan
@@ -209,6 +211,20 @@ class AntigravityPlanTests(unittest.TestCase):
         document = plan.refresh(self.state, read_blob=renewed, fetch=lambda *_: ULTRA, now=now + timedelta(minutes=30))
         self.assertEqual(document['lifetime_seconds'], 1800)
         self.assertIsNone(plan.cached_state(self.state, now + timedelta(minutes=30))['data_error'])
+
+    def test_the_unified_entry_is_read_first_only_under_its_session_marker_and_either_entry_stands_in_for_the_other(self):
+        # Rule (keyring_users): agy 1.5.30 moved the sign-in to `antigravity-unified` and marks it with a session file.
+        both = {plan.UNIFIED_USER: 'unified', plan.LEGACY_USER: 'legacy'}
+        home = temporary_root(self.addCleanup)
+        with patch.object(Path, 'home', return_value=home):
+            for marked, first in ((False, plan.LEGACY_USER), (True, plan.UNIFIED_USER)):
+                if marked:
+                    (home / '.gemini').mkdir()
+                    (home / '.gemini' / plan.UNIFIED_MARKER).touch()
+                for present in (both, *({user: text} for user, text in both.items()), {}):
+                    with self.subTest(marked=marked, present=list(present)), \
+                            patch.object(plan, '_keyring_entry', present.get):
+                        self.assertEqual(plan._keyring_blob(), present.get(first) or next(iter(present.values()), None))
 
     def test_background_refresh_needs_agy_and_honours_the_switch(self):
         self.assertIsNone(plan.refresh_in_background(self.state, {'PATH': ''}))
