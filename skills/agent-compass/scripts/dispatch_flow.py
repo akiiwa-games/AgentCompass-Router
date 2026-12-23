@@ -461,7 +461,8 @@ def deliver_notice(parent_id, text, key, *, dispatch_id=None, retry=False, send=
         except Exception as exc:  # noqa: BLE001 - a collector reports its result whatever the host does
             answer = {'error': f'{type(exc).__name__}: {exc}'[:200]}
         answer = answer if isinstance(answer, dict) else {}
-        return {'sent': bool(answer.get('sent') or answer.get('already')), 'message_id': message_id,
+        # A notice already in the timeline is answered with the id it is there under.
+        return {'sent': bool(answer.get('sent') or answer.get('already')), 'message_id': answer.get('message_id') or message_id,
                 **({'error': answer['error']} if answer.get('error') else {})}
 
     def ended():
@@ -1412,8 +1413,8 @@ def end_notices(answer, now=None, path=None):
     return answer
 
 
-UNDELIVERED_MEANING = ('AgentCompass could not deliver these workers\' end notices to you: Paseo confirmed no send and '
-                       'your timeline did not show the notice, in repeated tries over more than an hour. '
+UNDELIVERED_MEANING = ('AgentCompass could not deliver these workers\' end notices to you: no try in more than an '
+                       'hour was confirmed. '
                        'Check each worker with get_agent_status (agent_id) for how it ended and its final reply; a '
                        'Dot or Gemini task has no agent_id: run the continuation_argv its roll answered.')
 # The router calls a parent makes and reads the answer of. A watcher's `settle` and `fallback` run with its parent's

@@ -336,14 +336,17 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
         # the answer hands it a command that waits for the task instead.
         prompt = self.root / 'prompt.md'
         prompt.write_text('Research\n', encoding='utf-8', newline='\n')
-        for given in (None, 'claude-session'):      # not named, or named by the caller as its own session id
+        # Not named, named by the caller as its own session id, or as the id made up for a session without one.
+        for given, env in ((None, {'CLAUDE_CODE_SESSION_ID': 'claude-session'}),
+                           ('claude-session', {'CLAUDE_CODE_SESSION_ID': 'claude-session'}),
+                           (f'claude-session-{os.getppid()}', {'CLAUDECODE': '1', 'CLAUDE_CONFIG_DIR': str(self.root)})):
             with self.subTest(given=given):
-                self._dot_without_callback(prompt, given)
+                self._dot_without_callback(prompt, given, env)
 
-    def _dot_without_callback(self, prompt, given):
+    def _dot_without_callback(self, prompt, given, env):
         args = argparse.Namespace(file=[], apply_to=None, title='T', output=None, parent_id=given)
         fake_proc = mock.Mock(returncode=0, stdout='', stderr='task_id=dot-task-98\n')
-        with mock.patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'claude-session'}), \
+        with mock.patch.dict(os.environ, env), \
              mock.patch.object(roll.subprocess, 'run', return_value=fake_proc), \
              mock.patch.object(roll, '_start_dot_watcher') as start_watch, \
              mock.patch.object(host_job, 'ends_children', return_value=False):

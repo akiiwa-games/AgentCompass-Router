@@ -37,7 +37,7 @@ import worker_context
 import worker_sessions
 import transfer_repo
 import workspace_transfer
-from worker_context import NATIVE_HOSTS, harness_session, own_session_ids, require_parent_id, resolve_parent
+from worker_context import NATIVE_HOSTS, detect_host_session, harness_session, own_session_ids, require_parent_id, resolve_parent
 
 # Launcher families a configured Paseo provider may use: the dispatch adapter's own table, so a ready Grok/ACP
 # definition is launched by Paseo instead of falling through to the CLI.
@@ -635,7 +635,7 @@ def has_paseo_parent(args, parent_host):
     if parent_host != 'paseo':
         return False
     given = (getattr(args, 'parent_id', None) or '').strip()
-    return bool(os.environ.get('PASEO_AGENT_ID', '').strip() or (given and given not in own_session_ids()))
+    return bool(os.environ.get('PASEO_AGENT_ID', '').strip() or (given and given not in (*own_session_ids(), detect_host_session())))
 
 
 def paseo_choice(provider, parent_host, args):

@@ -1570,8 +1570,9 @@ except ValueError as e:
             self.assertEqual([item['dispatch_id'] for item in registry.name_undelivered('parent-a')], [row['dispatch_id']])
             # Given up again and then delivered by a later run of the collector: nothing is left to name.
             flow.deliver_notice('parent-a', 'done', 'key', dispatch_id=row['dispatch_id'], send=send)
-            flow.deliver_notice('parent-a', 'done', 'key', dispatch_id=row['dispatch_id'], send=lambda payload: {'sent': True})
+            flow.deliver_notice('parent-a', 'done', 'key', dispatch_id=row['dispatch_id'], send=lambda payload: {'already': True, 'message_id': 'c' * 64})
         self.assertEqual(registry.name_undelivered('parent-a'), [])
+        self.assertEqual(registry.inspect(row['dispatch_id'])['end_notice']['message_id'], 'c' * 64)   # the id it arrived under
 
     def test_a_notice_given_up_as_undelivered_is_named_once_in_its_own_parents_next_router_answer(self):
         # dispatch_flow.name_undelivered: no read's answer carries it (a gate read, a watcher's settle, the tray's log);
