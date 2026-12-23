@@ -54,7 +54,7 @@ class TrayBatchLauncherTests(unittest.TestCase):
 
     def test_dot_reconnect_starts_node_as_its_program(self):
         started = []
-        with patch.object(dot_reconnect.shutil, 'which', return_value=str(self.desktop)), \
+        with patch.object(dot_reconnect.runtime_paths, 'node_path', return_value=self.desktop), \
                 patch.object(dot_reconnect.subprocess, 'run',
                              lambda argv, **kwargs: started.append((argv, kwargs.get('env'))) or
                              subprocess.CompletedProcess(argv, 0, '{"ok": true}', '')):
@@ -63,7 +63,7 @@ class TrayBatchLauncherTests(unittest.TestCase):
         self.assertEqual(os.path.normcase(argv[0]), os.path.normcase(sys.executable))
         self.assertIn(HOSTILE, argv)
         self.assertEqual(env['SHIM_SET'], 'from-the-launcher')
-        with patch.object(dot_reconnect.shutil, 'which', return_value=str(self.unreadable)), \
+        with patch.object(dot_reconnect.runtime_paths, 'node_path', return_value=self.unreadable), \
                 patch.object(dot_reconnect.subprocess, 'run', side_effect=AssertionError('started')):
             self.assertEqual(dot_reconnect.run_node(HOSTILE)['ok'], False)
 

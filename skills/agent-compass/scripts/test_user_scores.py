@@ -1220,14 +1220,33 @@ class OperatingPointFloorTests(unittest.TestCase):
 
     def test_a_planned_candidates_note_and_ledger_row_carry_the_value_it_was_scored_with(self):
         """End to end on the shipped fleet and scores (demo_plan): for every candidate whose manual score a declared
-        operating point bounds, the note's coding facets give the coding score the candidate was scored with."""
+        operating point bounds (synthetic: no shipped candidate is declared at one, so each maintainer coding score gets
+        a point above its execution and below its faithfulness), the note's coding facets give the coding score the
+        candidate was scored with."""
         import demo_plan
         fleet = json.loads((REFERENCES_DIR / 'accounts.json').read_text(encoding='utf-8-sig'))
         task = {'title': 'design a system', 'profile': {
             'work_kind': 'architecture_reasoning', 'primary_level': 3, 'secondary_kind': 'none', 'secondary_level': 0,
             'needs_visual': False, 'needs_repo_files': False, 'local_only': False, 'wants_fast': False, 'access': 'read-only', 'expected_hours': 1.0,
             'task_count': '1'}}
-        decision = demo_plan.plan({'task': task}, fleet=fleet)
+        original = axis_scores.five_axis_overlay
+
+        def synthetic(*args, **kwargs):
+            accounts = original(*args, **kwargs)
+            for model in accounts['models'].values():
+                state = model.get('five_axis') or {}
+                if not {'coding.execution', 'coding.faithfulness'} <= set(state.get('manual_scores') or {}):
+                    continue
+                coding = state['categories']['coding']
+                for facet, offset in (('execution', 0.5), ('faithfulness', -0.5)):
+                    cell = coding['facets'][facet]
+                    own = {'by_effort': {e: v + offset for e, v in cell['by_effort'].items()},
+                           'estimate': {'method': 'same_model', 'base_model': 'base', 'at_effort': 'max'}}
+                    coding['facets'][facet] = user_scores.operating_point_floor(cell, own, 'maintainer', 'coding', facet)
+                state['categories']['coding'] = user_scores._recompute_category_from_facets('coding', coding, 'maintainer')
+            return accounts
+        with patch.object(axis_scores, 'five_axis_overlay', synthetic):
+            decision = demo_plan.plan({'task': task}, fleet=fleet)
         bounded = [c for c in decision['ranking']
                    if any(r.get('operating_point_floor') for r in (c.get('manual_scores') or {}).values())]
         self.assertTrue(bounded)
