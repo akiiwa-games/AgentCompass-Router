@@ -132,9 +132,11 @@ class DotBrowserUnitTests(unittest.TestCase):
             chrome = Path(directory) / "chrome.exe"
             chrome.write_text("", encoding="utf-8")
             launched = iter([fake_bg, fake_login])
+            runs = [0]
 
             def fake_popen(*args, **kwargs):
                 is_up[0] = True
+                runs[0] += 1
                 return next(launched)
 
             def fake_cdp_close(cdp):
@@ -143,6 +145,7 @@ class DotBrowserUnitTests(unittest.TestCase):
 
             with mock.patch.object(dot_browser, "chrome_executable", return_value=chrome), \
                     mock.patch.object(dot_browser, "running", side_effect=lambda cdp=None: is_up[0]), \
+                    mock.patch.object(dot_browser, "_browser_id", side_effect=lambda cdp: f"run-{runs[0]}" if is_up[0] else ""), \
                     mock.patch.object(dot_browser, "_has_chatgpt_tab", return_value=True), \
                     mock.patch.object(dot_browser, "_open_tab", return_value=True) as open_tab, \
                     mock.patch.object(dot_browser.subprocess, "Popen", side_effect=fake_popen), \
@@ -177,10 +180,10 @@ class DotBrowserUnitTests(unittest.TestCase):
 
         inst = dot_browser.BrowserInstance(
             token="tok-1", port=17993, endpoint="http://127.0.0.1:17993",
-            mode="background", pid=2020, proc=fake_proc,
+            mode="background", pid=2020, proc=fake_proc, browser_id="run-1",
         )
         dot_browser._ACTIVE[17993] = inst
-        with mock.patch.object(dot_browser, "running", side_effect=lambda cdp=None: is_up[0]), \
+        with mock.patch.object(dot_browser, "_browser_id", side_effect=lambda cdp: "run-1" if is_up[0] else ""), \
                 mock.patch.object(dot_browser, "_cdp_close_via_node", return_value=False), \
                 mock.patch.object(dot_browser, "_terminate_process", side_effect=kill_side_effect) as term_mock:
             closed = dot_browser.close("http://127.0.0.1:17993", wait=0.1, owner=inst)
@@ -197,12 +200,53 @@ class DotBrowserUnitTests(unittest.TestCase):
             mode="background", pid=3030, proc=fake_proc,
         )
         dot_browser._ACTIVE[17994] = inst
-        with mock.patch.object(dot_browser, "running", return_value=False), \
+        with mock.patch.object(dot_browser, "_browser_id", return_value=""), \
                 mock.patch.object(dot_browser, "_terminate_process") as term_mock:
             closed = dot_browser.close("http://127.0.0.1:17994", wait=0.1, owner=inst)
         self.assertTrue(closed)
         term_mock.assert_called_once_with(fake_proc, 3030)
         self.assertNotIn(17994, dot_browser._ACTIVE)
+
+    def test_a_browser_on_the_port_that_is_not_the_recorded_one_is_never_used_claimed_or_closed(self):
+        # Rule (dot_browser._is_live): only the browser run recorded at launch is ours; whatever else answers is left alone.
+        exited = mock.Mock(pid=4040)
+        exited.poll.return_value = 0
+        for recorded in (True, False):
+            with self.subTest(recorded=recorded), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(dot_browser, "running", return_value=True), \
+                    mock.patch.object(dot_browser, "_browser_id", return_value="someone-else"), \
+                    mock.patch.object(dot_browser, "_open_tab") as open_tab, \
+                    mock.patch.object(dot_browser, "_cdp_close_via_node") as cdp_close, \
+                    mock.patch.object(dot_browser, "_terminate_process") as terminate:
+                profile, cdp = Path(directory) / "p", "http://127.0.0.1:17995"
+                owner = dot_browser.BrowserInstance(token="gone", port=17995, endpoint=cdp, mode="background", pid=4040,
+                                                    proc=exited, profile=profile, browser_id="run-1")
+                for use in (lambda: dot_browser.ensure_running(cdp_port=17995, profile=profile),
+                            lambda: dot_browser.open_login(cdp_port=17995, profile=profile),
+                            lambda: self.assertFalse(dot_browser.close(cdp, owner=owner, profile=profile))):
+                    dot_browser._ACTIVE.clear()
+                    doc = {}
+                    if recorded:
+                        dot_browser._set_instance(doc, owner)
+                    dot_browser._save_state(profile, doc)
+                    try:
+                        use()
+                    except RuntimeError as exc:
+                        self.assertIn("17995", str(exc))
+                self.assertFalse(dot_browser.login_window_open(17995, profile))
+                for touched in (open_tab, cdp_close, terminate):
+                    touched.assert_not_called()
+
+    def test_sign_in_reports_a_background_window_that_did_not_close_and_opens_nothing(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(dot_browser, "running", return_value=True), \
+                mock.patch.object(dot_browser, "_browser_id", return_value="run-1"), \
+                mock.patch.object(dot_browser, "close", return_value=False), \
+                mock.patch.object(dot_browser.subprocess, "Popen", side_effect=AssertionError("started")):
+            dot_browser._ACTIVE[17996] = dot_browser.BrowserInstance(
+                token="bg", port=17996, endpoint="http://127.0.0.1:17996", mode="background", browser_id="run-1")
+            with self.assertRaises(RuntimeError):
+                dot_browser.open_login(cdp_port=17996, profile=Path(directory) / "p")
 
     def test_probe_waits_for_delayed_page_and_classifies_non_200_or_timeout_as_probe_failure(self):
         script_url = dr.SCRIPT.resolve().as_uri()
@@ -665,6 +709,10 @@ def write_port(doc):
 def fake_running(cdp=None):
     return bool(read_port()["running"])
 
+def fake_browser_id(cdp):
+    doc = read_port()
+    return f"run-{{len(doc['launches'])}}" if doc["running"] else ""
+
 def fake_popen(argv, **kwargs):
     doc = read_port()
     doc["running"] = True
@@ -691,6 +739,7 @@ PANEL_DONE = Path({str(panel_done)!r})
 with mock.patch.object(dot_browser, "port", return_value=PORT), \\
      mock.patch.object(dot_browser, "chrome_executable", return_value=FAKE_CHROME), \\
      mock.patch.object(dot_browser, "running", side_effect=fake_running), \\
+     mock.patch.object(dot_browser, "_browser_id", side_effect=fake_browser_id), \\
      mock.patch.object(dot_browser, "_open_tab", return_value=True), \\
      mock.patch.object(dot_browser, "_has_chatgpt_tab", return_value=True), \\
      mock.patch.object(dot_browser.subprocess, "Popen", side_effect=fake_popen), \\
@@ -745,6 +794,7 @@ with mock.patch.object(dot_browser, "port", return_value=PORT), \\
 with mock.patch.object(dot_browser, "port", return_value=PORT), \\
      mock.patch.object(dot_browser, "chrome_executable", return_value=FAKE_CHROME), \\
      mock.patch.object(dot_browser, "running", side_effect=fake_running), \\
+     mock.patch.object(dot_browser, "_browser_id", side_effect=fake_browser_id), \\
      mock.patch.object(dot_browser, "_open_tab", return_value=True), \\
      mock.patch.object(dot_browser, "_has_chatgpt_tab", return_value=True), \\
      mock.patch.object(dot_browser.subprocess, "Popen", side_effect=fake_popen), \\

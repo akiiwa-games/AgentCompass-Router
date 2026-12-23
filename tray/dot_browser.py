@@ -134,7 +134,7 @@ class LoginWindowActiveError(RuntimeError):
 
 @dataclass
 class BrowserInstance:
-    """Ownership record for a Chrome instance launched (or claimed for login) on a CDP port."""
+    """Ownership record for a Chrome instance launched on a CDP port."""
 
     token: str
     port: int
@@ -143,6 +143,7 @@ class BrowserInstance:
     pid: int | None = None
     proc: subprocess.Popen | None = None
     profile: Path | None = None
+    browser_id: str = ""
 
 
 _ACTIVE: dict[int, BrowserInstance] = {}
@@ -204,6 +205,7 @@ def _get_instance(doc: dict, target_port: int, profile: Path | None = None) -> B
             pid=raw.get("pid"),
             proc=proc,
             profile=Path(profile) if profile is not None else (local.profile if local is not None else None),
+            browser_id=str(raw.get("browser_id") or ""),
         )
     return local
 
@@ -215,6 +217,7 @@ def _set_instance(doc: dict, inst: BrowserInstance) -> None:
         "endpoint": inst.endpoint,
         "mode": inst.mode,
         "pid": inst.pid,
+        "browser_id": inst.browser_id,
         "owner_pid": os.getpid(),
     }
     _ACTIVE[inst.port] = inst
@@ -291,6 +294,22 @@ def _get(url: str, timeout: float = 3.0) -> dict | list | None:
 def running(cdp: str | None = None) -> bool:
     base = endpoint() if cdp is None else cdp
     return isinstance(_get(f"{base}/json/version"), dict)
+
+
+def _browser_id(cdp: str) -> str:
+    """The id Chrome gives one browser run (the last part of its browser debug socket), or "" when nothing answers."""
+    info = _get(f"{cdp}/json/version")
+    socket_url = info.get("webSocketDebuggerUrl") if isinstance(info, dict) else None
+    return str(socket_url or "").rpartition("/")[2]
+
+
+def _is_live(inst: BrowserInstance | None) -> bool:
+    """True when the browser that answers on the port is the recorded one, not another program that took the port."""
+    return inst is not None and bool(inst.browser_id) and _browser_id(inst.endpoint) == inst.browser_id
+
+
+def _port_taken(cdp: str) -> RuntimeError:
+    return RuntimeError(_tr("端口 {0} 已被其他程序占用，无法使用 Dot 专用浏览器").format(_port_from_endpoint(cdp)))
 
 
 def pages(cdp: str | None = None) -> list[dict]:
@@ -385,7 +404,7 @@ def login_window_open(cdp_port: int | None = None, profile: Path | None = None) 
         current = _get_instance(doc, target_port, profile=profile)
         if current is None or current.mode != "login":
             return False
-        if not running(current.endpoint):
+        if not _is_live(current):
             _pop_instance(doc, target_port)
             _bump_login_activity(doc)
             _save_state(profile, doc)
@@ -404,7 +423,7 @@ def close(
 
     When ``owner`` is supplied, only closes if that exact instance still owns the port in shared state;
     if a visible login window in this or another process has since replaced a background instance,
-    refuses to touch it and returns ``False``.
+    refuses to touch it and returns ``False``. A browser on the port that is not the recorded one is never closed.
     """
     target_profile = profile if profile is not None else (owner.profile if owner is not None else None)
     with _state_lock(target_profile):
@@ -414,7 +433,7 @@ def close(
         current = _get_instance(doc, target_port, profile=target_profile)
         if owner is not None and (current is None or current.token != owner.token):
             return False
-        if not running(base):
+        if not _is_live(current):
             target = owner if owner is not None else current
             terminated = False
             if target is not None and target.proc is not None and target.proc.poll() is None:
@@ -430,18 +449,18 @@ def close(
 
         if _cdp_close_via_node(base):
             deadline = time.monotonic() + wait
-            while time.monotonic() < deadline and running(base):
+            while time.monotonic() < deadline and _is_live(current):
                 time.sleep(0.2)
 
-        if running(base):
+        if _is_live(current):
             target = owner if owner is not None else current
             if target is not None and (target.proc is not None or target.pid is not None):
                 _terminate_process(target.proc, target.pid)
                 deadline = time.monotonic() + min(wait, 3.0)
-                while time.monotonic() < deadline and running(base):
+                while time.monotonic() < deadline and _is_live(current):
                     time.sleep(0.2)
 
-        closed = not running(base)
+        closed = not _is_live(current)
         if closed and current is not None and (owner is None or current.token == owner.token):
             was_login = current.mode == "login"
             _pop_instance(doc, target_port)
@@ -480,20 +499,22 @@ def ensure_running(
     Returns ``(cdp_endpoint, owner)`` where ``owner`` is a ``BrowserInstance`` when this call
     started Chrome and ``None`` when an existing session was reused. Raises ``LoginWindowActiveError``
     if ``background=True`` and a visible login window is active (unless ``allow_login_reuse=True``),
-    ``FileNotFoundError`` if Chrome is missing, or ``RuntimeError`` (after terminating the launched
-    Chrome process) if the debugging port does not respond in time.
+    ``FileNotFoundError`` if Chrome is missing, or ``RuntimeError`` if another program holds the port or
+    (after terminating the launched Chrome process) if the debugging port does not respond in time.
     """
     with _state_lock(profile):
         target_port = port() if cdp_port is None else int(cdp_port)
         cdp = endpoint(target_port)
         if background and not allow_login_reuse and login_window_open(target_port, profile=profile):
             raise LoginWindowActiveError(_tr("Dot 登录窗口正在打开中，请先完成登录并关闭窗口后再重连"))
+        doc = _load_state(profile)
+        prev = _get_instance(doc, target_port, profile=profile)
         if running(cdp):
+            if not _is_live(prev):
+                raise _port_taken(cdp)
             if url.startswith("https://chatgpt.com") and not _has_chatgpt_tab(cdp):
                 _open_tab(cdp, url)
             return cdp, None
-        doc = _load_state(profile)
-        prev = _get_instance(doc, target_port, profile=profile)
         if prev is not None:
             _pop_instance(doc, target_port)
             if prev.mode == "login":
@@ -513,7 +534,7 @@ def ensure_running(
             close_fds=True,
         )
         deadline = time.monotonic() + timeout
-        while not running(cdp):
+        while not (browser_id := _browser_id(cdp)):
             if time.monotonic() >= deadline:
                 _terminate_process(proc, proc.pid)
                 raise RuntimeError(_tr("Dot 专用浏览器没有启动（调试端口无响应）"))
@@ -526,6 +547,7 @@ def ensure_running(
             pid=proc.pid,
             proc=proc,
             profile=target_profile,
+            browser_id=browser_id,
         )
         doc = _load_state(profile)
         _set_instance(doc, instance)
@@ -538,22 +560,15 @@ def open_login(url: str = CHATGPT_URL, *, cdp_port: int | None = None, profile: 
     with _state_lock(profile):
         target_port = port() if cdp_port is None else int(cdp_port)
         cdp = endpoint(target_port)
-        target_profile = profile_dir() if profile is None else Path(profile)
         doc = _load_state(profile)
         current = _get_instance(doc, target_port, profile=profile)
         if running(cdp):
-            if current is not None and current.mode == "background":
-                close(cdp, owner=current, profile=profile)
+            if not _is_live(current):
+                raise _port_taken(cdp)
+            if current.mode == "background":
+                if not close(cdp, owner=current, profile=profile):
+                    raise RuntimeError(_tr("Dot 专用浏览器的后台窗口没能关闭，请稍后再点“登录 ChatGPT”"))
             else:
-                if current is None:
-                    inst = BrowserInstance(
-                        token=uuid.uuid4().hex,
-                        port=target_port,
-                        endpoint=cdp,
-                        mode="login",
-                        profile=target_profile,
-                    )
-                    _set_instance(doc, inst)
                 _bump_login_activity(doc)
                 _save_state(profile, doc)
                 _open_tab(cdp, url)

@@ -943,6 +943,8 @@ EN = {
     'Dot 浏览器未在运行': 'Dot browser is not running',
     '找不到 Chrome，无法启动 Dot 专用浏览器': 'Chrome not found; cannot start the dedicated Dot browser',
     'Dot 专用浏览器没有启动（调试端口无响应）': 'The dedicated Dot browser did not start (debugging port not responding)',
+    '端口 {0} 已被其他程序占用，无法使用 Dot 专用浏览器': 'Port {0} is held by another program; the dedicated Dot browser cannot use it',
+    'Dot 专用浏览器的后台窗口没能关闭，请稍后再点“登录 ChatGPT”': 'The background window of the dedicated Dot browser did not close; click "Sign in to ChatGPT" again later',
     '已在 Dot 专用浏览器打开 ChatGPT 页面（登录后请关闭窗口以便自动重连）': 'Opened ChatGPT in the dedicated Dot browser (close the window after signing in to resume automatic reconnect)',
     '已打开 Dot 专用浏览器，请在里面登录 ChatGPT，登录后请关闭窗口以便自动重连': 'Opened the dedicated Dot browser: sign in to ChatGPT, then close the window to enable automatic reconnect',
     'Dot 专用浏览器探测冷却中，请先登录或稍后再试': 'Dedicated Dot browser probe is cooling down; sign in or try again later',
