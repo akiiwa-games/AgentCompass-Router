@@ -1547,6 +1547,28 @@ except ValueError as e:
         self.assertEqual((stored['end_notice']['source'], stored['end_notice']['message_id']),
                          ('watcher', registry.end_notice_message_id(stored['dispatch_id'])))
 
+    def test_a_collectors_notice_paseo_left_unknown_goes_out_under_a_new_id_and_one_given_up_is_named(self):
+        # Rule (dispatch_flow.deliver_notice): Paseo answers an id whose first send failed `outcome_unknown` for good.
+        def paseo(takes_from):
+            ids = []
+
+            def send(payload):
+                if payload['message_id'] not in ids:
+                    ids.append(payload['message_id'])
+                return {'sent': True} if len(ids) >= takes_from else {'sent': False, 'error': 'agent_request_outcome_unknown'}
+            return ids, send
+        row = registry.record_external_launch('dot', 'task_a', 'decision-dot', {'provider': 'dot'}, parent_id='parent-a')
+        with patch.object(flow.time, 'sleep') as slept:
+            ids, send = paseo(takes_from=2)
+            self.assertTrue(flow.deliver_notice('parent-a', 'done', 'key', dispatch_id=row['dispatch_id'], send=send)['sent'])
+            self.assertEqual(ids, [flow.notice_message_id('key'), flow.notice_message_id('key', 1)])
+            self.assertEqual([call.args[0] for call in slept.call_args_list],
+                             [*flow.NOTICE_RETRY_SECONDS, flow.NOTICE_RESEND_SECONDS[0]])
+            self.assertEqual(registry.name_undelivered('parent-a'), [])
+            _, send = paseo(takes_from=99)
+            self.assertFalse(flow.deliver_notice('parent-a', 'done', 'key', dispatch_id=row['dispatch_id'], send=send)['sent'])
+        self.assertEqual([item['dispatch_id'] for item in registry.name_undelivered('parent-a')], [row['dispatch_id']])
+
     def test_a_notice_given_up_as_undelivered_is_named_once_in_its_own_parents_next_router_answer(self):
         # dispatch_flow.name_undelivered: no read's answer carries it (a gate read, a watcher's settle, the tray's log);
         # the row's end_notice is the record, and the parent's own router call is the first sign it takes turns again.

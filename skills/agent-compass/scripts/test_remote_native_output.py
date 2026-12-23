@@ -15,6 +15,7 @@ for folder in (SCRIPTS, DOT_SCRIPTS):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
 
+import dispatch_flow  # noqa: E402
 import gemini_task  # noqa: E402
 import host_job  # noqa: E402
 import host_placement  # noqa: E402
@@ -149,7 +150,8 @@ class GeminiNativeOutputAndOneClickTests(unittest.TestCase):
         prompt = self.root / 'prompt.md'
         prompt.write_text('Research report\n', encoding='utf-8', newline='\n')
         out_file = self.root / '_tmp' / 'gem' / 'report.md'
-        args = argparse.Namespace(title='Research', output=str(out_file), _validated_output=str(out_file))
+        args = argparse.Namespace(title='Research', output=str(out_file), _validated_output=str(out_file),
+                                  parent_id='parent-1')
         decision = {'decision_id': 'dec-1', 'selected_bundle': {'provider': 'gemini-app', 'account': 'gemini-app-a'}}
         task = {'task_id': 't-1', 'objective': 'Research report'}
 
@@ -271,7 +273,8 @@ class GeminiNativeOutputAndOneClickTests(unittest.TestCase):
         facts = json.loads((run_dir / 'run.json').read_text(encoding='utf-8'))
         answer = {'status': 'completed', 'delivery_status': 'completed', 'attempt': 'attempt-1'}
         seen = []
-        with mock.patch.object(gemini_task, 'NOTICE_RETRY_SECONDS', ()):
+        with mock.patch.object(dispatch_flow, 'NOTICE_RETRY_SECONDS', ()), \
+                mock.patch.object(dispatch_flow, 'NOTICE_RESEND_SECONDS', ()):
             r1 = gemini_task._deliver_notice(
                 facts, answer, run_dir, send=lambda p: (seen.append(p), {'sent': False, 'error': 'timeout'})[1],
             )
@@ -301,7 +304,7 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
         prompt = self.root / 'prompt.md'
         prompt.write_text('Research on Dot\n', encoding='utf-8', newline='\n')
         out_file = self.root / '_tmp' / 'dot' / 'report.md'
-        args = argparse.Namespace(file=[], apply_to=None, title='---Heading Title',
+        args = argparse.Namespace(file=[], apply_to=None, title='---Heading Title', parent_id='parent-1',
                                   output=str(out_file), _validated_output=str(out_file))
         fake_proc = mock.Mock(returncode=0, stdout='', stderr='task_id=dot-task-99\n')
 
@@ -327,6 +330,24 @@ class DotNativeOutputAndOneClickTests(unittest.TestCase):
         self.assertIn('parent-1', watch_argv)
         # Leading-dash title is passed safely with `--notify-title=<val>` so argparse never exits 2.
         self.assertIn('--notify-title=---Heading Title', watch_argv)
+
+    def test_a_dot_task_of_a_session_paseo_does_not_have_promises_no_notification(self):
+        # Rule (roll.has_paseo_parent): a terminal session is known by its harness's id only, so no notice reaches it;
+        # the answer hands it a command that waits for the task instead.
+        prompt = self.root / 'prompt.md'
+        prompt.write_text('Research\n', encoding='utf-8', newline='\n')
+        args = argparse.Namespace(file=[], apply_to=None, title='T', output=None, parent_id=None)
+        fake_proc = mock.Mock(returncode=0, stdout='', stderr='task_id=dot-task-98\n')
+        with mock.patch.object(roll.subprocess, 'run', return_value=fake_proc), \
+             mock.patch.object(roll, '_start_dot_watcher') as start_watch, \
+             mock.patch.object(host_job, 'ends_children', return_value=False):
+            res, code = roll.dot(args, {'parent_id': 'claude-session', 'parent_host': 'paseo'}, prompt)
+        self.assertEqual((code, res['launched']), (0, True))
+        start_watch.assert_not_called()
+        self.assertNotIn('completion_notification', res['worker'])
+        self.assertIn('continuation_argv', res['next'])
+        argv = res['continuation_argv']
+        self.assertEqual(argv[argv.index('--wait') + 1], str(roll.DOT_WATCH_SECONDS))
 
     def test_roll_dot_sync_reply_without_task_id_writes_output_atomically_and_rejects_empty(self):
         prompt = self.root / 'prompt.md'

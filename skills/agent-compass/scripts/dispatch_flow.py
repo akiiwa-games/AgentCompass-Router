@@ -1,4 +1,5 @@
 """Executable local Paseo dispatch and automatic, metadata-only reconciliation."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -430,6 +431,60 @@ def host_call(payload):
         return response
     except ValueError:
         return {'ok': False, 'sent': payload['operation'] in ('create', 'resume'), 'error': 'invalid_host_response'}
+
+
+# When a Dot or Gemini collector's notice is tried again: twice soon for a host that did not answer, then on the waits of
+# the Paseo watcher (RESEND_AFTER_MS in paseo_dispatch_bridge.mjs), each under a new id when Paseo left the last unknown.
+NOTICE_RETRY_SECONDS = (15, 60)
+NOTICE_RESEND_SECONDS = (15 * 60, 60 * 60)
+
+
+def notice_message_id(key, attempt=0):
+    return hashlib.sha256((f'{key}:after-unknown:{attempt}' if attempt else key).encode('utf-8')).hexdigest()
+
+
+def deliver_notice(parent_id, text, key, *, dispatch_id=None, retry=False, send=None):
+    """Send the end notice of a task no Paseo watcher follows (Dot, Gemini Task) and return its receipt. Paseo answers a
+    message id whose first send failed `agent_request_outcome_unknown` for good, so repeating that id never delivers it:
+    when the parent's timeline does not hold it either, the next try has the next derived id. `retry` says an earlier
+    run may have sent it. A notice given up is recorded on `dispatch_id`, and the parent's next router call names it."""
+    send = send or host_call
+    attempt = 0
+
+    def once(check_first):
+        message_id = notice_message_id(key, attempt)
+        try:
+            answer = send({'operation': 'send_notice', 'parent_id': parent_id, 'text': text, 'message_id': message_id,
+                           'timeout_seconds': 60, **({'check_first': True} if check_first else {})})
+        except Exception as exc:  # noqa: BLE001 - a collector reports its result whatever the host does
+            answer = {'error': f'{type(exc).__name__}: {exc}'[:200]}
+        answer = answer if isinstance(answer, dict) else {}
+        return {'sent': bool(answer.get('sent') or answer.get('already')), 'message_id': message_id,
+                **({'error': answer['error']} if answer.get('error') else {})}
+
+    def ended():
+        return receipt['sent'] or receipt.get('error') == 'parent_unavailable'
+
+    receipt = once(retry)
+    for delay in NOTICE_RETRY_SECONDS:
+        if ended():
+            return receipt
+        time.sleep(delay)
+        receipt = once(True)
+    for delay in NOTICE_RESEND_SECONDS:
+        if ended():
+            return receipt
+        time.sleep(delay)
+        receipt = once(True)
+        if receipt.get('error') == 'agent_request_outcome_unknown':
+            attempt += 1
+            receipt = once(False)
+    if not ended() and dispatch_id:
+        try:
+            registry.record_undelivered(dispatch_id, receipt['message_id'])
+        except (OSError, ValueError, sqlite3.Error):
+            pass
+    return receipt
 
 
 def bridge_env():
@@ -1356,7 +1411,8 @@ def end_notices(answer, now=None, path=None):
 
 UNDELIVERED_MEANING = ('AgentCompass could not deliver these workers\' end notices to you: Paseo left the outcome of each '
                        'send unknown and your timeline did not show the notice after three tries over more than an hour. '
-                       'Check each worker with get_agent_status (agent_id) for how it ended and its final reply.')
+                       'Check each worker with get_agent_status (agent_id) for how it ended and its final reply; a '
+                       'Dot or Gemini task has no agent_id: run the continuation_argv its roll answered.')
 # The router calls a parent makes and reads the answer of. A watcher's `settle` and `fallback` run with its parent's
 # environment and nobody reads them; the tray's `reconcile` has no parent.
 NAMING_STAGES = ('roll', 'plan', 'record', 'launch')

@@ -629,6 +629,12 @@ def defer_next(decision, wait, *, named=False):
             f'{base} Otherwise do the task yourself.')
 
 
+def has_paseo_parent(args, parent_host):
+    """Whether Paseo can carry a message to the parent. `paseo` is also the host resolve_parent names for a session it
+    only knows by its harness's own id (Claude Code or Codex in a terminal), and Paseo has no such agent."""
+    return parent_host == 'paseo' and bool(os.environ.get('PASEO_AGENT_ID', '').strip() or getattr(args, 'parent_id', None))
+
+
 def paseo_choice(provider, parent_host, args):
     """`(use_paseo, why_not)`: whether this launch goes through Paseo, and the first condition that says no. Dot,
     Gemini Task and Grok Bot return before a Paseo launch and never grow a completion watcher; reachability is not asked
@@ -1016,8 +1022,12 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     if found:
         tid = found.group(1)
         result['continuation_argv'] = entry.argv('dot', 'status', '--task-id', tid, '--wait', '120', *apply_to, *output_argv)
-        notify = out.get('parent_host') == 'paseo' and bool(out.get('parent_id'))
-        if launched and notify and not host_job.ends_children():
+        notify = has_paseo_parent(args, out.get('parent_host'))
+        # Without a watcher this command is the only way the caller learns the end, so it waits for it.
+        unwatched = entry.argv('dot', 'status', '--task-id', tid, '--wait', str(DOT_WATCH_SECONDS), *apply_to, *output_argv)
+        if not notify or host_job.ends_children():
+            result['continuation_argv'] = unwatched
+        else:
             title = getattr(args, 'title', None) or title_of((task or {}).get('objective') or '')
             result_file = DOT_WATCH_DIR / f'{launch_values.path_part(tid)}.result.json'
             watch_argv = entry.argv(
@@ -1030,6 +1040,7 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
             except OSError as exc:
                 result['warnings'] = [*result.get('warnings', []),
                                       f'Dot background watcher did not start ({exc}); run continuation_argv to collect the result.']
+                result['continuation_argv'] = unwatched
             else:
                 result['worker']['completion_notification'] = {
                     'status': 'watching', 'pid': pid, 'log': str(log_path), 'result': str(result_file),
@@ -1078,9 +1089,12 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
             result['next'] = 'Dot completed synchronously. Read the accepted reply in worker.reply.'
             has_next = True
     if launched and not has_next:
-        out_note = f' (running continuation_argv writes the completed reply to {output_path})' if output_path else ''
+        out_note = f' and writes the completed reply to {output_path}' if output_path else ''
         result['next'] = ('Worker is ALREADY launched on Dot by roll. Do NOT call create_agent, Agent, '
-                          f'spawn_agent, or invoke_subagent; use continuation_argv or read worker.reply{out_note}.')
+                          'spawn_agent, or invoke_subagent. ' +
+                          (f'Nothing calls back when it ends: run continuation_argv now as a background command of your '
+                           f'own host, so that its end wakes you. It waits up to {DOT_WATCH_SECONDS // 60} min, prints the '
+                           f'reply{out_note} (exit 3: still open, run it again).' if found else 'Read worker.reply.'))
     return result, 1 if output_failed else (0 if launched is None or (launched and code in (0, 3)) else 1)
 
 
@@ -1178,7 +1192,7 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
     output_path = getattr(args, '_validated_output', None)
     if output_path is None and getattr(args, 'output', None) is not None:
         output_path = host_placement.validate_output_path(args.output)
-    notify = out.get('parent_host') == 'paseo' and bool(out.get('parent_id'))
+    notify = has_paseo_parent(args, out.get('parent_host'))
     title = getattr(args, 'title', None) or title_of((task or {}).get('objective') or text)
     try:
         composed = gemini_task.compose(text, names, base_dir, expect_files=writing)
@@ -1970,9 +1984,16 @@ def cli(args, out, bundle, text, *, native_spec=None, why_not_native=''):
     return dict(out, launched=True, dispatch_mode='cli', caller_action='already_launched_do_not_respawn',
                 worker=worker,
                 next='No automatic completion notification is installed for this CLI worker. '
-                     f'The worker runs as PID {process.pid}; the caller must watch worker.output and worker.stderr. You own this process: '
+                     f'The worker runs as PID {process.pid}; the caller must watch worker.output and worker.stderr. To be woken '
+                     f'when it ends, run `{wait_text(process.pid)}` now as a background command of your own host. You own this process: '
                      'wait for it, or stop it with its child processes before you finish '
                      f'({stop_tree_text(process.pid)}).'), 0
+
+
+def wait_text(pid):
+    """A command that ends when the CLI worker does, for a caller nothing calls back."""
+    return (f'powershell -NoProfile -Command "Wait-Process -Id {pid} -ErrorAction SilentlyContinue"' if os.name == 'nt'
+            else f'while kill -0 {pid} 2>/dev/null; do sleep 5; done')
 
 
 def stop_tree_text(pid):
@@ -2745,8 +2766,7 @@ def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_
     if provider in ('dot', 'grok-bot', 'gemini-app'):
         remote_watched = (
             provider in ('dot', 'gemini-app')
-            and parent_host == 'paseo'
-            and bool(parent)
+            and has_paseo_parent(args, parent_host)
             and not host_job.ends_children()
         )
         text, prompt_file = prepare_worker_prompt(text, parent, parent_host, parent_address, watched=remote_watched)

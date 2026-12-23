@@ -342,6 +342,13 @@ const TIMELINE_PAGE = 200;
 // and that call is the first sign the parent takes turns again.
 const RESEND_AFTER_MS = Object.freeze([15 * 60 * 1000, 60 * 60 * 1000]);
 const NOTICE_IDS = RESEND_AFTER_MS.length + 1;
+// How far back sendNotice looks for its id: past the whole resend schedule its callers keep (dispatch_flow.deliver_notice).
+const NOTICE_LOOKBACK_MS = 2 * RESEND_AFTER_MS.reduce((total, wait) => total + wait, 0);
+
+// Whether nobody can receive a notice: Paseo has no such agent, or it is archived (a message would unarchive it).
+// `closed` only says the session is not loaded now (idle, a daemon restart, a failed reload): Paseo loads it for the
+// message (server agent-prompt.ts sendPreparedPromptToAgent).
+const parentGone = parent => !parent || Boolean(parent.archivedAt);
 // The text Paseo opens its own timeline row with when a turn fails, a turn that failed to start included
 // (agent-manager.ts SYSTEM_ERROR_PREFIX, appendSystemErrorTimelineMessage). Compared in memory only, never stored.
 const SYSTEM_ERROR_PREFIX = '[System Error]';
@@ -974,7 +981,7 @@ export async function notificationStep(client, record, persist, now = Date.now()
     }
   }
   const parent = (await client.fetchAgent(record.parent_id))?.agent;
-  if (!parent || parent.archivedAt || parent.status === 'closed') {
+  if (parentGone(parent)) {
     return finish(() => { record.status = 'parent_unavailable'; });
   }
   if (!record.pending) {
@@ -1047,7 +1054,7 @@ export async function notifyEnd(client, input, now = Date.now()) {
     return {ok: true, sent: false, already: true, evidence: 'skipped', skipped: 'continued'};
   }
   const parent = (await client.fetchAgent(record.parent_id))?.agent;
-  if (!parent || parent.archivedAt || parent.status === 'closed') {
+  if (parentGone(parent)) {
     record.status = 'parent_unavailable';
     saveRecord(file, record);
     return {ok: true, sent: false, error: 'parent_unavailable'};
@@ -1080,16 +1087,16 @@ export async function notifyEnd(client, input, now = Date.now()) {
 
 // One message to a parent that is not about a dispatch of its own: sent once under the caller's id, which Paseo
 // records it by. When Paseo answers that the outcome of that id is unknown, the parent's timeline says whether it
-// arrived; it is never sent under another id.
+// arrived. The next id, when it did not, is the caller's (dispatch_flow.deliver_notice).
 export async function sendNotice(client, input, now = Date.now()) {
   if (typeof input.parent_id !== 'string' || !input.parent_id.trim() || input.parent_id === 'top-level'
       || typeof input.text !== 'string' || !input.text || typeof input.message_id !== 'string'
       || !/^[0-9a-f]{64}$/.test(input.message_id)) throw new BridgeError('invalid_notice');
   const parent = (await client.fetchAgent(input.parent_id))?.agent;
-  if (!parent || parent.archivedAt || parent.status === 'closed') return {ok: true, sent: false, error: 'parent_unavailable'};
+  if (parentGone(parent)) return {ok: true, sent: false, error: 'parent_unavailable'};
   // A retry (check_first) first looks for its id: an earlier attempt whose outcome the caller never learned may have landed.
   const prior = input.check_first
-    ? await noticeInTimeline(client, input.parent_id, [input.message_id], now - RESEND_AFTER_MS[1]) : null;
+    ? await noticeInTimeline(client, input.parent_id, [input.message_id], now - NOTICE_LOOKBACK_MS) : null;
   if (prior) return {ok: true, sent: false, already: true, message_id: prior};
   try {
     await client.sendMessage(input.parent_id, input.text, {messageId: input.message_id, activeTurnBehavior: 'steer'});
@@ -1097,7 +1104,7 @@ export async function sendNotice(client, input, now = Date.now()) {
   } catch (error) {
     if (!outcomeUnknown(error)) throw error;
   }
-  const found = await noticeInTimeline(client, input.parent_id, [input.message_id], now - RESEND_AFTER_MS[1]);
+  const found = await noticeInTimeline(client, input.parent_id, [input.message_id], now - NOTICE_LOOKBACK_MS);
   return found ? {ok: true, sent: false, already: true, message_id: found}
     : {ok: false, sent: false, error: OUTCOME_UNKNOWN, message_id: input.message_id};
 }

@@ -1624,6 +1624,17 @@ def mark_end_notice_sent(dispatch_id, source, path=None, message_id=None):
 _UNDELIVERED_SOURCES = ('watcher_undelivered', 'catchup_undelivered')
 
 
+def record_undelivered(dispatch_id, message_id, path=None):
+    """Record that the collector of an external task (`dot:...`, `gemini-app:...`) gave up its end notice, so that the
+    parent's next router call names it (`name_undelivered`)."""
+    if not Path(path or db_path()).exists():
+        return
+    with transaction(path, upkeep=True) as connection:
+        row = get(connection, 'dispatches', dispatch_id)
+        row['end_notice'] = {'state': 'sent', 'source': 'watcher_undelivered', 'message_id': message_id}
+        save(connection, row)
+
+
 def name_undelivered(parent_id, now=None, path=None):
     """The end notices of this parent's dispatches that were given up as undelivered and not named to it yet, each
     recorded named (`named_at`) in the same transaction: the parent's own router answer names it once. Another parent's

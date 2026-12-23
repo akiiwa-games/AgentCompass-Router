@@ -450,7 +450,6 @@ def start_background(argv, run_dir):
 NOTICE_INLINE = 8000
 NOTICE_SUMMARY = 1500
 NOTICE_PREFIX = 'agentcompass-gemini-task:'
-NOTICE_RETRY_SECONDS = (15, 60)
 NOTICE_RECEIPTS_FILE = 'notice-receipts.json'
 OUTPUT_RECEIPT_FILE = 'output-written.json'
 
@@ -510,13 +509,11 @@ def _notice_text(facts, answer, run_dir):
 def _deliver_notice(facts, answer, run_dir, send=None):
     if not (facts.get('notify') and facts.get('parent_id')):
         return None
-    if send is None:
-        import dispatch_flow
-        send = dispatch_flow.host_call
+    import dispatch_flow
     text = _notice_text(facts, answer, run_dir)
     key = (f"{NOTICE_PREFIX}{facts.get('run_id') or run_dir}:{answer.get('status')}:"
            f"{answer.get('delivery_status') or ''}:{answer.get('attempt') or ''}")
-    message_id = hashlib.sha256(key.encode('utf-8')).hexdigest()
+    message_id = dispatch_flow.notice_message_id(key)
     receipts_path = Path(run_dir) / NOTICE_RECEIPTS_FILE
     receipts = _read_json_file(receipts_path)
     prior = receipts.get(message_id) if isinstance(receipts.get(message_id), dict) else None
@@ -526,28 +523,8 @@ def _deliver_notice(facts, answer, run_dir, send=None):
     receipts[message_id] = {**(prior or {}), 'attempted': True, 'message_id': message_id}
     _write_json_file(receipts_path, receipts)
 
-    def _once(retry=False):
-        try:
-            res = send({
-                'operation': 'send_notice',
-                'parent_id': facts['parent_id'],
-                'text': text,
-                'message_id': message_id,
-                'timeout_seconds': 60,
-                **({'check_first': True} if retry else {}),
-            })
-        except Exception as exc:  # noqa: BLE001
-            return {'sent': False, 'error': f'{type(exc).__name__}: {exc}'[:200]}
-        res = res if isinstance(res, dict) else {}
-        return {'sent': bool(res.get('sent') or res.get('already')), 'message_id': message_id,
-                **({'error': res['error']} if res.get('error') else {})}
-
-    receipt = _once(retry=previously_attempted)
-    for delay in NOTICE_RETRY_SECONDS:
-        if receipt.get('sent') or receipt.get('error') == 'parent_unavailable':
-            break
-        time.sleep(delay)
-        receipt = _once(retry=True)
+    receipt = dispatch_flow.deliver_notice(facts['parent_id'], text, key, retry=previously_attempted, send=send,
+                                           dispatch_id=f"gemini-app:{facts.get('run_id')}")
     receipts[message_id] = {**receipt, 'attempted': True}
     _write_json_file(receipts_path, receipts)
     return receipt
@@ -772,6 +749,7 @@ def run(run_dir, wait=WAIT_SECONDS, environ=None, *, output_path=None, send=None
         except (OSError, ValueError):
             facts = {}
         if facts.get('notify') and facts.get('parent_id'):
+            _write_json_file(run_dir / 'result.json', answer)      # the send may wait more than an hour
             notice = _deliver_notice(facts, answer, run_dir, send=send)
             if notice is not None:
                 answer = dict(answer, notice=notice)

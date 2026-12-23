@@ -569,7 +569,6 @@ def _transfer_collected(apply_manifest, completed=False) -> None:
 NOTICE_INLINE = 8000
 NOTICE_SUMMARY = 1500
 NOTICE_PREFIX = "agentcompass-dot-task:"
-NOTICE_RETRY_SECONDS = (15, 60)
 
 
 def _deliver_dot_notice(
@@ -608,42 +607,14 @@ def _deliver_dot_notice(
     elif message:
         lines.append(f"Detail: {message[:NOTICE_SUMMARY]}")
     text = "\n".join(lines) + "\n"
-    if send is None:
-        compass_scripts = str(Path(__file__).resolve().parents[2] / "agent-compass" / "scripts")
-        if compass_scripts not in sys.path:
-            sys.path.insert(0, compass_scripts)
-        import dispatch_flow
+    compass_scripts = str(Path(__file__).resolve().parents[2] / "agent-compass" / "scripts")
+    if compass_scripts not in sys.path:
+        sys.path.insert(0, compass_scripts)
+    import dispatch_flow
 
-        send = dispatch_flow.host_call
-    key = f"{NOTICE_PREFIX}{task_id}:{status}:{delivery_status or ''}"
-    message_id = hashlib.sha256(key.encode("utf-8")).hexdigest()
-
-    def _once(retry: bool = False) -> dict:
-        try:
-            res = send({
-                "operation": "send_notice",
-                "parent_id": parent_id,
-                "text": text,
-                "message_id": message_id,
-                "timeout_seconds": 60,
-                **({"check_first": True} if retry else {}),
-            })
-        except Exception as exc:  # noqa: BLE001
-            return {"sent": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
-        res = res if isinstance(res, dict) else {}
-        return {
-            "sent": bool(res.get("sent") or res.get("already")),
-            "message_id": message_id,
-            **({"error": res["error"]} if res.get("error") else {}),
-        }
-
-    receipt = _once(retry=False)
-    for delay in NOTICE_RETRY_SECONDS:
-        if receipt.get("sent") or receipt.get("error") == "parent_unavailable":
-            break
-        time.sleep(delay)
-        receipt = _once(retry=True)
-    if result_file:
+    def save(notice: dict) -> None:
+        if not result_file:
+            return
         try:
             out_doc = {
                 "task_id": task_id,
@@ -652,13 +623,19 @@ def _deliver_dot_notice(
                 **({"delivery_status": delivery_status} if delivery_status else {}),
                 **({"recoverable": True} if recoverable else {}),
                 **meta,
-                "notice": receipt,
+                "notice": notice,
             }
             p = Path(result_file)
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(out_doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
         except OSError:
             pass
+
+    save({"sent": False, "sending": True})    # the send may wait more than an hour: the result is readable before
+    receipt = dispatch_flow.deliver_notice(
+        parent_id, text, f"{NOTICE_PREFIX}{task_id}:{status}:{delivery_status or ''}",
+        dispatch_id=f"dot:{task_id}", send=send)
+    save(receipt)
     return receipt
 
 

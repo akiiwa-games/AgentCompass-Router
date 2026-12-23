@@ -1054,7 +1054,7 @@ test('the notifier keeps its first terminal sighting and the receipt reports it'
   process.env.ROUTER_STATE_DIR = stateDir;
   try {
     let worker = {id: dispatchId, status: 'idle', attentionReason: 'finished', labels: {'router.dispatch_id': dispatchId}};
-    let parent = {status: 'closed'};
+    let parent = {status: 'closed', archivedAt: '2026-12-23T00:00:00Z'};
     const client = {fetchAgent: async id => ({agent: id === 'parent' ? parent : worker}), sendMessage: async () => {}};
     const record = {dispatch_id: dispatchId, parent_id: 'parent', status: 'watching', creation_deadline: 0,
       deadline: 10_000, delivered: [], pending: null, started: true, pid: process.pid};
@@ -3364,6 +3364,26 @@ test('observe with ensure_watch starts a missing watcher and reviveRetryWatch cl
   } finally {
     if (prevState === undefined) delete process.env.ROUTER_STATE_DIR; else process.env.ROUTER_STATE_DIR = prevState;
     fs.rmSync(root, {recursive: true, force: true});
+  }
+});
+
+test('a parent whose session is not loaded still gets the notice, and only an archived one does not', async () => {
+  // Rule (parentGone): Paseo loads a `closed` agent for the message; a message to an archived one would unarchive it.
+  for (const [archivedAt, sends] of [[null, 1], ['2026-12-23T00:00:00Z', 0]]) {
+    const parent = {status: 'closed', archivedAt};
+    const f = watchFixture();
+    const {fetchAgent} = f.client;
+    f.client.fetchAgent = async id => id === f.record.parent_id ? {agent: parent} : fetchAgent(id);
+    f.setAgent({status: 'idle', attentionReason: 'finished'});
+    f.record.started = true;
+    await notificationStep(f.client, f.record, f.persist, 10);
+    assert.equal(f.calls.length, sends);
+    assert.equal(f.record.status, sends ? 'delivered' : 'parent_unavailable');
+    const sent = [];
+    const answer = await sendNotice({fetchAgent: async () => ({agent: parent}), sendMessage: async (...args) => { sent.push(args); }},
+      {parent_id: 'parent-a', text: 'done', message_id: 'a'.repeat(64)});
+    assert.equal(sent.length, sends);
+    assert.equal(answer.error, sends ? undefined : 'parent_unavailable');
   }
 });
 
