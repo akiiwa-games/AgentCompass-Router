@@ -2,6 +2,12 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.26 - 2026-12-23
+
+- A worker's end notice reaches a Paseo parent whose session is not loaded (`closed`: idle for an hour, or a host restart). Only a missing or archived parent ends it.
+- A Dot or Gemini Task notice whose outcome Paseo left unknown is sent again under a new message id after 15 and 60 minutes, checked against the parent's timeline first. One given up is named in the parent's next router answer (`undelivered_end_notices`).
+- `roll` promises no notification to a parent Paseo does not have (Claude Code or Codex in a terminal). For Dot and CLI workers it names a command that waits for the end, to run in the background.
+
 ## v0.7.25 - 2026-12-23
 
 - Fixed the tray of v0.7.24, which ended at once on every install (`No module named 'override_store'`). A machine on v0.7.24 has no running tray to update from: run the v0.7.25 installer once. The installer check now starts the installed tray and requires it to stay up.
