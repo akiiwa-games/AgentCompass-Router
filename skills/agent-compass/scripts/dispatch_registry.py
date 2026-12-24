@@ -3188,6 +3188,8 @@ def observe(dispatch_id, snapshot, now=None, path=None, terminal=None):
                 row['failure_detail']['worker_error'] = provider_retry.turn_error_text(terminal['provider_message'])
         elif finished_before(terminal, row['launched_at']) and status != 'running':
             target = 'completed'
+        elif undelivered and not snapshot.get('archivedAt') and status == 'closed':
+            target = 'launched'
         elif status == 'error' or reason == 'error' or snapshot.get('providerUnavailable'):
             target = 'failed'
         elif status == 'closed' or snapshot.get('archivedAt'):

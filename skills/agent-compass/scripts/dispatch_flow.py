@@ -466,7 +466,7 @@ def deliver_notice(parent_id, text, key, *, dispatch_id=None, retry=False, send=
                 **({'error': answer['error']} if answer.get('error') else {})}
 
     def ended():
-        return receipt['sent'] or receipt.get('error') == 'parent_unavailable'
+        return receipt['sent'] or receipt.get('error') in ('parent_unavailable', 'agent_request_key_conflict')
 
     receipt = once(retry)
     for delay in NOTICE_RETRY_SECONDS:
@@ -484,8 +484,9 @@ def deliver_notice(parent_id, text, key, *, dispatch_id=None, retry=False, send=
             receipt = once(True)
     if dispatch_id:
         try:
-            registry.record_notice_end(dispatch_id, 'watcher' if receipt['sent'] else 'parent_unavailable' if ended()
-                                       else 'watcher_undelivered', receipt['message_id'])
+            source = ('watcher' if receipt['sent'] else 'parent_unavailable'
+                      if receipt.get('error') == 'parent_unavailable' else 'watcher_undelivered')
+            registry.record_notice_end(dispatch_id, source, receipt['message_id'])
         except (OSError, ValueError, sqlite3.Error):
             pass
     return receipt
@@ -1034,9 +1035,10 @@ def deliver_end_notices(now=None, path=None, host=None, *, timeout=10):
     that evidence is not a delivery: the notice stays due. When Paseo answered that an earlier send's outcome is
     unknown, the bridge looks for the notice in the parent's timeline: found is `catchup_found`, not found and sent
     once under the next derived id `catchup_resent`; a receipt the watcher resolved that way is `watcher_found` or
-    `watcher_resent`. A next id that is not due yet (`notice_resend_wait`) and a watcher still running the attempt's
-    fallback (`fallback_pending`) leave the notice due. A notice whose ids are used up without Paseo confirming a send
-    or the timeline showing it is recorded `watcher_undelivered` / `catchup_undelivered`: nothing more is sent, and the
+    `watcher_resent`. A next id that is not due yet (`notice_resend_wait`), a live watcher (`watcher_pending`), a receipt
+    another process wrote meanwhile (`receipt_changed`) and a watcher still running the attempt's fallback
+    (`fallback_pending`) leave the notice due. A notice whose ids are used up without Paseo confirming a send or the
+    timeline showing it is recorded `watcher_undelivered` / `catchup_undelivered`: nothing more is sent, and the
     parent's own next router call names it (`name_undelivered`). A notice whose worker the same parent continued under a
     later dispatch, and one whose brief may still be retried or relaunched, are decided before this
     (`dispatch_registry.due_end_notices`). A second call sends nothing."""

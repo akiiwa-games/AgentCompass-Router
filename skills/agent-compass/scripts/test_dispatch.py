@@ -636,12 +636,10 @@ class DispatchTests(unittest.TestCase):
         later = (self.now + timedelta(seconds=30)).isoformat()
         stale = self.snapshot(row, 'idle', id='agent-old', attentionReason='finished', updatedAt=later,
                               lastUserMessageAt=(self.now - timedelta(days=14)).isoformat())
-        self.assertEqual(registry.observe(row['dispatch_id'], stale, now=self.now)['state'], 'launched')
-        self.assertEqual(registry.observe(row['dispatch_id'], dict(stale, status='closed'), now=self.now)['state'],
-                         'canceled')
-        row = registry.prepare(self.issue()['decision_id'], self.task, self.launch, self.usage,
-                               accounts=self.accounts, now=self.now, resume_agent_id='agent-old')
-        registry.claim(row['request'], now=self.now)
+        bound = registry.observe(row['dispatch_id'], stale, now=self.now)
+        self.assertEqual(bound['state'], 'launched')
+        closed = registry.observe(row['dispatch_id'], dict(stale, status='closed'), now=self.now)
+        self.assertEqual((closed['state'], closed['lease_until']), ('launched', bound['lease_until']))
         landed = dict(self.snapshot(row, 'idle', id='agent-old', attentionReason='finished', updatedAt=later),
                       lastUserMessageAt=later)
         self.assertEqual(registry.observe(row['dispatch_id'], landed, now=self.now)['state'], 'completed')
@@ -1573,6 +1571,18 @@ except ValueError as e:
             flow.deliver_notice('parent-a', 'done', 'key', dispatch_id=row['dispatch_id'], send=lambda payload: {'already': True, 'message_id': 'c' * 64})
         self.assertEqual(registry.name_undelivered('parent-a'), [])
         self.assertEqual(registry.inspect(row['dispatch_id'])['end_notice']['message_id'], 'c' * 64)   # the id it arrived under
+
+    def test_collector_key_conflict_is_not_retryable_or_parent_unavailable(self):
+        row = registry.record_external_launch('dot', 'task_a', 'decision-dot', {'provider': 'dot'}, parent_id='parent-a')
+        with patch.object(flow.time, 'sleep') as slept:
+            sent = []
+            def send(payload):
+                sent.append(payload)
+                return {'sent': False, 'error': 'agent_request_key_conflict'}
+            self.assertFalse(flow.deliver_notice('parent-a', 'done', 'key', dispatch_id=row['dispatch_id'], send=send)['sent'])
+            self.assertEqual(len(sent), 1)
+            slept.assert_not_called()
+        self.assertEqual([item['dispatch_id'] for item in registry.name_undelivered('parent-a')], [row['dispatch_id']])
 
     def test_a_notice_given_up_as_undelivered_is_named_once_in_its_own_parents_next_router_answer(self):
         # dispatch_flow.name_undelivered: no read's answer carries it (a gate read, a watcher's settle, the tray's log);
