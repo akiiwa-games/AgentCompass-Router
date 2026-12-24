@@ -594,8 +594,12 @@ def files_not_sent(out, args, provider, *, remote=None):
         return out
     if provider == 'dot':
         return out
-    if provider == 'gemini-app' and remote and not remote.get('writing') and not getattr(args, 'apply_to', None):
-        return out
+    if provider == 'gemini-app' and remote and not getattr(args, 'apply_to', None):
+        if not remote.get('writing'):
+            return out
+        return dict(out, warnings=[*out.get('warnings', []),
+                                   '--file was not used: extra --file attachments with --workspace are read-only and '
+                                   'never sent or written back for write tasks.'])
     return dict(out, warnings=[*out.get('warnings', []),
                                f'--file/--apply-to files were not sent as remote attachments: the {provider} route gets '
                                'neither a copy nor a mention of them (a local worker can read local paths directly if '
@@ -1169,10 +1173,6 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
     writing = False
     if remote:
         state, writing = remote['state'], remote['writing']
-        if writing and getattr(args, 'file', None):
-            out['warnings'] = [*out.get('warnings', []),
-                               '--file was not used: extra --file attachments with --workspace are read-only and never '
-                               'sent or written back for write tasks.']
         if remote['chosen'].get('mode') == 'transfer':
             # The job branch is pushed by the run's own command right before it sends (gemini_task._push): a launch
             # that is never run pushes nothing. What the runner is told names the branch and the files git must mark

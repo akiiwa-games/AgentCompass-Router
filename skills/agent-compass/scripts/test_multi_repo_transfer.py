@@ -444,6 +444,27 @@ class MultiRepoAndDiffTests(unittest.TestCase):
         self.assertEqual(rebuilt.get('ref_workspaces'), ['res_b'])
         self.assertEqual(rebuilt.get('ref_workspace_dirs'), [host_placement.canonical_dir(str(repo_b))])
 
+        # Cross-process resolved(found) fallback also preserves base_ref, has_base_diff, extra_files, and held_back.
+        _git(repo_a, 'branch', '-M', 'main')
+        _git(repo_a, 'checkout', '-q', '-b', 'feat-res')
+        (repo_a / 'a.py').write_text('1 -> 2\n', encoding='utf-8', newline='\n')
+        _git(repo_a, 'add', '-A')
+        _git(repo_a, 'commit', '-q', '-m', 'branch edit')
+        ext_doc = self.tmp / 'guide.md'
+        ext_doc.write_text('# Guide\n', encoding='utf-8', newline='\n')
+        with mock.patch.object(transfer_repo, 'configured', return_value='owner/dot-transfer'), \
+             mock.patch.object(transfer_repo, 'visibility', return_value='private'):
+            st_meta = workspace_transfer.read(str(repo_a), defer=True, base_ref='main', extra_files=[str(ext_doc)])
+            ser_meta = json.loads(json.dumps(workspace_transfer.facts(st_meta, access='read-only')))
+            ser_meta['extra_files_held_back'] = {'.env': 'named as a credential or key file'}
+            workspace_transfer._DEFERRED.clear()
+            rebuilt_meta = workspace_transfer.resolved(ser_meta)
+        self.assertTrue(rebuilt_meta.get('has_base_diff'))
+        self.assertEqual(rebuilt_meta.get('base_ref'), 'main')
+        self.assertEqual(rebuilt_meta.get('extra_files'), 1)
+        self.assertGreater(rebuilt_meta.get('extra_files_bytes', 0), 0)
+        self.assertEqual(rebuilt_meta.get('extra_files_held_back'), {'.env': 'named as a credential or key file'})
+
         # Local worker prompt (including --local-only) receives --ref-workspace paths.
         prompt, _ = roll.prepare_worker_prompt('Inspect both repos', 'parent-1', host='cli',
                                                ref_workspaces=[str(repo_b)])
@@ -569,11 +590,73 @@ class MultiRepoAndDiffTests(unittest.TestCase):
         self.assertEqual(classifier_fields['needs']['attached_files'], ['blast-radius/SKILL.md'])
         self.assertNotIn('workspace', classifier_fields['needs'])
 
-        # Transparent warning on local route; no false warning on read-only gemini-app with workspace.
+        # Transparent warning on local route; no false warning on read-only gemini-app with workspace;
+        # write gemini-app with --workspace + --file produces exactly one deduplicated warning.
         local_out = roll.files_not_sent({}, args, 'claude', remote=None)
         self.assertTrue(local_out.get('warnings'))
         gem_out = roll.files_not_sent({}, args, 'gemini-app', remote={'writing': False})
         self.assertFalse(gem_out.get('warnings'))
+        gem_write_out = roll.files_not_sent({}, args, 'gemini-app', remote={'writing': True})
+        self.assertEqual(len(gem_write_out.get('warnings') or []), 1)
+        self.assertIn('read-only', gem_write_out['warnings'][0])
+
+    def test_readonly_baseline_diff_not_bypassed_by_packet_or_fetch_and_warns_without_transfer_repo(self):
+        # Rule (workspace_transfer.read, transfer, section, said): read-only tasks with a baseline diff (auto or
+        # explicit --base-ref) route through transfer instead of being silently bypassed by packet (1A) or fetch (1B)
+        # for both Dot (archive) and Gemini Task (import); when no transfer repo is available, fallback explicitly
+        # states the baseline diff was NOT packaged instead of dropping it silently.
+        repo = self.tmp / 'small_branch'
+        _init_repo(repo, {'a.py': 'x = 1\n'})
+        _git(repo, 'branch', '-M', 'main')
+        _git(repo, 'checkout', '-q', '-b', 'feat')
+        (repo / 'a.py').write_text('x = 2\n', encoding='utf-8', newline='\n')
+        _git(repo, 'add', '-A')
+        _git(repo, 'commit', '-q', '-m', 'feat change')
+
+        dot_ab = {
+            'runs_on': 'Linux', 'fetches_public_repository': True, 'receives_files': True, 'packet_bytes': 45_000,
+            'returns_files': True,
+            'transfer_repository': {'form': 'archive', 'reads_by': 'connector', 'files_bytes': 5_000_000, 'files_count': 1000},
+        }
+        gem_ab = {
+            'runs_on': 'Linux', 'fetches_public_repository': True, 'receives_files': True, 'packet_bytes': 2285,
+            'returns_files': True,
+            'transfer_repository': {'form': 'import', 'reads_by': 'import', 'files_bytes': 5_000_000, 'files_count': 1000},
+        }
+
+        # 1A: small clean unpushed branch (bytes <= packet_bytes), both auto and explicit --base-ref.
+        for base_arg in (None, 'main'):
+            with mock.patch.object(transfer_repo, 'configured', return_value='owner/dot-transfer'), \
+                 mock.patch.object(transfer_repo, 'visibility', return_value='private'):
+                st = workspace_transfer.read(str(repo), probe=lambda _: False, base_ref=base_arg)
+            found = workspace_transfer.facts(st, access='read-only')
+            self.assertTrue(found.get('has_base_diff'))
+            self.assertEqual(workspace_transfer.transfer(dot_ab, found, writing=False)['mode'], 'transfer')
+            self.assertEqual(workspace_transfer.transfer(gem_ab, found, writing=False)['mode'], 'transfer')
+            # Write tasks do not force transfer solely for baseline diff.
+            self.assertEqual(workspace_transfer.transfer(dot_ab, found, writing=True)['mode'], 'packet')
+
+        # 1B: clean public fetchable branch with explicit --base-ref routes to transfer (resolve probes reach).
+        _git(repo, 'remote', 'add', 'origin', 'https://github.com/example/repo.git')
+        _git(repo, 'update-ref', 'refs/remotes/origin/feat', _git(repo, 'rev-parse', 'HEAD'))
+        with mock.patch.object(transfer_repo, 'configured', return_value='owner/dot-transfer'), \
+             mock.patch.object(transfer_repo, 'visibility', return_value='private'):
+            st_pub = workspace_transfer.read(str(repo), probe=lambda _: True, base_ref='main')
+        self.assertTrue(st_pub.get('fetch'))
+        self.assertTrue(st_pub.get('transfer'))
+        found_pub = workspace_transfer.facts(st_pub, access='read-only')
+        self.assertEqual(workspace_transfer.transfer(dot_ab, found_pub, writing=False)['mode'], 'transfer')
+        self.assertEqual(workspace_transfer.transfer(gem_ab, found_pub, writing=False)['mode'], 'transfer')
+
+        # Without a transfer repo, fallback to packet/fetch explicitly reports baseline diff was NOT packaged.
+        with mock.patch.object(transfer_repo, 'configured', return_value=None):
+            st_no_xfer = workspace_transfer.read(str(repo), probe=lambda _: False, base_ref='main')
+        chosen_pkt = workspace_transfer.transfer(dot_ab, workspace_transfer.facts(st_no_xfer, access='read-only'), writing=False)
+        self.assertEqual(chosen_pkt['mode'], 'packet')
+        sec_pkt = workspace_transfer.section(st_no_xfer, chosen_pkt, dot_ab, writing=False)
+        said_pkt = ' '.join(workspace_transfer.said(st_no_xfer, chosen_pkt, dot_ab, writing=False, label='dot'))
+        self.assertIn('was NOT packaged', sec_pkt)
+        self.assertIn('was NOT packaged', said_pkt)
 
     def test_extra_file_safety_gate_refuses_secret_binary_symlink_and_writeback(self):
         # Gate rule (workspace_transfer.read_extra_files, transfer, roll.build_task, transfer_repo.push):
@@ -592,6 +675,27 @@ class MultiRepoAndDiffTests(unittest.TestCase):
                 st = workspace_transfer.read(str(repo), probe=lambda _: False, extra_files=[str(bad)])
             res = workspace_transfer.transfer(IMPORT_ABILITIES, workspace_transfer.facts(st, access='read-only'), writing=False)
             self.assertIn('refused', res)
+
+        # Symlink extra file is refused by both read_extra_files (-> transfer refusal) and _attach_extra_files.
+        link_file = self.tmp / 'link.md'
+        link_file.write_text('# Linked\n', encoding='utf-8', newline='\n')
+        orig_is_symlink = Path.is_symlink
+
+        def _fake_is_symlink(p):
+            return str(p) == str(link_file) or orig_is_symlink(p)
+
+        with mock.patch.object(Path, 'is_symlink', _fake_is_symlink):
+            with mock.patch.object(transfer_repo, 'configured', return_value='owner/dot-transfer'), \
+                 mock.patch.object(transfer_repo, 'visibility', return_value='private'):
+                st_link = workspace_transfer.read(str(repo), probe=lambda _: False, extra_files=[str(link_file)])
+            self.assertTrue(any('symbolic link' in why for why in (st_link.get('extra_files_held_back') or {}).values()))
+            res_link = workspace_transfer.transfer(IMPORT_ABILITIES, workspace_transfer.facts(st_link, access='read-only'), writing=False)
+            self.assertIn('refused', res_link)
+            with self.assertRaisesRegex(ValueError, 'symbolic link'):
+                transfer_repo._attach_extra_files(
+                    [{'mount': '.agentcompass-extra/link.md', 'path': str(link_file), 'bytes': 9}],
+                    [], {}, {}, 100_000, 50,
+                )
 
         # --apply-to + --workspace refused up front.
         bad_args = argparse.Namespace(hours=0.2, task_id='t-bad', brief=None, local_only=None, workspace=str(repo),

@@ -473,7 +473,8 @@ def read(workspace, probe=None, reach=None, *, defer=False, ref_workspaces=(), b
             state.update(unreadable=f'git could not read it ({exc})')
             return
         sent_changes = [n for n in state['changed'] if n in files]
-        need_carry = commit and (not fetch or sent_changes or bool(extra_payload))
+        has_base = bool((state.get('base_diff') or {}).get('base_commit'))
+        need_carry = commit and (not fetch or sent_changes or bool(extra_payload) or has_base)
         if need_carry:
             carried = ((reach or transfer_repo.reach)(workspace, commit, held_back, extra_files=extra_payload)
                        if extra_payload else (reach or transfer_repo.reach)(workspace, commit, held_back))
@@ -513,12 +514,28 @@ def resolved(found):
         found.resolve()
         return dict(found)
     ref_dirs = tuple(found.get('ref_workspace_dirs') or ())
+    base_ref = found.get('base_ref')
+    extra_paths = tuple(found.get('extra_file_paths') or ())
     state = _DEFERRED.get((found['dir'], ref_dirs)) or (None if ref_dirs else _DEFERRED.get(found['dir']))
-    if state is None or state.get('commit') != found.get('commit'):
-        state = read(found['dir'], defer=True, ref_workspaces=ref_dirs)
+    if (state is None or state.get('commit') != found.get('commit')
+            or (base_ref and (state.get('base_diff') or {}).get('base_ref') != base_ref)
+            or (extra_paths and tuple(f['path'] for f in (state.get('extra_files') or ())) != extra_paths)):
+        state = read(found['dir'], defer=True, ref_workspaces=ref_dirs,
+                     base_ref=base_ref, extra_files=extra_paths)
     if resolve := state.pop('_resolve_reach', None):
         resolve()
-    return facts(state, found.get('access'))
+    rebuilt = facts(state, found.get('access'))
+    if found.get('extra_files_held_back') and not rebuilt.get('extra_files_held_back'):
+        rebuilt['extra_files_held_back'] = dict(found['extra_files_held_back'])
+    if found.get('extra_files') and not rebuilt.get('extra_files'):
+        rebuilt['extra_files'] = found['extra_files']
+        if 'extra_files_bytes' in found:
+            rebuilt['extra_files_bytes'] = found['extra_files_bytes']
+    if found.get('has_base_diff') and not rebuilt.get('has_base_diff'):
+        rebuilt['has_base_diff'] = True
+        if base_ref:
+            rebuilt['base_ref'] = base_ref
+    return rebuilt
 
 
 class WorkspaceFacts(dict):
@@ -597,10 +614,14 @@ def facts(state, access=None):
     if extra:
         value['extra_files'] = len(extra)
         value['extra_files_bytes'] = sum(_block_cost(f['mount'], f['bytes']) for f in extra)
+        value['extra_file_paths'] = [f['path'] for f in extra]
     if state.get('extra_files_held_back'):
         value['extra_files_held_back'] = dict(state['extra_files_held_back'])
-    if (state.get('base_diff') or {}).get('base_commit'):
+    base_diff = state.get('base_diff') or {}
+    if base_diff.get('base_commit'):
         value['has_base_diff'] = True
+        if not base_diff.get('auto') and base_diff.get('base_ref'):
+            value['base_ref'] = base_diff['base_ref']
     if '_resolve_reach' not in state:
         return value
     return WorkspaceFacts(state, access, dict(value, reach=REACH_DEFERRED))
@@ -654,6 +675,10 @@ def transfer(abilities, found, writing):
     is_multi = bool(found.get('ref_workspaces'))
     extra_count = 0 if writing else int(found.get('extra_files') or 0)
     extra_bytes = 0 if writing else int(found.get('extra_files_bytes') or 0)
+    reads, carried = abilities.get('transfer_repository'), found.get('transfer')
+    needs_base_diff = (not writing) and bool(found.get('has_base_diff'))
+    prefer_transfer_for_base = needs_base_diff and isinstance(reads, dict) and bool(carried)
+    fallback = None
     limit = abilities.get('packet_bytes') if abilities.get('receives_files') else None
     fits = lambda size: limit is not None and size <= limit       # noqa: E731
     why = []
@@ -665,23 +690,32 @@ def transfer(abilities, found, writing):
         elif not found.get('fetch'):
             why.append(found['no_fetch'])
         elif not found['changed'] and not extra_count:
-            return {'mode': 'fetch', 'overlay': False}      # deletions are told, not sent
+            cand = {'mode': 'fetch', 'overlay': False}      # deletions are told, not sent
+            if not prefer_transfer_for_base:
+                return cand
+            fallback = cand
         elif fits(found['changed_bytes'] + extra_bytes):
-            return {'mode': 'fetch', 'overlay': bool(found['changed'] or extra_count)}
+            cand = {'mode': 'fetch', 'overlay': bool(found['changed'] or extra_count)}
+            if not prefer_transfer_for_base:
+                return cand
+            fallback = cand
         else:
             why.append(f"the commit can be fetched, but the {found['changed'] + extra_count} inline file(s) "
                        f"({found['changed_bytes'] + extra_bytes} bytes as a packet) do not fit beside it")
-        if fits(found['bytes'] + extra_bytes):
-            return {'mode': 'packet'}
-        why.append(f"its {found['files'] + extra_count} file(s) ({found['bytes'] + extra_bytes} bytes as a packet) do not fit one packet"
-                   + (f' (at most {limit} bytes: {abilities.get("packet_bytes_reason") or "the declared bound of this worker"})'
-                      if limit is not None else ': this worker receives no files'))
+        if fallback is None:
+            if fits(found['bytes'] + extra_bytes):
+                if not prefer_transfer_for_base:
+                    return {'mode': 'packet'}
+                fallback = {'mode': 'packet'}
+            else:
+                why.append(f"its {found['files'] + extra_count} file(s) ({found['bytes'] + extra_bytes} bytes as a packet) do not fit one packet"
+                           + (f' (at most {limit} bytes: {abilities.get("packet_bytes_reason") or "the declared bound of this worker"})'
+                              if limit is not None else ': this worker receives no files'))
     # The user's private transfer repository (transfer_repo): used when the commit is not public, when multiple
-    # read-only repositories are packaged together, or when local uncommitted changes or extra read-only files on a
-    # public or private commit do not fit beside it in one packet. The runner must declare how it reads that repository
-    # and how much.
-    reads, carried = abilities.get('transfer_repository'), found.get('transfer')
-    needs_transfer = (is_multi or (not found.get('fetch'))
+    # read-only repositories are packaged together, when a read-only workspace has a baseline commit diff to package,
+    # or when local uncommitted changes or extra read-only files on a public or private commit do not fit beside it in
+    # one packet. The runner must declare how it reads that repository and how much.
+    needs_transfer = (is_multi or (not found.get('fetch')) or needs_base_diff
                       or (bool(found['changed'] or extra_count) and not fits(found['changed_bytes'] + extra_bytes)))
     if isinstance(reads, dict) and needs_transfer and not carried and not found.get('no_transfer'):
         why.append("no transfer repository is set (the tray's private transfer repository, or DOT_TRANSFER_REPO), so the "
@@ -719,6 +753,8 @@ def transfer(abilities, found, writing):
                            f"changed file(s) ({own['changed_bytes']} bytes as a packet) do not fit beside it")
             else:
                 return {'mode': 'transfer', 'overlay': bool(own['changed']), 'form': reads['form']}
+    if fallback is not None:
+        return fallback
     return {'refused': f"the work is on {found['dir']}, which cannot reach this worker's own computer: " + '; '.join(why)}
 
 
@@ -1037,6 +1073,11 @@ def section(state, chosen, abilities, writing):
                              f"from baseline `{base_diff['base_commit'][:10]}`{bref} to the packaged snapshot "
                              '(tracked UTF-8 text files only; no `.git` history, credentials, binary, or ignored files) '
                              'is packaged in the snapshot root.')
+        elif chosen['mode'] != 'transfer' and not writing and base_diff and base_diff.get('base_commit'):
+            bref = f" ({base_diff.get('base_ref')})" if base_diff.get('base_ref') else ''
+            lines.append(f"- Baseline commit diff from `{base_diff['base_commit'][:10]}`{bref} was NOT packaged "
+                         f"(sent via `{chosen['mode']}` without a private transfer repository; do not guess baseline "
+                         'changes).')
     if omitted_diffs:
         lines.append('- Diff patch(es) omitted to stay within transfer size/file limits: ' + ', '.join(f'`{p}`' for p in omitted_diffs) + '.')
     extra = state.get('extra_files') or []
@@ -1170,10 +1211,14 @@ def said(state, chosen, abilities, writing, label):
                 f"{transfer_repo.KEEP_SECONDS // 3600} h")
     else:
         sees = f'the {len(sent)} file(s) git tracks here, sent in the packet ({size} bytes)'
-    if not writing and (state.get('base_diff') or {}).get('base_commit') and chosen['mode'] == 'transfer':
+    if not writing and (state.get('base_diff') or {}).get('base_commit'):
         binfo = state['base_diff']
         bref = f" ({binfo.get('base_ref')})" if binfo.get('base_ref') else ''
-        sees += f"; plus a filtered baseline diff from {binfo['base_commit'][:10]}{bref} when within transfer limits"
+        if chosen['mode'] == 'transfer':
+            sees += f"; plus a filtered baseline diff from {binfo['base_commit'][:10]}{bref} when within transfer limits"
+        else:
+            sees += (f"; note: baseline diff from {binfo['base_commit'][:10]}{bref} was NOT packaged "
+                     f"({chosen['mode']} mode without a private transfer repository)")
     if not writing and state.get('extra_files'):
         sees += f"; plus {len(state['extra_files'])} read-only external reference file(s) from --file (under {transfer_repo.EXTRA_FILES_PREFIX}, never written back)"
     back = (chosen.get('pushed') or {}).get('returns') if writing else None
