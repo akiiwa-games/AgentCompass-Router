@@ -32,3 +32,4 @@
 - **2026-12-22 · remove-pro-consult-decouple-dot · 彻底删桥后 Dot 重连怎么解耦、v0.7.23 节奏怎么定？**：先发 v0.7.23；v0.7.24 彻底删桥与 pro-consult，Dot 改用独立 Chrome+CDP 自动重连 <!-- kd:d-b5ac565344 -->
 - **2026-12-22 · v0723-local-xdist-crash-gate · 本地全量门禁遇原生崩溃，v0.7.23 如何调整门禁与推进？**：改 verify_release 落盘完整日志并限制本地并发，修完两处超时后重跑全量门禁 <!-- kd:d-de3ae5b0e8 -->
 - **2026-12-24 · remote-audit-diff-and-skills · 远端只读审查缺历史与仓外技能的治理路线**：扩展远端只读打包携带基线 diff 与附加只读文件，同时收紧分类边界 <!-- kd:d-623c45540a -->
+- **2026-12-24 · usage-float-wallpaper-weight-max · 壁纸随机权重超 100 被截断的修复方案**：放开 usage-float 权重上限至 1000000，加宽输入框并标明范围，同步插件并重启 Usage Float 生效 <!-- kd:d-cc9e3302f5 -->
