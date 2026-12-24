@@ -166,7 +166,13 @@ def main() -> int:
             time.sleep(1)
     if scenario == "slow":
         agent("running")
-        time.sleep(6)
+        hold = re.search(r"FIXTURE-HOLD-FILE:\s*(.+)", prompt)
+        if hold:                        # the check releases this worker by removing the file (bounded so it never hangs)
+            held, deadline = Path(hold.group(1).strip()), time.monotonic() + 120
+            while held.exists() and time.monotonic() < deadline:
+                time.sleep(0.2)
+        else:
+            time.sleep(6)
     if scenario == "error":
         sys.stderr.write("fixture worker failure: the task could not be completed\n")
         agent("error", lastError="fixture worker failure")

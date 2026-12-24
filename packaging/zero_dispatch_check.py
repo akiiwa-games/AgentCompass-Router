@@ -694,11 +694,18 @@ def step_paseo_host(z: Zero):
     op.check("no active reservation remains after completion", not ids, ids)
 
     op = run.operation("Paseo host: duplicate delivery of the same task", "rolling the same brief while its dispatch is live returns the same dispatch; no second agent")
-    task = z.task("slow", "dup")
-    result = z.call(op, "roll", "--task", task, **env)
-    first = parse(result.stdout) or {}
-    again = z.call(op, "roll", "--task", task, **env)
-    second = parse(again.stdout) or {}
+    # The first worker is held running until the second roll has been answered, so a slow machine cannot let it finish
+    # first and turn the second roll into a legitimate continuation.
+    hold = z.state / "s16-hold.lock"
+    hold.write_text("held", encoding="utf-8")
+    task = z.task("slow", "dup") + f"FIXTURE-HOLD-FILE: {hold}\n"
+    try:
+        result = z.call(op, "roll", "--task", task, **env)
+        first = parse(result.stdout) or {}
+        again = z.call(op, "roll", "--task", task, **env)
+        second = parse(again.stdout) or {}
+    finally:
+        hold.unlink(missing_ok=True)
     f_full, s_full = details(first), details(second)
     first_id = (f_full.get("worker") or {}).get("dispatch_id")
     op.check("the first roll launched", first.get("status") in ("launched", "pending") and first_id, json.dumps(first)[:300])
@@ -712,6 +719,9 @@ def step_paseo_host(z: Zero):
         op.log(second["next_argv"], "next_argv from the second roll", followed)
         got = parse(followed.stdout) or {}
         op.check("running next_argv exactly as handed back observes the dispatch through to completed", followed.returncode == 0 and got.get("state") == "completed", followed.stdout[:300] + followed.stderr[-300:])
+    else:                               # a failed check above must not leave a live dispatch to consume the next step's one-shot fault
+        for stray in {first_id, (s_full.get("worker") or {}).get("dispatch_id")} - {None}:
+            settle(z, op, stray, "completed", env)
 
     op = run.operation("Paseo host: unknown delivery", "the host created the agent but the answer was lost: roll says pending, and next_argv observes the dispatch by label without creating twice")
     z.set_fault(create="uncertain", observe="unavailable")
