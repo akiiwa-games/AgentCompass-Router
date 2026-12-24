@@ -244,11 +244,20 @@ class WaitTests(unittest.TestCase):
             ("import", f"## BLOCKED / needs_input 分类审查报告\n\nTRANSFER TREE {tree}\nFindings: none.\n", "completed"),
             ("archive", f"tree {tree}\n\nBLOCKED / needs_input\nNeed the design doc.\n", "blocked_needs_input"),
             ("import", f"TRANSFER TREE {tree}\n\nBLOCKED / needs_input: need the design doc.\n", "blocked_needs_input"),
+            ("archive", "BLOCKED / needs_input (缺少设计文档)\n", "blocked_needs_input"),
+            ("archive", "BLOCKED / needs_input（缺少设计文档）\n", "blocked_needs_input"),
+            ("archive", "BLOCKED / needs_input，缺少设计文档\n", "blocked_needs_input"),
+            ("archive", "BLOCKED / needs_input、缺少设计文档\n", "blocked_needs_input"),
         ]
+        # A leading tree line naming another tree is not work on the pushed files: refused, never blocked.
+        wrong = "d" * 40
+        for form in ("archive", "import"):
+            for lead in (f"TRANSFER TREE {wrong}", f"tree {wrong}"):
+                cases.append((form, f"{lead}\n\nBLOCKED / needs_input\nNeed the design doc.\n", "apply_failed"))
         with tempfile.TemporaryDirectory() as tmp:
             manifest = Path(tmp) / "manifest.json"
             for form, body, expected in cases:
-                with self.subTest(form=form, body=body.splitlines()[0]):
+                with self.subTest(form=form, body=body.splitlines()[0], expected=expected):
                     manifest.write_text(json.dumps({"root": tmp, "apply": False, "files": {}, "mode": "transfer",
                                                     "commit": "f" * 40, "transfer": {"form": form, "tree": tree}}),
                                         encoding="utf-8", newline="\n")
@@ -258,6 +267,9 @@ class WaitTests(unittest.TestCase):
                     if expected == "completed":
                         self.assertEqual(rc, runner.EXIT_OK)
                         self.assertNotEqual(outcome.get("delivery_status"), "blocked_needs_input")
+                    elif expected == "apply_failed":
+                        self.assertEqual(rc, runner.EXIT_FAILED)
+                        self.assertEqual(outcome.get("delivery_status"), "apply_failed")
                     else:
                         self.assertEqual(rc, runner.EXIT_FAILED)
                         self.assertEqual(outcome.get("delivery_status"), "blocked_needs_input")

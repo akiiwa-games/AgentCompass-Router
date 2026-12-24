@@ -313,19 +313,25 @@ TRANSFER_TREE = re.compile(r"TRANSFER TREE ([0-9a-f]{40})")
 # refusal and never bypass transfer tree verification.
 _BLOCKED_NEEDS_INPUT_LINE = re.compile(
     r"^(?:#{1,6}\s+)?(?:status\s*:\s*)?(?:\*\*|__|[*_`])?BLOCKED\s*/\s*needs_input"
-    r"(?:\*\*|__|[*_`])?\s*(?:$|[:：—–\-.,;!?)）\]】])",
+    r"(?:\*\*|__|[*_`])?\s*(?:$|[:：—–\-.,;!?)）\]】(（，、])",
     re.IGNORECASE,
 )
 # A standalone line reporting the git tree (`TRANSFER TREE <id>` for import, `tree <id>` for archive).
-_LEADING_TREE_LINE = re.compile(r"(?:TRANSFER\s+TREE|tree)\s*:?\s*[0-9a-f]{40}", re.IGNORECASE)
+_LEADING_TREE_LINE = re.compile(r"(?:TRANSFER\s+TREE|tree)\s*:?\s*([0-9a-f]{40})", re.IGNORECASE)
 
 
-def is_blocked_needs_input_reply(message: str) -> bool:
+def is_blocked_needs_input_reply(message: str, tree: str | None = None) -> bool:
     """True only when the reply's first non-empty line, skipping leading standalone tree lines, is an explicit
-    `BLOCKED / needs_input` declaration."""
+    `BLOCKED / needs_input` declaration. A leading tree line naming another tree than `tree` (the pushed one) is
+    work on other files, never a refusal."""
     for raw in (message or "").lstrip("\ufeff").splitlines():
         line = raw.strip()
-        if not line or _LEADING_TREE_LINE.fullmatch(line.strip("`").strip()):
+        if not line:
+            continue
+        said = _LEADING_TREE_LINE.fullmatch(line.strip("`").strip())
+        if said:
+            if tree and said.group(1).lower() != tree.lower():
+                return False
             continue
         return bool(_BLOCKED_NEEDS_INPUT_LINE.match(line))
     return False
@@ -372,7 +378,8 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
               file=sys.stderr)
         _set_outcome("apply_failed")
         return EXIT_FAILED
-    readonly_blocked = (not manifest.get("apply")) and is_blocked_needs_input_reply(message)
+    readonly_blocked = (not manifest.get("apply")) and is_blocked_needs_input_reply(
+        message, tree if isinstance(tree, str) else None)
     if tree and (manifest.get("transfer") or {}).get("form") == "import":
         # The import runner is never told the tree: it computes it from the files it received and reports it on one
         # line. Exactly one such line, equal to the pushed tree, is a hash it computed of the files it held, equal to
