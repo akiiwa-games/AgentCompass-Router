@@ -2,6 +2,12 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.27 - 2026-12-24
+
+- Read-only remote audits on a `--workspace` (with an optional `--base-ref`) carry the diff from the baseline commit as `.agentcompass-base-diff.patch`, and read-only files named with `--file`, to the Dot and Gemini Task. Their labels keep non-ASCII file names and leave out the OS user name. Clean commits that are already pushed are still fetched.
+- The System-One classifier sees redacted `attached_files` labels and keeps work local when it needs host-only MCP servers or tools, external local files or skills that are not attached, held-back binaries, or history across several branches. Reference schema 13 is published with the updated `classifier-cases.json`.
+- A read-only remote worker that declares `BLOCKED / needs_input` settles as `blocked_needs_input` (`dot_blocked_needs_input`, `gemini_task_blocked_needs_input`), and `audit/dispatch_health.py` counts it apart from real failures. Write tasks and tree checks keep their gates, and a normal report whose heading mentions `BLOCKED / needs_input` is still accepted.
+
 ## v0.7.26 - 2026-12-23
 
 - A worker's end notice reaches a Paseo parent whose session is not loaded (`closed`: idle for an hour, or a host restart). Only a missing or archived parent ends it.
