@@ -179,6 +179,53 @@ class ASentPromptIsNeverSentAgain(Base):
         self.assertEqual(output.read_text(encoding='utf-8'), good)
         self.assertIn('status=completed', notices[1].splitlines()[0])
 
+    def test_readonly_blocked_needs_input_reply_reports_blocked_status_and_cleans_transfer(self):
+        # Rule (gemini_task.run, _notice_text): a read-only (`apply: False`) remote worker that explicitly replies
+        # `BLOCKED / needs_input` before unpacking reports `blocked_needs_input` (with reason summary in the notice,
+        # no `--output` written, and transfer cleaned), while write tasks (`apply: True`) remain `apply_failed`.
+        done = {'status': 'completed', 'submitted': True, 'send_started': True, 'final': True,
+                'conversation_url': 'https://gemini.google.com/app/0123456789abcdef'}
+        blocked_reply = 'BLOCKED / needs_input\n\nMissing out-of-repo baseline diff.\n'
+        for apply_flag, expected_status, expected_note in (
+            (False, 'blocked_needs_input', 'gemini_task_blocked_needs_input'),
+            (True, 'apply_failed', 'gemini_task_apply_failed'),
+        ):
+            with self.subTest(apply=apply_flag):
+                case_dir = self.root / f'case-{apply_flag}'
+                case_dir.mkdir()
+                manifest = case_dir / 'manifest.json'
+                manifest.write_text(json.dumps({
+                    'root': str(case_dir), 'apply': apply_flag, 'files': {},
+                    'transfer': {'form': 'import', 'tree': 'a' * 40},
+                }), encoding='utf-8', newline='\n')
+                output = case_dir / 'report.md'
+                output.write_bytes(b'previous')
+                run_id, run_dir = gemini_task.prepare(
+                    'gemini-app-a', 'review', manifest=manifest, runs_dir=case_dir / 'runs',
+                    output_path=output, parent_id='parent', notify=True,
+                )
+                dispatch_registry.record_external_launch(gemini_task.SURFACE, run_id, run_id, {})
+                notices = []
+                with patch.object(gemini_task, '_tool', side_effect=self.fake_tool(done, [], blocked_reply)), \
+                        patch.object(gemini_task, '_settle_transfer') as settled, \
+                        patch.object(host_placement, 'atomic_write_output', wraps=host_placement.atomic_write_output) as write:
+                    answer, code = gemini_task.run(
+                        run_dir, wait=1, environ=self.env,
+                        send=lambda p: notices.append(p['text']) or {'sent': True},
+                    )
+                self.assertEqual(code, gemini_task.EXIT_FAILED)
+                write.assert_not_called()
+                self.assertEqual(output.read_bytes(), b'previous')
+                settled.assert_called_once()
+                self.assertEqual(answer['status'], expected_status)
+                self.assertEqual(answer['delivery_status'], expected_status)
+                self.assertIn(f'status={expected_status}', notices[0].splitlines()[0])
+                if not apply_flag:
+                    self.assertIn('Missing out-of-repo baseline diff.', notices[0])
+                row = next(r for r in dispatch_registry.read_dispatches() if r['external_task_id'] == run_id)
+                self.assertEqual(row['state'], 'failed')
+                self.assertEqual(row['events'][-1]['reason'], expected_note)
+
     def test_a_collect_that_could_not_run_says_so_instead_of_rereading_the_old_state(self):
         # Rule (gemini_task.run): when `collect` does not start or exits without a JSON answer, the call fails saying so
         # (never re-reading the old state as still pending) and keeps `do_not_resend`.

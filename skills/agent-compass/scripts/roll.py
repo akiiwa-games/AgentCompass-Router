@@ -886,11 +886,13 @@ def _accept_dot_sync_reply(reply, manifest):
     if str(DOT_RUNNER.parent) not in sys.path:
         sys.path.insert(0, str(DOT_RUNNER.parent))
     import run_dot_task
+    outcome = {}
     try:
-        return run_dot_task.apply_workspace_reply(reply, manifest) == run_dot_task.EXIT_OK
+        ok = run_dot_task.apply_workspace_reply(reply, manifest, outcome=outcome) == run_dot_task.EXIT_OK
+        return ok, outcome.get('delivery_status') or ('completed' if ok else 'apply_failed')
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f'Dot workspace reply could not be checked ({type(exc).__name__}).', file=sys.stderr)
-        return False
+        return False, 'apply_failed'
     finally:
         run_dot_task._transfer_collected(manifest, completed=True)
 
@@ -1058,13 +1060,19 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
                 has_next = True
     elif launched and code == 0 and (remote or output_path):
         # Acceptance owns transfer cleanup even for an empty reply. --output only requests a copy after acceptance.
-        accepted = not remote or _accept_dot_sync_reply(sync_reply or '', manifest)
+        accepted, delivery_status = _accept_dot_sync_reply(sync_reply or '', manifest) if remote else (True, 'completed')
         empty = not (sync_reply or '').strip()
         if empty or not accepted:
-            reason = 'empty_sync_reply' if empty else 'apply_failed'
-            explanation = ('Dot exited 0 without a task_id or reply text.' if empty else
-                           f'Dot workspace acceptance failed. Check stderr and the diagnostics beside {manifest}.')
-            result['worker']['reply'] = None
+            reason = 'empty_sync_reply' if empty else delivery_status
+            if empty:
+                explanation = 'Dot exited 0 without a task_id or reply text.'
+            elif reason == 'blocked_needs_input':
+                explanation = (f'Read-only remote Dot worker returned BLOCKED / needs_input; '
+                               f'see worker.reply or {Path(manifest).with_name("reply.md")}.')
+            else:
+                explanation = f'Dot workspace acceptance failed. Check stderr and the diagnostics beside {manifest}.'
+            if reason != 'blocked_needs_input':
+                result['worker']['reply'] = None
             if output_path:
                 result.update(output_written=False, output_error=reason)
                 result['worker'].update(output_written=False, output_error=reason)

@@ -491,13 +491,17 @@ def _notice_text(facts, answer, run_dir):
         lines.append(f"Owner action required: {answer['owner_action']}")
     if answer.get('next'):
         lines.append(f"Next: {answer['next']}")
-    if status == 'completed' and answer.get('response_file'):
+    if status in ('completed', 'blocked_needs_input') and answer.get('response_file'):
         try:
             body = Path(answer['response_file']).read_text(encoding='utf-8')
         except OSError:
             body = ''
         if body:
-            if len(body) <= NOTICE_INLINE and not answer.get('output_written'):
+            if status == 'blocked_needs_input':
+                snippet = body[:NOTICE_SUMMARY]
+                suffix = '\n...' if len(body) > NOTICE_SUMMARY else ''
+                lines.append(f'\nBlocked reason (first {min(len(body), NOTICE_SUMMARY)} chars):\n{snippet}{suffix}')
+            elif len(body) <= NOTICE_INLINE and not answer.get('output_written'):
                 lines.append(f'\nAnswer:\n{body}')
             else:
                 snippet = body[:NOTICE_SUMMARY]
@@ -588,9 +592,10 @@ def not_sent(state):
 
 def _applied(attempt):
     try:
-        return json.loads((attempt / 'applied.json').read_text(encoding='utf-8')).get('code')
-    except (OSError, ValueError, AttributeError):
-        return None
+        data = json.loads((attempt / 'applied.json').read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def _keep_reading(account, answer):
@@ -641,13 +646,14 @@ def latch_limit(account, environ=None, reading=None):
             'text': quota_exhaustion.end_text(account)}
 
 
-def _apply(facts, response, run_id):
+def _apply(facts, response, run_id, *, outcome=None):
     """Write the returned files the manifest admits (dot-subagent's run_dot_task.apply_workspace_reply, under the
     workspace hold of this run); its exit code, with what it says on stderr."""
     if str(DOT_SCRIPTS) not in sys.path:
         sys.path.insert(0, str(DOT_SCRIPTS))
     import run_dot_task
-    return run_dot_task.apply_workspace_reply(response, Path(facts['manifest']), run_id, dispatch_mode=SURFACE)
+    return run_dot_task.apply_workspace_reply(response, Path(facts['manifest']), run_id,
+                                              dispatch_mode=SURFACE, outcome=outcome)
 
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_PENDING, EXIT_OWNER = 0, 1, 2, 3, 4
@@ -778,7 +784,9 @@ def _run(run_dir, wait, environ, *, output_path=None):
         if state and state.get('status') == 'completed':
             # Collected before. When its files could not all be written (a reply whose formatting broke a hash), the
             # answer is read again from the conversation; it is never sent again.
-            if facts.get('manifest') and _applied(last) not in (None, EXIT_OK) and CONVERSATION.match(url):
+            applied = _applied(last)
+            if (facts.get('manifest') and applied.get('code') not in (None, EXIT_OK)
+                    and applied.get('status') != 'blocked_needs_input' and CONVERSATION.match(url)):
                 collecting = True
                 _tool(['collect', '--out', str(last), '--wait', str(wait), '--again', '--stop-started'],
                       wait + RUN_GRACE_SECONDS, environ)
@@ -870,12 +878,21 @@ def _run(run_dir, wait, environ, *, output_path=None):
         answer['remote_status'] = 'completed'
         code = EXIT_OK
         if facts.get('manifest'):
-            code = _apply(facts, response, run_id)
-            (last / 'applied.json').write_text(json.dumps({'code': code}) + '\n', encoding='utf-8', newline='\n')
+            apply_outcome = {}
+            code = _apply(facts, response, run_id, outcome=apply_outcome)
+            apply_status = apply_outcome.get('delivery_status') or ('completed' if code == EXIT_OK else 'apply_failed')
+            (last / 'applied.json').write_text(
+                json.dumps({'code': code, 'status': apply_status}) + '\n', encoding='utf-8', newline='\n')
             if code != EXIT_OK:
-                answer['status'] = 'apply_failed'
-                answer['files'] = 'Reply not accepted in full; see stderr. No --output was published.'
-                answer['next'] = 'Repeat this command to collect the reply without resending the prompt.'
+                if apply_status == 'blocked_needs_input':
+                    answer['status'] = 'blocked_needs_input'
+                    answer['files'] = 'Read-only remote worker returned BLOCKED / needs_input; no --output was published.'
+                    answer['next'] = ('Read-only remote worker reported missing prerequisites. Review the blocked '
+                                      'reason in response_file and supply the missing inputs before rolling again.')
+                else:
+                    answer['status'] = 'apply_failed'
+                    answer['files'] = 'Reply not accepted in full; see stderr. No --output was published.'
+                    answer['next'] = 'Repeat this command to collect the reply without resending the prompt.'
             else:
                 answer['files'] = 'written as stderr says'
         target_output = output_path if output_path is not None else facts.get('output_path')
