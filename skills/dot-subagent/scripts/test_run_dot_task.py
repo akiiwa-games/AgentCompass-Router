@@ -159,6 +159,78 @@ class WaitTests(unittest.TestCase):
                     failed.assert_called_once_with("task_x", "dot_apply_failed")
                     self.assertIn("status=apply_failed", notices[0].splitlines()[0])
 
+    def test_readonly_blocked_needs_input_reports_blocked_status_without_writing_output_or_relaxing_tree_gate(self):
+        # Rule (apply_workspace_reply, _accept_reply, _settle_completed_delivery): a read-only (`apply: False`)
+        # remote reply whose first non-empty line explicitly declares `BLOCKED / needs_input` is settled as
+        # `blocked_needs_input` (never `apply_failed` / `dot_apply_failed`) with the blocked reason in the parent
+        # notice, without writing `--output` and while cleaning up the transfer branch. Write tasks (`apply: True`),
+        # prose-only mentions, mismatched `TRANSFER TREE`, and invalid manifest trees remain strict `apply_failed`.
+        import tempfile
+        from pathlib import Path
+
+        tree = "e" * 40
+        blocked_reply = "**BLOCKED / needs_input**\n\nMissing baseline diff and out-of-repo skill file.\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            output = Path(tmp) / "report.md"
+            result_file = Path(tmp) / "watch-result.json"
+            manifest.write_text(json.dumps({
+                "root": tmp, "apply": False, "files": {}, "mode": "transfer", "commit": "f" * 40,
+                "transfer": {"form": "archive", "tree": tree, "repo": "owner/dot-transfer", "branch": "agentcompass/j"},
+            }), encoding="utf-8", newline="\n")
+            output.write_bytes(b"previous")
+            runner.task_view = lambda *_: {"status": "completed", "result": {"content": blocked_reply}}
+            notices = []
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch.object(runner, "_atomic_write_output") as write, \
+                    mock.patch.object(runner, "_record_failed_dispatch") as failed, \
+                    mock.patch.object(runner, "_transfer_collected") as cleaned:
+                rc = runner.status_command(
+                    {}, "task_blocked", apply_manifest=manifest, output=output,
+                    notify_parent="parent", notify_title="Read-only audit", notify_result=result_file,
+                    send=lambda p: notices.append(p["text"]) or {"sent": True},
+                )
+            self.assertEqual(rc, runner.EXIT_FAILED)
+            write.assert_not_called()
+            self.assertEqual(output.read_bytes(), b"previous")
+            self.assertEqual((Path(tmp) / "reply.md").read_text(encoding="utf-8"), blocked_reply)
+            cleaned.assert_called_once_with(manifest, completed=True)
+            failed.assert_called_once_with("task_blocked", "dot_blocked_needs_input")
+            self.assertIn("status=blocked_needs_input", notices[0].splitlines()[0])
+            self.assertIn("Missing baseline diff and out-of-repo skill file.", notices[0])
+            saved_result = json.loads(result_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved_result["status"], "blocked_needs_input")
+            self.assertEqual(saved_result["delivery_status"], "blocked_needs_input")
+            self.assertFalse(saved_result.get("recoverable", False))
+
+            # Hard security boundaries: all of these must remain strict `apply_failed` / `dot_apply_failed`.
+            strict_cases = [
+                ("write_task_blocked", True, "archive", tree, blocked_reply),
+                ("prose_mention_only", False, "archive", tree, "Review summary:\nThis doc mentions BLOCKED / needs_input.\n"),
+                ("import_wrong_tree", False, "import", tree, f"BLOCKED / needs_input\nTRANSFER TREE {'a' * 40}\n"),
+                ("invalid_manifest_tree", False, "archive", "not-a-tree", blocked_reply),
+            ]
+            for label, apply_flag, form, m_tree, reply_body in strict_cases:
+                with self.subTest(case=label):
+                    manifest.write_text(json.dumps({
+                        "root": tmp, "apply": apply_flag, "files": {}, "mode": "transfer", "commit": "f" * 40,
+                        "transfer": {"form": form, "tree": m_tree},
+                    }), encoding="utf-8", newline="\n")
+                    runner.task_view = lambda *_, body=reply_body: {"status": "completed", "result": {"content": body}}
+                    strict_notices = []
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                            mock.patch.object(runner, "_atomic_write_output") as write, \
+                            mock.patch.object(runner, "_record_failed_dispatch") as failed, \
+                            mock.patch.object(runner, "_transfer_collected"):
+                        rc = runner.status_command(
+                            {}, f"task_{label}", apply_manifest=manifest, output=output,
+                            notify_parent="parent", send=lambda p: strict_notices.append(p["text"]) or {"sent": True},
+                        )
+                    self.assertEqual(rc, runner.EXIT_FAILED)
+                    write.assert_not_called()
+                    failed.assert_called_once_with(f"task_{label}", "dot_apply_failed")
+                    self.assertIn("status=apply_failed", strict_notices[0].splitlines()[0])
+
     def test_foreground_run_does_not_register_a_rejected_reply_as_completed(self):
         # A remote success with a refused manifest is a local delivery failure, just as for `status`.
         import tempfile
