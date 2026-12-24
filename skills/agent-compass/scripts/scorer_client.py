@@ -88,18 +88,22 @@ SCORER_PROMPT = (
     '`code_implementation` and `frontend_ui` on a repository\'s files are ALWAYS `access: "write"`. Two separate facts: '
     '`needs_repo_files: true` when the work reads/runs/reviews/changes existing un-inlined files of the project repository '
     '(`false` when inputs are inlined or from the public web, even if an output path is named); `local_only: true` ONLY when '
-    'a packaged snapshot of the Git repository(ies) (including local uncommitted changes, unpushed commits, and extra read-only '
-    'Git repositories via `--ref-workspace`) elsewhere cannot do the work because it needs this machine\'s: (1) running processes/'
-    'daemons/local services, desktop GUI/installed apps, or hardware; (2) credentials, signed-in accounts, or host-bound '
-    'network/server access (`git push`/`gh`, ssh, VPS, Perforce, internal servers); (3) runtime behaviour specific to the OS '
-    'named under `This machine runs` (work needing an OS this machine does not run is `false`); or (4) existing non-Git/Perforce '
-    'files outside the packaged Git repository(ies) or files ignored by git read as inputs (logs, caches, databases, state). '
-    '`local_only: false` when a packaged Git snapshot elsewhere suffices: editing tracked files, running the repo\'s own tests, '
-    'reviewing local uncommitted diffs or unpushed commits, or read-only code audits spanning multiple local Git repositories '
-    '(packaged via `--workspace` + `--ref-workspace`, without needing this machine\'s exclusive git history/branches or committing '
-    'directly into the original worktree); local absolute/worktree paths, `--output` / output / `_tmp/` report paths, or rule/skill doc '
-    'paths (boilerplate—an output path alone never causes `local_only: true`); naming a GUI/daemon source file (`tray/deploy.py`) '
-    'without using the running instance; or negated/offline/mock constraints (`do not push`, `offline mocks only`). '
+    'a packaged snapshot of the Git repository(ies) (tracked UTF-8 text files, a single baseline/uncommitted diff patch, '
+    'additional read-only Git repositories via `--ref-workspace`, and any external read-only files listed in '
+    '`needs.attached_files`) on another computer cannot do the work because it needs this machine\'s: (1) running processes/'
+    'daemons/local services, host-only local MCP or session tools unavailable remotely, desktop GUI/installed apps, or '
+    'hardware; (2) credentials, signed-in accounts, or host-bound network/server access (`git push`/`gh`, ssh, VPS, Perforce, '
+    'internal servers); (3) runtime behaviour specific to the OS named under `This machine runs` (work needing an OS this '
+    'machine does not run is `false`); (4) existing non-Git/Perforce files outside the packaged Git repository(ies) that are '
+    'NOT listed in `needs.attached_files` (including unattached external skill/rule docs), files ignored by git read as inputs '
+    '(logs, caches, databases, state), or held-back binary assets that must be directly inspected or executed; or (5) full '
+    'multi-branch unpushed `.git` history/object-store comparisons beyond a single baseline diff. `local_only: false` when a '
+    'packaged snapshot elsewhere suffices: editing tracked files, running the repo\'s own tests, reviewing local uncommitted '
+    'diffs or a single-baseline diff of an unpushed branch, reading in-repo docs or external reference docs explicitly listed '
+    'in `needs.attached_files`, or read-only code audits spanning multiple local Git repositories (packaged via `--workspace` '
+    '+ `--ref-workspace`); local absolute/worktree paths or `--output` / output / `_tmp/` report paths (boilerplate—an output '
+    'path alone never causes `local_only: true`); naming a GUI/daemon source file (`tray/deploy.py`) without using the '
+    'running instance; or negated/offline/mock constraints (`do not push`, `offline mocks only`). '
     '`needs_visual: true` ONLY when completing the task requires directly viewing, inspecting, or understanding visual content '
     '(images, photos, screenshots, design mockups, video frames—whether attached, in the repository, or fetched to compare '
     'visually) or operating a live GUI (`false` when completing the task requires no direct visual inspection, including '
@@ -208,7 +212,8 @@ def load_classifier_cases():
 
 def scorer_task_fields(task):
     """What of a task the classifier reads. `needs.workspace` is what roll read from git, not what the caller wrote: it
-    neither answers a question for the classifier nor leaves this machine."""
+    neither answers a question for the classifier nor leaves this machine. Non-sensitive `needs.attached_files` labels
+    stay so the classifier can distinguish attached external reference files from unattached local paths."""
     fields = {k: task[k] for k in SCORER_TASK_FIELDS if task.get(k) not in (None, '', {}, [])}
     if isinstance(fields.get('needs'), dict) and 'workspace' in fields['needs']:
         fields['needs'] = {k: v for k, v in fields['needs'].items() if k != 'workspace'}
@@ -583,19 +588,22 @@ PROFILE_NOUL_QUESTIONS = {
         '(false when inputs are inlined or fetched from the public web, even if an output path is named)?'
     ),
     'local_only': (
-        'Does this task fail on a packaged snapshot of the repository (or multiple local Git repositories for read-only '
-        'review, including tracked uncommitted changes and unpushed commits) on another computer because it needs this '
-        'machine\'s: (1) running processes, daemons, local services, desktop GUI, installed apps, or hardware; '
-        '(2) credentials, signed-in accounts, or host-bound network/server access (git push/gh, ssh, VPS, Perforce, '
+        'Does this task fail on a packaged snapshot of the Git repository(ies) (tracked UTF-8 text files, a single '
+        'baseline/uncommitted diff patch, extra read-only Git repositories via --ref-workspace, and any external read-only '
+        'files listed in needs.attached_files) on another computer because it needs this machine\'s: (1) running processes, '
+        'daemons, local services, host-only local MCP or session tools unavailable remotely, desktop GUI, installed apps, or '
+        'hardware; (2) credentials, signed-in accounts, or host-bound network/server access (git push/gh, ssh, VPS, Perforce, '
         'internal servers); (3) runtime behaviour specific to the OS this machine runs (false when it needs an OS this '
-        'machine does not run); or (4) non-Git or Perforce directories, or git-ignored files read as inputs (logs, caches, '
-        'databases, local state, credentials)? Answer false when a packaged snapshot elsewhere suffices: editing tracked '
-        'files in one Git repo, read-only review/audit of one or multiple local Git repos (including tracked uncommitted '
-        'changes and unpushed commits), running the repo\'s own tests, or inspecting/working on the packaged tree '
-        '(without needing this machine\'s exclusive git history/branches or committing directly into the original worktree); '
-        'local absolute/worktree paths, --output / output / _tmp/ report paths (an output path alone never creates a '
-        'local_only dependency; judge by inputs and runtime dependencies), or rule/skill doc paths; naming a GUI/daemon '
-        'source file without using its running instance; negated/offline/mock constraints; or inlined/public-web inputs.'
+        'machine does not run); (4) non-Git/Perforce files outside the packaged Git repository(ies) that are NOT listed in '
+        'needs.attached_files (including unattached external skill/rule docs), git-ignored files read as inputs (logs, caches, '
+        'databases, local state, credentials), or held-back binary assets that must be directly inspected/executed; or '
+        '(5) full multi-branch unpushed .git history/object-store comparisons beyond a single baseline diff? Answer false '
+        'when a packaged snapshot elsewhere suffices: editing tracked files in one Git repo, read-only review/audit of one '
+        'or multiple local Git repositories with a single baseline/uncommitted diff and in-repo docs or external reference files '
+        'listed in needs.attached_files, running the repo\'s own tests, or inspecting/working on the packaged tree; local '
+        'absolute/worktree paths or --output / output / _tmp/ report paths (an output path alone never creates a local_only '
+        'dependency; judge by inputs and runtime dependencies); naming a GUI/daemon source file without using its running '
+        'instance; negated/offline/mock constraints; or inlined/public-web inputs.'
     ),
     'needs_visual': (
         'Does completing this task require directly viewing, inspecting, or understanding visual content (images, photos, '
@@ -940,7 +948,7 @@ SCORER_ERRORS = (OSError, ValueError, RuntimeError, TypeError, AttributeError, K
 
 
 SCORE_CACHE_LOCK = threading.Lock()     # a batch roll classifies its briefs in threads
-SCORE_CACHE_VERSION = 17  # 17: align PROFILE_NOUL_QUESTIONS['local_only'] with multi-repo read-only Git snapshots
+SCORE_CACHE_VERSION = 18  # 18: align local_only contract with baseline diff, attached_files, host-only MCP tools, and unattached external docs
 SCORE_CACHE_TTL_SECONDS = 24 * 3600
 SCORE_CACHE_MAX = 200
 

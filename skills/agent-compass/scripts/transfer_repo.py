@@ -431,7 +431,7 @@ def visibility(repo, run=gh):
 
 
 def write_plan(path, workspace, commit, held_back, repo, reads, job, working_tree=False, expected_digests=None,
-               include_diff=False, ref_repos=None, alias=None):
+               include_diff=False, ref_repos=None, alias=None, base_commit=None, extra_files=None):
     """What a launcher that runs later (a consultation's own command) pushes, written now: the push itself happens in
     that command, right before it sends (push_planned), so nothing is pushed for a launch that never runs."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -440,6 +440,10 @@ def write_plan(path, workspace, commit, held_back, repo, reads, job, working_tre
         doc['working_tree'] = True
     if include_diff:
         doc['include_diff'] = True
+    if base_commit:
+        doc['base_commit'] = base_commit
+    if extra_files:
+        doc['extra_files'] = list(extra_files)
     if expected_digests is not None:
         doc['expected_digests'] = expected_digests
     if ref_repos:
@@ -456,7 +460,8 @@ def push_planned(path, run=gh):
     return push(plan['workspace'], plan['commit'], plan['held_back'], plan['repo'], plan['reads'], plan['job'],
                 run=run, working_tree=bool(plan.get('working_tree')), expected_digests=plan.get('expected_digests'),
                 include_diff=bool(plan.get('include_diff')), ref_repos=plan.get('ref_repos'),
-                alias=plan.get('alias'))
+                alias=plan.get('alias'), base_commit=plan.get('base_commit'),
+                extra_files=plan.get('extra_files'))
 
 
 def remote_url(repo):
@@ -701,6 +706,83 @@ def _working_tree_entries(workspace, commit):
 
 
 DIFF_PATCH_NAME = '.agentcompass-diff.patch'
+BASE_DIFF_PATCH_NAME = '.agentcompass-base-diff.patch'
+EXTRA_FILES_PREFIX = '.agentcompass-extra/'
+_AUTO_BASE_CANDIDATES = (
+    ('@{upstream}', None),
+    ('refs/remotes/origin/HEAD', None),
+    ('refs/remotes/origin/main', 'origin/main'),
+    ('refs/remotes/origin/master', 'origin/master'),
+    ('refs/heads/main', 'main'),
+    ('refs/heads/master', 'master'),
+)
+
+
+def _git_local(workspace, *args):
+    proc = subprocess.run(['git', '-C', workspace, '--no-optional-locks', '-c', 'core.quotepath=off', *args],
+                          capture_output=True, timeout=30, **NO_WINDOW)
+    return proc.returncode, proc.stdout.decode('utf-8', 'replace').strip()
+
+
+def resolve_base_commit(workspace, commit, base_ref=None):
+    """Resolve a local baseline commit for read-only diff packaging (zero network, no credentials).
+
+    With an explicit `base_ref`, verifies it as a commit (raising ValueError if unresolvable) and uses
+    `merge-base(base_ref, commit)` when they share history (matching `git diff base_ref...HEAD`), else the commit
+    itself. Without `base_ref`, inspects local upstream/default branch refs and nearest remote-tracking ancestor and
+    returns `{'base_commit', 'base_ref', 'auto'}` only when a distinct ancestor exists, else None.
+    """
+    if not commit:
+        if base_ref:
+            raise ValueError(f'workspace {workspace} has no commit yet; --base-ref {base_ref!r} cannot be resolved')
+        return None
+    if base_ref:
+        code, ref_sha = _git_local(workspace, 'rev-parse', '--verify', '--quiet', f'{base_ref}^{{commit}}')
+        if code != 0 or not ref_sha:
+            raise ValueError(f'--base-ref {base_ref!r} could not be resolved as a Git commit in {workspace}')
+        mb_code, mb_sha = _git_local(workspace, 'merge-base', ref_sha, commit)
+        base_sha = mb_sha if (mb_code == 0 and mb_sha) else ref_sha
+        if base_sha == commit:
+            return {'base_commit': None, 'base_ref': base_ref, 'auto': False, 'same_as_head': True}
+        return {'base_commit': base_sha, 'base_ref': base_ref, 'auto': False}
+    for ref, default_label in _AUTO_BASE_CANDIDATES:
+        code, ref_sha = _git_local(workspace, 'rev-parse', '--verify', '--quiet', f'{ref}^{{commit}}')
+        if code != 0 or not ref_sha:
+            continue
+        mb_code, mb_sha = _git_local(workspace, 'merge-base', ref_sha, commit)
+        if mb_code != 0 or not mb_sha or mb_sha == commit:
+            continue
+        label = default_label or ref
+        if ref == '@{upstream}':
+            s_code, s_name = _git_local(workspace, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}')
+            if s_code == 0 and s_name:
+                label = s_name
+        elif ref == 'refs/remotes/origin/HEAD':
+            s_code, s_name = _git_local(workspace, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD')
+            if s_code == 0 and s_name:
+                label = s_name
+        return {'base_commit': mb_sha, 'base_ref': label, 'auto': True}
+    # Fallback: nearest remote-tracking ancestor distinct from HEAD (for unpushed commits on non-main branches).
+    r_code, refs_out = _git_local(workspace, 'for-each-ref', '--format=%(objectname)', 'refs/remotes/')
+    if r_code == 0 and refs_out:
+        bases = set()
+        for ref_sha in refs_out.splitlines():
+            if not ref_sha:
+                continue
+            mb_code, mb_sha = _git_local(workspace, 'merge-base', ref_sha, commit)
+            if mb_code == 0 and mb_sha and mb_sha != commit:
+                bases.add(mb_sha)
+        if bases:
+            best_sha, best_dist = None, None
+            for b in sorted(bases):
+                c_code, c_out = _git_local(workspace, 'rev-list', '--count', f'{b}..{commit}')
+                if c_code == 0 and c_out.isdigit():
+                    dist = int(c_out)
+                    if best_dist is None or dist < best_dist:
+                        best_sha, best_dist = b, dist
+            if best_sha:
+                return {'base_commit': best_sha, 'base_ref': 'nearest remote ancestor', 'auto': True}
+    return None
 
 
 def mount_aliases(roots):
@@ -719,63 +801,65 @@ def mount_aliases(roots):
     return out
 
 
-def _pick_diff_path(existing_paths, prefix=''):
-    """Return a non-colliding path for the synthetic read-only diff patch (avoiding both files and directories)."""
+def _pick_diff_path(existing_paths, prefix='', name=DIFF_PATCH_NAME):
+    """Return a non-colliding path for a synthetic read-only diff patch (avoiding both files and directories)."""
     occupied = set(existing_paths)
     for p in existing_paths:
         parts = p.split('/')
         for i in range(1, len(parts)):
             occupied.add('/'.join(parts[:i]))
-    base = f'{prefix}{DIFF_PATCH_NAME}'
+    base = f'{prefix}{name}'
     if base not in occupied:
         return base
+    stem, suffix = name.rsplit('.', 1) if '.' in name else (name, '')
+    ext = f'.{suffix}' if suffix else ''
     idx = 2
-    while f'{prefix}.agentcompass-diff-{idx}.patch' in occupied:
+    while f'{prefix}{stem}-{idx}{ext}' in occupied:
         idx += 1
-    return f'{prefix}.agentcompass-diff-{idx}.patch'
+    return f'{prefix}{stem}-{idx}{ext}'
 
 
-def working_tree_diff_patch(workspace, commit, entries, contents, head_entries, deleted_head_entries,
-                            merged_held, form, prefix=''):
-    """Build a read-only unified diff patch in memory from already-validated HEAD and working-tree snapshot contents.
+def _build_unified_diff(workspace, base_commit, entries, contents, base_entries, deleted_base_entries,
+                        merged_held, form, prefix=''):
+    """Build a read-only unified diff patch in memory from already-validated target snapshot contents and base commit.
 
     Never invokes `git diff -- <paths>` against the live working tree (preventing pathspec globbing, filter bypass,
     and second-read drift). Every modified, added, or deleted path passes the exact same `held_back`, `form_left_out`,
     and strict UTF-8/NUL checks as the snapshot itself.
     """
-    if not commit:
+    if not base_commit:
         return None
-    head_map = {p: (mode, blob) for p, mode, blob, _ in head_entries}
+    base_map = {p: (mode, blob) for p, mode, blob, _ in base_entries}
     # 1. Modified / added paths (already validated in `entries` and `contents`).
     mod_items = []
-    need_head_blobs = set()
+    need_base_blobs = set()
     for path, mode, blob in entries:
-        if path not in head_map:
+        if path not in base_map:
             mod_items.append((path, None, None, contents[blob]))
-        elif head_map[path][1] != blob:
-            old_mode, old_blob = head_map[path]
+        elif base_map[path][1] != blob:
+            old_mode, old_blob = base_map[path]
             if old_mode not in ('100644', '100755'):
                 continue
             mod_items.append((path, old_mode, old_blob, contents[blob]))
-            need_head_blobs.add(old_blob)
-    # 2. Deleted paths: apply the full `_candidates` + mounted `form_left_out` filter before reading HEAD blobs.
-    del_kept, _ = _candidates(deleted_head_entries, merged_held, form)
+            need_base_blobs.add(old_blob)
+    # 2. Deleted paths: apply the full `_candidates` + mounted `form_left_out` filter before reading base blobs.
+    del_kept, _ = _candidates(deleted_base_entries, merged_held, form)
     if prefix and del_kept:
         mounted_left = form_left_out(form, [f'{prefix}{p}' for p, _, _, _ in del_kept])
         if mounted_left:
             del_kept = [item for item in del_kept if f'{prefix}{item[0]}' not in mounted_left]
     for _, _, old_blob, _ in del_kept:
-        need_head_blobs.add(old_blob)
+        need_base_blobs.add(old_blob)
     if not mod_items and not del_kept:
         return None
-    head_blobs = _blobs(workspace, sorted(need_head_blobs)) if need_head_blobs else {}
+    base_blobs = _blobs(workspace, sorted(need_base_blobs)) if need_base_blobs else {}
     changes = []
     for path, old_mode, old_blob, new_data in mod_items:
         if old_blob is None:
             old_text = ''
             from_name = '/dev/null'
         else:
-            old_data = head_blobs[old_blob]
+            old_data = base_blobs[old_blob]
             if workspace_transfer.entry_held_back(path, old_mode, old_data, strict=True) is not None:
                 continue
             old_text = old_data.decode('utf-8')
@@ -785,7 +869,7 @@ def working_tree_diff_patch(workspace, commit, entries, contents, head_entries, 
             continue
         changes.append((path, from_name, f'b/{path}', old_text.splitlines(), new_text.splitlines()))
     for path, old_mode, old_blob, _ in del_kept:
-        old_data = head_blobs[old_blob]
+        old_data = base_blobs[old_blob]
         if workspace_transfer.entry_held_back(path, old_mode, old_data, strict=True) is not None:
             continue
         old_text = old_data.decode('utf-8')
@@ -805,8 +889,26 @@ def working_tree_diff_patch(workspace, commit, entries, contents, head_entries, 
     return patch
 
 
+def working_tree_diff_patch(workspace, commit, entries, contents, head_entries, deleted_head_entries,
+                            merged_held, form, prefix=''):
+    """Build a read-only unified diff patch between HEAD and the validated working-tree snapshot."""
+    return _build_unified_diff(workspace, commit, entries, contents, head_entries, deleted_head_entries,
+                               merged_held, form, prefix=prefix)
+
+
+def base_commit_diff_patch(workspace, base_commit, entries, contents, merged_held, form, prefix=''):
+    """Build a read-only unified diff patch between `base_commit` and the validated snapshot (`entries`/`contents`)."""
+    if not base_commit:
+        return None
+    base_entries = listing(workspace, base_commit)
+    target_paths = {p for p, _, _ in entries}
+    deleted_base_entries = [item for item in base_entries if item[0] not in target_paths]
+    return _build_unified_diff(workspace, base_commit, entries, contents, base_entries, deleted_base_entries,
+                               merged_held, form, prefix=prefix)
+
+
 def _snapshot_single_entries(workspace, commit, held_back, form, working_tree=False, include_diff=False,
-                             bound=None, count=None, prefix=''):
+                             bound=None, count=None, prefix='', base_commit=None):
     """Collect body entries, contents, extra_blobs, left_out, digests, diff context, and objects dir for one repo."""
     head_entries = listing(workspace, commit) if commit else []
     if working_tree:
@@ -887,12 +989,13 @@ def _snapshot_single_entries(workspace, commit, held_back, form, working_tree=Fa
     digests = ({f'{prefix}{path}': workspace_transfer.digest(contents[blob]) for path, _, blob in entries}
                if working_tree else None)
     diff_ctx = None
-    if working_tree and include_diff:
+    if include_diff and (working_tree or (base_commit and base_commit != commit)):
         source_paths = {p for p, _, _, _ in source_entries}
-        deleted_head_entries = [item for item in head_entries if item[0] not in source_paths]
+        deleted_head_entries = [item for item in head_entries if item[0] not in source_paths] if working_tree else []
         diff_ctx = {
             'workspace': workspace, 'commit': commit, 'entries': list(entries), 'head_entries': head_entries,
             'deleted_head_entries': deleted_head_entries, 'merged_held': merged_held, 'form': form, 'prefix': prefix,
+            'working_tree': working_tree, 'base_commit': base_commit if base_commit != commit else None,
         }
     mounted_entries = [(f'{prefix}{path}', mode, blob) for path, mode, blob in entries]
     mounted_left = {f'{prefix}{path}': why for path, why in left.items()}
@@ -909,27 +1012,65 @@ def _snapshot_single_entries(workspace, commit, held_back, form, working_tree=Fa
     }
 
 
+def _attach_extra_files(extra_files, entries, contents, extra_blobs, bound, count):
+    """Attach validated read-only external files under `.agentcompass-extra/` within `bound`/`count`."""
+    if not extra_files:
+        return [], sum(len(contents[b]) for _, _, b in entries)
+    cur_bytes = sum(len(contents[b]) for _, _, b in entries)
+    cur_files = len(entries)
+    existing = {p for p, _, _ in entries}
+    attached = []
+    for item in extra_files:
+        mount = str(item.get('mount') or '')
+        raw_path = Path(item['path'])
+        if not mount.startswith(EXTRA_FILES_PREFIX) or '..' in mount.split('/') or mount in existing:
+            raise ValueError(f'invalid extra file mount path: {mount!r}')
+        if raw_path.is_symlink():
+            raise ValueError(f'extra file {mount} is a symbolic link and cannot be sent')
+        if not raw_path.is_file():
+            raise ValueError(f'extra file {mount} is not a regular file')
+        if workspace_transfer._named_secret(raw_path.name):
+            raise ValueError(f'extra file {mount} is named as a credential or key file and cannot be sent')
+        data = raw_path.read_bytes()
+        why = workspace_transfer._not_text(data, strict=True)
+        if why:
+            raise ValueError(f'extra file {mount} is {why} and cannot be sent')
+        if bound is not None and cur_bytes + len(data) > bound:
+            raise TooLarge(f'adding extra read-only file {mount} ({len(data)} bytes) exceeds the {bound} byte limit')
+        if count is not None and cur_files + 1 > count:
+            raise TooLarge(f'adding extra read-only file {mount} exceeds the {count} file limit')
+        blob = blob_id(data)
+        contents[blob] = data
+        extra_blobs[blob] = data
+        entries.append((mount, '100644', blob))
+        existing.add(mount)
+        attached.append(mount)
+        cur_bytes += len(data)
+        cur_files += 1
+    if attached:
+        entries.sort(key=lambda item: item[0])
+    return attached, cur_bytes
+
+
 def _attach_diff_patches(diff_contexts, entries, contents, extra_blobs, left_out, bound, count):
-    """After all repository body files have been reserved within `bound`/`count`, spend remaining budget on diff patches."""
+    """After all repository body and extra files have been reserved within `bound`/`count`, spend remaining budget on diff patches."""
     diff_files = []
     cur_bytes = sum(len(contents[b]) for _, _, b in entries)
     cur_files = len(entries)
-    for ctx in diff_contexts:
-        if not ctx:
-            continue
-        patch_bytes = working_tree_diff_patch(
-            ctx['workspace'], ctx['commit'], ctx['entries'], contents,
-            ctx['head_entries'], ctx['deleted_head_entries'], ctx['merged_held'], ctx['form'], prefix=ctx['prefix'],
-        )
+
+    def _try_mount(ctx, patch_bytes, default_name):
+        nonlocal cur_bytes, cur_files
         if not patch_bytes:
-            continue
-        rel_existing = {p for p, _, _ in ctx['entries']}
-        patch_rel = _pick_diff_path(rel_existing)
+            return
+        rel_existing = {p for p, _, _ in ctx['entries']} | {
+            df[len(ctx['prefix']):] for df in diff_files if df.startswith(ctx['prefix'])
+        }
+        patch_rel = _pick_diff_path(rel_existing, name=default_name)
         mounted_patch = f"{ctx['prefix']}{patch_rel}"
         if ((bound is not None and cur_bytes + len(patch_bytes) > bound)
                 or (count is not None and cur_files + 1 > count)):
             left_out[mounted_patch] = 'diff patch omitted to stay within transfer size/file limits'
-            continue
+            return
         patch_blob = blob_id(patch_bytes)
         contents[patch_blob] = patch_bytes
         extra_blobs[patch_blob] = patch_bytes
@@ -937,12 +1078,29 @@ def _attach_diff_patches(diff_contexts, entries, contents, extra_blobs, left_out
         diff_files.append(mounted_patch)
         cur_bytes += len(patch_bytes)
         cur_files += 1
+
+    for ctx in diff_contexts:
+        if not ctx:
+            continue
+        if ctx.get('working_tree'):
+            wt_patch = working_tree_diff_patch(
+                ctx['workspace'], ctx['commit'], ctx['entries'], contents,
+                ctx['head_entries'], ctx['deleted_head_entries'], ctx['merged_held'], ctx['form'], prefix=ctx['prefix'],
+            )
+            _try_mount(ctx, wt_patch, DIFF_PATCH_NAME)
+        if ctx.get('base_commit'):
+            base_patch = base_commit_diff_patch(
+                ctx['workspace'], ctx['base_commit'], ctx['entries'], contents,
+                ctx['merged_held'], ctx['form'], prefix=ctx['prefix'],
+            )
+            _try_mount(ctx, base_patch, BASE_DIFF_PATCH_NAME)
     if diff_files:
         entries.sort(key=lambda item: item[0])
     return diff_files, cur_bytes
 
 
-def snapshot(workspace, commit, held_back, form, bound=None, count=None, working_tree=False, include_diff=False):
+def snapshot(workspace, commit, held_back, form, bound=None, count=None, working_tree=False, include_diff=False,
+             base_commit=None, extra_files=None):
     """What a launch pushes for `commit` (or its tracked working tree when `working_tree` is true) in `form`
     ('archive', 'branch' or 'import'). `held_back` ({name: why}, the working tree's reading) is added to what each
     entry says (workspace_transfer.entry_held_back), and the files' bytes and number are checked against `bound` and
@@ -951,7 +1109,7 @@ def snapshot(workspace, commit, held_back, form, bound=None, count=None, working
     object directory, 'extra_blobs': {blob id: bytes}}."""
     scope = 'working tree' if working_tree else 'commit'
     part = _snapshot_single_entries(workspace, commit, held_back, form, working_tree=working_tree,
-                                    include_diff=include_diff, bound=bound, count=count)
+                                    include_diff=include_diff, bound=bound, count=count, base_commit=base_commit)
     entries, contents, extra_blobs, left_out = part['entries'], part['contents'], part['extra_blobs'], part['left_out']
     body_bytes = sum(len(contents[b]) for _, _, b in entries)
     if bound is not None and body_bytes > bound:
@@ -960,6 +1118,7 @@ def snapshot(workspace, commit, held_back, form, bound=None, count=None, working
     if count is not None and len(entries) > count:
         raise TooLarge(f"the {scope} has {len(entries)} file(s) that may leave, more than the {count} the runner is "
                        'declared to read')
+    attached_extra, _ = _attach_extra_files(extra_files, entries, contents, extra_blobs, bound, count)
     diff_files, actual_bytes = _attach_diff_patches([part['diff_ctx']], entries, contents, extra_blobs, left_out,
                                                     bound, count)
     archive = None
@@ -976,13 +1135,14 @@ def snapshot(workspace, commit, held_back, form, bound=None, count=None, working
             'bytes': actual_bytes, 'archive': archive, 'left_out': left_out,
             'objects': part['objects'], 'extra_blobs': extra_blobs,
             **({'digests': part['digests']} if part['digests'] is not None else {}),
-            **({'diff_files': diff_files} if diff_files else {})}
+            **({'diff_files': diff_files} if diff_files else {}),
+            **({'extra_files': attached_extra} if attached_extra else {})}
 
 
-def snapshot_multi(repos, form, bound=None, count=None, working_tree=True, include_diff=True):
+def snapshot_multi(repos, form, bound=None, count=None, working_tree=True, include_diff=True, extra_files=None):
     """Build a combined read-only snapshot of multiple Git repositories, each mounted under its own top-level
     directory `<alias>/`, enforcing combined `bound` (files_bytes) and `count` (files_count) limits. Body files for
-    all repositories are reserved before any remaining budget is allocated to `.agentcompass-diff.patch`."""
+    all repositories and any extra read-only files are reserved before remaining budget is allocated to diff patches."""
     # Pre-check combined candidate sizes before reading blobs.
     pre_files, pre_bytes = 0, 0
     for r in repos:
@@ -996,6 +1156,9 @@ def snapshot_multi(repos, form, bound=None, count=None, working_tree=True, inclu
         kept, _ = _candidates(src, merged, form)
         pre_files += len(kept)
         pre_bytes += sum(size or 0 for _, _, _, size in kept)
+    for ef in (extra_files or ()):
+        pre_files += 1
+        pre_bytes += int(ef.get('bytes') or 0)
     if bound is not None and pre_bytes > bound:
         raise TooLarge(f"the combined repositories' {pre_files} file(s) that may leave hold {pre_bytes} bytes, more than "
                        f'the {bound} the runner is declared to read')
@@ -1011,8 +1174,9 @@ def snapshot_multi(repos, form, bound=None, count=None, working_tree=True, inclu
         rem_count = (count - len(entries)) if count is not None else None
         part = _snapshot_single_entries(
             r['workspace'], r['commit'], r.get('held_back') or {}, form,
-            working_tree=wt, include_diff=include_diff and wt,
+            working_tree=wt, include_diff=include_diff,
             bound=rem_bound, count=rem_count, prefix=f'{alias}/',
+            base_commit=r.get('base_commit'),
         )
         entries.extend(part['entries'])
         contents.update(part['contents'])
@@ -1032,6 +1196,7 @@ def snapshot_multi(repos, form, bound=None, count=None, working_tree=True, inclu
     if count is not None and len(entries) > count:
         raise TooLarge(f'the combined repositories have {len(entries)} file(s) that may leave, more than the {count} the '
                        'runner is declared to read')
+    attached_extra, _ = _attach_extra_files(extra_files, entries, contents, extra_blobs, bound, count)
     diff_files, actual_bytes = _attach_diff_patches(diff_contexts, entries, contents, extra_blobs, left_out,
                                                     bound, count)
     archive = None
@@ -1048,7 +1213,8 @@ def snapshot_multi(repos, form, bound=None, count=None, working_tree=True, inclu
             'bytes': actual_bytes, 'archive': archive, 'left_out': left_out,
             'objects': objects, 'extra_blobs': extra_blobs,
             **({'digests': digests} if working_tree else {}),
-            **({'diff_files': diff_files} if diff_files else {})}
+            **({'diff_files': diff_files} if diff_files else {}),
+            **({'extra_files': attached_extra} if attached_extra else {})}
 
 
 def parts_of(archive, part_bytes):
@@ -1062,7 +1228,7 @@ def blob_id(data):
     return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
 
 
-def reach(workspace, commit, held_back, run=gh_routing):
+def reach(workspace, commit, held_back, run=gh_routing, extra_files=None):
     """For routing: whether the configured transfer repository can carry `commit` of `workspace`. None when none is
     configured, {'why': ...} when it cannot, else {'repo', 'files', 'bytes', 'left_out', 'workflows', 'forms'}: the
     files that may leave by name and mode and their sizes (an upper bound: a file found not to be text at the launch
@@ -1082,19 +1248,23 @@ def reach(workspace, commit, held_back, run=gh_routing):
         wt_kept, wt_left = _candidates(wt_entries, wt_held)
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         return {'why': f'the files of commit {commit[:10]} could not be listed for the transfer repository ({exc})'}
+    ex_files = len(extra_files or ())
+    ex_bytes = sum(int(f.get('bytes') or 0) for f in (extra_files or ()))
     forms = {}
     for form in ('archive', *TREE_FORMS):       # what each form would push, by the same set the push leaves out
         own, _ = _candidates(entries, held_back, form)
         wt_own, _ = _candidates(wt_entries, wt_held, form)
-        forms[form] = {'files': len(own), 'bytes': sum(size or 0 for _, _, _, size in own),
-                       'working_tree': {'files': len(wt_own), 'bytes': sum(size or 0 for _, _, _, size in wt_own)}}
-    return {'repo': repo, 'files': len(kept), 'bytes': sum(size or 0 for _, _, _, size in kept), 'left_out': left,
-            'workflows': workflows(kept), 'forms': forms,
-            'working_tree': {'files': len(wt_kept), 'bytes': sum(size or 0 for _, _, _, size in wt_kept),
+        forms[form] = {'files': len(own) + ex_files, 'bytes': sum(size or 0 for _, _, _, size in own) + ex_bytes,
+                       'working_tree': {'files': len(wt_own) + ex_files,
+                                        'bytes': sum(size or 0 for _, _, _, size in wt_own) + ex_bytes}}
+    return {'repo': repo, 'files': len(kept) + ex_files, 'bytes': sum(size or 0 for _, _, _, size in kept) + ex_bytes,
+            'left_out': left, 'workflows': workflows(kept), 'forms': forms,
+            'working_tree': {'files': len(wt_kept) + ex_files,
+                             'bytes': sum(size or 0 for _, _, _, size in wt_kept) + ex_bytes,
                              'left_out': wt_left}}
 
 
-def reach_multi(repos, run=gh_routing):
+def reach_multi(repos, run=gh_routing, extra_files=None):
     """For routing multiple read-only repositories together through the configured private transfer repository."""
     repo = configured()
     if not repo:
@@ -1115,9 +1285,15 @@ def reach_multi(repos, run=gh_routing):
     if seen != 'private':
         return {'why': seen + '; work is pushed only to a repository seen to be private'}
 
-    total_files = total_bytes = wt_total_files = wt_total_bytes = 0
+    ex_files = len(extra_files or ())
+    ex_bytes = sum(int(f.get('bytes') or 0) for f in (extra_files or ()))
+    total_files = ex_files
+    total_bytes = ex_bytes
+    wt_total_files = ex_files
+    wt_total_bytes = ex_bytes
     left_all, wt_left_all, wf_all = {}, {}, {}
-    forms = {f: {'files': 0, 'bytes': 0, 'working_tree': {'files': 0, 'bytes': 0}} for f in ('archive', *TREE_FORMS)}
+    forms = {f: {'files': ex_files, 'bytes': ex_bytes, 'working_tree': {'files': ex_files, 'bytes': ex_bytes}}
+             for f in ('archive', *TREE_FORMS)}
     for r in repos:
         alias = r['alias']
         ws, commit, held_back = r['workspace'], r['commit'], r.get('held_back') or {}
@@ -1159,7 +1335,7 @@ def returns_place(reads, job):
 
 
 def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=None, returns=False, working_tree=False,
-         expected_digests=None, include_diff=False, ref_repos=None, alias=None):
+         expected_digests=None, include_diff=False, ref_repos=None, alias=None, base_commit=None, extra_files=None):
     """At the launch: build what may leave of `commit` (or its tracked working tree when `working_tree` is true)
     (snapshot) in the form `reads` declares (workspace_access.transfer_repository) and push it as one parentless commit
     on the new branch agentcompass/<job> of `repo`, record it, and sweep old ones. With `returns` (work that changes the
@@ -1171,6 +1347,8 @@ def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=N
         raise ValueError('job id must be letters, digits, _ -')
     if ref_repos and returns:
         raise ValueError('multi-repository transfer (--ref-workspace) is read-only and does not support return branches')
+    if extra_files and returns:
+        raise ValueError('extra read-only files (--file) cannot be combined with write transfers')
     form, branch = reads['form'], BRANCH_PREFIX + job
     refused = permit(workspace, repo, run)      # the routing answer may be old: asked again before anything is built
     if refused:
@@ -1187,12 +1365,14 @@ def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=N
     if ref_repos:
         primary_alias = alias or mount_aliases([workspace, *[r['workspace'] for r in ref_repos]])[0]
         all_repos = [{'alias': primary_alias, 'workspace': workspace, 'commit': commit, 'held_back': held_back,
-                      'working_tree': working_tree}, *ref_repos]
+                      'working_tree': working_tree,
+                      **({'base_commit': base_commit} if base_commit else {})}, *ref_repos]
         built = snapshot_multi(all_repos, form, reads.get('files_bytes'), reads.get('files_count'),
-                               working_tree=working_tree, include_diff=include_diff)
+                               working_tree=working_tree, include_diff=include_diff, extra_files=extra_files)
     else:
         built = snapshot(workspace, commit, held_back, form, reads.get('files_bytes'), reads.get('files_count'),
-                         working_tree=working_tree, include_diff=include_diff)
+                         working_tree=working_tree, include_diff=include_diff, base_commit=base_commit,
+                         extra_files=extra_files)
     if expected_digests is not None and built.get('digests') != expected_digests:
         raise ValueError('workspace files changed after the transfer plan was prepared; roll again')
     parts = parts_of(built['archive'], reads['part_bytes']) if form == 'archive' else []
@@ -1232,6 +1412,7 @@ def push(workspace, commit, held_back, repo, reads, job, now=None, run=gh, git=N
             'entries': [list(entry) for entry in built['entries']], 'returns': place,
             **({'working_tree': True, 'digests': built['digests']} if working_tree else {}),
             **({'diff_files': built['diff_files']} if built.get('diff_files') else {}),
+            **({'extra_files': built['extra_files']} if built.get('extra_files') else {}),
             **({'extra_blobs': built['extra_blobs']} if working_tree and built.get('extra_blobs') else {})}
 
 

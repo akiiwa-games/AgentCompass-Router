@@ -126,6 +126,16 @@ def build_task(args, text, parent, said=None):
             task['brief_path'] = str(Path(args.brief).resolve())
         except OSError:
             task['brief_path'] = str(args.brief)
+    has_files = bool(getattr(args, 'file', None))
+    has_apply_to = bool(getattr(args, 'apply_to', None))
+    has_workspace = bool(getattr(args, '_effective_workspace', None) or getattr(args, 'workspace', None))
+    if has_apply_to and not has_files:
+        raise ValueError('--apply-to requires at least one --file (for work on a repository, use --workspace instead).')
+    if has_apply_to and has_workspace:
+        raise ValueError('--apply-to cannot be combined with --workspace; extra --file attachments with --workspace are read-only.')
+    base_ref = (getattr(args, 'base_ref', None) or '').strip() or None
+    if base_ref and not has_workspace:
+        raise ValueError('--base-ref requires --workspace (a Git repository to diff against).')
     if getattr(args, 'local_only', None) is not None:
         local_only_reason = str(args.local_only).strip()
         if not local_only_reason:
@@ -136,13 +146,15 @@ def build_task(args, text, parent, said=None):
         # when the workspace can reach it (workspace_transfer.transfer reads these facts in candidate_eval). What git
         # says is read once; the launch sends from the same reading (args._workspace_state).
         ref_workspaces = getattr(args, '_validated_ref_workspaces', None) or ()
-        args._workspace_state = workspace_transfer.read(ws, defer=True, ref_workspaces=ref_workspaces)
+        read_kwargs = {'defer': True, 'ref_workspaces': ref_workspaces}
+        if base_ref:
+            read_kwargs['base_ref'] = base_ref
+        if has_files:
+            read_kwargs['extra_files'] = tuple(args.file)
+        args._workspace_state = workspace_transfer.read(ws, **read_kwargs)
         task['needs'] = {'workspace': workspace_transfer.facts(args._workspace_state, getattr(args, 'access', None))}
-    has_files = bool(getattr(args, 'file', None))
-    has_apply_to = bool(getattr(args, 'apply_to', None))
-    has_workspace = bool(getattr(args, 'workspace', None))
-    if has_apply_to and not has_files:
-        raise ValueError('--apply-to requires at least one --file (for work on a repository, use --workspace instead).')
+    if has_files:
+        task.setdefault('needs', {})['attached_files'] = workspace_transfer.extra_file_labels(args.file)
     if has_files and not has_workspace:
         task.setdefault('needs', {})['file_transfer'] = True
     if getattr(args, 'fast', False):
@@ -574,14 +586,20 @@ def fast_route_lacks(bundle, accounts=None):
                               account_fleet.row_spec(accounts, model))
 
 
-def files_not_sent(out, args, provider):
-    """--file / --apply-to name files for a remote runner; only Dot receives them. Any other route gets neither a copy nor
-    a mention of them."""
-    if provider == 'dot' or not (getattr(args, 'file', None) or getattr(args, 'apply_to', None)):
+def files_not_sent(out, args, provider, *, remote=None):
+    """--file / --apply-to name files for a remote runner: Dot receives them standalone or alongside read-only
+    --workspace, and Gemini Task receives read-only --file alongside --workspace. Any other route gets neither a copy
+    nor a mention of them, and says so transparently."""
+    if not (getattr(args, 'file', None) or getattr(args, 'apply_to', None)):
+        return out
+    if provider == 'dot':
+        return out
+    if provider == 'gemini-app' and remote and not remote.get('writing') and not getattr(args, 'apply_to', None):
         return out
     return dict(out, warnings=[*out.get('warnings', []),
-                               f'--file/--apply-to files were not sent: only Dot receives them, and the {provider} route gets neither '
-                               'a copy nor a mention of them. Put what the worker needs from them in the brief.'])
+                               f'--file/--apply-to files were not sent as remote attachments: the {provider} route gets '
+                               'neither a copy nor a mention of them (a local worker can read local paths directly if '
+                               'named in the brief; otherwise put what it needs in the brief).'])
 
 
 def none_next(decision):
@@ -815,12 +833,18 @@ def remote_workspace(args, decision, bundle, workspace, *, inferred=False):
             'chosen': workspace_transfer.transfer(abilities, found, writing)}
 
 
-def _transfer_ref_repos(state, working_tree=False):
+def _transfer_ref_repos(state, working_tree=False, include_base=False):
     """Build the `ref_repos` payload for `transfer_repo.push` / `write_plan` when `state` holds reference repos."""
     if not state.get('ref_repos'):
         return None
-    return [{'alias': r['alias'], 'workspace': r['dir'], 'commit': r['commit'],
-             'held_back': r['held_back'], 'working_tree': working_tree} for r in state['ref_repos']]
+    out = []
+    for r in state['ref_repos']:
+        item = {'alias': r['alias'], 'workspace': r['dir'], 'commit': r['commit'],
+                'held_back': r['held_back'], 'working_tree': working_tree}
+        if include_base and (r.get('base_diff') or {}).get('base_commit'):
+            item['base_commit'] = r['base_diff']['base_commit']
+        out.append(item)
+    return out
 
 
 def push_transfer(out, remote, provider):
@@ -830,13 +854,16 @@ def push_transfer(out, remote, provider):
     state, reads = remote['state'], remote['abilities']['transfer_repository']
     public_data.effect('transfer repository push')     # a branch on GitHub: a re-run would push another
     working_tree = bool((remote.get('chosen') or {}).get('working_tree'))
-    include_diff = working_tree and not remote['writing']
+    readonly = not remote['writing']
+    include_diff = readonly
+    base_commit = (state.get('base_diff') or {}).get('base_commit') if readonly else None
+    extra_files = state.get('extra_files') if readonly else None
     try:
         pushed = transfer_repo.push(state['dir'], state['commit'], state['held_back'], state['transfer']['repo'], reads,
                                     uuid.uuid4().hex[:16], returns=remote['writing'],
                                     working_tree=working_tree, include_diff=include_diff,
-                                    ref_repos=_transfer_ref_repos(state, working_tree=working_tree),
-                                    alias=state.get('alias'))
+                                    ref_repos=_transfer_ref_repos(state, working_tree=working_tree, include_base=readonly),
+                                    alias=state.get('alias'), base_commit=base_commit, extra_files=extra_files)
     except transfer_repo.NoReturnBranch as exc:
         return dict(out, launched=False, dispatch_mode=provider, caller_action='check_error',
                     error='return_branch_missing', next=f'Nothing was launched or pushed: {exc}.')
@@ -907,10 +934,13 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
     claim = pushed = None
     if remote:
         state, writing = remote['state'], remote['writing']
-        if files or args.apply_to:
+        if writing and (files or args.apply_to):
             out['warnings'] = [*out.get('warnings', []),
-                               '--file/--apply-to were not used: for work on --workspace the workspace\'s own files are '
-                               'sent and returned (assumptions says which).']
+                               '--file/--apply-to were not used: for write work on --workspace only the workspace\'s own '
+                               'files are sent and returned (extra --file attachments with --workspace are read-only).']
+        elif not writing and args.apply_to:
+            out['warnings'] = [*out.get('warnings', []),
+                               '--apply-to was not used: read-only --workspace work never writes files back.']
         if writing:
             try:
                 claim = registry.claim_external_workspace(
@@ -934,8 +964,12 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
             # wrote; the result returns against the manifest of what the runner saw.
             plan = (remote['chosen'], remote['abilities'], writing)
             names, manifest = workspace_transfer.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex, state, *plan)
+            extra_blocks = (workspace_transfer.extra_files_blocks(state)
+                            if (not writing and remote['chosen']['mode'] in ('fetch', 'packet') and state.get('extra_files'))
+                            else '')
             prompt_file.write_bytes(prompt_file.read_bytes() + b'\n'
-                                    + workspace_transfer.section(state, *plan).encode('utf-8'))
+                                    + workspace_transfer.section(state, *plan).encode('utf-8')
+                                    + extra_blocks.encode('utf-8'))
             # A change that returns through the transfer repository's return branch asks for no file blocks.
             blocks = writing and not (remote['chosen'].get('pushed') or {}).get('returns')
             sending = [*(['--files-from', str(names), '--base-dir', state['dir']] if names else []),
@@ -1135,6 +1169,10 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
     writing = False
     if remote:
         state, writing = remote['state'], remote['writing']
+        if writing and getattr(args, 'file', None):
+            out['warnings'] = [*out.get('warnings', []),
+                               '--file was not used: extra --file attachments with --workspace are read-only and never '
+                               'sent or written back for write tasks.']
         if remote['chosen'].get('mode') == 'transfer':
             # The job branch is pushed by the run's own command right before it sends (gemini_task._push): a launch
             # that is never run pushes nothing. What the runner is told names the branch and the files git must mark
@@ -1171,14 +1209,22 @@ def gemini_task_launch(args, out, prompt_file, *, task=None, decision=None, remo
         if remote['chosen'].get('mode') == 'transfer':
             expected_digests = (json.loads(manifest.read_text(encoding='utf-8')).get('files')
                                 if working_tree else None)
+            readonly = not writing
+            base_commit = (state.get('base_diff') or {}).get('base_commit') if readonly else None
+            extra_files = state.get('extra_files') if readonly else None
             transfer_plan = transfer_repo.write_plan(WORKSPACE_TRANSFERS_DIR / uuid.uuid4().hex / 'transfer-plan.json',
                                                      state['dir'], state['commit'], state['held_back'],
                                                      state['transfer']['repo'], reads, job, working_tree=working_tree,
                                                      expected_digests=expected_digests,
-                                                     include_diff=(working_tree and not writing),
-                                                     ref_repos=_transfer_ref_repos(state, working_tree=working_tree),
-                                                     alias=state.get('alias'))
-        text = text.rstrip() + '\n\n' + workspace_transfer.section(state, *plan)
+                                                     include_diff=readonly,
+                                                     ref_repos=_transfer_ref_repos(state, working_tree=working_tree, include_base=readonly),
+                                                     alias=state.get('alias'),
+                                                     base_commit=base_commit,
+                                                     extra_files=extra_files)
+        extra_blocks = (workspace_transfer.extra_files_blocks(state)
+                        if (not writing and remote['chosen']['mode'] in ('fetch', 'packet') and state.get('extra_files'))
+                        else '')
+        text = text.rstrip() + '\n\n' + workspace_transfer.section(state, *plan) + extra_blocks
         names, base_dir = workspace_transfer.packet(state, remote['chosen']), state['dir']
         out = dict(out, assumptions=[*out.get('assumptions', []), *workspace_transfer.said(state, *plan, remote['label'])],
                    remote_workspace={'mode': remote['chosen']['mode'], 'manifest': str(manifest), 'sent': names,
@@ -2210,7 +2256,7 @@ def compact(result, status, detail_path):
 
 
 # Flags that describe one brief; a batch takes only the shared ones and each brief is rolled as written.
-BATCH_ONLY_ALONE = ('task_id', 'title', 'hours', 'can_wait_hours', 'local_only', 'keep_whole', 'output', 'file', 'apply_to', 'ref_workspace', 'provider', 'account',
+BATCH_ONLY_ALONE = ('task_id', 'title', 'hours', 'can_wait_hours', 'local_only', 'keep_whole', 'output', 'file', 'apply_to', 'ref_workspace', 'base_ref', 'provider', 'account',
                     'model', 'effort', 'basis', 'resume')
 
 
@@ -2770,7 +2816,7 @@ def _launch(args, judge, out, decision, task, text, parent, parent_host, parent_
                 *out.get('assumptions', []),
                 f'Inferred current Git repository {effective_ws} as a read-only workspace for remote transfer (no --workspace was passed).',
             ])
-    out = files_not_sent(out, args, provider)
+    out = files_not_sent(out, args, provider, remote=remote)
     if provider in ('dot', 'grok-bot', 'gemini-app'):
         remote_watched = (
             provider in ('dot', 'gemini-app')
