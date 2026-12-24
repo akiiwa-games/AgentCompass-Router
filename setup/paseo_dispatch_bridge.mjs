@@ -365,16 +365,18 @@ function rejectionRow(entry) {
 
 // The id of the parent's timeline row that is this notice, or null. Paseo records a message sent without a source
 // under the id it was sent with (`clientMessageId`, and `messageId`), so the ids say which notice it is and no text of
-// the parent's conversation is read on the normal path; a key conflict also compares the expected text in memory.
-// The ids hash this dispatch id and notice key, so another dispatch's notice, and a
-// resume prompt (whose id is a dispatch id), never match. A matching row is a delivery unless Paseo rejected it: a
+// the parent's conversation is kept: a row under one of these ids is compared with the expected text in memory. The ids
+// hash this dispatch id and notice key, so another dispatch's notice, and a resume prompt (whose id is a dispatch id),
+// never match. A matching row was accepted unless Paseo rejected it: a
 // prompt whose turn failed to start is recorded with no `turnId` and followed at once by Paseo's error row
 // (agent-manager.ts recordSubmittedPrompt `rejected`, then turn_failed). A rejected prompt never reaches provider
 // history, and a timeline Paseo rebuilt from that history after a restart has no `turnId` on any row and no error rows,
 // so a row there counts. Paged back from the newest; the page that reaches rows older than `since` is the last read. A
-// page that cannot be read throws, and nothing is decided.
-async function noticeInTimeline(client, parentId, ids, since, text = undefined) {
+// page that cannot be read throws, and nothing is decided. An accepted row is the delivery only when its text is this
+// notice's (`exact`); under another text the id is taken, and this notice was not delivered.
+async function noticeInTimeline(client, parentId, ids, since, text) {
   const wanted = new Set(ids);
+  let taken = null;
   let cursor = null;
   let newer = null;   // the first row of the newer page: the row after this page's last
   for (;;) {
@@ -385,13 +387,15 @@ async function noticeInTimeline(client, parentId, ids, since, text = undefined) 
       const entry = entries[i], item = entry?.item;
       if (item?.type !== 'user_message') continue;
       const id = wanted.has(item.clientMessageId) ? item.clientMessageId : wanted.has(item.messageId) ? item.messageId : null;
-      if (!id || (text !== undefined && item.text !== text)) continue;
+      if (!id) continue;
       const next = i + 1 < entries.length ? entries[i + 1] : newer;
-      if ((typeof entry.turnId === 'string' && entry.turnId) || !rejectionRow(next)) return id;
+      if (!(typeof entry.turnId === 'string' && entry.turnId) && rejectionRow(next)) continue;
+      if (item.text === text) return {id, exact: true};
+      taken ??= {id, exact: false};
     }
     if (entries.length) newer = entries[0];
     const oldest = Date.parse(entries[0]?.timestamp ?? '');
-    if (!page?.hasOlder || !page.startCursor || (Number.isFinite(oldest) && oldest < since)) return null;
+    if (!page?.hasOlder || !page.startCursor || (Number.isFinite(oldest) && oldest < since)) return taken;
     cursor = page.startCursor;
   }
 }
@@ -411,7 +415,7 @@ function noticeSince(record, now) {
 // payload; never create another id on conflict, even if the timeline is unavailable.
 async function conflictedNotice(client, parentId, ids, since, text, messageId) {
   const found = await noticeInTimeline(client, parentId, ids, since, text).catch(() => null);
-  return found ? {outcome: 'found', messageId: found} : {outcome: 'undelivered', messageId};
+  return found?.exact ? {outcome: 'found', messageId: found.id} : {outcome: 'undelivered', messageId};
 }
 
 // The one send of a notice, for the watcher's step and the catch-up alike. `record.pending` holds the text, its key,
@@ -442,8 +446,9 @@ async function deliverNotice(client, record, persist, now = Date.now()) {
     if (!outcomeUnknown(error)) throw error;
   }
   const ids = Array.from({length: attempt + 1}, (_, n) => noticeMessageId(record.dispatch_id, pending.key, n));
-  const found = await noticeInTimeline(client, record.parent_id, ids, noticeSince(record, now));
-  if (found) return {outcome: 'found', messageId: found};
+  const found = await noticeInTimeline(client, record.parent_id, ids, noticeSince(record, now), pending.text);
+  if (found) return found.exact ? {outcome: 'found', messageId: found.id}
+    : {outcome: 'undelivered', messageId: pending.messageId};
   if (attempt + 1 >= NOTICE_IDS) return {outcome: 'undelivered', messageId: pending.messageId};
   if (now < nextAt) {
     pending.unknown = true;
@@ -861,6 +866,35 @@ const unpersistedDone = new WeakSet();
 const RECEIPT_ENDED = 'notification_receipt_ended';
 const terminalReceipt = record => record && (DONE.has(record.status) || record.delivered?.includes('terminal'));
 
+const RECEIPT_CHANGED = 'notification_receipt_changed';
+
+// Runs `write` on the receipt as it is on disk, under a lock held for no await: a catch-up and a starting watcher read and
+// replace it as one step. Not the watcher's `.lock`, which is held while its settle runs a catch-up. Null when another
+// process holds it.
+function withReceipt(file, write) {
+  const gate = `${file}.write`;
+  const claim = enterRecovery(gate);
+  if (claim === null) return null;
+  try { return {value: write(readRecord(file))}; }
+  finally { leaveRecovery(gate, claim); }
+}
+
+// A starting watcher's first save. A catch-up may have written the receipt since the watcher read it (it writes only
+// while no live watcher is named there), so that write is taken over. False when the receipt has ended.
+export async function takeReceipt(file, record) {
+  for (;;) {
+    const taken = withReceipt(file, current => {
+      Object.assign(record, current, {pid: process.pid});
+      if (terminalReceipt(current)) return false;
+      if (fs.existsSync(`${file}.creation-failed`)) record.status = 'creation_failed';
+      saveRecord(file, record);
+      return true;
+    });
+    if (taken) return taken.value;
+    await pause(20);
+  }
+}
+
 // A watcher owns its in-memory record only until the receipt has ended elsewhere.
 function retainTerminalReceipt(record, read) {
   const current = read?.();
@@ -1061,6 +1095,30 @@ export async function notifyEnd(client, input, now = Date.now()) {
   if (!record) return {ok: false, error: 'notification_unavailable'};
   if (input.parent_id && record.parent_id !== input.parent_id)
     return {ok: false, error: 'notification_parent_mismatch'};
+  // Every save replaces only the receipt this catch-up read or wrote last. Anything else wrote in between: nothing more
+  // is sent or saved here.
+  let seen = JSON.stringify(record);
+  const save = () => {
+    const saved = withReceipt(file, current => {
+      if (JSON.stringify(current) !== seen) return false;
+      saveRecord(file, record);
+      seen = JSON.stringify(record);
+      return true;
+    });
+    if (!saved?.value) throw new BridgeError(RECEIPT_CHANGED);
+  };
+  try { return await catchUp(client, input, record, save, now); }
+  catch (error) {
+    if (error?.message !== RECEIPT_CHANGED) throw error;
+    const current = readRecord(file);
+    // `delivery_failed` and a `continued` claim are still a catch-up's to send: the next read does.
+    const ended = current && (current.delivered?.includes('terminal') || (DONE.has(current.status)
+      && current.status !== 'delivery_failed' && !(current.status === 'continued' && current.continued_by)));
+    return ended ? alreadyNotice(current, current.delivered ?? []) : {ok: false, error: 'receipt_changed'};
+  }
+}
+
+async function catchUp(client, input, record, save, now) {
   const delivered = Array.isArray(record.delivered) ? record.delivered : [];
   record.delivered = delivered;
   const claimed = record.status === 'continued' && typeof record.continued_by === 'string';
@@ -1084,13 +1142,13 @@ export async function notifyEnd(client, input, now = Date.now()) {
   if (record.continued) {
     if (record.pending?.key === 'terminal') record.pending = null;
     record.status = 'continued';
-    saveRecord(file, record);
+    save();
     return {ok: true, sent: false, already: true, evidence: 'skipped', skipped: 'continued'};
   }
   const parent = (await client.fetchAgent(record.parent_id))?.agent;
   if (parentGone(parent)) {
     record.status = 'parent_unavailable';
-    saveRecord(file, record);
+    save();
     return {ok: true, sent: false, error: 'parent_unavailable'};
   }
   const pendingEnd = record.pending?.key === 'terminal' && typeof record.pending.text === 'string' && record.pending.text
@@ -1101,18 +1159,18 @@ export async function notifyEnd(client, input, now = Date.now()) {
   if (record.continued) {
     record.pending = null;
     record.status = 'continued';
-    saveRecord(file, record);
+    save();
     return {ok: true, sent: false, already: true, evidence: 'skipped', skipped: 'continued'};
   }
   record.pending = pendingEnd ?? {key: 'terminal', text, saved_at: new Date(now).toISOString()};
-  saveRecord(file, record);
-  const result = await deliverNotice(client, record, () => saveRecord(file, record), now);
+  save();
+  const result = await deliverNotice(client, record, save, now);
   if (result.outcome === 'waiting') {
-    saveRecord(file, record);
+    save();
     return {ok: false, error: 'notice_resend_wait', message_id: result.messageId};
   }
   settleTerminal(record, result);
-  saveRecord(file, record);
+  save();
   const id = {message_id: result.messageId};
   if (result.outcome === 'undelivered') return {ok: true, sent: false, error: 'notice_undelivered', outcome: 'undelivered', ...id};
   if (result.outcome === 'found') return {ok: true, sent: false, already: true, evidence: 'delivered', outcome: 'found', ...id};
@@ -1130,23 +1188,24 @@ export async function sendNotice(client, input, now = Date.now()) {
   const ids = [input.message_id, ...(input.earlier_ids ?? [])];   // the same notice under the ids it went out with before
   const parent = (await client.fetchAgent(input.parent_id))?.agent;
   if (parentGone(parent)) return {ok: true, sent: false, error: 'parent_unavailable'};
+  const lookUp = () => noticeInTimeline(client, input.parent_id, ids, now - NOTICE_LOOKBACK_MS, input.text);
+  const conflict = {ok: false, sent: false, error: KEY_CONFLICT, message_id: input.message_id};
+  const answer = found => found.exact ? {ok: true, sent: false, already: true, message_id: found.id} : conflict;
   // A retry (check_first) first looks for its id: an earlier attempt whose outcome the caller never learned may have landed.
-  const prior = input.check_first ? await noticeInTimeline(client, input.parent_id, ids, now - NOTICE_LOOKBACK_MS) : null;
-  if (prior) return {ok: true, sent: false, already: true, message_id: prior};
+  const prior = input.check_first ? await lookUp() : null;
+  if (prior) return answer(prior);
   try {
     await client.sendMessage(input.parent_id, input.text, {messageId: input.message_id, activeTurnBehavior: 'steer'});
     return {ok: true, sent: true, message_id: input.message_id};
   } catch (error) {
     if (keyConflict(error)) {
       const result = await conflictedNotice(client, input.parent_id, ids, now - NOTICE_LOOKBACK_MS, input.text, input.message_id);
-      return result.outcome === 'found' ? {ok: true, sent: false, already: true, message_id: result.messageId}
-        : {ok: false, sent: false, error: KEY_CONFLICT, message_id: input.message_id};
+      return result.outcome === 'found' ? {ok: true, sent: false, already: true, message_id: result.messageId} : conflict;
     }
     if (!outcomeUnknown(error)) throw error;
   }
-  const found = await noticeInTimeline(client, input.parent_id, ids, now - NOTICE_LOOKBACK_MS);
-  return found ? {ok: true, sent: false, already: true, message_id: found}
-    : {ok: false, sent: false, error: OUTCOME_UNKNOWN, message_id: input.message_id};
+  const found = await lookUp();
+  return found ? answer(found) : {ok: false, sent: false, error: OUTCOME_UNKNOWN, message_id: input.message_id};
 }
 
 // The reason a catch-up states for a receipt that holds no terminal. A worker Paseo answers it no longer has is
@@ -1443,7 +1502,7 @@ async function watch(dispatchId, parentId, agentId, createDeadline) {
     // Resolve dependencies before acknowledging readiness, never launch a worker
     // whose notifier cannot even load the SDK.
     client = await createClient();
-    persist();
+    if (!await takeReceipt(file, record)) {process.send?.({ready: true}); return;}
     process.send?.({ready: true});
     if (process.connected) process.disconnect();
     while (Date.now() < record.deadline + CREATE_LIMIT_MS) {

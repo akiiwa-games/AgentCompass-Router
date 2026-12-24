@@ -13,7 +13,7 @@ import {execute, project, normalizeProviderModels, notificationStep, notificatio
   creationFailureClass, creationFailureCode, parentRefusal, creationRecord, creationFailureText, cutText, resolvePaseoPlacement, providerRetry, retryStreak, retryIsStuck,
   workedBeforeRetrying, endedOnReply, turnFailure, followupEnding, followupStreamEnding, claimFollowupWatch, saveFollowupFailure, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
   attemptsNote, notificationFile, agentResumed, settleArgv, settleBeforeExit, enterRecovery, leaveRecovery, reviveRetryWatch,
-  finalReplyText, reportSection, composeNotice, notifyEnd, hostFailure, hostFailureClass, CONDITIONS, RECORDED_ENDS,
+  finalReplyText, reportSection, composeNotice, notifyEnd, hostFailure, hostFailureClass, CONDITIONS, RECORDED_ENDS, takeReceipt,
   BridgeError, createClient, continuationVerdict, PASEO_CLIENT_VERSION, REPORT_INLINE_LIMIT, REPORT_SUMMARY_LIMIT, sendNotice} from './paseo_dispatch_bridge.mjs';
 
 const notifier = async () => ({status: 'watching', pid: 123, state_file: 'fixture.json'});
@@ -721,7 +721,7 @@ test('a bound resume whose turn never lands gets one notice after the lease, kee
   const f = resumeFixture();
   const labels = {'router.dispatch_id': 'new-dispatch'};
   const before = {status: 'idle', attentionReason: 'finished', labels, lastUserMessageAt: new Date(-1000).toISOString()};
-  f.target = async () => ({agent: {...before, status: 'closed'}});
+  f.target = async () => ({agent: {...before, status: 'closed', attentionReason: 'error'}});
   assert.equal(await notificationStep(f.client, f.record, f.persist, 599000), false);
   assert.equal(f.calls.length, 0);
   assert.equal(await notificationStep(f.client, f.record, f.persist, 600000), false);
@@ -2280,13 +2280,13 @@ const UNKNOWN = 'agent_request_outcome_unknown';
 const idOf = (dispatchId, attempt = 0) => createHash('sha256')
   .update(`router-finish:${dispatchId}:terminal${attempt ? `:after-unknown:${attempt}` : ''}`).digest('hex');
 // A parent timeline row as Paseo writes it: an accepted prompt carries the entry's turnId, a rejected one none.
-const accepted = (clientMessageId, extra = {}) => ({item: {type: 'user_message', text: 'x', clientMessageId, messageId: clientMessageId},
+const accepted = (clientMessageId, extra = {}) => ({item: {type: 'user_message', text: 'THE NOTICE', clientMessageId, messageId: clientMessageId},
   turnId: 'turn-1', ...extra});
-const rejected = clientMessageId => ({item: {type: 'user_message', text: 'x', clientMessageId, messageId: clientMessageId}});
+const rejected = clientMessageId => ({item: {type: 'user_message', text: 'THE NOTICE', clientMessageId, messageId: clientMessageId}});
 // The row Paseo writes right after a prompt whose turn failed to start (agent-manager.ts appendSystemErrorTimelineMessage).
 const systemError = () => ({item: {type: 'assistant_message', text: '[System Error] Failed to start turn'}});
 // A row replayed from provider history after a daemon restart: no turnId, and no error rows anywhere.
-const replayed = clientMessageId => ({item: {type: 'user_message', text: 'x', clientMessageId}, timestamp: '2026-11-21T08:00:01.000Z'});
+const replayed = clientMessageId => ({item: {type: 'user_message', text: 'THE NOTICE', clientMessageId}, timestamp: '2026-11-21T08:00:01.000Z'});
 
 // A timeline read back in pages of two from the newest, as the daemon's `before` cursor does.
 function pagedTimeline(entries, reads = []) {
@@ -2405,7 +2405,7 @@ test('two observers of one unknown outcome send under one derived id, and a rese
     };
     await Promise.all([notifyEnd(client, {dispatch_id: 'child', parent_id: 'parent'}, LATER),
       notifyEnd(client, {dispatch_id: 'child', parent_id: 'parent'}, LATER)]);
-    assert.deepEqual(resent, [idOf('child', 1), idOf('child', 1)]);
+    assert.deepEqual(resent, [idOf('child', 1)]);
   });
   await withNoticeState(async () => {
     const file = writeRecord('child', pendingRecord({pending: {key: 'terminal', text: 'THE NOTICE', attempt: 1, saved_at: SAVED_AT}}));
@@ -2572,7 +2572,7 @@ test('an unknown outcome with a parent timeline that cannot be read decides noth
 test("the watcher's send follows the same rule: an unknown outcome found accepted in the parent timeline is delivered", async () => {
   const f = watchFixture();
   f.client.fetchAgentTimeline = async id => id === 'parent'
-    ? {entries: [accepted(idOf('child'))], hasOlder: false}
+    ? {entries: [accepted(idOf('child'), {item: {type: 'user_message', clientMessageId: idOf('child'), text: f.calls[0][1]}})], hasOlder: false}
     : {entries: [{item: {type: 'assistant_message', text: 'the report'}}]};
   f.client.sendMessage = async (...args) => {f.calls.push(args); throw new Error(UNKNOWN);};
   assert.equal(await notificationStep(f.client, f.record, f.persist, 10), true);
@@ -3392,7 +3392,7 @@ test('a retried second-opinion notice whose id is already in the parent timeline
   const id = 'a'.repeat(64);
   const sent = [];
   const client = {fetchAgent: async () => ({agent: {status: 'running'}}),
-    fetchAgentTimeline: async () => ({entries: [{turnId: 't-1', item: {type: 'user_message', messageId: id}}]}),
+    fetchAgentTimeline: async () => ({entries: [{turnId: 't-1', item: {type: 'user_message', messageId: id, text: 'second opinion'}}]}),
     sendMessage: async (...args) => { sent.push(args); }};
   const notice = {parent_id: 'parent-a', text: 'second opinion', message_id: id};
   assert.deepEqual(await sendNotice(client, {...notice, check_first: true}),
@@ -3864,5 +3864,69 @@ test('catch-up leaves a live watcher receipt untouched and stale watcher cannot 
     assert.equal(await notificationStep(f.client, f.record, () => fs.writeFileSync(file,JSON.stringify(f.record)), LATER, null, () => JSON.parse(fs.readFileSync(file))), true);
     assert.deepEqual(JSON.parse(fs.readFileSync(file)), terminal);
     assert.equal(f.calls.length,0);
+  });
+});
+
+test('a timeline row under the notice id with another text is a conflict, never a delivery', async () => {
+  const other = accepted(idOf('child'), {item: {type: 'user_message', messageId: idOf('child'), text: 'ANOTHER NOTICE'}});
+  const notice = {parent_id: 'parent', message_id: idOf('child'), text: 'THE NOTICE'};
+  for (const check_first of [true, false]) {
+    const sends = [];
+    assert.deepEqual(await sendNotice(unknownClient([other], sends), {...notice, check_first}),
+      {ok: false, sent: false, error: 'agent_request_key_conflict', message_id: idOf('child')});
+    assert.equal(sends.length, check_first ? 0 : 1);
+  }
+  await withNoticeState(async () => {
+    const file = writeRecord('child', pendingRecord());
+    const sends = [];
+    const answer = await notifyEnd(unknownClient([other], sends), {dispatch_id: 'child', parent_id: 'parent'}, LATER);
+    assert.equal(answer.outcome, 'undelivered');
+    assert.equal(sends.length, 1, 'no new id');
+    assert.equal(JSON.parse(fs.readFileSync(file)).status, 'undelivered');
+  });
+});
+
+test('a catch-up writes only over the receipt it read, and a starting watcher takes over what a catch-up wrote', async () => {
+  const open = {status: 'watching', pending: null, terminal: undefined};
+  const input = {dispatch_id: 'child', parent_id: 'parent'};
+  const client = (sends, onParent = () => {}) => ({fetchAgentTimeline: async () => ({entries: []}),
+    fetchAgent: async id => { if (id === 'parent') onParent(); return {agent: {id, status: 'running'}}; },
+    sendMessage: async (...args) => { sends.push(args); }});
+  // two catch-ups of one receipt: one sends, the other writes nothing
+  await withNoticeState(async () => {
+    const file = writeRecord('child', pendingRecord(open));
+    const sends = [];
+    const answers = await Promise.all(['canceled', 'completed'].map(ended_as =>
+      notifyEnd(client(sends), {...input, ended_as})));
+    assert.equal(sends.length, 1);
+    assert.equal(answers.filter(answer => answer.sent).length, 1);
+    assert.equal(JSON.parse(fs.readFileSync(file)).status, 'delivered');
+  });
+  // the receipt ends while the catch-up is reading the host
+  await withNoticeState(async () => {
+    const file = writeRecord('child', pendingRecord(open));
+    const ended = pendingRecord({status: 'delivered', delivered: ['terminal'], delivery_message_id: 'a'.repeat(64)});
+    const sends = [];
+    const answer = await notifyEnd(client(sends, () => writeRecord('child', ended)), input);
+    assert.equal(answer.message_id, 'a'.repeat(64));
+    assert.equal(sends.length, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), JSON.parse(JSON.stringify(ended)));
+  });
+  // another writer holds the receipt's lock: the catch-up does not wait and does not send
+  await withNoticeState(async () => {
+    const file = writeRecord('child', pendingRecord(open));
+    fs.mkdirSync(`${file}.write`);
+    const sends = [];
+    assert.deepEqual(await notifyEnd(client(sends), input), {ok: false, error: 'receipt_changed'});
+    assert.equal(sends.length, 0);
+  });
+  await withNoticeState(async () => {
+    const file = writeRecord('child', pendingRecord());
+    const stale = pendingRecord({pending: null});
+    assert.equal(await takeReceipt(file, stale), true);
+    assert.equal(JSON.parse(fs.readFileSync(file)).pending.text, 'THE NOTICE');
+    writeRecord('child', pendingRecord({status: 'delivered', delivered: ['terminal'], pending: null}));
+    assert.equal(await takeReceipt(file, stale), false);
+    assert.equal(JSON.parse(fs.readFileSync(file)).status, 'delivered');
   });
 });
