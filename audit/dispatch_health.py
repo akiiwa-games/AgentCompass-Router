@@ -143,6 +143,7 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
     # A failure the router relaunched to a completed dispatch cost a retry, not the work: counted, never an alert.
     states = {r.get("dispatch_id"): r.get("state") for _, r in rows}
     recovered = 0
+    blocked_needs_input = 0
     failed_last_day = 0
     fallback_failures = 0
     stuck_open = 0
@@ -168,6 +169,10 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
                 parent_not_found_decs.add(base_id)
             elif _relaunch_completed(r, states):
                 recovered += 1
+            elif reason.endswith("_blocked_needs_input"):
+                # A read-only remote worker that declared BLOCKED / needs_input (`dot_blocked_needs_input`,
+                # `gemini_task_blocked_needs_input`) asked for input as told: an expected outcome, not a failure.
+                blocked_needs_input += 1
             else:
                 real_failures[reason] += 1
                 failing_parents[str(r.get("parent_id") or "none")[:8]] += 1
@@ -203,6 +208,7 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
         "real_failed_by_parent": dict(failing_parents.most_common(5)),
         "real_failed_last_day": failed_last_day,
         "recovered_by_relaunch": recovered,
+        "blocked_needs_input": blocked_needs_input,
         "expired_by_mode": dict(expired_breakdown),
         "stuck_open_count": stuck_open,
     }
@@ -468,6 +474,11 @@ def build_findings(data: dict) -> list[dict]:
         add("info", "reliability", "failures_recovered_by_relaunch",
             f"{disp['recovered_by_relaunch']} 次首轮失败由 router 重派后完成",
             "未计入真实派发失败。")
+
+    if disp.get("blocked_needs_input", 0) > 0:
+        add("info", "reliability", "readonly_blocked_needs_input",
+            f"{disp['blocked_needs_input']} 次只读远端派发返回 BLOCKED / needs_input",
+            "按约定请求补充输入，未计入真实派发失败。")
 
     if disp.get("stuck_open_count", 0) > 0:
         add("warn", "reliability", "stuck_open_dispatches",
