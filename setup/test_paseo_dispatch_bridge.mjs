@@ -721,7 +721,7 @@ test('a bound resume whose turn never lands gets one notice after the lease, kee
   const f = resumeFixture();
   const labels = {'router.dispatch_id': 'new-dispatch'};
   const before = {status: 'idle', attentionReason: 'finished', labels, lastUserMessageAt: new Date(-1000).toISOString()};
-  f.target = async () => ({agent: before});
+  f.target = async () => ({agent: {...before, status: 'closed'}});
   assert.equal(await notificationStep(f.client, f.record, f.persist, 599000), false);
   assert.equal(f.calls.length, 0);
   assert.equal(await notificationStep(f.client, f.record, f.persist, 600000), false);
@@ -3821,4 +3821,48 @@ test('main() classifies endpoint validation BridgeError as bridge_error while pr
   } finally {
     fs.rmSync(root, {recursive: true, force: true});
   }
+});
+
+test('a receipt key conflict never derives a new id or keeps retrying a terminal send', async () => {
+  const other = accepted(idOf('child'), {item: {type:'user_message', messageId:idOf('child'), text:'ANOTHER NOTICE'}});
+  for (const [entries, outcome] of [[[], 'undelivered'], [[other], 'undelivered'], [[accepted(idOf('child'), {item: {type:'user_message', messageId:idOf('child'), text:'THE NOTICE'}})], 'found']]) {
+    await withNoticeState(async () => {
+      const file = writeRecord('child', pendingRecord());
+      const sends = [];
+      const client = unknownClient(entries, sends);
+      client.sendMessage = async (...args) => { sends.push(args); throw new Error('agent_request_key_conflict'); };
+      const result = await notifyEnd(client, {dispatch_id:'child', parent_id:'parent'}, LATER);
+      assert.equal(result.outcome, outcome);
+      assert.equal(JSON.parse(fs.readFileSync(file)).status, outcome === 'found' ? 'delivered' : 'undelivered');
+      await notifyEnd(client, {dispatch_id:'child', parent_id:'parent'}, LATER);
+      assert.equal(sends.length, 1);
+      const standalone = await sendNotice(client, {parent_id:'parent', message_id:idOf('child'), text:'THE NOTICE'}, LATER);
+      assert.equal(standalone.already === true, outcome === 'found');
+      if (outcome !== 'found') assert.equal(standalone.error, 'agent_request_key_conflict');
+      const f = watchFixture();
+      f.record.pending = pendingRecord().pending;
+      f.client.sendMessage = client.sendMessage;
+      f.client.fetchAgentTimeline = client.fetchAgentTimeline;
+      assert.equal(await notificationStep(f.client, f.record, f.persist, LATER, null), true);
+      assert.equal(f.record.status, outcome === 'found' ? 'delivered' : 'undelivered');
+    });
+  }
+});
+
+test('catch-up leaves a live watcher receipt untouched and stale watcher cannot replace a terminal receipt', async () => {
+  await withNoticeState(async () => {
+    const record = pendingRecord({pid: process.pid});
+    const file = writeRecord('child', record);
+    const client = unknownClient([], []);
+    client.sendMessage = async () => assert.fail('catch-up must not send while watcher owns receipt');
+    assert.deepEqual(await notifyEnd(client, {dispatch_id:'child', parent_id:'parent'}), {ok:false,error:'watcher_pending'});
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), record);
+    const terminal = {...record, status:'delivered', delivered:['terminal'], pending:null};
+    writeRecord('child', terminal);
+    const f = watchFixture();
+    f.record.pending = record.pending;
+    assert.equal(await notificationStep(f.client, f.record, () => fs.writeFileSync(file,JSON.stringify(f.record)), LATER, null, () => JSON.parse(fs.readFileSync(file))), true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), terminal);
+    assert.equal(f.calls.length,0);
+  });
 });

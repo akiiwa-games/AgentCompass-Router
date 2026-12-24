@@ -330,6 +330,8 @@ function noticeMessageId(dispatchId, key, attempt = 0) {
 // new message id. The SDK raises it as a plain Error whose message is the daemon's error token, matched whole.
 const OUTCOME_UNKNOWN = 'agent_request_outcome_unknown';
 const outcomeUnknown = error => error?.message === OUTCOME_UNKNOWN;
+const KEY_CONFLICT = 'agent_request_key_conflict';
+const keyConflict = error => error?.message === KEY_CONFLICT;
 // The classes of a failed send (`hostFailureClass`) that do not say whether the daemon took the message.
 const SEND_OUTCOME_UNKNOWN = new Set(['timeout', 'connection_lost', 'invalid_response']);
 const TIMELINE_PAGE = 200;
@@ -363,14 +365,15 @@ function rejectionRow(entry) {
 
 // The id of the parent's timeline row that is this notice, or null. Paseo records a message sent without a source
 // under the id it was sent with (`clientMessageId`, and `messageId`), so the ids say which notice it is and no text of
-// the parent's conversation is read. The ids hash this dispatch id and notice key, so another dispatch's notice, and a
+// the parent's conversation is read on the normal path; a key conflict also compares the expected text in memory.
+// The ids hash this dispatch id and notice key, so another dispatch's notice, and a
 // resume prompt (whose id is a dispatch id), never match. A matching row is a delivery unless Paseo rejected it: a
 // prompt whose turn failed to start is recorded with no `turnId` and followed at once by Paseo's error row
 // (agent-manager.ts recordSubmittedPrompt `rejected`, then turn_failed). A rejected prompt never reaches provider
 // history, and a timeline Paseo rebuilt from that history after a restart has no `turnId` on any row and no error rows,
 // so a row there counts. Paged back from the newest; the page that reaches rows older than `since` is the last read. A
 // page that cannot be read throws, and nothing is decided.
-async function noticeInTimeline(client, parentId, ids, since) {
+async function noticeInTimeline(client, parentId, ids, since, text = undefined) {
   const wanted = new Set(ids);
   let cursor = null;
   let newer = null;   // the first row of the newer page: the row after this page's last
@@ -382,7 +385,7 @@ async function noticeInTimeline(client, parentId, ids, since) {
       const entry = entries[i], item = entry?.item;
       if (item?.type !== 'user_message') continue;
       const id = wanted.has(item.clientMessageId) ? item.clientMessageId : wanted.has(item.messageId) ? item.messageId : null;
-      if (!id) continue;
+      if (!id || (text !== undefined && item.text !== text)) continue;
       const next = i + 1 < entries.length ? entries[i + 1] : newer;
       if ((typeof entry.turnId === 'string' && entry.turnId) || !rejectionRow(next)) return id;
     }
@@ -402,6 +405,13 @@ function noticeSince(record, now) {
     if (Number.isFinite(at)) return at;
   }
   return now;
+}
+
+// A fingerprint conflict is definitive for this id. Look once for an accepted matching
+// payload; never create another id on conflict, even if the timeline is unavailable.
+async function conflictedNotice(client, parentId, ids, since, text, messageId) {
+  const found = await noticeInTimeline(client, parentId, ids, since, text).catch(() => null);
+  return found ? {outcome: 'found', messageId: found} : {outcome: 'undelivered', messageId};
 }
 
 // The one send of a notice, for the watcher's step and the catch-up alike. `record.pending` holds the text, its key,
@@ -426,6 +436,9 @@ async function deliverNotice(client, record, persist, now = Date.now()) {
     await send();
     return {outcome: 'sent', messageId: pending.messageId};
   } catch (error) {
+    if (keyConflict(error)) return conflictedNotice(client, record.parent_id,
+      Array.from({length: attempt + 1}, (_, n) => noticeMessageId(record.dispatch_id, pending.key, n)),
+      noticeSince(record, now), pending.text, pending.messageId);
     if (!outcomeUnknown(error)) throw error;
   }
   const ids = Array.from({length: attempt + 1}, (_, n) => noticeMessageId(record.dispatch_id, pending.key, n));
@@ -442,7 +455,12 @@ async function deliverNotice(client, record, persist, now = Date.now()) {
   pending.sent_at = new Date(now).toISOString();
   delete pending.unknown;
   persist();
-  await send();
+  try { await send(); }
+  catch (error) {
+    if (keyConflict(error)) return conflictedNotice(client, record.parent_id, [...ids, pending.messageId],
+      noticeSince(record, now), pending.text, pending.messageId);
+    throw error;
+  }
   return {outcome: 'resent', messageId: pending.messageId};
 }
 
@@ -509,18 +527,19 @@ export function notificationEvents(agent, record, now, creation) {
   noteUserMessage(record, agent);
   // The watcher stopped a turn its provider kept retrying: the stop's idle or canceled state is not a finish.
   if (record.terminal?.failure_code === RETRY_STUCK_CODE) return [{key: 'terminal', reason: RETRY_STUCK}];
-  if (agent.status === 'error' || agent.attentionReason === 'error' || agent.providerUnavailable)
-    return [{key: 'terminal', reason: 'error'}];
-  if (agent.status === 'closed' || agent.archivedAt) return [{key: 'terminal', reason: 'closed'}];
-  if (agent.pendingPermissions?.length) return agent.pendingPermissions.map(p =>
-    ({key: `permission:${p.id}`, reason: 'needs permission'}));
-  if (agent.attentionReason === 'permission') return [{key: 'permission', reason: 'needs permission'}];
-  // A resumed worker is relabeled before its turn is sent: until the turn is seen running or its message lands,
-  // idle/finished is still the previous turn's.
   const created = record.created_at ?? (record.creation_deadline ?? 0) - CREATE_LIMIT_MS;
   const resumed = isResumedRecord(record);
   const turnSeen = record.started || (typeof agent.lastUserMessageAt === 'string'
     && Date.parse(agent.lastUserMessageAt) >= created);
+  const staleClosed = agent.status === 'closed' && resumed && !turnSeen && !agent.archivedAt;
+  if (!staleClosed && (agent.status === 'error' || agent.attentionReason === 'error' || agent.providerUnavailable))
+    return [{key: 'terminal', reason: 'error'}];
+  if (agent.archivedAt || (agent.status === 'closed' && (!resumed || turnSeen))) return [{key: 'terminal', reason: 'closed'}];
+  if (!staleClosed && agent.pendingPermissions?.length) return agent.pendingPermissions.map(p =>
+    ({key: `permission:${p.id}`, reason: 'needs permission'}));
+  if (!staleClosed && agent.attentionReason === 'permission') return [{key: 'permission', reason: 'needs permission'}];
+  // A resumed worker is relabeled before its turn is sent: until the turn is seen running or its message lands,
+  // idle/finished is still the previous turn's.
   if (agent.status === 'idle' && (resumed ? turnSeen : (agent.attentionReason === 'finished' || record.started)))
     return [{key: 'terminal', reason: 'finished'}];
   // Its lease is not renewed from here, so the parent can end it. A turn that lands later still reports its finish.
@@ -839,11 +858,22 @@ export function agentResumed(agent, record) {
 
 // Records whose in-memory status moved to DONE before `persist()` succeeded: a retry poll must still persist before exiting.
 const unpersistedDone = new WeakSet();
+const RECEIPT_ENDED = 'notification_receipt_ended';
+const terminalReceipt = record => record && (DONE.has(record.status) || record.delivered?.includes('terminal'));
+
+// A watcher owns its in-memory record only until the receipt has ended elsewhere.
+function retainTerminalReceipt(record, read) {
+  const current = read?.();
+  if (!terminalReceipt(current)) return false;
+  Object.assign(record, current);
+  return true;
+}
 
 // This small step is also used by tests with an SDK fake. Persist the pending
 // message before sending: a lost acknowledgment retries the same messageId.
 export async function notificationStep(client, record, persist, now = Date.now(),
-  fallback = fallbackArgv() ? defaultFallback : null) {
+  fallback = fallbackArgv() ? defaultFallback : null, read = null) {
+  if (retainTerminalReceipt(record, read)) return true;
   const finish = update => {
     update();
     unpersistedDone.add(record);
@@ -914,7 +944,7 @@ export async function notificationStep(client, record, persist, now = Date.now()
         events.push({key: 'terminal', reason: RETRY_STUCK});
       }
     }
-    event = events.find(event => !record.delivered.includes(event.key));
+    event = events.find(event => !record.delivered.includes(event.key) && !record.skipped_notices?.includes(event.key));
     // The first terminal sighting is the outcome. The registry reads it, because Paseo later closes an
     // idle finished worker or fails it on a plugin reload, and a late observation would see only that.
     if (event?.key === 'terminal' && !record.terminal)
@@ -1009,7 +1039,8 @@ export async function notificationStep(client, record, persist, now = Date.now()
   const result = await deliverNotice(client, record, persist, now);
   if (result.outcome === 'waiting') return false;
   if (record.pending.key !== 'terminal') {
-    record.delivered.push(record.pending.key);
+    if (result.outcome === 'undelivered') (record.skipped_notices ??= []).push(record.pending.key);
+    else record.delivered.push(record.pending.key);
     record.pending = null;
     persist();
     return false;
@@ -1041,6 +1072,9 @@ export async function notifyEnd(client, input, now = Date.now()) {
   // be overwritten, and the fallback may still relaunch the brief. The registry does not ask then
   // (dispatch_registry._chain_hold); this refuses it if it does, and the notice stays due.
   if (FALLBACK_OPEN.has(record.fallback?.status) && alive(record.pid)) return {ok: false, error: 'fallback_pending'};
+  // The watcher is the only writer while it can still observe or deliver. A
+  // registry terminal alone is not permission to race its pending message.
+  if (!DONE.has(record.status) && alive(record.pid)) return {ok: false, error: 'watcher_pending'};
   if (claimed) {
     delete record.continued;
     delete record.continued_by;
@@ -1103,6 +1137,11 @@ export async function sendNotice(client, input, now = Date.now()) {
     await client.sendMessage(input.parent_id, input.text, {messageId: input.message_id, activeTurnBehavior: 'steer'});
     return {ok: true, sent: true, message_id: input.message_id};
   } catch (error) {
+    if (keyConflict(error)) {
+      const result = await conflictedNotice(client, input.parent_id, ids, now - NOTICE_LOOKBACK_MS, input.text, input.message_id);
+      return result.outcome === 'found' ? {ok: true, sent: false, already: true, message_id: result.messageId}
+        : {ok: false, sent: false, error: KEY_CONFLICT, message_id: input.message_id};
+    }
     if (!outcomeUnknown(error)) throw error;
   }
   const found = await noticeInTimeline(client, input.parent_id, ids, now - NOTICE_LOOKBACK_MS);
@@ -1397,6 +1436,7 @@ async function watch(dispatchId, parentId, agentId, createDeadline) {
     // A poll's save must not write `watching` back over the creator's stop. That stop is what lets the
     // next create retire this process before starting another watcher for the same dispatch.
     const persist = () => {
+      if (retainTerminalReceipt(record, () => readRecord(file))) throw new BridgeError(RECEIPT_ENDED);
       if (fs.existsSync(`${file}.creation-failed`)) record.status = 'creation_failed';
       saveRecord(file, record);
     };
@@ -1415,11 +1455,12 @@ async function watch(dispatchId, parentId, agentId, createDeadline) {
         }
         if (!client) client = await createClient();
         if (!client.isConnected) await client.connect();
-        if (await notificationStep(client, record, persist)) return;
+        if (await notificationStep(client, record, persist, Date.now(), undefined, () => readRecord(file))) return;
         if (fs.existsSync(`${file}.creation-failed`)) {
           record.status = 'creation_failed'; persist(); return;
         }
-      } catch {
+      } catch (error) {
+        if (error?.message === RECEIPT_ENDED) return;
         // Do not persist SDK errors: they may contain prompts or credentials.
         if (client) {
           await client.close().catch(() => {});
@@ -1429,6 +1470,8 @@ async function watch(dispatchId, parentId, agentId, createDeadline) {
       await pause(POLL_MS);
     }
     record.status = 'delivery_failed'; persist();
+  } catch (error) {
+    if (error?.message !== RECEIPT_ENDED) throw error;
   } finally {
     // The receipt is already on disk. Settle while this lock is still held, then unlock even if settle fails.
     try { await settleBeforeExit(record); } catch { /* a failed settle must not keep the lock */ }
