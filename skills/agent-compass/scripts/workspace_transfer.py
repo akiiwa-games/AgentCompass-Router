@@ -280,17 +280,39 @@ def _read_single_repo(workspace):
 
 
 def _safe_segment(raw):
-    cleaned = re.sub(r'[^A-Za-z0-9._-]+', '_', str(raw or '')).strip('._')
+    """One path segment safe for a snapshot mount and a prompt: letters and digits of any script kept, the rest `_`."""
+    cleaned = re.sub(r'[^\w.-]+', '_', str(raw or '')).strip('._')
     return cleaned or 'file'
 
 
+def _safe_name(raw):
+    """A file name made safe segment by segment, keeping its extension (`审查清单.md`, never `md`)."""
+    p = Path(str(raw or ''))
+    ext = re.sub(r'[^\w-]+', '', p.suffix[1:]) if p.suffix else ''
+    stem = _safe_segment(p.stem if ext else p.name)
+    return f'{stem}.{ext}' if ext else stem
+
+
+def _home_root(directory):
+    """True for a user's home directory (the current user's, or any `Users/<name>` / `home/<name>`): its name is a
+    user name and never goes into a label."""
+    try:
+        if directory.resolve() == Path.home().resolve():
+            return True
+    except OSError:
+        pass
+    return directory.parent.name.lower() in ('users', 'home')
+
+
 def _extra_label_for(path, used):
-    """Non-sensitive relative label for an external read-only file (e.g. `blast-radius/SKILL.md`), never an absolute path."""
+    """Non-sensitive relative label for an external read-only file (e.g. `blast-radius/SKILL.md`), never an absolute
+    path and never a user name."""
     p = Path(path)
-    name = _safe_segment(p.name)
+    name = _safe_name(p.name)
     parent_name = p.parent.name if p.parent and p.parent.name else ''
     # Include one parent folder name when meaningful and safe (distinguishes sibling SKILL.md files without leaking user paths).
-    if parent_name and parent_name not in ('.', '..') and ':' not in parent_name and parent_name.lower() not in ('users', 'home', 'tmp', 'temp'):
+    if (parent_name and parent_name not in ('.', '..') and ':' not in parent_name
+            and parent_name.lower() not in ('users', 'home', 'tmp', 'temp') and not _home_root(p.parent)):
         base_label = f'{_safe_segment(parent_name)}/{name}'
     else:
         base_label = name

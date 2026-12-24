@@ -231,6 +231,49 @@ class WaitTests(unittest.TestCase):
                     failed.assert_called_once_with(f"task_{label}", "dot_apply_failed")
                     self.assertIn("status=apply_failed", strict_notices[0].splitlines()[0])
 
+    def test_blocked_needs_input_is_a_standalone_declaration_not_a_heading_that_mentions_it(self):
+        # Rule (is_blocked_needs_input_reply): only a first line that is `BLOCKED / needs_input` closed by end of line
+        # or punctuation is a refusal, after any leading standalone tree line; a report whose heading merely starts
+        # with it, carrying the right tree, is taken as completed.
+        import tempfile
+        from pathlib import Path
+
+        tree = "c" * 40
+        cases = [
+            ("archive", f"# BLOCKED / needs_input classification review\n\nNo defects found.\ntree {tree}\n", "completed"),
+            ("import", f"## BLOCKED / needs_input 分类审查报告\n\nTRANSFER TREE {tree}\nFindings: none.\n", "completed"),
+            ("archive", f"tree {tree}\n\nBLOCKED / needs_input\nNeed the design doc.\n", "blocked_needs_input"),
+            ("import", f"TRANSFER TREE {tree}\n\nBLOCKED / needs_input: need the design doc.\n", "blocked_needs_input"),
+            ("archive", "BLOCKED / needs_input (缺少设计文档)\n", "blocked_needs_input"),
+            ("archive", "BLOCKED / needs_input（缺少设计文档）\n", "blocked_needs_input"),
+            ("archive", "BLOCKED / needs_input，缺少设计文档\n", "blocked_needs_input"),
+            ("archive", "BLOCKED / needs_input、缺少设计文档\n", "blocked_needs_input"),
+        ]
+        # A leading tree line naming another tree is not work on the pushed files: refused, never blocked.
+        wrong = "d" * 40
+        for form in ("archive", "import"):
+            for lead in (f"TRANSFER TREE {wrong}", f"tree {wrong}"):
+                cases.append((form, f"{lead}\n\nBLOCKED / needs_input\nNeed the design doc.\n", "apply_failed"))
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            for form, body, expected in cases:
+                with self.subTest(form=form, body=body.splitlines()[0], expected=expected):
+                    manifest.write_text(json.dumps({"root": tmp, "apply": False, "files": {}, "mode": "transfer",
+                                                    "commit": "f" * 40, "transfer": {"form": form, "tree": tree}}),
+                                        encoding="utf-8", newline="\n")
+                    outcome = {}
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        rc = runner.apply_workspace_reply(body, manifest, outcome=outcome)
+                    if expected == "completed":
+                        self.assertEqual(rc, runner.EXIT_OK)
+                        self.assertNotEqual(outcome.get("delivery_status"), "blocked_needs_input")
+                    elif expected == "apply_failed":
+                        self.assertEqual(rc, runner.EXIT_FAILED)
+                        self.assertEqual(outcome.get("delivery_status"), "apply_failed")
+                    else:
+                        self.assertEqual(rc, runner.EXIT_FAILED)
+                        self.assertEqual(outcome.get("delivery_status"), "blocked_needs_input")
+
     def test_foreground_run_does_not_register_a_rejected_reply_as_completed(self):
         # A remote success with a refused manifest is a local delivery failure, just as for `status`.
         import tempfile

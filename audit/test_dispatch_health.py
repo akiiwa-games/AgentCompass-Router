@@ -208,6 +208,34 @@ class DispatchHealthTests(unittest.TestCase):
             self.assertEqual(disp["real_failed_total"], 2)
             self.assertEqual(disp["real_failed_last_day"], 2)
 
+    def test_readonly_blocked_needs_input_is_counted_apart_and_raises_no_crit(self):
+        # Rule: a read-only remote worker's BLOCKED / needs_input (`*_blocked_needs_input`) is an expected outcome,
+        # counted apart and never a `crit` real dispatch failure; `*_apply_failed` stays a real failure.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            recent = (NOW - dt.timedelta(hours=1)).isoformat()
+
+            def failed(name, reason):
+                return {"dispatch_id": name, "decision_id": f"dec-{name}", "state": "failed", "created_at": recent,
+                        "dispatch_mode": "dot", "events": [{"state": "failed", "reason": reason}]}
+
+            _init_db(state / "dispatch.sqlite3", [
+                failed("d-dot", "dot_blocked_needs_input"),
+                failed("d-gem", "gemini_task_blocked_needs_input"),
+            ])
+            disp = health.analyze_dispatches(state / "dispatch.sqlite3", NOW - dt.timedelta(days=7), NOW)
+            self.assertEqual(disp["blocked_needs_input"], 2)
+            self.assertEqual(disp["real_failed_total"], 0)
+            data = {"reliability": {"dispatches": disp, "usage_collection": {"gap_count": 0},
+                                    "tray_errors": {"total_blocks": 0}},
+                    "design_fidelity": {"ledger": {}, "calibration": {}, "unrouted_spawns": {}}}
+            keys = {f["key"]: f["level"] for f in health.build_findings(data)}
+            self.assertNotIn("real_dispatch_failures", keys)
+
+            _init_db(state / "dispatch2.sqlite3", [failed("d-apply", "dot_apply_failed")])
+            disp2 = health.analyze_dispatches(state / "dispatch2.sqlite3", NOW - dt.timedelta(days=7), NOW)
+            self.assertEqual(disp2["real_failed_total"], 1)
+
     def test_handles_missing_dispatches_table_unreadable_cache_and_rejects_out_in_state_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)

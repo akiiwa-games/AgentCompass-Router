@@ -549,6 +549,54 @@ class MultiRepoAndDiffTests(unittest.TestCase):
             pushed = transfer_repo.push_planned(plan_path, run=self._private_gh)
         self.assertIn(transfer_repo.BASE_DIFF_PATCH_NAME, pushed.get('diff_files') or [])
 
+    def test_pushed_commit_gets_no_baseline_from_an_unrelated_remote_branch(self):
+        # Rule (transfer_repo.resolve_base_commit): the nearest-remote-ancestor fallback is only for a commit no
+        # remote-tracking ref contains; a pushed commit gets no baseline (so a clean public repo stays on fetch),
+        # while an unpushed commit still gets its upstream baseline.
+        repo = self.tmp / 'pushed_repo'
+        root_sha = _init_repo(repo, {'app.py': 'v = 1\n'})
+        _git(repo, 'branch', '-M', 'main')
+        _git(repo, 'checkout', '-q', '-b', 'old')
+        (repo / 'old.py').write_text('o = 1\n', encoding='utf-8', newline='\n')
+        _git(repo, 'add', '-A')
+        _git(repo, 'commit', '-q', '-m', 'old branch')
+        _git(repo, 'update-ref', 'refs/remotes/origin/old', _git(repo, 'rev-parse', 'HEAD'))
+        _git(repo, 'checkout', '-q', 'main')
+        _git(repo, 'branch', '-q', '-D', 'old')
+        (repo / 'app.py').write_text('v = 2\n', encoding='utf-8', newline='\n')
+        _git(repo, 'commit', '-q', '-am', 'pushed change')
+        pushed_sha = _git(repo, 'rev-parse', 'HEAD')
+        _git(repo, 'update-ref', 'refs/remotes/origin/main', pushed_sha)
+        self.assertNotEqual(root_sha, pushed_sha)
+
+        self.assertIsNone(transfer_repo.resolve_base_commit(str(repo), pushed_sha))
+
+        (repo / 'app.py').write_text('v = 3\n', encoding='utf-8', newline='\n')
+        _git(repo, 'commit', '-q', '-am', 'unpushed change')
+        unpushed = transfer_repo.resolve_base_commit(str(repo), _git(repo, 'rev-parse', 'HEAD'))
+        self.assertEqual(unpushed['base_commit'], pushed_sha)
+        self.assertTrue(unpushed['auto'])
+
+    def test_extra_file_labels_never_carry_a_user_name_and_keep_non_ascii_names(self):
+        # Rule (workspace_transfer.extra_file_labels): a file in a home directory is labelled by its name alone (no
+        # user name); a non-ASCII name keeps its stem and extension and still mounts into the snapshot.
+        self.assertEqual(workspace_transfer.extra_file_labels(
+            ['C:/Users/alice-realname/notes.md', '/home/bob/todo.md', str(Path.home() / 'plan.md')]),
+            ['notes.md', 'todo.md', 'plan.md'])
+        self.assertEqual(workspace_transfer.extra_file_labels(['D:/x/项目/审查清单.md', 'D:/x/docs/说明.md']),
+                         ['项目/审查清单.md', 'docs/说明.md'])
+
+        repo = self.tmp / 'ws_unicode'
+        commit = _init_repo(repo, {'main.py': 'print(1)\n'})
+        ext_dir = self.tmp / '项目'
+        ext_dir.mkdir()
+        doc = ext_dir / '审查清单.md'
+        doc.write_text('# 清单\n', encoding='utf-8', newline='\n')
+        extra = workspace_transfer.read_extra_files([str(doc)])['files']
+        built = transfer_repo.snapshot(str(repo), commit, {}, 'archive', bound=100_000, count=50,
+                                       working_tree=False, include_diff=True, extra_files=extra)
+        self.assertIn('.agentcompass-extra/项目/审查清单.md', [p for p, _, _ in built['entries']])
+
     def test_readonly_workspace_with_extra_files_supports_dot_and_gemini_and_exposes_attached_labels(self):
         # Rule (workspace_transfer.read_extra_files, transfer, roll.build_task, roll.files_not_sent):
         # read-only --workspace + --file attaches external reference files under .agentcompass-extra/, keeps
@@ -697,20 +745,31 @@ class MultiRepoAndDiffTests(unittest.TestCase):
                     [], {}, {}, 100_000, 50,
                 )
 
-        # --apply-to + --workspace refused up front.
+        # Push time re-checks the credential name of an extra file (read time may be stale).
+        with self.assertRaisesRegex(ValueError, 'named as a credential or key file'):
+            transfer_repo._attach_extra_files(
+                [{'mount': '.agentcompass-extra/.env', 'path': str(secret_file), 'bytes': 15}], [], {}, {}, 100_000, 50,
+            )
+
+        # --apply-to + --workspace refused up front (the --file exists, so only this rule can refuse).
+        note = self.tmp / 'note.md'
+        note.write_text('# Note\n', encoding='utf-8', newline='\n')
         bad_args = argparse.Namespace(hours=0.2, task_id='t-bad', brief=None, local_only=None, workspace=str(repo),
-                                      access=None, file=[self.tmp / 'note.md'], apply_to=self.tmp, fast=False,
+                                      access=None, file=[note], apply_to=self.tmp, fast=False,
                                       can_wait_hours=None, base_ref=None, _validated_ref_workspaces=())
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, '--apply-to cannot be combined with --workspace'):
             roll.build_task(bad_args, 'Edit files', None)
 
-        # Write transfer push refuses extra_files.
-        with self.assertRaises(ValueError):
-            transfer_repo.push(
-                str(repo), commit, {}, 'owner/dot-transfer', IMPORT_ABILITIES['transfer_repository'], 'jobw1',
-                returns=True, extra_files=[{'mount': '.agentcompass-extra/a.md', 'path': str(secret_file), 'bytes': 10}],
-                run=self._private_gh,
-            )
+        # Write transfer push refuses extra_files (a plain text attachment, so only this rule can refuse), pushing nothing.
+        with mock.patch.object(transfer_repo, '_git_push', return_value='b' * 40) as pushed, \
+             mock.patch.object(transfer_repo, 'remove'), mock.patch.object(transfer_repo, 'sweep'):
+            with self.assertRaisesRegex(ValueError, 'cannot be combined with write transfers'):
+                transfer_repo.push(
+                    str(repo), commit, {}, 'owner/dot-transfer', IMPORT_ABILITIES['transfer_repository'], 'jobw1',
+                    returns=True, extra_files=[{'mount': '.agentcompass-extra/note.md', 'path': str(note), 'bytes': 7}],
+                    run=self._private_gh,
+                )
+            pushed.assert_not_called()
 
     def test_classifier_boundary_and_dead_review_helpers_removed(self):
         # Rule (scorer_client, task_intake, classifier-cases.json, workspace_transfer):

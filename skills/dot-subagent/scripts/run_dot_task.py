@@ -308,20 +308,30 @@ def handle_completed_reply(
 TRANSFER_TREE = re.compile(r"TRANSFER TREE ([0-9a-f]{40})")
 
 # An explicit read-only remote worker refusal to proceed due to missing prerequisites (worker-communication.md).
-# Anchored to the first non-empty line so ordinary reports that merely mention `BLOCKED / needs_input` in prose
-# or code blocks never bypass transfer tree verification.
+# Anchored to the first non-empty line (after any leading standalone tree line) and closed by end of line or
+# punctuation, so ordinary reports whose heading or prose merely mention `BLOCKED / needs_input` never count as a
+# refusal and never bypass transfer tree verification.
 _BLOCKED_NEEDS_INPUT_LINE = re.compile(
     r"^(?:#{1,6}\s+)?(?:status\s*:\s*)?(?:\*\*|__|[*_`])?BLOCKED\s*/\s*needs_input"
-    r"(?:\*\*|__|[*_`])?(?:\s|$|[:：—–\-.,;!?)）\]】])",
+    r"(?:\*\*|__|[*_`])?\s*(?:$|[:：—–\-.,;!?)）\]】(（，、])",
     re.IGNORECASE,
 )
+# A standalone line reporting the git tree (`TRANSFER TREE <id>` for import, `tree <id>` for archive).
+_LEADING_TREE_LINE = re.compile(r"(?:TRANSFER\s+TREE|tree)\s*:?\s*([0-9a-f]{40})", re.IGNORECASE)
 
 
-def is_blocked_needs_input_reply(message: str) -> bool:
-    """True only when the reply's first non-empty line explicitly declares `BLOCKED / needs_input`."""
+def is_blocked_needs_input_reply(message: str, tree: str | None = None) -> bool:
+    """True only when the reply's first non-empty line, skipping leading standalone tree lines, is an explicit
+    `BLOCKED / needs_input` declaration. A leading tree line naming another tree than `tree` (the pushed one) is
+    work on other files, never a refusal."""
     for raw in (message or "").lstrip("\ufeff").splitlines():
         line = raw.strip()
         if not line:
+            continue
+        said = _LEADING_TREE_LINE.fullmatch(line.strip("`").strip())
+        if said:
+            if tree and said.group(1).lower() != tree.lower():
+                return False
             continue
         return bool(_BLOCKED_NEEDS_INPUT_LINE.match(line))
     return False
@@ -333,7 +343,8 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     manifest, write each returned file the manifest admits (unpack_files.apply) and say what became of every one, and
     say where the work was verified. A reply to a transfer that does not report the manifest's git tree is not taken
     (exit 1, nothing written). When a read-only (`apply: false`) remote worker explicitly declares
-    `BLOCKED / needs_input` on its first non-empty line (without reporting a mismatched `TRANSFER TREE`), it is
+    `BLOCKED / needs_input` on its first non-empty line (after any leading tree line, and without reporting a
+    mismatched `TRANSFER TREE`), it is
     recorded as `blocked_needs_input` in `outcome` instead of `apply_failed` while still exiting 1 and publishing
     nothing to `--output`. Files are written only while the task holds the workspace in the dispatch registry, or
     after taking it again by the writer rule (dispatch_registry.hold_external_workspace): with another writer there,
@@ -367,7 +378,8 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
               file=sys.stderr)
         _set_outcome("apply_failed")
         return EXIT_FAILED
-    readonly_blocked = (not manifest.get("apply")) and is_blocked_needs_input_reply(message)
+    readonly_blocked = (not manifest.get("apply")) and is_blocked_needs_input_reply(
+        message, tree if isinstance(tree, str) else None)
     if tree and (manifest.get("transfer") or {}).get("form") == "import":
         # The import runner is never told the tree: it computes it from the files it received and reports it on one
         # line. Exactly one such line, equal to the pushed tree, is a hash it computed of the files it held, equal to

@@ -730,7 +730,8 @@ def resolve_base_commit(workspace, commit, base_ref=None):
     With an explicit `base_ref`, verifies it as a commit (raising ValueError if unresolvable) and uses
     `merge-base(base_ref, commit)` when they share history (matching `git diff base_ref...HEAD`), else the commit
     itself. Without `base_ref`, inspects local upstream/default branch refs and nearest remote-tracking ancestor and
-    returns `{'base_commit', 'base_ref', 'auto'}` only when a distinct ancestor exists, else None.
+    returns `{'base_commit', 'base_ref', 'auto'}` only when a distinct ancestor exists, else None. The nearest
+    remote-tracking ancestor is tried only for a commit no remote-tracking ref contains (an unpushed one).
     """
     if not commit:
         if base_ref:
@@ -763,6 +764,7 @@ def resolve_base_commit(workspace, commit, base_ref=None):
                 label = s_name
         return {'base_commit': mb_sha, 'base_ref': label, 'auto': True}
     # Fallback: nearest remote-tracking ancestor distinct from HEAD (for unpushed commits on non-main branches).
+    # A commit some remote-tracking ref already contains is pushed: an unrelated remote branch is no baseline for it.
     r_code, refs_out = _git_local(workspace, 'for-each-ref', '--format=%(objectname)', 'refs/remotes/')
     if r_code == 0 and refs_out:
         bases = set()
@@ -770,7 +772,9 @@ def resolve_base_commit(workspace, commit, base_ref=None):
             if not ref_sha:
                 continue
             mb_code, mb_sha = _git_local(workspace, 'merge-base', ref_sha, commit)
-            if mb_code == 0 and mb_sha and mb_sha != commit:
+            if mb_code == 0 and mb_sha == commit:
+                return None
+            if mb_code == 0 and mb_sha:
                 bases.add(mb_sha)
         if bases:
             best_sha, best_dist = None, None
