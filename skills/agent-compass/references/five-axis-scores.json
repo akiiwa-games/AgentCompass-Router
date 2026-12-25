@@ -1,6 +1,6 @@
 {
  "schema": "agent-compass.five-axis-scores/12",
- "generated_at": "2026-12-25T05:05:00+00:00",
+ "generated_at": "2026-12-25T05:30:00+00:00",
  "measurements_sha256": "1b37e164ca2ef046301cadcd60115d58b0b233ea84ee9e8930bc7f833080fe18",
  "distrusted_sources": [],
  "method": "Fixed reference values, maintained by hand. Unchanged v0.7.15 values retain their recorded derivations and evidence.",
@@ -8174,81 +8174,42 @@
        }
       },
       "faithfulness": {
-       "value": -1.2737,
+       "value": -0.0944,
        "by_effort": {
-        "none": -3.0465,
-        "minimal": -3.0465,
-        "low": -2.7545,
-        "medium": -1.5886,
-        "high": -1.2737,
-        "xhigh": -1.0265,
-        "max": -0.4411,
-        "ultra": -0.1685
+        "none": -1.5494,
+        "minimal": -1.5494,
+        "low": -1.2574,
+        "medium": -0.8105,
+        "high": -0.0944,
+        "xhigh": 0.0686,
+        "max": 0.2723,
+        "ultra": 0.5965
        },
        "status": "estimated",
        "sources": {},
-       "estimate": {
-        "method": "sibling_shift",
-        "base_model": "gemini-3.8-flash-high",
-        "base_value": -1.2737,
-        "base_tier": -0.0826,
-        "tier": -0.1335,
-        "tier_source": "sibling",
-        "shift": 0.0,
-        "shift_basis": "shift 0: no fit, out-of-sample skill -0.056 (leave-one-out error not below the mean predictor's)"
-       },
        "measured_efforts": [],
-       "filled_efforts": {
-        "xhigh": {
-         "method": "panel_effort_step",
-         "from_effort": "high",
-         "from_value": -1.2737,
-         "step": 0.2472,
-         "n": 7
-        },
-        "max": {
-         "method": "panel_effort_step",
-         "from_effort": "high",
-         "from_value": -1.2737,
-         "step": 0.8326,
-         "n": 6
-        },
-        "minimal": {
-         "method": "other_facets_median",
-         "from_effort": "low",
-         "from_value": -2.7545,
-         "step": -0.292,
-         "n": 3
-        },
-        "ultra": {
-         "method": "other_facets_median",
-         "from_effort": "max",
-         "from_value": -0.4411,
-         "step": 0.2726,
-         "n": 3
-        },
-        "none": {
-         "method": "other_facets_median",
-         "from_effort": "high",
-         "from_value": -1.2737,
-         "step": 0.0,
-         "n": 4,
-         "bounded_from": -1.2737
-        }
+       "estimate": {
+        "method": "own_ability_median",
+        "facets": [
+         "creativity.creative_writing",
+         "coding.execution",
+         "aesthetics.design"
+        ],
+        "n": 3
        }
       }
      },
      "missing_facets": [],
-     "value": -1.2737,
+     "value": -0.0944,
      "by_effort": {
       "none": -3.8647,
       "minimal": -3.8647,
       "low": -3.4114,
-      "medium": -1.5886,
-      "high": -1.2737,
-      "xhigh": -1.0265,
-      "max": -0.4411,
-      "ultra": -0.1685
+      "medium": -1.5731,
+      "high": -0.0944,
+      "xhigh": 0.0686,
+      "max": 0.2723,
+      "ultra": 0.5965
      },
      "status": "estimated"
     },
@@ -8510,71 +8471,28 @@
        }
       },
       "image_recognition": {
-       "value": -0.3492,
+       "value": -0.0944,
        "by_effort": {
-        "none": -1.858,
-        "minimal": -1.0717,
-        "low": -0.7797,
-        "medium": -0.5439,
-        "high": -0.3492,
-        "xhigh": -0.1848,
-        "max": -0.0151,
-        "ultra": 0.2057
+        "none": -1.5494,
+        "minimal": -1.5494,
+        "low": -1.2574,
+        "medium": -0.8105,
+        "high": -0.0944,
+        "xhigh": 0.0686,
+        "max": 0.2723,
+        "ultra": 0.5965
        },
        "status": "estimated",
        "sources": {},
-       "estimate": {
-        "method": "sibling_shift",
-        "base_model": "gemini-3.8-flash-high",
-        "base_value": -0.1249,
-        "base_tier": -0.0826,
-        "tier": -0.1335,
-        "tier_source": "sibling",
-        "shift": -0.2243,
-        "fit": "tool_operation.image_recognition~tier",
-        "r": 0.8796,
-        "skill": 0.7436,
-        "loo_rmse": 0.7528,
-        "n": 55,
-        "slope": 4.4063
-       },
        "measured_efforts": [],
-       "filled_efforts": {
-        "xhigh": {
-         "method": "panel_effort_step",
-         "from_effort": "high",
-         "from_value": -0.3492,
-         "step": 0.1644,
-         "n": 8
-        },
-        "max": {
-         "method": "panel_effort_step",
-         "from_effort": "high",
-         "from_value": -0.3492,
-         "step": 0.3341,
-         "n": 7
-        },
-        "minimal": {
-         "method": "fleet_lowest_step",
-         "from_effort": "low",
-         "from_value": -0.7797,
-         "step": -0.292,
-         "n": 19
-        },
-        "ultra": {
-         "method": "fleet_highest_step",
-         "from_effort": "max",
-         "from_value": -0.0151,
-         "step": 0.2208,
-         "n": 12
-        },
-        "none": {
-         "method": "fleet_off_step",
-         "from_effort": "high",
-         "from_value": -0.3492,
-         "step": -1.5088,
-         "n": 43
-        }
+       "estimate": {
+        "method": "own_ability_median",
+        "facets": [
+         "creativity.creative_writing",
+         "coding.execution",
+         "aesthetics.design"
+        ],
+        "n": 3
        }
       }
      },
@@ -8597,11 +8515,11 @@
       },
       "3": {
        "by_effort": {
-        "none": -1.858,
-        "minimal": -1.0717,
-        "low": -0.7797,
-        "medium": -0.5439,
-        "high": -0.3492,
+        "none": -1.5494,
+        "minimal": -1.5494,
+        "low": -1.2574,
+        "medium": -0.8105,
+        "high": -0.0944,
         "xhigh": -0.4392,
         "max": -1.8467,
         "ultra": -3.3828
@@ -8612,13 +8530,13 @@
        ]
       }
      },
-     "value": -0.3492,
+     "value": -0.0944,
      "by_effort": {
-      "none": -1.858,
-      "minimal": -1.0717,
-      "low": -0.7797,
-      "medium": -0.5439,
-      "high": -0.3492,
+      "none": -1.5494,
+      "minimal": -1.5494,
+      "low": -1.2574,
+      "medium": -0.8105,
+      "high": -0.0944,
       "xhigh": -0.4392,
       "max": -1.8467,
       "ultra": -3.3828
@@ -8628,9 +8546,9 @@
    },
    "scores": {
     "creativity": -0.5126,
-    "coding": -1.2737,
+    "coding": -0.0944,
     "aesthetics": -0.0944,
-    "tool_operation": -0.3492
+    "tool_operation": -0.0944
    },
    "missing_axes": [],
    "usd_per_hour": {
@@ -8838,9 +8756,8 @@
    },
    "intelligence_index": 50.08,
    "tier": {
-    "value": -0.1335,
-    "method": "sibling",
-    "base_model": "gemini-4-hydrogen-high",
+    "value": null,
+    "method": "none",
     "sources": []
    },
    "evidence": {
@@ -8859,7 +8776,7 @@
     "aa_only": false,
     "calibration": {
      "as_of": "2026-12-25",
-     "method": "AA FrontierCode-AA 2.0 and -ln(TTFA) across minimal..xhigh on frozen v0.7.15 panel scales; LMArena text_style_control creative_writing (xHigh, no drift) filled to High via panel_effort_step; Design Arena website (-13.0 drift) and 3D (-33.5 drift) at High with disjoint LMArena webdev (xHigh); AA v5.1 Intelligence Index and Terminal-Bench 4.1 excluded from v0.7.15 maps; unmeasured coding.faithfulness and tool_operation.image_recognition via sibling_shift from gemini-3.8-flash-high; duration_multiplier from AA v5.1 Time/Task divided by Opus 5.5 High (11.219 min); usd_per_hour from derived.community_mix at High scaled by fleet ratio 1.6821 (n=46)."
+     "method": "AA FrontierCode-AA 2.0 and -ln(TTFA) across minimal..xhigh on frozen v0.7.15 panel scales; LMArena text_style_control creative_writing (xHigh, no drift) filled to High via panel_effort_step; Design Arena website (-13.0 drift) and 3D (-33.5 drift) at High with disjoint LMArena webdev (xHigh); AA v5.1 Intelligence Index and Terminal-Bench 4.1 excluded from v0.7.15 maps; tier set to none (LMArena Overall is xHigh-only and no same-series sibling within version distance <= 1); unmeasured coding.faithfulness and tool_operation.image_recognition via own_ability_median over creativity.creative_writing, coding.execution, and aesthetics.design (n=3) with bound_curve(by, True); duration_multiplier from AA v5.1 Time/Task divided by Opus 5.5 High (11.219 min); usd_per_hour from derived.community_mix at High scaled by fleet ratio 1.6821 (n=46)."
     }
    },
    "data_errors": [],
@@ -9004,47 +8921,47 @@
     "axes.coding.value": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of coding.execution (AA FrontierCode-AA 2.0) and coding.faithfulness (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.coding.by_effort.none": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of coding.execution (AA FrontierCode-AA 2.0) and coding.faithfulness (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.coding.by_effort.minimal": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of coding.execution (AA FrontierCode-AA 2.0) and coding.faithfulness (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.coding.by_effort.low": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of coding.execution (AA FrontierCode-AA 2.0) and coding.faithfulness (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.coding.by_effort.medium": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of coding.execution (AA FrontierCode-AA 2.0) and coding.faithfulness (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.coding.by_effort.high": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of coding.execution (AA FrontierCode-AA 2.0) and coding.faithfulness (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.coding.by_effort.xhigh": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of coding.execution (AA FrontierCode-AA 2.0) and coding.faithfulness (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.coding.by_effort.max": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of coding.execution (AA FrontierCode-AA 2.0) and coding.faithfulness (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.coding.by_effort.ultra": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of coding.execution (AA FrontierCode-AA 2.0) and coding.faithfulness (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.coding.facets.execution.value": {
      "kind": "benchmark",
@@ -9100,47 +9017,47 @@
     "axes.coding.facets.faithfulness.value": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.coding.facets.faithfulness.by_effort.none": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.coding.facets.faithfulness.by_effort.minimal": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.coding.facets.faithfulness.by_effort.low": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.coding.facets.faithfulness.by_effort.medium": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.coding.facets.faithfulness.by_effort.high": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.coding.facets.faithfulness.by_effort.xhigh": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.coding.facets.faithfulness.by_effort.max": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.coding.facets.faithfulness.by_effort.ultra": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.aesthetics.value": {
      "kind": "benchmark",
@@ -9239,47 +9156,47 @@
     "axes.tool_operation.value": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_effort.none": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_effort.minimal": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_effort.low": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_effort.medium": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_effort.high": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_effort.xhigh": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_effort.max": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_effort.ultra": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_level.2.by_effort.none": {
      "kind": "maintainer",
@@ -9329,42 +9246,42 @@
     "axes.tool_operation.by_level.3.by_effort.none": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_level.3.by_effort.minimal": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_level.3.by_effort.low": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_level.3.by_effort.medium": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_level.3.by_effort.high": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_level.3.by_effort.xhigh": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_level.3.by_effort.max": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.by_level.3.by_effort.ultra": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Minimum of tool_operation.responsiveness (AA -ln(TTFA)) and tool_operation.image_recognition (own_ability_median, n=3) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.facets.responsiveness.value": {
      "kind": "benchmark",
@@ -9420,47 +9337,47 @@
     "axes.tool_operation.facets.image_recognition.value": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.facets.image_recognition.by_effort.none": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.facets.image_recognition.by_effort.minimal": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.facets.image_recognition.by_effort.low": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.facets.image_recognition.by_effort.medium": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.facets.image_recognition.by_effort.high": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.facets.image_recognition.by_effort.xhigh": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.facets.image_recognition.by_effort.max": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "axes.tool_operation.facets.image_recognition.by_effort.ultra": {
      "kind": "maintainer",
      "as_of": "2026-12-25",
-     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+     "statement": "Estimated via five_axis.Scorer.own_ability_median over calibrated ability facets (creativity.creative_writing, coding.execution, aesthetics.design; n=3) with bound_curve(by, True) on frozen v0.7.15 panel scales."
     },
     "usd_per_hour.value": {
      "kind": "vendor",
