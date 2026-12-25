@@ -14,6 +14,7 @@ import account_fleet
 import axis_scores
 import demo_plan
 import provider_inventory as inventory
+import window_scope
 
 from router_test_support import isolated_router_state, temporary_root
 
@@ -233,6 +234,43 @@ class CleanInstallParityTests(unittest.TestCase):
             offered = [r for r in rows if r['bundle']['model'] == model]
             self.assertTrue(offered)
             self.assertFalse([e for r in offered for e in r['excluded'] if e.startswith('data error:')])
+
+    def test_gemini_helium_release_ids_and_launch_efforts_have_their_own_calibration(self):
+        fleet = demo_plan.priced_fleet(shipped_template())
+        rows = demo_plan.plan(demo_plan.sample_document(), fleet)['ranking']
+        scores = axis_scores.load_five_axis()['models']
+        model = 'gemini-helium'
+        self.assertEqual(account_fleet.resolve_model(model, fleet)['source'], 'exact')
+        for name in (
+            'google/gemini-helium',
+            'google-ai-ultra/gemini-helium',
+            'gemini-helium-high',
+            'gemini-helium-xhigh',
+            'gemini-helium-20261218',
+        ):
+            self.assertEqual(account_fleet.row_key(name, fleet), model)
+        agy_efforts = ('low', 'medium', 'high', 'xhigh')
+        pi_efforts = ('minimal', 'low', 'medium', 'high', 'xhigh')
+        self.assertEqual(
+            account_fleet.dispatch_allowed_efforts({'model': model, 'provider': 'antigravity-resilient'}, fleet),
+            agy_efforts,
+        )
+        self.assertEqual(
+            account_fleet.dispatch_allowed_efforts({'model': model, 'provider': 'pi'}, fleet),
+            pi_efforts,
+        )
+        # Mode B: every advertised effort needs demand scores and time, not just the default.
+        score = scores[model]
+        for cell in [*score['axes'].values(), score['duration_multiplier']]:
+            self.assertTrue(set(pi_efforts) <= cell['by_effort'].keys())
+        offered = [r for r in rows if r['bundle']['model'] == model]
+        self.assertTrue(offered)
+        self.assertFalse([e for r in offered for e in r['excluded'] if e.startswith('data error:')])
+        agy_windows = fleet['accounts']['antigravity']['windows']
+        self.assertTrue(window_scope.binds(model, agy_windows['gemini-5h']))
+        self.assertTrue(window_scope.binds(model, agy_windows['gemini-weekly']))
+        self.assertFalse(window_scope.binds(model, agy_windows['3p-5h']))
+        self.assertFalse(window_scope.binds(model, agy_windows['3p-weekly']))
 
     def test_astra_63_has_calibration_and_a_named_pi_route(self):
         fleet = demo_plan.priced_fleet(shipped_template())
