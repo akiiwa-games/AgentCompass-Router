@@ -6,8 +6,11 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { setTimeout as pause } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const WATCH_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
 const CREATE_LIMIT_MS = 2 * 60 * 1000;
@@ -212,6 +215,119 @@ function saveRecord(file, record) {
 function alive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+}
+
+// A live PID says nothing of whose process it is: the OS reuses PIDs. A process is this bridge's by its command line.
+const BRIDGE_SCRIPT = 'paseo_dispatch_bridge.mjs';
+const bridgeScript = arg => path.basename(String(arg).replace(/\\/g, '/')) === BRIDGE_SCRIPT;
+
+// A Windows command line split as CommandLineToArgvW does: whitespace outside quotes separates; backslashes are literal
+// unless they precede a quote, where each pair is one backslash and an odd one escapes the quote.
+function parseWindowsCommandLine(line) {
+  const args = [];
+  let current = '', started = false, quoted = false;
+  for (let i = 0; i < line.length;) {
+    const c = line[i];
+    if (!quoted && /\s/.test(c)) {
+      if (started) { args.push(current); current = ''; started = false; }
+      i++;
+      continue;
+    }
+    started = true;
+    if (c === '\\') {
+      let count = 0;
+      while (line[i] === '\\') { count++; i++; }
+      if (line[i] !== '"') { current += '\\'.repeat(count); continue; }
+      current += '\\'.repeat(count >> 1);
+      if (count % 2) { current += '"'; i++; }
+      continue;
+    }
+    if (c === '"') quoted = !quoted; else current += c;
+    i++;
+  }
+  if (started) args.push(current);
+  return args;
+}
+
+// The command line of a watcher of `dispatchId`, as `ensureNotification` starts it: the bridge script, then
+// `--watch <dispatchId>`. The same test as tray/services.py `_is_bridge_watcher_cmdline` and
+// dispatch_registry `_is_bridge_watcher_cmdline`.
+export function isBridgeWatcherArgv(argv, dispatchId) {
+  if (!Array.isArray(argv)) return false;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] !== '--watch' || !argv.slice(0, i).some(bridgeScript)) continue;
+    return argv[i + 1] === dispatchId;
+  }
+  return false;
+}
+
+function isBridgeProcessArgv(argv) {
+  return Array.isArray(argv) && argv.some(bridgeScript);
+}
+
+// The command line of a live process, or null when it is not alive or cannot be read.
+async function processArgv(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || !alive(pid)) return null;
+  if (pid === process.pid) return process.argv;
+  try {
+    if (process.platform === 'linux') {
+      const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+      while (argv.length && !argv[argv.length - 1]) argv.pop();
+      return argv.length ? argv : null;
+    }
+    if (process.platform === 'win32') {
+      const shell = process.env.SystemRoot
+        ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe';
+      const {stdout} = await execFileAsync(shell, ['-NoProfile', '-NonInteractive', '-Command',
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+      {encoding: 'utf8', timeout: 5000, windowsHide: true});
+      const line = stdout.trim();
+      return line ? parseWindowsCommandLine(line) : null;
+    }
+    const {stdout} = await execFileAsync('ps', ['-ww', '-o', 'args=', '-p', String(pid)],
+      {encoding: 'utf8', timeout: 5000});
+    const line = stdout.trim();
+    return line ? line.split(/\s+/) : null;
+  } catch { return null; }
+}
+
+// The PID a watcher wrote into its `.lock`, or 0.
+function lockOwnerPid(file) {
+  try {
+    const raw = retryBusySync(() => fs.readFileSync(`${file}.lock`, 'utf8')).trim();
+    const pid = Number(raw);
+    return Number.isInteger(pid) && pid > 0 ? pid : 0;
+  } catch { return 0; }
+}
+
+// Whether the receipt's watcher is running: the PID it names is alive, holds the receipt's `.lock`, and is a bridge
+// process watching this dispatch (`--watch <id>`). A reused PID, or a process left in a stale lock, holds nothing.
+async function watcherAlive(file, record) {
+  const pid = record?.pid;
+  if (!Number.isInteger(pid) || pid <= 0 || !alive(pid) || lockOwnerPid(file) !== pid) return false;
+  return isBridgeWatcherArgv(await processArgv(pid), record.dispatch_id);
+}
+
+// A catch-up that is sending a notice names itself on the receipt (`catchup`): {id, pid, started_at}. Until it settles
+// the notice, nobody else sends it or decides it. Its own process knows it by `activeCatchups`; another process
+// believes it within CATCHUP_CLAIM_MS of its start while its PID is a live bridge process. A catch-up is one send and at
+// most a few timeline reads: one older than that has died or hung.
+const activeCatchups = new Set();
+const CATCHUP_CLAIM_MS = 3 * 60 * 1000;
+
+function catchupActiveSync(claim, now = Date.now()) {
+  if (!claim || typeof claim !== 'object' || typeof claim.id !== 'string' || !Number.isInteger(claim.pid)) return false;
+  if (claim.pid === process.pid) return activeCatchups.has(claim.id);
+  if (!(Number.isFinite(claim.started_at) && now - claim.started_at <= CATCHUP_CLAIM_MS && alive(claim.pid))) return false;
+  if (process.platform !== 'linux') return true;
+  try { return fs.readFileSync(`/proc/${claim.pid}/cmdline`, 'utf8').includes(BRIDGE_SCRIPT); }
+  catch { return false; }
+}
+
+async function catchupActive(claim, now = Date.now()) {
+  if (!catchupActiveSync(claim, now)) return false;
+  if (claim.pid === process.pid) return true;
+  return isBridgeProcessArgv(await processArgv(claim.pid));
 }
 
 export function notificationReceipt(file) {
@@ -429,6 +545,16 @@ async function deliverNotice(client, record, persist, now = Date.now()) {
   const pending = record.pending;
   const attempt = Number.isInteger(pending.attempt) && pending.attempt > 0 ? pending.attempt : 0;
   pending.messageId = noticeMessageId(record.dispatch_id, pending.key, attempt);
+  const usedIds = () => Array.from({length: attempt + 1}, (_, n) => noticeMessageId(record.dispatch_id, pending.key, n));
+  // Paseo already answered a key conflict for this notice (`conflicted`, saved before it was looked up): nothing is
+  // sent again, by this observer or any other; only an accepted row of its text says it was delivered.
+  if (pending.conflicted === true)
+    return conflictedNotice(client, record.parent_id, usedIds(), noticeSince(record, now), pending.text, pending.messageId);
+  const conflicted = () => {
+    pending.conflicted = true;
+    delete pending.unknown;
+    persist();
+  };
   if (typeof pending.sent_at !== 'string' || !Number.isFinite(Date.parse(pending.sent_at)))
     pending.sent_at = new Date(now).toISOString();
   const nextAt = Date.parse(pending.sent_at) + (RESEND_AFTER_MS[attempt] ?? 0);
@@ -440,12 +566,13 @@ async function deliverNotice(client, record, persist, now = Date.now()) {
     await send();
     return {outcome: 'sent', messageId: pending.messageId};
   } catch (error) {
-    if (keyConflict(error)) return conflictedNotice(client, record.parent_id,
-      Array.from({length: attempt + 1}, (_, n) => noticeMessageId(record.dispatch_id, pending.key, n)),
-      noticeSince(record, now), pending.text, pending.messageId);
+    if (keyConflict(error)) {
+      conflicted();
+      return conflictedNotice(client, record.parent_id, usedIds(), noticeSince(record, now), pending.text, pending.messageId);
+    }
     if (!outcomeUnknown(error)) throw error;
   }
-  const ids = Array.from({length: attempt + 1}, (_, n) => noticeMessageId(record.dispatch_id, pending.key, n));
+  const ids = usedIds();
   const found = await noticeInTimeline(client, record.parent_id, ids, noticeSince(record, now), pending.text);
   if (found) return found.exact ? {outcome: 'found', messageId: found.id}
     : {outcome: 'undelivered', messageId: pending.messageId};
@@ -462,9 +589,10 @@ async function deliverNotice(client, record, persist, now = Date.now()) {
   persist();
   try { await send(); }
   catch (error) {
-    if (keyConflict(error)) return conflictedNotice(client, record.parent_id, [...ids, pending.messageId],
+    if (!keyConflict(error)) throw error;
+    conflicted();
+    return conflictedNotice(client, record.parent_id, [...ids, pending.messageId],
       noticeSince(record, now), pending.text, pending.messageId);
-    throw error;
   }
   return {outcome: 'resent', messageId: pending.messageId};
 }
@@ -867,6 +995,9 @@ const RECEIPT_ENDED = 'notification_receipt_ended';
 const terminalReceipt = record => record && (DONE.has(record.status) || record.delivered?.includes('terminal'));
 
 const RECEIPT_CHANGED = 'notification_receipt_changed';
+// A receipt no catch-up sends from any more. `delivery_failed` and a `continued` claim are still a catch-up's to send.
+const endedReceipt = record => Boolean(record && (record.delivered?.includes('terminal') || (DONE.has(record.status)
+  && record.status !== 'delivery_failed' && !(record.status === 'continued' && record.continued_by))));
 
 // Runs `write` on the receipt as it is on disk, under a lock held for no await: a catch-up and a starting watcher read and
 // replace it as one step. Not the watcher's `.lock`, which is held while its settle runs a catch-up. Null when another
@@ -884,7 +1015,10 @@ function withReceipt(file, write) {
 export async function takeReceipt(file, record) {
   for (;;) {
     const taken = withReceipt(file, current => {
-      Object.assign(record, current, {pid: process.pid});
+      // The receipt as it is on disk, a catch-up's claim and its pending notice (with a conflict it recorded) included.
+      Object.assign(record, current);
+      if (!current?.catchup) delete record.catchup;
+      record.pid = process.pid;
       if (terminalReceipt(current)) return false;
       if (fs.existsSync(`${file}.creation-failed`)) record.status = 'creation_failed';
       saveRecord(file, record);
@@ -908,6 +1042,16 @@ function retainTerminalReceipt(record, read) {
 export async function notificationStep(client, record, persist, now = Date.now(),
   fallback = fallbackArgv() ? defaultFallback : null, read = null) {
   if (retainTerminalReceipt(record, read)) return true;
+  // A catch-up that is sending or deciding this notice holds it: nothing here sends or decides it until it settles. A
+  // key conflict it recorded stays recorded.
+  const disk = read?.();
+  const inflight = disk ? disk.catchup : record.catchup;
+  if (await catchupActive(inflight)) return false;
+  if (disk && !disk.catchup) delete record.catchup;
+  if (disk?.pending?.conflicted && record.pending) record.pending.conflicted = true;
+  // A notice Paseo answered with a key conflict is decided by the parent's timeline alone: no later dispatch, parent
+  // state or continuation changes what was already sent under its id.
+  const conflictedEnd = record.pending?.key === 'terminal' && record.pending.conflicted === true;
   const finish = update => {
     update();
     unpersistedDone.add(record);
@@ -1035,7 +1179,7 @@ export async function notificationStep(client, record, persist, now = Date.now()
     return finish(() => { record.status = 'continued'; });
   }
   // A later dispatch on the worker: stop here and leave the notice to the registry's decision (continuedClaim).
-  if (event?.key === 'terminal' || record.pending?.key === 'terminal') {
+  if (!conflictedEnd && (event?.key === 'terminal' || record.pending?.key === 'terminal')) {
     const later = await continuedClaim(client, record);
     if (later) {
       return finish(() => {
@@ -1044,8 +1188,7 @@ export async function notificationStep(client, record, persist, now = Date.now()
       });
     }
   }
-  const parent = (await client.fetchAgent(record.parent_id))?.agent;
-  if (parentGone(parent)) {
+  if (!conflictedEnd && parentGone((await client.fetchAgent(record.parent_id))?.agent)) {
     return finish(() => { record.status = 'parent_unavailable'; });
   }
   if (!record.pending) {
@@ -1060,7 +1203,7 @@ export async function notificationStep(client, record, persist, now = Date.now()
     }
     persist();
   }
-  if (record.pending?.key === 'terminal') {
+  if (record.pending?.key === 'terminal' && !conflictedEnd) {
     await noteContinuation(client, record);
     if (record.continued) {
       return finish(() => {
@@ -1095,30 +1238,55 @@ export async function notifyEnd(client, input, now = Date.now()) {
   if (!record) return {ok: false, error: 'notification_unavailable'};
   if (input.parent_id && record.parent_id !== input.parent_id)
     return {ok: false, error: 'notification_parent_mismatch'};
-  // Every save replaces only the receipt this catch-up read or wrote last. Anything else wrote in between: nothing more
-  // is sent or saved here.
+  // Until it claims the notice (`save('claim')`), every save replaces only the receipt this catch-up read or wrote last:
+  // anything else wrote in between, and nothing more is sent or saved here. The claim names this catch-up on the receipt
+  // (`catchup`) for its send and the look-ups after it; meanwhile a watcher may take the receipt (takeReceipt keeps the
+  // claim), so an owned save needs only the claim still on it and the receipt not ended, and keeps the watcher's PID.
   let seen = JSON.stringify(record);
-  const save = () => {
+  const claim = {id: randomUUID(), pid: process.pid, started_at: Date.now()};
+  let owned = false;
+  const save = (mode = 'update') => {
     const saved = withReceipt(file, current => {
-      if (JSON.stringify(current) !== seen) return false;
+      if (owned) {
+        if (!current || endedReceipt(current) || current.catchup?.id !== claim.id) return false;
+        if (current.pid !== undefined) record.pid = current.pid;
+      } else if (JSON.stringify(current) !== seen) return false;
+      if (mode === 'claim') record.catchup = claim;
+      else if (mode === 'release' || endedReceipt(record)) delete record.catchup;
+      else if (owned) record.catchup = claim;
       saveRecord(file, record);
+      if (mode === 'claim') {
+        activeCatchups.add(claim.id);
+        owned = true;
+      }
       seen = JSON.stringify(record);
       return true;
     });
     if (!saved?.value) throw new BridgeError(RECEIPT_CHANGED);
   };
-  try { return await catchUp(client, input, record, save, now); }
+  try { return await catchUp(client, file, input, record, save, now); }
   catch (error) {
     if (error?.message !== RECEIPT_CHANGED) throw error;
     const current = readRecord(file);
-    // `delivery_failed` and a `continued` claim are still a catch-up's to send: the next read does.
-    const ended = current && (current.delivered?.includes('terminal') || (DONE.has(current.status)
-      && current.status !== 'delivery_failed' && !(current.status === 'continued' && current.continued_by)));
-    return ended ? alreadyNotice(current, current.delivered ?? []) : {ok: false, error: 'receipt_changed'};
+    return endedReceipt(current) ? alreadyNotice(current, current.delivered ?? []) : {ok: false, error: 'receipt_changed'};
+  } finally {
+    activeCatchups.delete(claim.id);
+    // A catch-up that stopped holding its claim (a send that threw) takes it off the receipt; best effort, since a
+    // claim of a process that ended, or past CATCHUP_CLAIM_MS, holds nothing anyway.
+    if (owned) {
+      try {
+        withReceipt(file, current => {
+          if (current?.catchup?.id !== claim.id) return false;
+          const {catchup: _released, ...rest} = current;
+          saveRecord(file, rest);
+          return true;
+        });
+      } catch { /* the claim lapses */ }
+    }
   }
 }
 
-async function catchUp(client, input, record, save, now) {
+async function catchUp(client, file, input, record, save, now) {
   const delivered = Array.isArray(record.delivered) ? record.delivered : [];
   record.delivered = delivered;
   const claimed = record.status === 'continued' && typeof record.continued_by === 'string';
@@ -1126,51 +1294,58 @@ async function catchUp(client, input, record, save, now) {
   if (record.status === 'delivered' || delivered.includes('terminal')
       || (DONE.has(record.status) && record.status !== 'delivery_failed' && !claimed))
     return alreadyNotice(record, delivered);
+  // Another catch-up is sending or deciding this notice: what it ends on is the receipt's.
+  if (await catchupActive(record.catchup)) return {ok: false, error: 'receipt_changed'};
   // A watcher still running this attempt's fallback holds the receipt in memory and writes it back: writing here would
   // be overwritten, and the fallback may still relaunch the brief. The registry does not ask then
   // (dispatch_registry._chain_hold); this refuses it if it does, and the notice stays due.
-  if (FALLBACK_OPEN.has(record.fallback?.status) && alive(record.pid)) return {ok: false, error: 'fallback_pending'};
+  if (FALLBACK_OPEN.has(record.fallback?.status) && await watcherAlive(file, record))
+    return {ok: false, error: 'fallback_pending'};
   // The watcher is the only writer while it can still observe or deliver. A
   // registry terminal alone is not permission to race its pending message.
-  if (!DONE.has(record.status) && alive(record.pid)) return {ok: false, error: 'watcher_pending'};
+  if (!DONE.has(record.status) && await watcherAlive(file, record)) return {ok: false, error: 'watcher_pending'};
   if (claimed) {
     delete record.continued;
     delete record.continued_by;
     record.status = 'watching';
   }
-  await noteContinuation(client, record);
-  if (record.continued) {
-    if (record.pending?.key === 'terminal') record.pending = null;
-    record.status = 'continued';
-    save();
-    return {ok: true, sent: false, already: true, evidence: 'skipped', skipped: 'continued'};
-  }
-  const parent = (await client.fetchAgent(record.parent_id))?.agent;
-  if (parentGone(parent)) {
-    record.status = 'parent_unavailable';
-    save();
-    return {ok: true, sent: false, error: 'parent_unavailable'};
-  }
   const pendingEnd = record.pending?.key === 'terminal' && typeof record.pending.text === 'string' && record.pending.text
     ? record.pending : null;
-  const text = pendingEnd?.text || await composeNotice(client, record, {key: 'terminal', reason: await catchUpReason(client, record, input)});
-  if (typeof text !== 'string') return {ok: false, error: 'timeline_unavailable'};
-  await noteContinuation(client, record);
-  if (record.continued) {
-    record.pending = null;
-    record.status = 'continued';
-    save();
-    return {ok: true, sent: false, already: true, evidence: 'skipped', skipped: 'continued'};
+  // A notice Paseo answered with a key conflict is decided by the parent's timeline alone (deliverNotice sends nothing):
+  // neither a continuation nor a parent archived since then changes what was sent under its id.
+  if (pendingEnd?.conflicted !== true) {
+    await noteContinuation(client, record);
+    if (record.continued) {
+      if (record.pending?.key === 'terminal') record.pending = null;
+      record.status = 'continued';
+      save('release');
+      return {ok: true, sent: false, already: true, evidence: 'skipped', skipped: 'continued'};
+    }
+    const parent = (await client.fetchAgent(record.parent_id))?.agent;
+    if (parentGone(parent)) {
+      record.status = 'parent_unavailable';
+      save('release');
+      return {ok: true, sent: false, error: 'parent_unavailable'};
+    }
+    const text = pendingEnd?.text || await composeNotice(client, record, {key: 'terminal', reason: await catchUpReason(client, record, input)});
+    if (typeof text !== 'string') return {ok: false, error: 'timeline_unavailable'};
+    await noteContinuation(client, record);
+    if (record.continued) {
+      record.pending = null;
+      record.status = 'continued';
+      save('release');
+      return {ok: true, sent: false, already: true, evidence: 'skipped', skipped: 'continued'};
+    }
+    record.pending = pendingEnd ?? {key: 'terminal', text, saved_at: new Date(now).toISOString()};
   }
-  record.pending = pendingEnd ?? {key: 'terminal', text, saved_at: new Date(now).toISOString()};
-  save();
+  save('claim');
   const result = await deliverNotice(client, record, save, now);
   if (result.outcome === 'waiting') {
-    save();
+    save('release');
     return {ok: false, error: 'notice_resend_wait', message_id: result.messageId};
   }
   settleTerminal(record, result);
-  save();
+  save('release');
   const id = {message_id: result.messageId};
   if (result.outcome === 'undelivered') return {ok: true, sent: false, error: 'notice_undelivered', outcome: 'undelivered', ...id};
   if (result.outcome === 'found') return {ok: true, sent: false, already: true, evidence: 'delivered', outcome: 'found', ...id};
@@ -1494,10 +1669,26 @@ async function watch(dispatchId, parentId, agentId, createDeadline) {
     record.pid = process.pid;
     // A poll's save must not write `watching` back over the creator's stop. That stop is what lets the
     // next create retire this process before starting another watcher for the same dispatch.
+    // Each save reads and replaces the receipt as one step (withReceipt): a catch-up's live claim and a key conflict it
+    // recorded are kept, and a receipt that ended elsewhere is never written over.
     const persist = () => {
-      if (retainTerminalReceipt(record, () => readRecord(file))) throw new BridgeError(RECEIPT_ENDED);
-      if (fs.existsSync(`${file}.creation-failed`)) record.status = 'creation_failed';
-      saveRecord(file, record);
+      for (let attempt = 0; attempt < 125; attempt++) {
+        const saved = withReceipt(file, current => {
+          if (terminalReceipt(current)) {
+            Object.assign(record, current);
+            throw new BridgeError(RECEIPT_ENDED);
+          }
+          if (current && catchupActiveSync(current.catchup)) record.catchup = current.catchup;
+          else delete record.catchup;
+          if (current?.pending?.conflicted && record.pending) record.pending.conflicted = true;
+          if (fs.existsSync(`${file}.creation-failed`)) record.status = 'creation_failed';
+          saveRecord(file, record);
+          return true;
+        });
+        if (saved) return;
+        Atomics.wait(SLEEP_CELL, 0, 0, 20);
+      }
+      throw new BridgeError('record_unwritable');
     };
     // Resolve dependencies before acknowledging readiness, never launch a worker
     // whose notifier cannot even load the SDK.

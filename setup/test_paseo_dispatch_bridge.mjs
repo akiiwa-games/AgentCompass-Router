@@ -9,6 +9,7 @@ import http from 'node:http';
 import net from 'node:net';
 import {randomUUID, createHash} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
+import {spawn} from 'node:child_process';
 import {execute, project, normalizeProviderModels, notificationStep, notificationEvents, ensureNotification, notificationReceipt,
   creationFailureClass, creationFailureCode, parentRefusal, creationRecord, creationFailureText, cutText, resolvePaseoPlacement, providerRetry, retryStreak, retryIsStuck,
   workedBeforeRetrying, endedOnReply, turnFailure, followupEnding, followupStreamEnding, claimFollowupWatch, saveFollowupFailure, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
@@ -2317,6 +2318,22 @@ function writeRecord(dispatchId, record) {
   return file;
 }
 
+// A live process of this test's own, killed and awaited before the run returns. Its command line names it as a watcher
+// of `dispatch` (WATCHER_ARGS), as the bridge starts one (`--watch <id>`), or as nothing of the bridge's (SLEEPER_ARGS).
+const WATCHER_ARGS = dispatch => ['-e', 'setInterval(() => {}, 60000)', '--', 'paseo_dispatch_bridge.mjs', '--watch', dispatch];
+const SLEEPER_ARGS = ['-e', 'setInterval(() => {}, 60000)'];
+async function withChild(args, run) {
+  const child = spawn(process.execPath, args, {stdio: 'ignore', windowsHide: true});
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  try {
+    await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+    return await run(child);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  }
+}
+
 const SAVED_AT = '2026-11-21T08:00:00.000Z';
 const pendingRecord = (extra = {}) => ({dispatch_id: 'child', parent_id: 'parent', status: 'watching', delivered: [],
   seen: true, pending: {key: 'terminal', messageId: idOf('child'), text: 'THE NOTICE', saved_at: SAVED_AT, sent_at: SAVED_AT},
@@ -2514,12 +2531,13 @@ test('a pending notice a v0.7.4 install wrote searches back to its own terminal 
 });
 
 test("a catch-up does not write over a receipt whose watcher is still running the attempt's fallback", async () => {
-  for (const status of ['running', 'scheduled', 'waiting']) {
+  await withChild(WATCHER_ARGS('child'), async watcher => { for (const status of ['running', 'scheduled', 'waiting']) {
     await withNoticeState(async () => {
       const record = {dispatch_id: 'child', parent_id: 'parent', status: 'watching', delivered: [], seen: true,
-        pending: null, pid: process.pid, terminal: {reason: 'error', status: 'error', at: SAVED_AT},
+        pending: null, pid: watcher.pid, terminal: {reason: 'error', status: 'error', at: SAVED_AT},
         fallback: {status, at: SAVED_AT}};
       const file = writeRecord('child', record);
+      fs.writeFileSync(`${file}.lock`, String(watcher.pid));
       const before = fs.readFileSync(file, 'utf8');
       const sends = [];
       const client = {fetchAgent: async () => ({agent: {status: 'idle'}}), fetchAgentTimeline: async () => ({entries: []}),
@@ -2530,6 +2548,32 @@ test("a catch-up does not write over a receipt whose watcher is still running th
       // a watcher that died with its fallback open holds nothing: the registry asked, so the notice goes
       writeRecord('child', {...record, pid: 2 ** 30});
       assert.equal((await notifyEnd(client, {dispatch_id: 'child', parent_id: 'parent'})).sent, true, status);
+    });
+  } });
+});
+
+test("a live process that is not this receipt's watcher, its lock named or not, holds back no catch-up", async () => {
+  const cases = [['an unrelated process, no lock', SLEEPER_ARGS, false],
+    ['an unrelated process named in a stale lock', SLEEPER_ARGS, true],
+    ['the watcher of another dispatch named in the lock', WATCHER_ARGS('other'), true]];
+  for (const [name, args, locked] of cases) {
+    await withChild(args, async child => {
+      for (const fallback of [null, {status: 'running', at: SAVED_AT}]) {
+        await withNoticeState(async () => {
+          const record = fallback
+            ? {dispatch_id: 'child', parent_id: 'parent', status: 'watching', delivered: [], seen: true, pending: null,
+              pid: child.pid, terminal: {reason: 'error', status: 'error', at: SAVED_AT}, fallback}
+            : pendingRecord({pid: child.pid});
+          const file = writeRecord('child', record);
+          if (locked) fs.writeFileSync(`${file}.lock`, String(child.pid));
+          const sends = [];
+          const client = {fetchAgent: async id => ({agent: {id, status: 'idle'}}),
+            fetchAgentTimeline: async () => ({entries: []}), sendMessage: async (...a) => { sends.push(a); }};
+          const answer = await notifyEnd(client, {dispatch_id: 'child', parent_id: 'parent'});
+          assert.equal(answer.sent, true, `${name}: ${JSON.stringify(answer)}`);
+          assert.equal(sends.length, 1, name);
+        });
+      }
     });
   }
 });
@@ -3850,9 +3894,10 @@ test('a receipt key conflict never derives a new id or keeps retrying a terminal
 });
 
 test('catch-up leaves a live watcher receipt untouched and stale watcher cannot replace a terminal receipt', async () => {
-  await withNoticeState(async () => {
-    const record = pendingRecord({pid: process.pid});
+  await withChild(WATCHER_ARGS('child'), watcher => withNoticeState(async () => {
+    const record = pendingRecord({pid: watcher.pid});
     const file = writeRecord('child', record);
+    fs.writeFileSync(`${file}.lock`, String(watcher.pid));
     const client = unknownClient([], []);
     client.sendMessage = async () => assert.fail('catch-up must not send while watcher owns receipt');
     assert.deepEqual(await notifyEnd(client, {dispatch_id:'child', parent_id:'parent'}), {ok:false,error:'watcher_pending'});
@@ -3864,7 +3909,7 @@ test('catch-up leaves a live watcher receipt untouched and stale watcher cannot 
     assert.equal(await notificationStep(f.client, f.record, () => fs.writeFileSync(file,JSON.stringify(f.record)), LATER, null, () => JSON.parse(fs.readFileSync(file))), true);
     assert.deepEqual(JSON.parse(fs.readFileSync(file)), terminal);
     assert.equal(f.calls.length,0);
-  });
+  }));
 });
 
 test('a timeline row under the notice id with another text is a conflict, never a delivery', async () => {
@@ -3929,4 +3974,91 @@ test('a catch-up writes only over the receipt it read, and a starting watcher ta
     assert.equal(await takeReceipt(file, stale), false);
     assert.equal(JSON.parse(fs.readFileSync(file)).status, 'delivered');
   });
+});
+
+// A conflict client: the first parent-timeline read waits until the test releases it (`release`), and `entered` resolves
+// once that read began. Every send is answered with the daemon's key conflict.
+function pausedConflictClient(entries, sends, parent = () => ({status: 'running'})) {
+  let blocked = true, entered, release;
+  const inTimeline = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  const timeline = pagedTimeline(entries);
+  return {inTimeline, release: () => release(), client: {
+    fetchAgent: async id => ({agent: id === 'parent' ? {id, ...parent()} : {id, status: 'running'}}),
+    fetchAgentTimeline: async (...args) => {
+      if (blocked) { blocked = false; entered(); await gate; }
+      return timeline(...args);
+    },
+    sendMessage: async (...args) => { sends.push(args); throw new Error('agent_request_key_conflict'); },
+  }};
+}
+
+test('a key conflict stays the outcome when a watcher takes the receipt while the conflict is looked up', async () => {
+  await withNoticeState(async () => {
+    const file = writeRecord('child', pendingRecord());
+    const sends = [];
+    const paused = pausedConflictClient([], sends);
+    const catchup = notifyEnd(paused.client, {dispatch_id: 'child', parent_id: 'parent'}, LATER);
+    await paused.inTimeline;
+    const watcher = pendingRecord({pending: null});
+    assert.equal(await takeReceipt(file, watcher), true);
+    const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    const persist = () => fs.writeFileSync(file, JSON.stringify(watcher));
+    assert.equal(await notificationStep(paused.client, watcher, persist, LATER, null, read), false);
+    assert.equal(sends.length, 1, 'the watcher sends nothing while the catch-up holds the notice');
+    paused.release();
+    assert.deepEqual(await catchup, {ok: true, sent: false, error: 'notice_undelivered', outcome: 'undelivered',
+      message_id: idOf('child')});
+    assert.equal(read().status, 'undelivered');
+    assert.equal(await notificationStep(paused.client, watcher, persist, LATER, null, read), true);
+    assert.equal(sends.length, 1);
+  });
+});
+
+test('a recorded key conflict ends the notice without a send, even once its parent is archived', async () => {
+  for (const [entries, status] of [[[], 'undelivered'], [[accepted(idOf('child'))], 'delivered']]) {
+    await withNoticeState(async () => {
+      const conflicted = pendingRecord({pending: {...pendingRecord().pending, conflicted: true}});
+      const file = writeRecord('child', conflicted);
+      const sends = [];
+      const client = {
+        fetchAgent: async id => ({agent: id === 'parent' ? {id, status: 'idle', archivedAt: SAVED_AT} : {id, status: 'running'}}),
+        fetchAgentTimeline: pagedTimeline(entries),
+        sendMessage: async (...args) => { sends.push(args); },
+      };
+      const answer = await notifyEnd(client, {dispatch_id: 'child', parent_id: 'parent'}, LATER);
+      assert.equal(answer.outcome, status === 'delivered' ? 'found' : 'undelivered', JSON.stringify(answer));
+      assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).status, status);
+      const f = watchFixture();
+      f.record.pending = structuredClone(conflicted.pending);
+      Object.assign(f.client, client);
+      assert.equal(await notificationStep(f.client, f.record, f.persist, LATER, null), true);
+      assert.equal(f.record.status, status);
+      if (status === 'delivered') assert.equal(f.record.delivery_outcome, 'found');
+      assert.equal(sends.length, 0);
+    });
+  }
+});
+
+test('a second catch-up while the first looks up a key conflict changes nothing, even with the parent archived', async () => {
+  const input = {dispatch_id: 'child', parent_id: 'parent'};
+  for (const [entries, status, outcome] of [[[], 'undelivered', 'undelivered'], [[accepted(idOf('child'))], 'delivered', 'found']]) {
+    await withNoticeState(async () => {
+      const file = writeRecord('child', pendingRecord());
+      const sends = [];
+      let archived = false;
+      const paused = pausedConflictClient(entries, sends,
+        () => ({status: 'running', ...(archived ? {archivedAt: SAVED_AT} : {})}));
+      const first = notifyEnd(paused.client, input, LATER);
+      await paused.inTimeline;
+      archived = true;
+      const before = fs.readFileSync(file, 'utf8');
+      assert.deepEqual(await notifyEnd(paused.client, input, LATER), {ok: false, error: 'receipt_changed'});
+      assert.equal(fs.readFileSync(file, 'utf8'), before);
+      paused.release();
+      assert.equal((await first).outcome, outcome);
+      assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).status, status);
+      assert.equal(sends.length, 1);
+    });
+  }
 });

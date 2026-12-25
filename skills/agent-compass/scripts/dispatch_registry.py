@@ -1484,6 +1484,66 @@ def _resend_wait(row, now):
     return due if later(due, now) else None
 
 
+# The receipt statuses after which its watcher holds nothing (paseo_dispatch_bridge.mjs DONE).
+_RECEIPT_DONE = frozenset(('delivered', 'parent_unavailable', 'delivery_failed', 'creation_failed', 'relaunched',
+                           'canceled', 'resumed', 'continued', 'undelivered'))
+
+
+def _is_bridge_watcher_cmdline(cmdline, dispatch_id):
+    """Whether a command line is the bridge's watcher of `dispatch_id` (`paseo_dispatch_bridge.mjs ... --watch <id>`);
+    the same test as paseo_dispatch_bridge.mjs isBridgeWatcherArgv and tray/services.py."""
+    for index, arg in enumerate(cmdline):
+        if arg != '--watch':
+            continue
+        if not any(Path(str(prev).replace('\\', '/')).name == 'paseo_dispatch_bridge.mjs' for prev in cmdline[:index]):
+            continue
+        return index + 1 < len(cmdline) and cmdline[index + 1] == dispatch_id
+    return False
+
+
+def watcher_process_alive(pid, dispatch_id):
+    """Whether `pid` is a running watcher of `dispatch_id`, by its command line: a live PID alone may be reused."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        cmdline = [part for part in Path(f'/proc/{pid}/cmdline').read_bytes().decode('utf-8', 'replace').split('\0')
+                   if part]
+    except OSError:
+        try:
+            import psutil
+        except ImportError:
+            return False
+        try:
+            cmdline = psutil.Process(pid).cmdline()
+        except (psutil.Error, OSError, ValueError):
+            return False
+    return _is_bridge_watcher_cmdline(cmdline, dispatch_id)
+
+
+def _watcher_owns_receipt(row):
+    """Whether this row's receipt is held by its live watcher: the receipt has not ended, the PID it names holds its
+    `.lock`, and that process is the bridge watching this dispatch. The bridge refuses a catch-up then
+    (`watcher_pending`), so a reader does not ask it."""
+    dispatch_id = row.get('dispatch_id')
+    if not _safe_dispatch_id(dispatch_id):
+        return False
+    receipt = watcher_receipt(dispatch_id)
+    if not isinstance(receipt, dict) or receipt.get('dispatch_id') != dispatch_id or receipt.get('status') in _RECEIPT_DONE:
+        return False
+    pid = receipt.get('pid')
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    note = Path(os.environ.get('ROUTER_STATE_DIR') or Path.home() / '.agent-compass') / 'paseo-notifications' / f'{dispatch_id}.json'
+    if note.with_name(note.name + '.creation-failed').exists():
+        return False
+    try:
+        if note.with_name(note.name + '.lock').read_text(encoding='utf-8').strip() != str(pid):
+            return False
+    except OSError:
+        return False
+    return watcher_process_alive(pid, dispatch_id)
+
+
 def _close_unhandled(connection, by_id, row, now):
     """Record a covered failure no observer took as final in its chain, in the caller's transaction: a fallback step that
     claims it later finds it handled (`dispatch_fallback.Chain.claim`) and relaunches nothing."""
@@ -1516,6 +1576,9 @@ def _notice_step(all_rows, by_id, row, now):
     waiting = _resend_wait(row, now)
     if waiting:
         return 'wait', waiting, False
+    # Its live watcher holds the receipt and would refuse the catch-up (watcher_pending): nothing moves until it ends.
+    if not close and _watcher_owns_receipt(row):
+        return 'wait', None, False
     return 'send', None, close
 
 

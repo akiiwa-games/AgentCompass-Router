@@ -1415,8 +1415,8 @@ def end_notices(answer, now=None, path=None):
     return answer
 
 
-UNDELIVERED_MEANING = ('AgentCompass could not deliver these workers\' end notices to you: no try in more than an '
-                       'hour was confirmed. '
+UNDELIVERED_MEANING = ("AgentCompass could not deliver these workers' end notices to you and will not send them "
+                       'again (retries went unconfirmed or Paseo reported a message-id conflict). '
                        'Check each worker with get_agent_status (agent_id) for how it ended and its final reply; a '
                        'Dot or Gemini task has no agent_id: run the continuation_argv its roll answered.')
 # The router calls a parent makes and reads the answer of. A watcher's `settle` and `fallback` run with its parent's

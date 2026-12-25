@@ -1582,7 +1582,60 @@ except ValueError as e:
             self.assertFalse(flow.deliver_notice('parent-a', 'done', 'key', dispatch_id=row['dispatch_id'], send=send)['sent'])
             self.assertEqual(len(sent), 1)
             slept.assert_not_called()
-        self.assertEqual([item['dispatch_id'] for item in registry.name_undelivered('parent-a')], [row['dispatch_id']])
+        # Given up at once, with no hour of tries: the parent's answer says so without naming a time.
+        with patch.dict(os.environ, {'PASEO_AGENT_ID': 'parent-a'}):
+            named = flow.name_undelivered({}, SimpleNamespace(stage='plan', dry_run=False))
+        self.assertEqual([item['dispatch_id'] for item in named['undelivered_end_notices']], [row['dispatch_id']])
+        meaning = named['undelivered_end_notices_meaning']
+        self.assertNotIn('more than an hour', meaning)
+        self.assertIn('get_agent_status', meaning)
+        self.assertIn('continuation_argv', meaning)
+
+    def test_a_due_notice_waits_while_its_live_watcher_holds_the_receipt(self):
+        # dispatch_registry._watcher_owns_receipt: the bridge refuses a catch-up (watcher_pending) while a live
+        # `--watch <id>` process holds the receipt's lock, so a reader does not ask it. Only that process counts.
+        receipt = {'pending': {'key': 'terminal', 'text': 'notice'}}
+        children = []
+
+        def start(*args):
+            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', *args])
+            children.append(child)
+            return child
+
+        def readers(stored, state, when, pid):
+            note = state / 'paseo-notifications' / f"{stored['dispatch_id']}.json"
+            document = json.loads(note.read_text(encoding='utf-8'))
+            note.write_text(json.dumps(dict(document, pid=pid)), encoding='utf-8')
+            note.with_name(note.name + '.lock').write_text(str(pid), encoding='utf-8')
+            mine = [stored['dispatch_id']]
+            with patch.dict(os.environ, {'ROUTER_STATE_DIR': str(state)}):
+                return ([d for d in registry.needs_reader(now=when)['due'] if d in mine],
+                        [item['dispatch_id'] for item in registry.due_end_notices(now=when) if item['dispatch_id'] in mine])
+        try:
+            stored, state, when = self._due_notice(**receipt)
+            did = stored['dispatch_id']
+            watcher = start('paseo_dispatch_bridge.mjs', '--watch', did)
+            other = start()
+            self.assertEqual(readers(stored, state, when, watcher.pid), ([], []))
+            self.assertEqual(readers(stored, state, when, other.pid), ([did], [did]))
+            watcher.terminate()
+            watcher.wait(10)
+            self.assertEqual(readers(stored, state, when, watcher.pid), ([did], [did]))
+
+            # a later turn of the parent that landed is still recorded while a live watcher holds the receipt
+            stored, state, when = self._due_notice(**receipt)
+            watcher = start('paseo_dispatch_bridge.mjs', '--watch', stored['dispatch_id'])
+            later, launched = self._resume(stored, 'watched-landed')
+            self._observe_resume(later, stored, launched, landed=True)
+            self.assertEqual(readers(stored, state, when, watcher.pid), ([stored['dispatch_id']], []))
+            notice = registry.inspect(stored['dispatch_id'])['end_notice']
+            self.assertEqual((notice['state'], notice['source'], notice['continued_by']),
+                             ('sent', 'continued', later['dispatch_id']))
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.terminate()
+                child.wait(10)
 
     def test_a_notice_given_up_as_undelivered_is_named_once_in_its_own_parents_next_router_answer(self):
         # dispatch_flow.name_undelivered: no read's answer carries it (a gate read, a watcher's settle, the tray's log);
