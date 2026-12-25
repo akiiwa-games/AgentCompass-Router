@@ -2,6 +2,13 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.28 - 2026-12-25
+
+- Added Gemini Helium (`gemini-helium`) to reference schema 13 with `antigravity-resilient` (`low`–`xhigh`) and `pi` (`minimal`–`xhigh`) launch efforts, curated Antigravity bundles, display label `Helium`, and calibrated scores from AA FrontierCode-AA 2.0, AA `-ln(TTFA)`, AA Time/Task, LMArena `creative_writing`, and drift-corrected Design Arena `website`/`3d` (with `tier: none` and `own_ability_median` for unmeasured ability facets).
+- End a Paseo notice immediately on `agent_request_key_conflict` or a timeline row under the notice id carrying different text, without deriving another message id. Only an accepted parent timeline row with the notice's id and exact text proves delivery; otherwise the notice settles as `undelivered` and is reported once in `undelivered_end_notices` (with updated `undelivered_end_notices_meaning`). Persist `pending.conflicted` and an in-flight `catchup` claim on the receipt so a concurrent watcher takeover, a second catch-up, or a parent archived mid-lookup cannot resend or overwrite the result.
+- Verify watcher ownership by `.lock` PID and `paseo_dispatch_bridge.mjs --watch <dispatch_id>` command line for `watcher_pending`, `fallback_pending`, `dispatch_registry.needs_reader`, and `due_end_notices`, preventing OS PID reuse from blocking catch-up and avoiding redundant bridge spawns while a live watcher owns the receipt.
+- Keep a non-archived `closed` worker open within its lease when a bound resume's turn has not yet landed, in both `setup/paseo_dispatch_bridge.mjs` and `skills/agent-compass/scripts/dispatch_registry.py`.
+
 ## v0.7.27 - 2026-12-24
 
 - Read-only remote audits on a `--workspace` (with an optional `--base-ref`) carry the diff from the baseline commit as `.agentcompass-base-diff.patch`, and read-only files named with `--file`, to the Dot and Gemini Task. Their labels keep non-ASCII file names and leave out the OS user name. Clean commits that are already pushed are still fetched.
