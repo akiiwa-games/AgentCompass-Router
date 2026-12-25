@@ -1,6 +1,6 @@
 {
  "schema": "agent-compass.five-axis-scores/12",
- "generated_at": "2026-12-22T03:21:33+00:00",
+ "generated_at": "2026-12-25T05:05:00+00:00",
  "measurements_sha256": "1b37e164ca2ef046301cadcd60115d58b0b233ea84ee9e8930bc7f833080fe18",
  "distrusted_sources": [],
  "method": "Fixed reference values, maintained by hand. Unchanged v0.7.15 values retain their recorded derivations and evidence.",
@@ -7992,6 +7992,1482 @@
     "duration_multiplier.by_effort.minimal": "fc0743ae955600cfbc69e27494ce98c14688a7eff0f6af6b6136183616c12408",
     "duration_multiplier.by_effort.ultra": "2d17d02a42e37ac6d48d5dcd3aedcf54b4aaa621988fe7db050ea5c2ebe73675",
     "duration_multiplier.by_effort.none": "b407b56eb68a2a20f8c1e664ac26c0080d81df6cf7ab048d0f8ddca9363c47da"
+   }
+  },
+  "gemini-helium": {
+   "axes": {
+    "creativity": {
+     "facets": {
+      "creative_writing": {
+       "value": -0.5126,
+       "by_effort": {
+        "none": -1.5494,
+        "minimal": -1.5494,
+        "low": -1.2574,
+        "medium": -0.8105,
+        "high": -0.5126,
+        "xhigh": -0.3636,
+        "max": -0.2022,
+        "ultra": 0.0704
+       },
+       "status": "estimated",
+       "sources": {
+        "lmarena.creative_writing": {
+         "by_effort": {
+          "xhigh": -0.3636
+         },
+         "listed_as": "Gemini Helium (xHigh)",
+         "effort_shift": "none",
+         "link_scale": 1.0,
+         "link_offset": 0.0,
+         "as_of": "2026-12-24"
+        }
+       },
+       "measured_efforts": [
+        "xhigh"
+       ],
+       "filled_efforts": {
+        "low": {
+         "method": "panel_effort_step",
+         "from_effort": "xhigh",
+         "from_value": -0.3636,
+         "step": -0.8938,
+         "n": 9
+        },
+        "medium": {
+         "method": "panel_effort_step",
+         "from_effort": "xhigh",
+         "from_value": -0.3636,
+         "step": -0.4469,
+         "n": 8
+        },
+        "high": {
+         "method": "panel_effort_step",
+         "from_effort": "xhigh",
+         "from_value": -0.3636,
+         "step": -0.149,
+         "n": 9
+        },
+        "max": {
+         "method": "panel_effort_step",
+         "from_effort": "xhigh",
+         "from_value": -0.3636,
+         "step": 0.1614,
+         "n": 8
+        },
+        "minimal": {
+         "method": "other_facets_median",
+         "from_effort": "low",
+         "from_value": -1.2574,
+         "step": -0.292,
+         "n": 3
+        },
+        "ultra": {
+         "method": "other_facets_median",
+         "from_effort": "max",
+         "from_value": -0.2022,
+         "step": 0.2726,
+         "n": 3
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "xhigh",
+         "from_value": -0.3636,
+         "step": 0.0,
+         "n": 4,
+         "bounded_from": -0.3636
+        }
+       }
+      }
+     },
+     "missing_facets": [],
+     "value": -0.5126,
+     "by_effort": {
+      "none": -1.5494,
+      "minimal": -1.5494,
+      "low": -1.2574,
+      "medium": -0.8105,
+      "high": -0.5126,
+      "xhigh": -0.3636,
+      "max": -0.2022,
+      "ultra": 0.0704
+     },
+     "status": "estimated"
+    },
+    "coding": {
+     "facets": {
+      "execution": {
+       "value": 0.1459,
+       "by_effort": {
+        "none": -3.8647,
+        "minimal": -3.8647,
+        "low": -3.4114,
+        "medium": -1.5731,
+        "high": 0.1459,
+        "xhigh": 0.5478,
+        "max": 0.7057,
+        "ultra": 0.9783
+       },
+       "status": "measured",
+       "sources": {
+        "aa.frontiercode_2": {
+         "by_effort": {
+          "minimal": -3.8647,
+          "low": -3.4114,
+          "medium": -1.5731,
+          "high": 0.1459,
+          "xhigh": 0.5478
+         },
+         "listed_as": "Gemini Helium (High)",
+         "effort_shift": "measured",
+         "link_scale": 1.0,
+         "link_offset": 0.0,
+         "effort_basis": {
+          "minimal": {
+           "method": "listed"
+          },
+          "low": {
+           "method": "listed"
+          },
+          "medium": {
+           "method": "listed"
+          },
+          "high": {
+           "method": "listed"
+          },
+          "xhigh": {
+           "method": "listed"
+          }
+         }
+        }
+       },
+       "measured_efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+       ],
+       "filled_efforts": {
+        "max": {
+         "method": "panel_effort_step",
+         "from_effort": "xhigh",
+         "from_value": 0.5478,
+         "step": 0.1579,
+         "n": 6
+        },
+        "ultra": {
+         "method": "fleet_highest_step",
+         "from_effort": "max",
+         "from_value": 0.7057,
+         "step": 0.2726,
+         "n": 31
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "low",
+         "from_value": -3.4114,
+         "step": 0.0,
+         "n": 15,
+         "bounded_from": -3.4114
+        }
+       }
+      },
+      "faithfulness": {
+       "value": -1.2737,
+       "by_effort": {
+        "none": -3.0465,
+        "minimal": -3.0465,
+        "low": -2.7545,
+        "medium": -1.5886,
+        "high": -1.2737,
+        "xhigh": -1.0265,
+        "max": -0.4411,
+        "ultra": -0.1685
+       },
+       "status": "estimated",
+       "sources": {},
+       "estimate": {
+        "method": "sibling_shift",
+        "base_model": "gemini-3.8-flash-high",
+        "base_value": -1.2737,
+        "base_tier": -0.0826,
+        "tier": -0.1335,
+        "tier_source": "sibling",
+        "shift": 0.0,
+        "shift_basis": "shift 0: no fit, out-of-sample skill -0.056 (leave-one-out error not below the mean predictor's)"
+       },
+       "measured_efforts": [],
+       "filled_efforts": {
+        "xhigh": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": -1.2737,
+         "step": 0.2472,
+         "n": 7
+        },
+        "max": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": -1.2737,
+         "step": 0.8326,
+         "n": 6
+        },
+        "minimal": {
+         "method": "other_facets_median",
+         "from_effort": "low",
+         "from_value": -2.7545,
+         "step": -0.292,
+         "n": 3
+        },
+        "ultra": {
+         "method": "other_facets_median",
+         "from_effort": "max",
+         "from_value": -0.4411,
+         "step": 0.2726,
+         "n": 3
+        },
+        "none": {
+         "method": "other_facets_median",
+         "from_effort": "high",
+         "from_value": -1.2737,
+         "step": 0.0,
+         "n": 4,
+         "bounded_from": -1.2737
+        }
+       }
+      }
+     },
+     "missing_facets": [],
+     "value": -1.2737,
+     "by_effort": {
+      "none": -3.8647,
+      "minimal": -3.8647,
+      "low": -3.4114,
+      "medium": -1.5886,
+      "high": -1.2737,
+      "xhigh": -1.0265,
+      "max": -0.4411,
+      "ultra": -0.1685
+     },
+     "status": "estimated"
+    },
+    "aesthetics": {
+     "facets": {
+      "design": {
+       "value": -0.0944,
+       "by_effort": {
+        "none": -0.9284,
+        "minimal": -0.9284,
+        "low": -0.7627,
+        "medium": -0.3303,
+        "high": -0.0944,
+        "xhigh": 0.0686,
+        "max": 0.2723,
+        "ultra": 0.5965
+       },
+       "status": "measured_partial",
+       "sources": {
+        "designarena.3d": {
+         "by_effort": {
+          "high": 0.1363
+         },
+         "listed_as": "Gemini Helium",
+         "effort_shift": "none",
+         "link_scale": 1.0,
+         "link_offset": 0.0,
+         "drift_correction": {
+          "drift": -33.5,
+          "n": 12,
+          "members": [
+           "claude-fable-5-1",
+           "claude-opus-5-5",
+           "claude-sonnet-5-5",
+           "gemini-3.8-flash-high",
+           "gpt-6-astra",
+           "gpt-6-luna",
+           "gpt-6-sol",
+           "gpt-6.1-sol",
+           "grok-4.6",
+           "grok-4.7",
+           "minimax-m3",
+           "muse-spark-1.3"
+          ],
+          "spread": {
+           "min": -41.0,
+           "max": -13.0,
+           "mad": 4.5
+          },
+          "common_shift": true,
+          "snapshot_as_of": "2026-11-18",
+          "fetched_as_of": "2026-12-25"
+         }
+        },
+        "designarena.website": {
+         "by_effort": {
+          "high": -0.3251
+         },
+         "listed_as": "Gemini Helium",
+         "effort_shift": "none",
+         "link_scale": 1.0,
+         "link_offset": 0.0,
+         "drift_correction": {
+          "drift": -13.0,
+          "n": 12,
+          "members": [
+           "claude-fable-5-1",
+           "claude-opus-5-5",
+           "claude-sonnet-5-5",
+           "gemini-3.8-flash-high",
+           "gpt-6-astra",
+           "gpt-6-luna",
+           "gpt-6-sol",
+           "gpt-6.1-sol",
+           "grok-4.6",
+           "grok-4.7",
+           "minimax-m3",
+           "muse-spark-1.3"
+          ],
+          "spread": {
+           "min": -16.0,
+           "max": -4.0,
+           "mad": 1.0
+          },
+          "common_shift": true,
+          "snapshot_as_of": "2026-11-18",
+          "fetched_as_of": "2026-12-25"
+         }
+        },
+        "lmarena.webdev": {
+         "by_effort": {
+          "xhigh": -0.6289
+         },
+         "listed_as": "Gemini Helium (xHigh)",
+         "effort_shift": "none",
+         "link_scale": 1.0,
+         "link_offset": 0.0,
+         "as_of": "2026-12-23"
+        }
+       },
+       "measured_efforts": [
+        "high"
+       ],
+       "measured_partial": {
+        "no_effort_shift": [
+         "designarena.3d",
+         "designarena.website",
+         "lmarena.webdev"
+        ],
+        "disjoint_effort_boards": [
+         "lmarena.webdev"
+        ]
+       },
+       "filled_efforts": {
+        "low": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": -0.0944,
+         "step": -0.6683,
+         "n": 8
+        },
+        "medium": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": -0.0944,
+         "step": -0.2359,
+         "n": 7
+        },
+        "xhigh": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": -0.0944,
+         "step": 0.163,
+         "n": 7
+        },
+        "max": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": -0.0944,
+         "step": 0.3667,
+         "n": 6
+        },
+        "minimal": {
+         "method": "fleet_lowest_step",
+         "from_effort": "low",
+         "from_value": -0.7627,
+         "step": -0.1657,
+         "n": 6
+        },
+        "ultra": {
+         "method": "fleet_highest_step",
+         "from_effort": "max",
+         "from_value": 0.2723,
+         "step": 0.3242,
+         "n": 6
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "high",
+         "from_value": -0.0944,
+         "step": 0.0,
+         "n": 8,
+         "bounded_from": -0.0944
+        }
+       }
+      }
+     },
+     "missing_facets": [],
+     "value": -0.0944,
+     "by_effort": {
+      "none": -0.9284,
+      "minimal": -0.9284,
+      "low": -0.7627,
+      "medium": -0.3303,
+      "high": -0.0944,
+      "xhigh": 0.0686,
+      "max": 0.2723,
+      "ultra": 0.5965
+     },
+     "status": "measured_partial"
+    },
+    "tool_operation": {
+     "facets": {
+      "responsiveness": {
+       "value": 0.2589,
+       "by_effort": {
+        "none": 2.6261,
+        "minimal": 2.6261,
+        "low": 2.3083,
+        "medium": 1.2386,
+        "high": 0.2589,
+        "xhigh": -0.4392,
+        "max": -1.8467,
+        "ultra": -3.3828
+       },
+       "status": "measured",
+       "sources": {
+        "aa.ttfa": {
+         "by_effort": {
+          "minimal": 2.6261,
+          "low": 2.3083,
+          "medium": 1.2386,
+          "high": 0.2589,
+          "xhigh": -0.4392
+         },
+         "listed_as": "Gemini Helium (High)",
+         "effort_shift": "measured",
+         "link_scale": 1.0,
+         "link_offset": 0.0,
+         "effort_basis": {
+          "minimal": {
+           "method": "listed"
+          },
+          "low": {
+           "method": "listed"
+          },
+          "medium": {
+           "method": "listed"
+          },
+          "high": {
+           "method": "listed"
+          },
+          "xhigh": {
+           "method": "listed"
+          }
+         }
+        }
+       },
+       "measured_efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+       ],
+       "filled_efforts": {
+        "max": {
+         "method": "panel_effort_step",
+         "from_effort": "xhigh",
+         "from_value": -0.4392,
+         "step": -1.4075,
+         "n": 8
+        },
+        "ultra": {
+         "method": "fleet_highest_step",
+         "from_effort": "max",
+         "from_value": -1.8467,
+         "step": -1.5361,
+         "n": 19
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "low",
+         "from_value": 2.3083,
+         "step": 0.0,
+         "n": 48,
+         "bounded_from": 2.3083
+        }
+       }
+      },
+      "image_recognition": {
+       "value": -0.3492,
+       "by_effort": {
+        "none": -1.858,
+        "minimal": -1.0717,
+        "low": -0.7797,
+        "medium": -0.5439,
+        "high": -0.3492,
+        "xhigh": -0.1848,
+        "max": -0.0151,
+        "ultra": 0.2057
+       },
+       "status": "estimated",
+       "sources": {},
+       "estimate": {
+        "method": "sibling_shift",
+        "base_model": "gemini-3.8-flash-high",
+        "base_value": -0.1249,
+        "base_tier": -0.0826,
+        "tier": -0.1335,
+        "tier_source": "sibling",
+        "shift": -0.2243,
+        "fit": "tool_operation.image_recognition~tier",
+        "r": 0.8796,
+        "skill": 0.7436,
+        "loo_rmse": 0.7528,
+        "n": 55,
+        "slope": 4.4063
+       },
+       "measured_efforts": [],
+       "filled_efforts": {
+        "xhigh": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": -0.3492,
+         "step": 0.1644,
+         "n": 8
+        },
+        "max": {
+         "method": "panel_effort_step",
+         "from_effort": "high",
+         "from_value": -0.3492,
+         "step": 0.3341,
+         "n": 7
+        },
+        "minimal": {
+         "method": "fleet_lowest_step",
+         "from_effort": "low",
+         "from_value": -0.7797,
+         "step": -0.292,
+         "n": 19
+        },
+        "ultra": {
+         "method": "fleet_highest_step",
+         "from_effort": "max",
+         "from_value": -0.0151,
+         "step": 0.2208,
+         "n": 12
+        },
+        "none": {
+         "method": "fleet_off_step",
+         "from_effort": "high",
+         "from_value": -0.3492,
+         "step": -1.5088,
+         "n": 43
+        }
+       }
+      }
+     },
+     "missing_facets": [],
+     "by_level": {
+      "2": {
+       "by_effort": {
+        "none": 2.6261,
+        "minimal": 2.6261,
+        "low": 2.3083,
+        "medium": 1.2386,
+        "high": 0.2589,
+        "xhigh": -0.4392,
+        "max": -1.8467,
+        "ultra": -3.3828
+       },
+       "facets": [
+        "responsiveness"
+       ]
+      },
+      "3": {
+       "by_effort": {
+        "none": -1.858,
+        "minimal": -1.0717,
+        "low": -0.7797,
+        "medium": -0.5439,
+        "high": -0.3492,
+        "xhigh": -0.4392,
+        "max": -1.8467,
+        "ultra": -3.3828
+       },
+       "facets": [
+        "responsiveness",
+        "image_recognition"
+       ]
+      }
+     },
+     "value": -0.3492,
+     "by_effort": {
+      "none": -1.858,
+      "minimal": -1.0717,
+      "low": -0.7797,
+      "medium": -0.5439,
+      "high": -0.3492,
+      "xhigh": -0.4392,
+      "max": -1.8467,
+      "ultra": -3.3828
+     },
+     "status": "estimated"
+    }
+   },
+   "scores": {
+    "creativity": -0.5126,
+    "coding": -1.2737,
+    "aesthetics": -0.0944,
+    "tool_operation": -0.3492
+   },
+   "missing_axes": [],
+   "usd_per_hour": {
+    "value": 16.68,
+    "status": "ok",
+    "kind": "derived",
+    "fallback": true,
+    "estimated": true,
+    "merge": "derived.community_mix: High listing (outputSpeed 219.65 tok/s at $1.50/$7.50/$0.075 per 1M tokens); put on the arena.agent_sessions scale: divided by the fleet's median ratio 1.6821 of the two sources over the 46 rows that have both",
+    "used": [
+     "derived.community_mix"
+    ],
+    "sources": {
+     "derived.community_mix": {
+      "value": 28.058,
+      "how": "High listing",
+      "kind": "derived",
+      "as_of": "2026-12-25",
+      "url": "https://artificialanalysis.ai/leaderboards/models",
+      "method": "outputSpeed x 3600 x (output price + 11.48 x input price + 143.5 x cache-read price) / 1e6",
+      "listed_as": "Gemini Helium (High)",
+      "output_speed_tok_s": 219.65
+     }
+    },
+    "on_primary_scale": {
+     "ratio": 1.6821,
+     "n": 46,
+     "spread": {
+      "min": 0.6672,
+      "p10": 1.1386,
+      "p90": 3.502,
+      "max": 7.3489
+     },
+     "rows": [
+      "claude-fable-5",
+      "claude-fable-5-1",
+      "claude-fable-5-2",
+      "claude-haiku-5-5",
+      "claude-opus-5",
+      "claude-opus-5-5",
+      "claude-sonnet-5",
+      "claude-sonnet-5-5",
+      "deepseek-v4.1-flash-1017",
+      "gemini-3.1-pro-preview",
+      "gemini-3.8-flash-high",
+      "gemini-4-argon-high",
+      "gemini-4-carbon",
+      "gemini-4-hydrogen-high",
+      "glm-5.2",
+      "glm-5.3",
+      "glm-5.3-flash",
+      "glm-5.3-flash-free",
+      "gpt-5.6-sol",
+      "gpt-5.6-terra",
+      "gpt-6-astra",
+      "gpt-6-luna",
+      "gpt-6-sol",
+      "gpt-6.1-sol",
+      "gpt-6.1-terra",
+      "grok-4.6",
+      "grok-4.7",
+      "hy3",
+      "hy4",
+      "kimi-k3",
+      "kimi-k3.1-pro",
+      "mimo-v2.6-flash-free",
+      "mimo-v2.6-pro",
+      "minimax-m3",
+      "minimax-m3.1-flash",
+      "mistral-large-4",
+      "muse-ember",
+      "muse-spark-1.3",
+      "muse-wonder-1.0",
+      "nemotron-3-ultra-free",
+      "qwen3.7-max",
+      "qwen3.7-plus",
+      "qwen3.8-27b",
+      "qwen3.8-max",
+      "qwen4-max",
+      "step-5-preview"
+     ],
+     "of": "derived.community_mix / arena.agent_sessions",
+     "fallback_value": 28.058
+    }
+   },
+   "duration_multiplier": {
+    "status": "ok",
+    "anchor_minutes": 11.219,
+    "by_effort": {
+     "none": 0.0833,
+     "minimal": 0.0833,
+     "low": 0.1054,
+     "medium": 0.301,
+     "high": 0.6517,
+     "xhigh": 1.0577,
+     "max": 1.7793,
+     "ultra": 2.9931
+    },
+    "minutes_by_effort": {
+     "none": 0.935,
+     "minimal": 0.935,
+     "low": 1.183,
+     "medium": 3.377,
+     "high": 7.311,
+     "xhigh": 11.866,
+     "max": 19.962,
+     "ultra": 33.58
+    },
+    "basis_by_effort": {
+     "none": {
+      "method": "fleet_off_step",
+      "from_effort": "low",
+      "ratio": 1.0,
+      "n": 5,
+      "source": "aa.cost_time",
+      "bounded_by": "minimal"
+     },
+     "minimal": {
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "Gemini Helium (Minimal)",
+      "as_of": "2026-12-25",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
+     },
+     "low": {
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "Gemini Helium (Low)",
+      "as_of": "2026-12-25",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
+     },
+     "medium": {
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "Gemini Helium (Medium)",
+      "as_of": "2026-12-25",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
+     },
+     "high": {
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "Gemini Helium (High)",
+      "as_of": "2026-12-25",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
+     },
+     "xhigh": {
+      "method": "aa",
+      "source": "aa.cost_time",
+      "listed_as": "Gemini Helium (Xhigh)",
+      "as_of": "2026-12-25",
+      "url": "https://artificialanalysis.ai/leaderboards/models"
+     },
+     "max": {
+      "method": "fleet_effort_ratio",
+      "from_effort": "xhigh",
+      "ratio": 1.6822,
+      "n": 12,
+      "iqr": [
+       1.5495,
+       2.0111
+      ],
+      "source": "aa.cost_time",
+      "note": "fleet effort ratio max/xhigh, n=12, IQR 1.55-2.01"
+     },
+     "ultra": {
+      "method": "fleet_highest_step",
+      "from_effort": "max",
+      "ratio": 1.6822,
+      "n": 12,
+      "source": "aa.cost_time"
+     }
+    },
+    "efforts_without_time": []
+   },
+   "image_input": {
+    "value": true,
+    "status": "yes",
+    "source": "vendor.modality",
+    "kind": "vendor",
+    "as_of": "2026-12-25",
+    "url": "https://openrouter.ai/api/v1/models",
+    "method": "OpenRouter google/gemini-helium (google/gemini-helium-20261218) and Google AI Studio docs: image input supported.",
+    "sources": [
+     "vendor.modality"
+    ]
+   },
+   "fast_mode": {
+    "status": "unsupported",
+    "price_multiplier": null,
+    "speed_multiplier": null,
+    "source": null
+   },
+   "price": {
+    "value": {
+     "input": 1.5,
+     "output": 7.5,
+     "cache_read": 0.075
+    },
+    "source": "Google Gemini API pricing",
+    "kind": "vendor",
+    "url": "https://ai.google.dev/gemini-api/docs/pricing#gemini-helium",
+    "as_of": "2026-12-25",
+    "statement": "Gemini Helium standard paid tier pricing in USD per million tokens ($1.50 input, $7.50 output, $0.075 implicit context caching).",
+    "listed_as": "gemini-helium"
+   },
+   "intelligence_index": 50.08,
+   "tier": {
+    "value": -0.1335,
+    "method": "sibling",
+    "base_model": "gemini-4-hydrogen-high",
+    "sources": []
+   },
+   "evidence": {
+    "independent_sources": {
+     "creativity": [
+      "lmarena.creative_writing"
+     ],
+     "coding": [],
+     "aesthetics": [
+      "designarena.3d",
+      "designarena.website",
+      "lmarena.webdev"
+     ],
+     "tool_operation": []
+    },
+    "aa_only": false,
+    "calibration": {
+     "as_of": "2026-12-25",
+     "method": "AA FrontierCode-AA 2.0 and -ln(TTFA) across minimal..xhigh on frozen v0.7.15 panel scales; LMArena text_style_control creative_writing (xHigh, no drift) filled to High via panel_effort_step; Design Arena website (-13.0 drift) and 3D (-33.5 drift) at High with disjoint LMArena webdev (xHigh); AA v5.1 Intelligence Index and Terminal-Bench 4.1 excluded from v0.7.15 maps; unmeasured coding.faithfulness and tool_operation.image_recognition via sibling_shift from gemini-3.8-flash-high; duration_multiplier from AA v5.1 Time/Task divided by Opus 5.5 High (11.219 min); usd_per_hour from derived.community_mix at High scaled by fleet ratio 1.6821 (n=46)."
+    }
+   },
+   "data_errors": [],
+   "figure_sources": {
+    "duration_multiplier.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "duration_multiplier.by_effort.minimal": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "duration_multiplier.by_effort.low": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "duration_multiplier.by_effort.medium": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "duration_multiplier.by_effort.high": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "duration_multiplier.by_effort.xhigh": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "duration_multiplier.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "duration_multiplier.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.by_effort.xhigh": {
+     "kind": "benchmark",
+     "url": "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/main/text_style_control/latest-00000-of-00001.parquet",
+     "as_of": "2026-12-24",
+     "statement": "LMArena text_style_control creative_writing (Gemini Helium xHigh, 1504.07) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.creativity.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.facets.creative_writing.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.xhigh": {
+     "kind": "benchmark",
+     "url": "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/main/text_style_control/latest-00000-of-00001.parquet",
+     "as_of": "2026-12-24",
+     "statement": "LMArena text_style_control creative_writing (Gemini Helium xHigh, 1504.07) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.creativity.facets.creative_writing.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.execution.value": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.coding.facets.execution.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.execution.by_effort.minimal": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.coding.facets.execution.by_effort.low": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.coding.facets.execution.by_effort.medium": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.coding.facets.execution.by_effort.high": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.coding.facets.execution.by_effort.xhigh": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.coding.facets.execution.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.execution.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.faithfulness.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.faithfulness.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.faithfulness.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.faithfulness.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.faithfulness.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.faithfulness.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.faithfulness.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.faithfulness.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.coding.facets.faithfulness.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.value": {
+     "kind": "benchmark",
+     "url": "https://www.designarena.ai/leaderboard?section=website&board=website",
+     "as_of": "2026-12-25",
+     "statement": "Design Arena website (1301, drift -13.0) and 3D (1436, drift -33.5) standardized on the frozen v0.7.15 panel scales."
+    },
+    "axes.aesthetics.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.by_effort.high": {
+     "kind": "benchmark",
+     "url": "https://www.designarena.ai/leaderboard?section=website&board=website",
+     "as_of": "2026-12-25",
+     "statement": "Design Arena website (1301, drift -13.0) and 3D (1436, drift -33.5) standardized on the frozen v0.7.15 panel scales."
+    },
+    "axes.aesthetics.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.facets.design.value": {
+     "kind": "benchmark",
+     "url": "https://www.designarena.ai/leaderboard?section=website&board=website",
+     "as_of": "2026-12-25",
+     "statement": "Design Arena website (1301, drift -13.0) and 3D (1436, drift -33.5) standardized on the frozen v0.7.15 panel scales."
+    },
+    "axes.aesthetics.facets.design.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.facets.design.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.facets.design.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.facets.design.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.facets.design.by_effort.high": {
+     "kind": "benchmark",
+     "url": "https://www.designarena.ai/leaderboard?section=website&board=website",
+     "as_of": "2026-12-25",
+     "statement": "Design Arena website (1301, drift -13.0) and 3D (1436, drift -33.5) standardized on the frozen v0.7.15 panel scales."
+    },
+    "axes.aesthetics.facets.design.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.facets.design.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.aesthetics.facets.design.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_level.2.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_level.2.by_effort.minimal": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.tool_operation.by_level.2.by_effort.low": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.tool_operation.by_level.2.by_effort.medium": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.tool_operation.by_level.2.by_effort.high": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.tool_operation.by_level.2.by_effort.xhigh": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.tool_operation.by_level.2.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_level.2.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_level.3.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_level.3.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_level.3.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_level.3.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_level.3.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_level.3.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_level.3.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.by_level.3.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.responsiveness.value": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.minimal": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.low": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.medium": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.high": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.xhigh": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/leaderboards/models",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis models leaderboard (2026-12-25) standardized on the frozen v0.7.15 panel scale."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.responsiveness.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.image_recognition.value": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.none": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.minimal": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.low": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.medium": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.high": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.xhigh": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.max": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "axes.tool_operation.facets.image_recognition.by_effort.ultra": {
+     "kind": "maintainer",
+     "as_of": "2026-12-25",
+     "statement": "Panel calibration on frozen v0.7.15 scales: see evidence.calibration and facet methods."
+    },
+    "usd_per_hour.value": {
+     "kind": "vendor",
+     "url": "https://ai.google.dev/gemini-api/docs/pricing#gemini-helium",
+     "as_of": "2026-12-25",
+     "statement": "Google Gemini API pricing ($1.50/$7.50/$0.075 per 1M tokens) with AA High outputSpeed (219.65 tok/s) over community token mix, scaled by fleet ratio 1.6821 (n=46)."
+    }
    }
   },
   "gpt-6.1-sol": {

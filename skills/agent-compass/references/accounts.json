@@ -1525,6 +1525,16 @@
     "size": "small"
    },
    {
+    "pattern": "^gemini.*helium",
+    "models": [
+     "gemini-helium"
+    ],
+    "maker": "google",
+    "product": "Gemini",
+    "line": "helium",
+    "size": "small"
+   },
+   {
     "pattern": "^gemini.*flash",
     "models": [
      "gemini-3.8-flash-high"
@@ -2159,6 +2169,34 @@
     "url": "https://platform.claude.com/docs/en/about-claude/pricing",
     "as_of": "2026-10-12",
     "statement": "API list price, standard tier, short context, USD per million tokens"
+   }
+  },
+  "gemini-helium": {
+   "label": "Helium",
+   "context_window": 1048576,
+   "model_source": {
+    "kind": "vendor",
+    "url": "https://ai.google.dev/gemini-api/docs/pricing#gemini-helium",
+    "as_of": "2026-12-25",
+    "statement": "Google Gemini API pricing and Antigravity docs (https://antigravity.google/docs/models.md): Gemini Helium (`gemini-helium`), 1M-token context window (1,048,576 tokens), five configurable thinking levels (`minimal`, `low`, `medium`, `high`, `xhigh`), multimodal input including image; standard paid tier pricing $1.50 input, $7.50 output (including thinking tokens), $0.075 implicit context caching per 1M tokens."
+   },
+   "listed_as": {
+    "aa": "Gemini Helium",
+    "arena": "Gemini Helium"
+   },
+   "listed_as_source": {
+    "aa": {
+     "kind": "benchmark",
+     "url": "https://artificialanalysis.ai/models/gemini-helium",
+     "as_of": "2026-12-25",
+     "statement": "Artificial Analysis lists Gemini Helium by reasoning effort (Minimal, Low, Medium, High, Xhigh)."
+    },
+    "arena": {
+     "kind": "benchmark",
+     "url": "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/resolve/main/text_style_control/latest-00000-of-00001.parquet",
+     "as_of": "2026-12-24",
+     "statement": "LMArena lists Gemini Helium as Gemini Helium (xHigh)."
+    }
    }
   },
   "gpt-6.1-sol": {
@@ -4049,6 +4087,12 @@
     "low",
     "medium",
     "high"
+   ],
+   "gemini-helium": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
    ]
   },
   "omp": {
@@ -4140,6 +4184,13 @@
     "high",
     "xhigh",
     "max"
+   ],
+   "gemini-helium": [
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh"
    ]
   }
  },
@@ -4201,6 +4252,12 @@
      "url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
      "as_of": "2026-11-18",
      "statement": "OpenAI model page: reasoning.effort supports none, low, medium (default), high, xhigh and max"
+    },
+    "gemini-helium": {
+     "kind": "vendor",
+     "url": "https://ai.google.dev/gemini-api/docs/pricing#gemini-helium",
+     "as_of": "2026-12-25",
+     "statement": "Google Gemini API documents five configurable thinking levels for gemini-helium; verified on live Paseo pi (pi-google-ai-ultra/gemini-helium thinkingOptions: minimal, low, medium, high, xhigh, default medium)."
     }
    },
    "claude": {
@@ -4258,6 +4315,12 @@
      "kind": "maintainer",
      "as_of": "2026-11-26",
      "statement": "maintainer: Paseo's model list of provider antigravity-resilient (listProviderModels, plugin v0.3.0) gives claude-sonnet-5-5 the thinking options low, medium, high; the plugin accepts them as `thinkingOptionId` next to the bare model id"
+    },
+    "gemini-helium": {
+     "kind": "vendor",
+     "url": "https://antigravity.google/docs/models.md",
+     "as_of": "2026-12-25",
+     "statement": "Antigravity docs list Gemini Helium with Low, Medium, High (default), and Extra (xhigh) thinking levels; verified on live Paseo antigravity-resilient (thinkingOptions: low, medium, high, xhigh)."
     }
    }
   }
@@ -4639,6 +4702,30 @@
       "3p-5h",
       "3p-weekly"
      ]
+    },
+    "helium_low": {
+     "provider": "antigravity-resilient",
+     "model": "gemini-helium",
+     "effort": "low",
+     "modeId": "full-access"
+    },
+    "helium_medium": {
+     "provider": "antigravity-resilient",
+     "model": "gemini-helium",
+     "effort": "medium",
+     "modeId": "full-access"
+    },
+    "helium_high": {
+     "provider": "antigravity-resilient",
+     "model": "gemini-helium",
+     "effort": "high",
+     "modeId": "full-access"
+    },
+    "helium_xhigh": {
+     "provider": "antigravity-resilient",
+     "model": "gemini-helium",
+     "effort": "xhigh",
+     "modeId": "full-access"
     }
    },
    "capacity_status": "unknown"

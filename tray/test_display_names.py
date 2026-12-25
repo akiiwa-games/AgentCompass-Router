@@ -79,6 +79,9 @@ class EffortOrderTests(unittest.TestCase):
                         missing.append((path.name, node.lineno, node.args[0].value))
         self.assertEqual(missing, [], f'Missing English translations: {missing}')
 
+    def test_gemini_helium_display_label(self):
+        self.assertEqual(display_names.model_label('gemini-helium'), 'Helium')
+
 
 if __name__ == '__main__':
     unittest.main()
