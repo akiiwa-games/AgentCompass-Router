@@ -774,6 +774,7 @@ def held_records(stored, now):
     live = [{'stage': 'dispatch', 'dispatch_id': r['dispatch_id'], 'state': r['state'],
              'at': r['created_at'], 'lease_until': r['lease_until'], 'choice': r['bundle']['bundle_id'],
              'bundle': r['bundle'], 'expected_usd': r['expected_usd'], 'usage': r['usage'],
+             **({'expected_hours': r['expected_hours']} if r.get('expected_hours') is not None else {}),
              **({'agent_id': r['agent_id']} if r.get('agent_id') else {})}
             for r in stored
             if r.get('dispatch_mode', 'paseo') == 'paseo' and r['state'] in ACTIVE and parse(r['lease_until']) > now]
@@ -2461,7 +2462,7 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
                'parent_id': decision['parent_id'], 'task_id': decision['task_id'], 'task_hash': decision['task_hash'],
                'request_hash': request_hash, 'request': request, 'bundle': bundle,
                **_subscription_quota(bundle, accounts),
-               'expected_usd': candidate['expected_usd'], 'usage': usage.get('accounts', {}),
+               'expected_usd': candidate['expected_usd'], 'expected_hours': candidate.get('expected_hours'), 'usage': usage.get('accounts', {}),
                'created_at': stamp(now), 'lease_until': stamp(now + timedelta(seconds=PREPARE_LEASE)),
                'hard_until': stamp(now + timedelta(seconds=MAX_LIFETIME)),
                'operation': 'resume' if resume_agent_id else 'create',

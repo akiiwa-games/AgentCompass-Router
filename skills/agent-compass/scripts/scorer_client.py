@@ -360,7 +360,7 @@ def scorer_accounts(scorer_type, inventory=None, policy=None, skipped=None, *, m
     family = SCORER_FAMILIES.get(scorer_type)
     if family is None:
         return [None]
-    inventory = inventory if inventory is not None else provider_inventory.current()
+    inventory = inventory if inventory is not None else provider_inventory.current(read_only=True)
     rows = inventory.get('accounts') or {}
     if model is _UNRESOLVED:
         model = scorer_model(scorer_type)

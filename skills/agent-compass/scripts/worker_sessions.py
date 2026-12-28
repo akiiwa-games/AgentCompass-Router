@@ -49,7 +49,7 @@ def session_log(agent_id, home=None):
     if (explicit_home is None
             and not hasattr(provider_inventory.discover, '_mock_name')
             and not hasattr(provider_inventory.current, '_mock_name')):
-        inventory = provider_inventory.current()
+        inventory = provider_inventory.current(read_only=True)
     else:
         inventory = provider_inventory.discover(home=explicit_home)
     row = (inventory.get('accounts') or {}).get(provider) or {}

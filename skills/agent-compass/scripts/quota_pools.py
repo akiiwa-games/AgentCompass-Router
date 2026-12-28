@@ -56,16 +56,16 @@ def serving_spec(account, accounts):
     return specs.get(account) or specs.get(provider_inventory.quota_source(account, accounts)) or {}
 
 
-def inflight_reserved_usd(account, spec, wid, wspec, state, win_cap_usd, records, accounts, policy, now):
+def inflight_reservations(account, spec, wid, wspec, state, win_cap_usd, records, accounts, policy, now, *, member_reserves=None, dispatch_reserves=None):
     """Hold API-equivalent budget only for live dispatch leases, once per dispatch ID.
 
-    Active commitments remain fully reserved until terminal/release/lease expiry.
+    Active commitments remain reserved within their expected cycles until terminal/release/lease expiry.
     One worker's older open round is not added to its newer round. This is conservative
     while usage catches up; provider percentages cannot reliably attribute consumption
     to one concurrent worker. Plan/select/record never reserve.
     """
     if not win_cap_usd or win_cap_usd <= 0:
-        return 0.0
+        return {}
     active = {}
     for rec in live_dispatch_holds(records):
         if not isinstance(rec, dict) or rec.get('stage') != 'dispatch' or not rec.get('dispatch_id'):
@@ -84,8 +84,60 @@ def inflight_reserved_usd(account, spec, wid, wspec, state, win_cap_usd, records
         if isinstance(amount, (int, float)) and not isinstance(amount, bool) and amount > 0:
             model = quota_economy.weight_model(spec, bundle.get('model'), accounts)
             weight = quota_economy.window_weight(spec, wid, model)
-            active[rec['dispatch_id']] = float(amount) * weight
-    return sum(active.values())
+            active[rec['dispatch_id']] = (float(amount) * weight, rec)
+    period = wspec.get('hours')
+    if any(m.get('known') for m in state.get('members') or ()):
+        # Keep the same balanced, room-limited physical split as the pool's other readers,
+        # then apply each member's own reset clock to its portion of the commitment.
+        totals = {}
+        amount = math.fsum(v for v, _ in active.values())
+        if amount <= 0:
+            return totals
+        for m, share in shares(state, 100.0 * amount / win_cap_usd):
+            cycles = _reservation_cycles([(v * share, r) for v, r in active.values()],
+                                         period, m.get('natural_reset_hours', m.get('reset_hours')), now, dispatch_reserves)
+            if member_reserves is not None:
+                member_reserves[m['position']] = cycles
+            for cycle, value in cycles.items():
+                totals[cycle] = totals.get(cycle, 0.0) + value
+        return totals
+    return _reservation_cycles(active.values(), period, state.get('natural_reset_hours', state.get('reset_hours')), now, dispatch_reserves)
+
+
+def _reservation_cycles(active, period, reset, now, dispatch_reserves=None):
+    totals = {}
+    for amount, rec in active:
+        own = None if dispatch_reserves is None else dispatch_reserves.setdefault(rec['dispatch_id'], {})
+
+        def add(cycle, value):
+            totals[cycle] = totals.get(cycle, 0.0) + value
+            if own is not None:
+                own[cycle] = own.get(cycle, 0.0) + value
+        duration = rec.get('expected_hours')
+        at = parse_time(rec.get('at') or rec.get('created_at'))
+        if (not isinstance(duration, (int, float)) or isinstance(duration, bool)
+                or not math.isfinite(duration) or duration <= 0 or at is None
+                or not period or period <= 0 or not math.isfinite(period) or reset is None or not math.isfinite(reset)):
+            add(0, amount)
+            continue
+        # Keep the whole expected draw in its corresponding cycle until the lease ends.
+        # Earlier cycles cannot consume the new allowance; elapsed time within this cycle is not released.
+        end0 = max(0.0, min(float(period), float(reset)))
+        start = (at - now).total_seconds() / 3600
+        finish = start + duration
+        cycle = 0
+        lo, hi = end0 - period, end0
+        while lo < finish:
+            overlap = max(0.0, min(finish, hi) - max(start, lo))
+            if overlap:
+                add(cycle, amount * overlap / duration)
+            cycle += 1
+            lo, hi = hi, hi + period
+    return totals
+
+
+def inflight_reserved_usd(account, spec, wid, wspec, state, win_cap_usd, records, accounts, policy, now):
+    return inflight_reservations(account, spec, wid, wspec, state, win_cap_usd, records, accounts, policy, now).get(0, 0.0)
 
 
 def parse_time(value):
@@ -401,21 +453,41 @@ def reserve_inflight(account, spec, wid, wspec, state, records, accounts, policy
     if not state or not state.get('known') or not records:
         return state, 0.0, 0.0
     win_cap_usd = quota_economy.capacity_usd(spec, wid)
-    reserved_usd = inflight_reserved_usd(account, spec, wid, wspec, state, win_cap_usd, records, accounts, policy, now)
-    if reserved_usd > 0 and win_cap_usd:
-        reserved_pct = min(state['remaining'], round(100.0 * reserved_usd / win_cap_usd, 2))
-        if state.get('members'):
-            # The in-flight work draws on the members by the one split (shares): never above a member's room.
-            members = _draw(state, reserved_pct, win_cap_usd)
-            state = {**pool_row({k: state[k] for k in ('id', 'hours', 'short', 'stale') if k in state}, members),
-                     **{k: state[k] for k in ('deferred_hours', 'start_offset_hours') if k in state}}
-            state.update(observed_remaining=state['remaining'] + reserved_pct, reserved_usd=round(reserved_usd, 2))
-            return state, reserved_usd, reserved_pct
-        state = {**state, 'observed_remaining': state['remaining'],
-                 'remaining': max(0.0, state['remaining'] - reserved_pct),
-                 'reserved_usd': round(reserved_usd, 2)}
-        return state, reserved_usd, reserved_pct
-    return state, 0.0, 0.0
+    per_member = {}
+    reserves = inflight_reservations(account, spec, wid, wspec, state, win_cap_usd, records, accounts, policy, now,
+                                    member_reserves=per_member)
+    if not reserves:
+        return state, 0.0, 0.0
+    reserved_usd = reserves.get(0, 0.0)
+    future = {cycle: 100.0 * value / win_cap_usd for cycle, value in reserves.items() if cycle > 0}
+    if state.get('members'):
+        members = []
+        for m in state['members']:
+            if not m.get('known'):
+                members.append(m)
+                continue
+            cycles = per_member.get(m['position'], {})
+            used = min(m['remaining'], 100.0 * cycles.get(0, 0.0) / win_cap_usd)
+            m_future = {i: 100.0 * v / win_cap_usd for i, v in cycles.items() if i > 0}
+            members.append({**m, 'remaining': max(0.0, m['remaining'] - used),
+                            **({'future_reserved_pct': m_future} if m_future else {}),
+                            **({'observed_remaining': m['remaining'], 'reserved_usd': round(used * win_cap_usd / 100, 2)}
+                               if used else {})})
+        prior_remaining = state['remaining']
+        state = {**pool_row({k: state[k] for k in ('id', 'hours', 'short', 'stale') if k in state}, members),
+                 **{k: state[k] for k in ('deferred_hours', 'start_offset_hours') if k in state}}
+        reserved_pct = prior_remaining - state['remaining']
+        if reserved_usd:
+            state.update(observed_remaining=prior_remaining, reserved_usd=round(reserved_usd, 2))
+    else:
+        reserved_pct = min(state['remaining'], 100.0 * reserved_usd / win_cap_usd)
+        if reserved_usd:
+            state = {**state, 'observed_remaining': state['remaining'],
+                     'remaining': max(0.0, state['remaining'] - reserved_pct),
+                     'reserved_usd': round(reserved_usd, 2)}
+    if future:
+        state = {**state, 'future_reserved_pct': future}
+    return state, reserved_usd, reserved_pct
 
 
 def _draw(state, pct, cap_usd):
@@ -528,7 +600,7 @@ def metered_usd_uncapped(spec):
 
 def window_is_short(wspec, policy):
     """True for a 5-hour-class window (a reset period shorter than `short_window_hours`): it decides whether work can start
-    now and never enters the five-axis economy."""
+    now and is priced by the paired-short rule when it accompanies a long window."""
     hours = (wspec or {}).get('hours')
     return hours is not None and hours != float('inf') and hours < policy['short_window_hours']
 
@@ -660,7 +732,9 @@ def window_state(wid, spec, observed, account_spec, now, short_hours, account_st
         seconds = hours * 3600
         row['stale'] = False
         row['unstarted'] = True
-    elif starts_on_first_use and remaining == 100:
+    elif (starts_on_first_use and remaining == 100 and seconds is not None
+          and account_fleet.account_family(account_spec) == 'antigravity'
+          and seconds >= hours * 3600 - 60):
         row['unstarted'] = True
     expected_hours = ((expected_reset_at - now).total_seconds() / 3600
                       if expected_reset_at is not None and expected_reset_at > now else None)
@@ -716,7 +790,14 @@ def after_reset(state, hours, *, start_hours=None, holds=None):
     end = state['hours'] if left is None else min(state['hours'], left)
     full = state.get('full', 100.0)
     # A rolling limit gives back only what has left it by then (`renews_to`, cadence_window_state).
-    renewed = dict(state, remaining=state.get('renews_to', full), reset_hours=at + state['hours'], end_hours=end,
+    period = state.get('hours') or hours
+    cycle = (1 + int((at - wait) // period)
+             if isinstance(period, (int, float)) and not isinstance(period, bool) and math.isfinite(period) and period > 0
+             else 1)
+    future = state.get('future_reserved_pct') or {}
+    renewed = dict(state, remaining=max(0.0, state.get('renews_to', full) - future.get(cycle, 0.0)),
+                   future_reserved_pct={i - cycle: v for i, v in future.items() if i > cycle},
+                   reset_hours=at + state['hours'], end_hours=end,
                    target_remaining=full * min(1.0, end / state['hours']), deferred_hours=at,
                    expiry_hours=left)
     renewed.pop('held', None)
@@ -738,6 +819,12 @@ def _pool_after_reset(state, hours, start_hours, holds):
             else:
                 members.append(m)
         last = dict(pool_row({**base, 'stale': False}, members), deferred_hours=at)
+        future = {}
+        for m in members:
+            for cycle, pct in (m.get('future_reserved_pct') or {}).items():
+                future[cycle] = future.get(cycle, 0.0) + pct
+        if future:
+            last['future_reserved_pct'] = future
         if last['remaining'] > state['remaining'] + 1e-9 and (holds is None or holds(last)):
             return last
     return last

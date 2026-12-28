@@ -841,7 +841,7 @@ EN = {
     '额度经济（实时窗口）：{0}': 'Quota economy (live windows): {0}',
     '额度经济：暂无已计价的窗口读数': 'Quota economy: no priced window readings yet',
     '{0}：已用 {1} / {2} · 恢复线 {3} · H {4}': '{0}: used {1} / {2} · line {3} · H {4}',
-    '候选成本 = D × P。D 是需求加权的一档；H 显示标准任务的窗口压力，P 是按本次相对消耗的平方根折算剩余时间后算出的压力。多个窗口只扣最高项。': 'Candidate cost = D × P. D is one demand-weighted level. H shows pressure for a standard task. P scales time left by the square root of relative spend before computing pressure. Only the highest window cost counts.',
+    '候选成本 = D × P。D 是需求加权的一档；H 是起始窗口压力。P 按各周期实际消耗积分：长窗口按静态模型目录中位数折算时间，配对短窗口按已用份额计压（空闲为零）。多个窗口只扣最高项。': 'Candidate cost = D × P. D is one demand-weighted level; H is initial window pressure. P integrates the actual draw in each cycle: long windows scale time by the static catalog median reference, and paired short windows price used share (zero when idle). Only the highest window cost counts.',
     '手动 {0}：等级 {1} · {2}': 'Manual {0}: level {1} · {2}',
     '公开数据对照：{0}{1} · {2}': 'Public data reference: {0}{1} · {2}',
     '操作点下限：{0} 在 {1} 的格子 {2:+.3f}，手动分 {3:+.3f}，{4}':

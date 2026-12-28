@@ -2088,11 +2088,13 @@ def environment_rewrites_accounts(home, environ=None):
     return False
 
 
-def current():
+def current(*, read_only=False):
     # Reread local product files each time; do not contact any gateway.
-    if _SCOPE and 'current' in _SCOPE[0]:
-        return copy.deepcopy(_SCOPE[0]['current'])
-    result = discover()
+    result = copy.deepcopy(_SCOPE[0]['current']) if _SCOPE and 'current' in _SCOPE[0] else discover()
+    if read_only:
+        if _SCOPE:
+            _SCOPE[0]['current'] = copy.deepcopy(result)
+        return result
     home = Path(os.environ.get('ROUTER_PROVIDER_HOME') or Path.home())
     target = Path(os.environ.get('ROUTER_STATE_DIR') or home / '.agent-compass') / 'provider-inventory.json'
     try:
@@ -2116,7 +2118,7 @@ LAUNCHER_PRODUCT_FAMILIES = {'antigravity-resilient': 'antigravity'}
 def launcher_family(provider):
     if provider in ('claude', 'codex', 'pi', 'omp', 'opencode', 'antigravity-resilient'):
         return provider
-    row = current().get('launchers', {}).get(provider) or {}
+    row = current(read_only=True).get('launchers', {}).get(provider) or {}
     return row.get('family') if row.get('status') == 'ready' else None
 
 
@@ -2125,7 +2127,7 @@ def account_family(account, accounts=None, inventory=None):
     if inventory is None:
         inventory = (accounts or {}).get('_discovery')
     if inventory is None:
-        inventory = current()
+        inventory = current(read_only=True)
     row = obj(obj(inventory.get('accounts')).get(account))
     spec = obj(obj((accounts or {}).get('accounts')).get(account))
     if row.get('family') or spec.get('family'):
@@ -2378,12 +2380,12 @@ def account_state_label(row):
     return status
 
 
-def apply(accounts, inventory=None, *, live=None, environ=None):
+def apply(accounts, inventory=None, *, live=None, environ=None, read_only=False):
     """Discovery's accounts and the bundles derived from what their providers advertise, into `accounts`. `environ`
     locates the tray's model catalog and the `seen` file of another home (`agentcompass doctor`); default os.environ."""
     if live is None:
         live = inventory is None
-    inventory = current() if inventory is None else inventory
+    inventory = current(read_only=read_only) if inventory is None else inventory
     accounts['_discovery'] = inventory
     # The user's sparse account preferences (a vendor's own credit rate) settle an account here; they are a local
     # declaration of that account, never part of the reference set.

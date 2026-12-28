@@ -486,7 +486,7 @@ def _candidate_provider_roots(
         raw_paths.append(Path(provider_env[env_key]).expanduser())
 
     try:
-        discovered_accounts = provider_inventory.current().get('accounts') or {}
+        discovered_accounts = provider_inventory.current(read_only=True).get('accounts') or {}
     except Exception:
         discovered_accounts = {}
     for key in (provider, account):

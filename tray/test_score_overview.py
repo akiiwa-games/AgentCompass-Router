@@ -463,3 +463,20 @@ def test_the_hover_of_a_score_its_operating_point_bounds_names_both_inputs_and_w
     assert "Operating-point floor: astra at xhigh, cell +0.500; manual score +0.100; the floor binds" in base
     assert "Operating-point floor: astra at xhigh, cell +0.500; manual score +0.900; the manual score binds" in score
     assert not any("Operating-point" in line for line in so.evidence_lines({**cell("base"), "operating_point_floor": None}))
+
+
+def test_quota_reservation_reader_uses_current_cycle(monkeypatch):
+    from datetime import timedelta
+    now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+    spec = {'windows': {'five_hour': {'hours': 5.}}, 'capacity_usd': {'five_hour': 14.}, 'family': 'claude'}
+    accounts = {'accounts': {'acct': spec}, 'scoring': {'short_window_hours': 24}}
+    rows = [{'dispatch_id': 'dispatch', 'agent_id': 'agent', 'state': 'started',
+             'lease_until': (now + timedelta(hours=1)).isoformat(), 'created_at': now.isoformat(),
+             'expected_usd': 14.4, 'expected_hours': .1,
+             'bundle': {'account': 'acct', 'model': 'model', 'bundle_id': 'bundle', 'draws': ['five_hour']}}]
+    monkeypatch.setattr(router_data, '_dispatch_rows', lambda _: rows)
+    usage = {'accounts': {'acct': {'windows': [{'id': 'five_hour', 'remaining_pct_before_reset': 100.,
+                                                 'seconds_until_reset': 180.}]}}}
+    got = router_data.pool_reservations(accounts=accounts, now=now, usage=usage)[('acct','five_hour')]
+    assert got['usd'] == got['workers'][0]['usd'] == 7.2
+    assert got['pct'] == round(100*7.2/14,2)

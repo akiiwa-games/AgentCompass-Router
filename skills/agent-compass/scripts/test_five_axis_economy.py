@@ -128,10 +128,10 @@ class PaceCostTests(unittest.TestCase):
         self.assertGreater(fast['components']['opportunity_cost'], plain['components']['opportunity_cost'])
         data = axis_scores.load_five_axis()
         step = axis_scores.five_axis_continuity_value(plain['five_axis_demand'], data['anchor']['targets'])
-        reference = data['models'][data['anchor']['model']]['usd_per_hour']['value'] * 2  # Fleet.plan base hours
         for c in (plain, fast):
             cap = c['capacity']
-            self.assertAlmostEqual(cap['reference_spend'], reference)
+            self.assertGreater(cap['reference_spend'], 0)
+            self.assertAlmostEqual(cap['reference_spend'], plain['capacity']['reference_spend'])
             self.assertAlmostEqual(cap['step_sd'], step)
             self.assertAlmostEqual(cap['cost'], step * cap['effective_pressure'])
 
@@ -140,7 +140,7 @@ class PaceCostTests(unittest.TestCase):
         spend, reference, step = 5., 20., .9
         got = quota_economy.five_axis_pace_cost(rec, spend, 1., step, reference_spend=reference)
         t = .5 * math.sqrt(spend / reference)
-        self.assertAlmostEqual(got['cost'], step * (t / (.2 + t)) ** 2)
+        self.assertAlmostEqual(got['cost'], step * t*t / ((.2 + t) * (.2 - spend / 1000 + t)))
         self.assertEqual(got['spend_ratio'], spend / reference)
         self.assertAlmostEqual(got['health_factor'], (.5 / (.2 + .5)) ** 2)
 
@@ -167,7 +167,7 @@ class PaceCostTests(unittest.TestCase):
                      for s in (0, 10, 20, 50)]
             self.assertEqual(costs[0], 0)
             self.assertTrue(all(a < b < .9 for a, b in zip(costs, costs[1:])))
-            self.assertAlmostEqual(costs[2], .9 * (.5 / (.5 + 1 - used)) ** 2)
+            self.assertAlmostEqual(costs[2], .9 * .5**2 / ((.5 + 1 - used) * (.5 + 1 - used - .020)))
 
     def test_changing_the_unit_of_both_draw_and_reference_does_not_change_cost(self):
         def cost(unit):
@@ -183,9 +183,13 @@ class PaceCostTests(unittest.TestCase):
             self.assertAlmostEqual(got['spend_before'], 120. / h)
             self.assertAlmostEqual(got['spend_after'], 120. - 120. / h)
             scale = math.sqrt(120. / 30.)
-            first = (.2 * scale / (.1 + .2 * scale)) ** 2
-            fresh = (scale / (1 + scale)) ** 2
-            self.assertAlmostEqual(got['cost'], (first + (h - 1) * fresh) / h)
+            t = .2 * scale
+            du0 = 120 / h / 1000
+            first = ((.1 * t / (.1 + t) + du0 - .1) / du0 if du0 > .1 else
+                     t*t / ((.1 + t) * (.1 - du0 + t)))
+            full, tail = divmod(h - 1, 5)
+            fresh = lambda length: scale**2 / ((1 + scale) * (1 - du0 * length + scale))
+            self.assertAlmostEqual(got['cost'], (first + full * 5 * fresh(5) + tail * fresh(tail)) / h)
 
     def test_wait_does_not_age_a_clock_that_starts_on_first_use(self):
         rec = dict(rec_of(100., 0., 0., period=5.), unstarted=True)
@@ -395,7 +399,7 @@ class FleetEconomyTests(unittest.TestCase):
         self.assertIn('decided_by', top['economy'])
         selected = next(r for r in rows if r['id'] == snap['choice'])
         cap = selected['capacity']
-        self.assertIn(f"x P={cap['effective_pressure']:.4f} (relative spend r={cap['spend_ratio']:.4f})",
+        self.assertIn(f"x P={cap['effective_pressure']:.4f} (relative spend r={cap['spend_ratio']:.4f};",
                       snap['decision']['reason'])
         window = top['economy']['windows'][0]
         for key in ('window', 'quota_source', 'capacity_usd', 'used_usd', 'elapsed_hours', 'reset_in_hours', 'spend_usd', 'cost',
@@ -1241,3 +1245,65 @@ class CadenceWindowTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_catalog_reference_static_canonical_median():
+    import account_fleet
+    rates = {'a': (2., 2.), 'b': (8., 1.), 'c': (30., 3.)}
+    models = {k: {'usd_per_hour': usd, 'five_axis': {'duration': {'by_effort': {'high': dur}}}}
+              for k, (usd, dur) in rates.items()}
+    bundles = {k: {'id': k, 'account': 'acct', 'model': raw}
+               for k, raw in [('a', 'a'), ('a2', 'alias-a'), ('a3', 'a'), ('b', 'b'), ('c', 'c')]}
+    bundle_spec = {'windows': {'usage': {'hours': 5}}, 'verified': True}
+    accounts = {'accounts': {'acct': bundle_spec}, 'models': models, '_five_axis': {'anchor_usd_per_hour': 10.}}
+    with patch.object(account_fleet, 'bundles', return_value=bundles), \
+            patch.object(account_fleet, 'canonical', side_effect=lambda m, _: 'a' if m == 'alias-a' else m), \
+            patch.object(account_fleet, 'model_spec', side_effect=lambda a, m: models['a' if m == 'alias-a' else m]):
+        e = quota_economy.FiveAxisEconomy([], accounts, {}, {'hours': 2, 'five_axis_continuity': 1})
+        assert e.ref_rates[('acct', 'usage')] == 8.
+        e.points.clear()
+        assert e.ref_rates[('acct', 'usage')] == 8.
+        rec = rec_of(100, .3, .3)
+        before, _ = e.price_window(('acct','usage'), [({}, rec, 1.)], 6., .5)
+        for row in models.values():
+            row['usd_per_hour'] *= 3
+        e2 = quota_economy.FiveAxisEconomy([], accounts, {}, {'hours': 2, 'five_axis_continuity': 1})
+        assert e2.ref_rates[('acct', 'usage')] == 24.
+        assert quota_economy.catalog_reference_rates(accounts, {'allowed_accounts': []})[('acct', 'usage')] == 24.
+        scaled, _ = e2.price_window(('acct','usage'), [({}, rec_of(300,.3,.3),1.)], 18., .5)
+        assert math.isclose(before['cost'], scaled['cost'], abs_tol=1e-15)
+        bundle_spec['quota_weights'] = {m: {'usage': {'value': 2.}} for m in rates}
+        e3 = quota_economy.FiveAxisEconomy([], accounts, {}, {'hours': 2, 'five_axis_continuity': 1})
+        scaled_weight, _ = e3.price_window(('acct','usage'), [({}, rec_of(600,.3,.3),1.)], 36., .5)
+        assert math.isclose(before['cost'], scaled_weight['cost'], abs_tol=1e-15)
+
+
+def test_paired_short_point_and_standard_quote():
+    rec = rec_of(14., 0., 0., period=5.)
+    got = quota_economy.five_axis_pace_cost(rec, 2., .1, .7, reference_spend=4., burst_short=True)
+    quote = quota_economy.five_axis_pace_cost(rec, 0., 0., .7, reference_spend=4., burst_short=True)
+    assert got['health_factor'] == quote['health_factor'] == 0
+    # At t=1 the point pressure is u², integrated over [0,du].
+    assert math.isclose(got['cost'], .7 * (2 / 14)**2 / 3)
+    assert quote['quota_price'] == 0
+    plan = Fleet().plan(.2, .2, allowed=('claude',), five_hour_used=0.)
+    report = next(w for w in plan['decision']['system']['quota_windows'] if w['window'] == 'five_hour')
+    candidate = row(plan, 'sonnet55_high')
+    short = next(w for w in candidate['economy']['windows'] if w['window'] == 'five_hour')
+    assert report['health_factor'] == short['health_factor'] == 0.0
+
+
+def test_depleted_member_zero_draw_continuity():
+    for burst in (False, True):
+        def p(room):
+            return quota_economy.five_axis_pace_cost(rec_of(100, 1-room, .5), 5., 1., 1.,
+                                                    reference_spend=5., share=0, burst_short=burst)['effective_pressure']
+        assert p(0) == 1
+        assert math.isclose(p(1e-9), p(0), abs_tol=1e-8)
+
+
+def test_gl4_steep_curvature_integral():
+    u0, du, e, s = .5, .00049, .5, 1000.
+    n = 100000
+    quadrature = math.fsum(quota_economy.p_unified_point(u0 + du*(i+.5)/n, e, s) for i in range(n))/n
+    assert abs(quota_economy.p_unified_integral(u0,du,e,s,1.,1.) - quadrature) < 1e-8

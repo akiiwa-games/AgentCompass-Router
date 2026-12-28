@@ -87,19 +87,23 @@ Only the largest Q counts. Zero spend costs nothing; a window can charge at most
 - At the start of a segment let `t` be the fraction of the period left and `a` the fraction of quota left
   after in-flight reservations. A clock starting on first use ignores prior waits. Non-resetting balances and
   free rolling seats have t = 1.
-- Relative spend `r = S / S0` compares the candidate's spend after effort duration, context, fast mode and the
-  window's quota weight (before display rounding) with the task's **base** hours times the public panel anchor's
-  `usd_per_hour` at unit weight. Both are quota-equivalent dollars. When a rolling cadence is the only quota,
-  both are instead one dispatch, charged instantly.
-- Task-adjusted pressure `P = (t√r / (a + t√r))²` scales the clock for pricing only. At fixed positive t and r,
-  pressure rises convexly with usage and reaches 1 at exhaustion. The live window's `health_factor` H is pressure
-  for a standard task (r = 1), not a separate multiplier. It is 1/4 at steady pace.
-- Uniform burn splits S and S0 in the same proportions across a reset. Compute P with the same r on each segment
-  (fresh segments start at t = a = 1), then average by duration, then equally across the counted members of
-  [account pools](../skills/agent-compass/references/router-internals.md#2-how-the-allocator-scores-candidates).
-  `step_sd`, `effective_pressure`, `spend_ratio` and `reference_spend` record D, P, r and S0. `quota_price` is Q/S;
-  the live overview quotes its zero-spend limit `D × (t/a)² / S0` for positive room. An exhausted counted member
-  and its pool have a null zero-spend quote even when D is zero.
+- M2_fixed: reference spend `S0_w` is base task hours times the static median of model list-price hourly rate × High
+  duration × quota weight, one vote per canonical model per (quota source, window), among enabled, verified, host-allowed
+  bundles. Named-only windows fall back to that window's full catalog median, then the panel anchor if no rate exists.
+  Cadence uses one dispatch. Dynamic candidate filtering cannot move this reference.
+- At each segment, let `v = t sqrt(S/S0_w)` and `du = segment draw / C`. Average hill1 pressure exactly:
+  for positive room and draw within room, `v² / ((a+v)(a-du+v))`; for overshoot,
+  `(a v/(a+v) + du-a)/du`. Zero total spend costs zero; a depleted counted member contributes one even with zero draw.
+  A paired short window instead integrates P_burst_0, the point pressure `(u t / (1-u+ut))²` over used share,
+  saturated at one. Idle paired short windows have zero initial pressure. Exact integration uses the closed form,
+  Taylor expansion near t=1 and GL4 only for the scaled small interval.
+- Uniform burn splits across resets into the current, full intermediate and final partial cycles, then averages by
+  duration and equally across counted pool members. `health_factor` H averages initial pressure (unscaled clock);
+  `quota_price` is candidate Q/S. Live overview quotes the long-window zero-draw limit D×(t/a)²/S0_w or
+  paired-short standard-task quote D×H/S0_w; empty counted members have no quote. The two quote meanings differ.
+  Overshoot naturally saturates concavely, so global convexity is not assumed. A two-model synthetic pool with extreme
+  price outliers has a sensitive median; no trimming is applied. The $50 small-pool floor is separate launch policy,
+  not part of pricing gauge invariance.
 
 Equal net scores `N` go to the candidate that starts sooner (shorter wait before reset), then the one whose account is declared
 `unmetered` or `unlimited` (a `cadence` such an account carries is already priced in `N`; a metered API account is not one),

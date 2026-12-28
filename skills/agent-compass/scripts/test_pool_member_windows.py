@@ -12,6 +12,7 @@ The rules these tests assert (router-internals.md, Account pools):
 No test pins a winner, a share or a price copied from output: each compares two computations a rule says are equal or
 ordered."""
 import copy
+import math
 from datetime import timedelta
 import itertools
 import json
@@ -86,7 +87,9 @@ def economy(step_sd=STEP_SD):
     """Pace-based economy with a fixed one-level step scale."""
     econ = object.__new__(quota_economy.FiveAxisEconomy)
     econ.step_sd = step_sd
-    econ.reference_spend = 40.0
+    econ.base_hours = 1.0
+    econ.anchor_rate = 40.0
+    econ.ref_rates = {}
     return econ
 
 
@@ -94,7 +97,7 @@ def term(state, spend=40.0, hours=2.0, econ=None):
     """Read the production aggregator, not a second implementation of it."""
     econ = econ or economy()
     recs = econ.member_records(W, state, CAP, spend)
-    price, _ = econ.price_window(W[1], recs, spend, hours)
+    price, _ = econ.price_window(W, recs, spend, hours)
     return price['cost'], price['quota_price'], price['need_start']
 
 
@@ -467,3 +470,114 @@ class ShownTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+def test_unstarted_rolling_clock_rules():
+    spec = {'hours': 5., 'starts_on_first_use': True}
+    for family in ('claude', 'antigravity'):
+        for seconds in (17940, 17939, None):
+            observed = {'remaining_pct_before_reset': 100, 'seconds_until_reset': seconds, 'resets_at': None}
+            state = quota_pools.window_state('five_hour', spec, observed, {'family': family}, NOW, 24)
+            expected = seconds is None or family == 'antigravity' and seconds == 17940
+            assert bool(state.get('unstarted')) == expected
+            pooled = quota_pools.pool_row({}, [state, state])
+            assert bool(pooled.get('unstarted')) == expected
+
+
+def test_inflight_split_renewed_capacity_and_legacy():
+    import candidate_eval
+    spec = {'windows': {'five_hour': {'hours': 5.}}, 'capacity_usd': {'five_hour': 14.}}
+    wspec = spec['windows']['five_hour']
+    accounts = {'accounts': {'acct': spec}}
+    st = quota_pools.window_state('five_hour', wspec,
+        {'remaining_pct_before_reset': 100, 'seconds_until_reset': 180}, {'family': 'claude'}, NOW, 24)
+    rec = {'stage': 'dispatch', 'dispatch_id': 'one', 'state': 'started', 'lease_until': at(1),
+           'at': NOW.isoformat(), 'bundle': {'account': 'acct', 'model': 'x', 'draws': ['five_hour']}, 'expected_usd': 14.4,
+           'expected_hours': .1}
+    import dispatch_registry
+    stored = {**rec, 'created_at': rec['at'], 'usage': {},
+              'bundle': {**rec['bundle'], 'bundle_id': 'bundle'}}
+    surfaced = dispatch_registry.held_records([stored], NOW)[0]
+    assert surfaced['expected_hours'] == rec['expected_hours']
+    policy = {'small_short_safety_margin_pct': 0, 'safety_margin_pct': 0}
+    got, reserved, _ = quota_pools.reserve_inflight('acct', spec,'five_hour',wspec,st,[surfaced],accounts,policy,NOW)
+    assert math.isclose(reserved, 7.2)
+    renewed = quota_pools.after_reset(got, 5)
+    assert math.isclose(renewed['remaining'] * .14, 14.-7.2)
+    refusal = candidate_eval.renewal_capacity_refusal('five_hour',wspec,got,spec,policy,NOW,
+                                                       100*14.4/.1/14,1,.1,.1,'low',work_hours=.05)
+    assert refusal is not None
+    old = dict(rec); del old['expected_hours']
+    _, legacy, _ = quota_pools.reserve_inflight('acct', spec,'five_hour',wspec,st,[old],accounts,policy,NOW)
+    assert math.isclose(legacy, 14.4)
+
+    # Two in-step members split the same reservation; asynchronously resetting members
+    # retain the same physical share but reserve it in their respective cycles.
+    second = {**st, 'reset_hours': .15, 'end_hours': .15}
+    pooled = quota_pools.pool_row({}, [{**st, 'position': 1}, {**second, 'position': 2}])
+    got, current, _ = quota_pools.reserve_inflight('acct',spec,'five_hour',wspec,pooled,[surfaced],accounts,policy,NOW)
+    assert math.isclose(current, 3.6 + 7.2)
+    assert math.isclose(got['members'][0]['future_reserved_pct'][1] * .14, 3.6)
+    assert not got['members'][1].get('future_reserved_pct')
+
+    # Nominal pooled capacity is ample, but the model sends the work to the member
+    # with scarce current room and a heavily committed next cycle.
+    st1 = {**st, 'position': 1, 'future_reserved_pct': {1: 90.}}
+    st2 = {**second, 'position': 2, 'remaining': 0.}
+    pooled = quota_pools.pool_row({'id':'five_hour','hours':5.,'short':True}, [st1,st2])
+    pooled['future_reserved_pct'] = {1: 90.}
+    assert candidate_eval.renewal_capacity_refusal('five_hour',wspec,pooled,spec,policy,NOW,
+                                                  1000.,1.,.08,.08,'low',work_hours=.03) is not None
+
+    # Override predictions are not observed cycle boundaries.
+    predicted = {**st, 'reset_hours': .01, 'natural_reset_hours': .15}
+    got, current, _ = quota_pools.reserve_inflight('acct',spec,'five_hour',wspec,predicted,[surfaced],accounts,policy,NOW)
+    assert math.isclose(current, 14.4)
+    assert not got.get('future_reserved_pct')
+
+
+def test_deferred_renewal_availability_respects_override_named():
+    import allocator
+    import axis_scores
+    import route_simulation as sim
+    import test_fleet_parity
+    from unittest.mock import patch
+
+    acc = copy.deepcopy(sim.fresh_accounts(test_fleet_parity.shipped_template(), test_fleet_parity.snapshot()))
+    cl = acc['accounts']['claude']
+    overlaid = axis_scores.five_axis_overlay(acc)['accounts']['claude']
+    five_cap = quota_economy.capacity_usd(overlaid, 'five_hour')
+    # Pick a bundle on claude that draws both five_hour and seven_day.
+    bid = next(k for k, v in cl['bundles'].items()
+               if v.get('model') == 'claude-opus-5-5' and v.get('effort') == 'high')
+    bundle = cl['bundles'][bid]
+    w_model = quota_economy.weight_model(overlaid, bundle['model'], acc)
+    w = quota_economy.window_weight(overlaid, 'five_hour', w_model)
+    usage = sim.snapshot(sim.synthetic_document(acc, NOW, sim.STATES['ample']), acc, NOW)
+    # Empty five_hour resets in 0.5h; empty seven_day resets in 6.0h, re-anchoring five_hour onto cycle 2.
+    usage['accounts']['claude']['windows'] = [
+        {'id': 'seven_day', 'remaining_pct_before_reset': 0.0, 'seconds_until_reset': 6.0 * 3600},
+        {'id': 'five_hour', 'remaining_pct_before_reset': 0.0, 'seconds_until_reset': 0.5 * 3600},
+    ]
+    # Live reservation occupying ~95% of five_hour cycle 2 ([5.5h, 10.5h]), leaving cycle 1 open.
+    rec = {'stage': 'dispatch', 'dispatch_id': 'future-c2', 'state': 'started',
+           'at': at(6.0), 'lease_until': at(8.0), 'expected_hours': 1.0,
+           'expected_usd': (five_cap * 0.95) / w,
+           'bundle': {'account': 'claude', 'model': bundle['model'], 'draws': ['five_hour']}}
+    profile = {**fleet_fixture.PROFILE, 'axis_demand': dict(zip(axis_scores.FIVE_AXES, fleet_fixture.MID)),
+               'expected_hours': 2.0, 'local_only': True}
+    pub = copy.deepcopy(axis_scores.user_scores.load_public())
+
+    def run(route):
+        with patch.object(axis_scores.user_scores, 'load_public', return_value=pub):
+            return allocator.plan({'objective': 't', 'hours': 2.0, 'profile': profile}, usage, NOW,
+                                  accounts=acc, overrides=[], records=[rec],
+                                  host_policy_config={'allowed_accounts': ['claude']}, route=route)
+
+    auto_row = next(c for c in run({})['ranking'] if c['id'] == bid)
+    assert auto_row.get('excluded')
+    assert any('renewed availability after in-flight reservations' in e for e in auto_row['excluded'])
+
+    named_row = next(c for c in run({'pinned_bundle': bid, 'user_named_bundle': bid})['ranking'] if c['id'] == bid)
+    assert not named_row.get('excluded')
+    assert 'five_hour' in (named_row.get('full_capacity_short') or {})
+    assert named_row.get('capacity_warning')

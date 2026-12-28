@@ -174,7 +174,7 @@ def plan(raw_task, usage, now=None, unavailable=(), records=None, accounts=None,
     """`named_accounts`: accounts a named route or an explicit resume names (dispatch_registry.prepare). Their facts are
     read whether or not they take part in automatic routing (candidate_ranking.rank). `route`: the route fields of a
     decision AgentCompass recorded (task_intake.ROUTE_FIELDS); a caller's task never carries them."""
-    accounts = accounts_override.normalize(accounts or account_fleet.load_accounts())
+    accounts = accounts_override.normalize(accounts or account_fleet.load_accounts(read_only=not read_local_state))
     capabilities = capabilities or account_fleet.load_capabilities(accounts=accounts)
     now = now or datetime.now(timezone.utc)
     usage = provider_inventory.merge_usage(usage, accounts, now)
@@ -393,7 +393,7 @@ def explain(top, system):
         exp_usd_str = " (1 dispatch)" if count else (
             f" (~${top['expected_usd']:.2f})" if top.get('expected_usd') is not None else "")
         priced = (f"quota D={cap['step_sd']:.4f} x P={cap['effective_pressure']:.4f} "
-                  f"(relative spend r={cap['spend_ratio']:.4f})"
+                  f"(relative spend r={cap['spend_ratio']:.4f}; per-window reference={cap['reference_spend']:.4f})"
                   if cap.get('priced') else 'not priced')
         members = round(cap['full'] / 100.0)
         left = (f"{cap['remaining']:.0f}% left" if members == 1

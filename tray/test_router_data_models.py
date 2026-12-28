@@ -42,7 +42,7 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setattr(account_fleet, 'REFERENCES', reference)
     monkeypatch.setenv('AGENTCOMPASS_ACCOUNTS_OVERRIDE', str(state / 'accounts-override.json'))
     monkeypatch.setenv('ROUTER_CAPACITY', str(state / 'capacity.json'))
-    monkeypatch.setattr(provider_inventory, 'apply', lambda data: None)
+    monkeypatch.setattr(provider_inventory, 'apply', lambda data, **_: None)
     monkeypatch.setattr(host_policy, 'sync_discovered', lambda data: {})
     monkeypatch.setattr(host_policy, 'load_policy', lambda: None)
     monkeypatch.setattr(host_policy, 'policy_path', lambda: (state / 'host-policy.json', False))
@@ -79,7 +79,7 @@ def test_enabled_unverified_account_explains_exclusion(tmp_path, monkeypatch):
 
 def test_unavailable_account_stays_visible_with_reason(tmp_path, monkeypatch):
     settings(tmp_path, monkeypatch)
-    def discover(data):
+    def discover(data, **_):
         data['_discovery'] = {'accounts': {'codex': {'family': 'codex', 'status': 'auth_failed', 'reason': 'expired login'}}}
     monkeypatch.setattr(provider_inventory, 'apply', discover)
     row = next(row for row in router_data.harness_model_rows() if row['account'] == 'codex')
@@ -97,7 +97,7 @@ def test_account_whose_bundles_all_show_under_another_account_gets_no_empty_row(
                'pi-google-ai-ultra': {'verified': True, 'family': 'pi', 'bundles': {
                    'g_neon': {'model': 'gemini-4-neon', 'provider': 'pi', 'harness': 'pi'}}}}}
     (account_fleet.REFERENCES / 'accounts.json').write_text(json.dumps(doc))
-    def discover(data):
+    def discover(data, **_):
         data['_discovery'] = {'accounts': {
             'pi': {'family': 'pi', 'provider': 'pi', 'status': 'ready'},
             'pi-google-ai-ultra': {'family': 'pi', 'provider': 'pi', 'status': 'ready'}}}
@@ -113,7 +113,7 @@ def test_pi_codex_models_stay_visible_when_the_codex_account_is_off(tmp_path, mo
     # spec is empty. Turning the native Codex account off must not hide them from the panel, because
     # they launch through Pi, whose own account is ready.
     settings(tmp_path, monkeypatch)
-    def discover(data):
+    def discover(data, **_):
         data['_discovery'] = {'accounts': {
             'codex': {'family': 'codex', 'provider': 'codex', 'status': 'disabled'},
             'pi': {'family': 'pi', 'provider': 'pi', 'status': 'ready', 'quota_account': 'codex'}}}
@@ -160,7 +160,7 @@ def test_harness_suspension_keeps_model_memory_and_other_harness(tmp_path, monke
     assert 'bundles' not in json.loads(target.read_text()).get('accounts', {}).get('codex', {})
 
 
-def discover_pi_on_second_login(data):
+def discover_pi_on_second_login(data, **_):
     data['accounts']['pi'] = {'bundles': {}}
     data['accounts']['codex-2'] = {'bundles': {}}
     data['accounts']['pi-google-ai-ultra'] = {'bundles': {'google': {'provider': 'pi', 'model': 'gemini-4-neon'}}}
@@ -242,7 +242,7 @@ def test_account_policy_toggle_does_not_set_unverified_account_ready(tmp_path, m
 def test_only_discovered_ready_execution_profiles_with_bundles_are_shown(tmp_path, monkeypatch):
     target = settings(tmp_path, monkeypatch)
     status = {'second': 'disabled'}
-    def discover(data):
+    def discover(data, **_):
         data['accounts']['codex-work'] = {'verified': False, 'bundles': {}}
         data['accounts']['codex']['bundles']['second_high'] = {'model': 'gpt-6.1-sol', 'provider': 'codex-work'}
         data['_discovery'] = {'accounts': {'codex': {'family': 'codex', 'status': 'ready'},
@@ -276,7 +276,7 @@ def test_discovered_model_checkbox_matches_routing_and_writes_only_the_boolean(t
     inventory = {'accounts': {'codex': {'family': 'codex', 'status': 'ready',
                                         'models': ['gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-9-new']}}}
     monkeypatch.setattr(provider_inventory, 'apply',
-                        lambda data: provider_inventory._apply_auto_bundles(data, inventory, False))
+                        lambda data, **_: provider_inventory._apply_auto_bundles(data, inventory, False))
 
     def states():
         rows = router_data.harness_model_rows()
@@ -312,7 +312,7 @@ def test_family_shaped_discovered_model_keeps_its_own_checkbox(tmp_path, monkeyp
     reference.write_text(json.dumps(doc), encoding='utf-8')
     inventory = {'accounts': {'codex': {'family': 'codex', 'status': 'ready', 'models': ['gpt-6-nova']}}}
     monkeypatch.setattr(provider_inventory, 'apply',
-                        lambda data: provider_inventory._apply_auto_bundles(data, inventory, False))
+                        lambda data, **_: provider_inventory._apply_auto_bundles(data, inventory, False))
 
     def groups():
         rows = router_data.harness_model_rows()
