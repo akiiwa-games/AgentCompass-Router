@@ -111,7 +111,7 @@ def rank(task, usage, policy, accounts, capabilities, now, unavailable=(), overr
                  'metered_ok': True, 'metered_fallback': False, 'disable_fast': False, 'force_fast': False,
                  '_economy_pool': True}
     pool = [c for c in (candidate_eval.evaluate_bundle(b, pool_task, ctx) for b in pool_bundles.values()) if not c['excluded']]
-    quota_windows = quota_economy.apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=pool)
+    quota_windows = quota_economy.apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=pool, host_policy=ctx['host_policy'])
     # Net score N = fit + continuity (both in panel standard deviations) + a temporary boost - the economy's cost (already
     # in score units). No normalization over the candidate set.
     weights = dict(five['weights'])

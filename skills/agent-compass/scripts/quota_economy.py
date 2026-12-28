@@ -1,6 +1,7 @@
 """Quota economy: task-adjusted pressure on the same demand step as continuity."""
 
 import math
+import statistics
 
 import axis_scores
 import fast_modes
@@ -117,58 +118,151 @@ def health_factor(time_left, room):
     return (time_left / (time_left + room)) ** 2 if room > 0 else 1.0
 
 
+def hill1_integral(a_start, t_eff, du, spend_seg, spend_total):
+    """Average pressure over a uniform physical draw, including saturated overshoot."""
+    if spend_total <= 0.0:
+        return 0.0
+    if a_start <= 0.0:
+        return 1.0
+    if spend_seg <= 0.0 or du <= 1e-12:
+        return health_factor(t_eff, a_start)
+    if t_eff <= 0.0:
+        return 0.0
+    if du > a_start:
+        return (a_start * t_eff / (a_start + t_eff) + du - a_start) / du
+    return t_eff * t_eff / ((a_start + t_eff) * (max(0.0, a_start - du) + t_eff))
+
+
+def p_unified_point(x, e_eff, s):
+    if x >= 1.0:
+        return 1.0
+    if x <= e_eff or s <= 0.0:
+        return 0.0
+    num = (x - e_eff) * s
+    den = (1.0 - x) + num
+    return 1.0 if den <= 0.0 else (num / den) ** 2
+
+
+def p_unified_integral(u0, du, e_eff, s, spend_seg, spend_total):
+    if spend_total <= 0.0:
+        return 0.0
+    if u0 >= 1.0:
+        return 1.0
+    if spend_seg <= 0.0 or du <= 1e-12:
+        return p_unified_point(u0, e_eff, s)
+    u1 = u0 + du
+    over = max(0.0, u1 - 1.0)
+    a, b = max(u0, e_eff), min(u1, 1.0)
+    active = 0.0
+    if b > a and s > 0.0 and e_eff < 1.0:
+        t = 1.0 - e_eff
+        ya, yb = (a - e_eff) / t, (b - e_eff) / t
+        d = s - 1.0
+        if max(1.0, s, abs(d)) * (yb - ya) < 1e-3:
+            # Four-point Gauss-Legendre on the active interval.
+            mid, half = (a + b) / 2, (b - a) / 2
+            active = half * math.fsum(
+                w * (p_unified_point(mid - half * x, e_eff, s)
+                     + p_unified_point(mid + half * x, e_eff, s))
+                for x, w in ((0.3399810435848563, 0.6521451548625461),
+                             (0.8611363115940526, 0.3478548451374538)))
+        elif abs(d) < 1e-2:
+            active = t * s * s * math.fsum(
+                (-1)**k * (k + 1) * d**k * (yb**(k + 3) - ya**(k + 3)) / (k + 3)
+                for k in range(20))
+        else:
+            za, zb = 1.0 + d * ya, 1.0 + d * yb
+            active = t * (s * s / d**3) * ((zb - za) - 2 * math.log(zb / za) - (1 / zb - 1 / za))
+    return max(0.0, min(1.0, (active + over) / du))
+
+
 def five_axis_pace_cost(rec, spend_usd, task_hours, step_sd, *, reference_spend, start_offset_hours=0.0,
-                        share=1.0):
-    """Scale each segment's clock by sqrt(S/S0) before computing pressure (d-798d68faa6).
-    Only the physical draw uses `share`. The unscaled clock still drives health and pace diagnostics."""
+                        share=1.0, burst_short=False):
+    """M2_fixed: integrate each cycle's actual draw; paired short windows use P_burst_0."""
     if reference_spend <= 0:
         raise ValueError('Quota pricing requires a positive reference spend.')
     spend = max(0.0, spend_usd)
     draw = spend * share
     hours = max(0.0, task_hours)
-    period = rec['period_hours']
-    used = min(1.0, rec['used_usd'] / rec['capacity_usd'])
+    period, cap = rec['period_hours'], rec['capacity_usd']
+    used = min(1.0, max(0.0, rec['used_usd'] / cap))
     delay = 0.0 if rec['unstarted'] else max(0.0, start_offset_hours)
-    # Non-resetting balances have no expiry discount. A rolling seat consumes one count instantly.
     left = min(period, max(0.0, rec['reset_hours'] - delay)) if period else None
     time_left = left / period if period else 1.0
     room = 1 - used
-    first = 1.0
     slack = 1 - time_left - used
-    before = draw
+    first = 1.0
     if period and hours > left:
-        # Uniform burn splits S and S0 in the same proportion; every later segment starts fresh.
         first = left / hours
-        before = draw * first
-        tail = (hours - left) % period or period
-        end_used = draw * (tail / hours) / rec['capacity_usd']
-        end_elapsed = tail / period
+        segments = [(first, time_left, room, draw * first, used)]
+        n_full = int((hours - left) // period)
+        tail = (hours - left) - n_full * period
+        if n_full:
+            segments.append((n_full * period / hours, 1.0, 1.0, draw * period / hours, 0.0))
+        if tail > 1e-12:
+            segments.append((tail / hours, 1.0, 1.0, draw * tail / hours, 0.0))
+        last = tail if tail > 1e-12 else period
+        end_used, end_elapsed = draw * last / hours / cap, last / period
     else:
-        end_used = used + draw / rec['capacity_usd']
+        segments = [(1.0, time_left, room, draw, used)]
+        end_used = used + draw / cap
         end_elapsed = 1 - time_left + hours / period if period else 0.0
-
-    def pressure(scale):
-        return (first * health_factor(time_left * scale, room)
-                + (1 - first) * health_factor(scale, 1.0))
-
     ratio = spend / reference_spend
-    effective = pressure(math.sqrt(ratio)) if spend else 0.0
+    scale = math.sqrt(ratio)
+    effective = health = slope = 0.0
+    for w, t, a, seg, u in segments:
+        if not w:
+            continue
+        if burst_short:
+            effective += w * p_unified_integral(u, seg / cap, 0.0, t, seg, spend)
+            health += w * p_unified_point(u, 0.0, t)
+        else:
+            effective += w * hill1_integral(a, t * scale, seg / cap, seg, spend)
+            health += w * health_factor(t, a)
+            if a > 0:
+                slope += w * (t / a) ** 2
     cost = step_sd * effective
     if spend:
         price = cost / spend
-    elif first and not room:
-        price = None  # no room to quote, even for the overview's zero-demand probe
+    elif first > 0 and room <= 0:
+        price = None
     else:
-        # Limit of Q/S at zero draw, averaged over the same current and fresh segments.
-        slope = (time_left / room) ** 2 if room else 0.0
-        price = step_sd * (first * slope + (1 - first)) / reference_spend
+        price = step_sd * (health if burst_short else slope) / reference_spend
     return {
-        'health_factor': pressure(1.0), 'spend_ratio': ratio, 'effective_pressure': effective,
+        'health_factor': health, 'spend_ratio': ratio, 'effective_pressure': effective,
         'cost': cost, 'quota_price': price,
         'pace_slack': slack, 'over_start': max(0.0, -slack),
         'over_end': max(0.0, min(1.0, end_used) - end_elapsed),
-        'spend_before': before, 'spend_after': draw - before,
+        'spend_before': draw * first, 'spend_after': draw * (1 - first),
     }
+
+
+def catalog_reference_rates(accounts, hp=None):
+    """One static, deterministically selected rate per canonical model and quota window."""
+    import account_fleet
+    import host_policy
+    allowed, catalog = {}, {}
+    for _, bundle in sorted(account_fleet.bundles(accounts).items()):
+        acct, raw = bundle['account'], bundle['model']
+        spec = quota_pools.serving_spec(acct, accounts)
+        qsrc = provider_inventory.quota_source(acct, accounts)
+        info = account_fleet.model_spec(accounts, raw)
+        usd = model_usd_per_hour(raw, info)
+        dur, _ = duration_at(info, 'high')
+        if dur is None:
+            dur, _ = duration_at(info, None)
+        if usd <= 0 or not dur or dur <= 0:
+            continue
+        canonical = account_fleet.canonical(raw, accounts)
+        for wid in quota_pools.bundle_pools(bundle, accounts):
+            rate = usd * dur * window_weight(spec, wid, weight_model(spec, raw, accounts))
+            key = (qsrc, wid)
+            catalog.setdefault(key, {}).setdefault(canonical, rate)
+            if (not bundle.get('disabled') and not bundle.get('discovery_unavailable')
+                    and spec.get('verified', True) and acct in accounts['accounts']
+                    and (hp is None or host_policy.account_allowed(hp, acct))):
+                allowed.setdefault(key, {}).setdefault(canonical, rate)
+    return {key: statistics.median(allowed.get(key, votes).values()) for key, votes in catalog.items()}
 
 
 # The 63 non-zero mixes of the three thinking categories (used by `route_simulation.py` grid sweeps; not used in pricing).
@@ -181,9 +275,11 @@ FIVE_AXIS_DEMAND_GRID = tuple(
 class FiveAxisEconomy:
     """A window's own health and the cost of one standard task, independent of the competing routes."""
 
-    def __init__(self, pool, accounts, policy, task, extra=()):
+    def __init__(self, pool, accounts, policy, task, extra=(), *, host_policy=None):
         self.step_sd = task['five_axis_continuity']
-        self.reference_spend = task['hours'] * accounts['_five_axis']['anchor_usd_per_hour']
+        self.base_hours = max(1e-6, float(task['hours'] or 0.0))
+        self.anchor_rate = accounts['_five_axis']['anchor_usd_per_hour']
+        self.ref_rates = catalog_reference_rates(accounts, host_policy)
         self.entries = []
         self.points = {}
         for c in [*pool, *extra]:
@@ -222,11 +318,11 @@ class FiveAxisEconomy:
         shares = {id(m): share for m, share in quota_pools.shares(st, 100.0 * spend / cap)}
         return [(m, five_axis_window_recovery(m, cap), shares.get(id(m), 0.0)) for m in serving]
 
-    def price_window(self, wid, recs, spend, hours, offset=0.0):
+    def price_window(self, wkey, recs, spend, hours, offset=0.0, *, burst_short=False):
         """Average each member's task-adjusted pressure, not the clocks or physical draw shares."""
-        reference = 1.0 if wid == 'cadence' else self.reference_spend
+        reference = 1.0 if wkey[1] == 'cadence' else self.base_hours * self.ref_rates.get(wkey, self.anchor_rate)
         terms = [five_axis_pace_cost(rec, spend, hours, self.step_sd, reference_spend=reference,
-                                     start_offset_hours=max(offset, m.get('start_offset_hours', 0.0)), share=share)
+                                     start_offset_hours=max(offset, m.get('start_offset_hours', 0.0)), share=share, burst_short=burst_short)
                  for m, rec, share in recs]
 
         def mean(key):
@@ -256,7 +352,9 @@ class FiveAxisEconomy:
                 continue
             best = max((p['fit'] for p in self.points[wkey] if p['window_spend'][wkey[1]] > 0), default=0.0)
             # Window-level quote at zero draw, before any candidate's duration or reset split.
-            quote, raw = self.price_window(wkey[1], recs, 0.0, 0.0)
+            burst = bool(st.get('short')) and all(
+                any(not pair[0].get('short') for pair in p['states'].values()) for p in self.points[wkey])
+            quote, raw = self.price_window(wkey, recs, 0.0, 0.0, burst_short=burst)
             terms = [{'need_probability': t['over_start'], 'quota_price': t['quota_price'],
                       'health_factor': t['health_factor']} for t in raw]
             agg = pool_record(st, cap, recs)
@@ -325,10 +423,10 @@ def five_axis_make_fast(c, fast_cand, reason):
                           f"output speed: the vendor's upper bound, applied to the whole duration)")
 
 
-def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=None):
+def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=None, *, host_policy=None):
     """Charge the largest window cost once. Fast variants are priced separately at their real burn;
     a forced fast replaces the base. Return the per-window quotes for the quota-line view."""
-    econ = FiveAxisEconomy(eligible if pool is None else pool, accounts, policy, task)
+    econ = FiveAxisEconomy(eligible if pool is None else pool, accounts, policy, task, host_policy=host_policy)
     base_hours = max(1e-6, float(task['hours'] or 0.0))
 
     def eval_windows(c, w_states, own_qsrc, base_spend, base_chain_usd, econ_h):
@@ -366,7 +464,8 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
                 **({k: st[k] for k in ('natural_reset_hours', 'expected_reset_at') if k in st}),
             }
             if spend > 0:
-                terms, gots = econ.price_window(wid, recs, spend, econ_h, st.get('start_offset_hours', 0.0))
+                burst = bool(st.get('short')) and any(not other[1].get('short') for other in w_states.values())
+                terms, gots = econ.price_window((own_qsrc, wid), recs, spend, econ_h, st.get('start_offset_hours', 0.0), burst_short=burst)
                 row.update(priced=True, **terms)
                 if st.get('members'):
                     row['members'] = [member_view(m, m_rec, {'quota_price': g['quota_price'], 'need_start': g['over_start'],

@@ -1859,7 +1859,7 @@ def can_launch_via_paseo(provider):
 
 def account_home(provider):
     """The home discovery resolved for an extra Claude/Codex account, else the conventional ~/.<provider>."""
-    row = (provider_inventory.current().get('accounts') or {}).get(provider) or {}
+    row = (provider_inventory.current(read_only=True).get('accounts') or {}).get(provider) or {}
     return str(row.get('home') or Path.home() / f'.{provider}')
 
 
@@ -2629,7 +2629,7 @@ def _run(args, judge):
                               or registry.fallback_expired(r, now))]
         pending_rows = [r for r in registry.pending() if r.get('parent_id') == parent]
         if pending_rows or stopped_roots:
-            launchers = (provider_inventory.current().get('launchers') or {})
+            launchers = (provider_inventory.current(read_only=True).get('launchers') or {})
             can_reconcile = any(
                 (r.get('task_id') == task['task_id'])
                 or (launchers.get((r.get('bundle') or {}).get('provider')) or {}).get('status') != 'disabled'

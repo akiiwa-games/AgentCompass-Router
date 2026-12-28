@@ -216,14 +216,14 @@ def _cached_accounts() -> dict:
     fp = _accounts_fingerprint()
     if fp is None:
         public_data.retake()
-        return public_data.with_fallback(account_fleet.load_accounts)
+        return public_data.with_fallback(account_fleet.load_accounts, read_only=True)
     now = time.monotonic()
     with _ACCOUNTS_CACHE_LOCK:
         cached = _ACCOUNTS_CACHE
         if cached is not None and cached[0] == fp and now - cached[1] < 2.0:
             return cached[2]
     public_data.retake()  # the tray's defined point: it moves to a newer reference set only here, as a whole
-    accounts = public_data.with_fallback(account_fleet.load_accounts)
+    accounts = public_data.with_fallback(account_fleet.load_accounts, read_only=True)
     fp_after = _accounts_fingerprint() or fp
     with _ACCOUNTS_CACHE_LOCK:
         _ACCOUNTS_CACHE = (fp_after, time.monotonic(), accounts)
@@ -384,7 +384,7 @@ def plan_task(task: dict) -> dict:
         accounts=accounts,
     ) and router.dot_unreachable():
         unavailable.append("dot_text")
-    result = allocator.plan(task, usage, now, unavailable, records)
+    result = allocator.plan(task, usage, now, unavailable, records, accounts=accounts)
     import ledger_snapshot
     # Keep the original task title/profile available to the visual replay; the quota page reads the same block a ledger
     # snapshot records.
@@ -558,7 +558,7 @@ def dna_series(models: dict, first: str, second: str | None) -> tuple[list[dict]
 
 
 def live_economy_windows() -> list[dict]:
-    """Current live priced long-window economy numbers (`FiveAxisEconomy.report()` at 1h), read-only."""
+    """Current live priced window economy numbers (`FiveAxisEconomy.report()` at 1h), read-only."""
     try:
         allocator, _ = modules()
         import decision_ledger
@@ -595,7 +595,7 @@ def live_economy_windows() -> list[dict]:
                 "axis_demand": {"creativity": 0, "coding": 0, "aesthetics": 0, "tool_operation": 0},
             },
         }
-        result = allocator.plan(probe, usage, now, records=records)
+        result = allocator.plan(probe, usage, now, records=records, accounts=_cached_accounts())
         windows = (((result.get("decision") or {}).get("system") or {}).get("quota_windows"))
         return [w for w in windows if isinstance(w, dict)] if isinstance(windows, list) else []
     except Exception:
@@ -871,7 +871,7 @@ def account_cards() -> list[dict]:
                 accounts = overlaid
         except Exception:
             pass
-    inventory = accounts.get("_discovery") if isinstance(accounts.get("_discovery"), dict) else provider_inventory.current()
+    inventory = accounts.get("_discovery") if isinstance(accounts.get("_discovery"), dict) else provider_inventory.current(read_only=True)
     sources = provider_inventory.quota_sources(accounts)
     if getattr(usage_reading.usage_snapshot, "__module__", "") == "usage_reading" and not hasattr(usage_reading.usage_snapshot, "_mock_name"):
         usage = usage_reading.usage_snapshot(None, None, now, quota_sources=sources, inventory=inventory)
@@ -908,7 +908,7 @@ def account_cards() -> list[dict]:
             and not (acc_table.get(n) or {}).get("bundles")
         )
     ]
-    reservations = pool_reservations(accounts=accounts, now=now)
+    reservations = pool_reservations(accounts=accounts, now=now, usage=usage)
     retry_holds = provider_retry_holds()
     live_doc = live_model_state(accounts)
     try:
@@ -1108,11 +1108,12 @@ def account_cards() -> list[dict]:
 
 
 def pool_reservations(db: Path | None = None, accounts: dict | None = None,
-                      now: datetime | None = None) -> dict[tuple[str, str], dict]:
-    """Read-only in-flight quota reservations per (account, window_id) from active dispatch leases."""
+                      now: datetime | None = None, usage: dict | None = None) -> dict[tuple[str, str], dict]:
+    """Read-only current-cycle in-flight reservations from the same split as allocation."""
     modules()
     import quota_economy
     import quota_pools
+    import usage_reading
     now = now or now_utc()
     accounts = accounts or _cached_accounts()
     scoring = accounts.get("scoring") or {}
@@ -1140,13 +1141,14 @@ def pool_reservations(db: Path | None = None, accounts: dict | None = None,
             "choice": bundle.get("bundle_id") or bundle.get("id"),
             "bundle": bundle,
             "expected_usd": r.get("expected_usd"),
+            "expected_hours": r.get("expected_hours"),
             "agent_id": r.get("agent_id"),
             "title": (r.get("request") or {}).get("title") or r.get("task_id") or "",
         })
     result: dict[tuple[str, str], dict] = {}
     if not records:
         return result
-    bundle_pools_fn = getattr(quota_pools, "bundle_pools", None)
+    usage = usage if usage is not None else usage_reading.usage_snapshot(None, None, now)
     for account, spec in acc_table.items():
         if not isinstance(spec, dict):
             continue
@@ -1159,24 +1161,19 @@ def pool_reservations(db: Path | None = None, accounts: dict | None = None,
                 continue
             pool_workers = []
             total_usd = 0.0
+            usage_row = (usage.get("accounts") or {}).get(account) or {}
+            observed = next((w for w in quota_pools.turn_windows(spec, usage_row.get("windows", []))
+                             if quota_pools.canonical_window_id(spec, w.get("id")) == c_wid), None)
+            observed = quota_pools.cycle_observation(wspec, observed, usage_row, now, read_failed_ok=True)
+            account_stale = usage_row.get("status") == "stale" or usage_row.get("stale") is True
+            state = quota_pools.window_state(c_wid, wspec, observed, spec, now, scoring.get("short_window_hours", 24),
+                                             account_stale=account_stale)
+            by_dispatch = {}
+            quota_pools.inflight_reservations(account, spec, c_wid, wspec, state, cap_usd, records,
+                                              accounts, scoring, now, dispatch_reserves=by_dispatch)
             for rec in records:
                 bundle = rec["bundle"]
-                if ('grok' if bundle.get('account') == 'grok-bot' else bundle.get('account')) != ('grok' if account == 'grok-bot' else account):
-                    continue
-                usd = 0.0
-                if callable(bundle_pools_fn):
-                    try:
-                        pools = bundle_pools_fn(dict(bundle, account=account), accounts)
-                    except Exception:
-                        usd = quota_pools.inflight_reserved_usd(
-                            account, spec, c_wid, wspec, {}, cap_usd, [rec], accounts, scoring, now)
-                    else:
-                        amt = rec.get("expected_usd")
-                        if (wid in pools or c_wid in pools) and isinstance(amt, (int, float)) and not isinstance(amt, bool) and amt > 0:
-                            usd = float(amt)
-                else:
-                    usd = quota_pools.inflight_reserved_usd(
-                        account, spec, c_wid, wspec, {}, cap_usd, [rec], accounts, scoring, now)
+                usd = by_dispatch.get(rec["dispatch_id"], {}).get(0, 0.0)
                 if usd > 0:
                     total_usd += usd
                     pct = round(100.0 * usd / cap_usd, 2)
@@ -1477,7 +1474,7 @@ def menu_additions() -> list[dict]:
     does not show yet, as {account, model, text} in fleet order. Each is a model `change_priority_menu` accepts."""
     modules()
     import account_fleet
-    accounts = account_fleet.load_accounts()
+    accounts = account_fleet.load_accounts(read_only=True)
     shown = {(t["account"], t["model"]) for t in router_priority.targets(accounts)}
     return [{"account": t["account"], "model": t["model"],
              "text": f"{account_label(t['account'])} / {router_priority.model_label(t['model'], accounts, t['account'])}"}

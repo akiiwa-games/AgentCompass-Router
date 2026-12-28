@@ -1693,3 +1693,20 @@ class PlanTemplateTests(unittest.TestCase):
         ):
             with self.subTest(bundle=bundle):
                 self.assertEqual(inventory.bundle_family(bundle, accounts), expected)
+
+
+def test_read_only_inventory_does_not_publish():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {'ROUTER_STATE_DIR': d}), \
+            patch.object(inventory, 'discover', return_value={'schema': 'test', 'accounts': {}, 'launchers': {}}), \
+            patch.object(inventory, 'environment_rewrites_accounts', return_value=False):
+        target = Path(d) / 'provider-inventory.json'
+        inventory.current(read_only=True)
+        assert not target.exists()
+        account_fleet.load_accounts(read_only=True)
+        assert not target.exists()
+        target.write_text('old', encoding='utf-8')
+        inventory.current(read_only=True)
+        assert target.read_text(encoding='utf-8') == 'old'
+        inventory.current(read_only=False)
+        assert json.loads(target.read_text(encoding='utf-8'))['schema'] == 'test'

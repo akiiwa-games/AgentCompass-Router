@@ -924,7 +924,7 @@ def clear_latches(account):
     True when either held. Each also ends by itself at its own time."""
     import quota_exhaustion
     import provider_inventory
-    key = quota_exhaustion.subscription(account, provider_inventory.current()['accounts']) or account
+    key = quota_exhaustion.subscription(account, provider_inventory.current(read_only=True)['accounts']) or account
     quota = quota_exhaustion.ends(key) is not None and quota_exhaustion.clear(key)
     plan = account_state.clear_latch(account)
     return bool(quota or plan)

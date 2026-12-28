@@ -103,7 +103,7 @@ def load_accounts(path=None, document=None, *, read_only=False):
             if isinstance(user_doc.get('priority_targets'), list):
                 # The user's own quick-priority menu (the tray's menu editor writes it) replaces the shipped one whole.
                 accounts['priority_targets'] = user_doc['priority_targets']
-        provider_inventory.apply(accounts)
+        provider_inventory.apply(accounts, read_only=read_only)
         if user_doc is not None:
             accounts_override.apply(accounts, user_doc)
             harnesses = accounts_override.HarnessPreferences(user_doc, accounts)

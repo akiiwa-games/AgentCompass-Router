@@ -2,6 +2,7 @@
 
 
 from datetime import datetime
+import math
 
 import cwd_policy
 import fast_modes
@@ -111,7 +112,7 @@ def binding_wait(available_at, waiting_on, hours, window, waits):
 
 
 def renewal_capacity_refusal(wid, wspec, state, spec, policy, now, unit, context_burn, econ_hours, econ_chain_hours,
-                             coupling, work_hours=None):
+                             coupling, work_hours=None, start_offset_hours=0.0):
     """Why `wid`'s full renewed capacity cannot cover `work_hours` (default: the full post-reset task/chain demand)
     plus the window's safety margin, as `{'text', 'need_pct', 'full', 'margin_pct'}`, or None when it fits (or when
     `work_hours <= 0` enters no renewed period)."""
@@ -134,6 +135,50 @@ def renewal_capacity_refusal(wid, wspec, state, spec, policy, now, unit, context
         margin_pct = policy['safety_margin_pct']
         text = (f'{wid} full capacity ({full:.0f}%) is short of the ~{need_pct:.1f}% '
                 f'the work needs per period plus {margin_pct}% margin')
+    # Price/gate each future cycle's actual segment against commitments already held there.
+    future = state.get('future_reserved_pct') or {}
+    if future and w_len and math.isfinite(float(w_len)):
+        period = float(w_len)
+        # A pooled total is not enough if the gateway's modeled split assigns a draw
+        # to one member whose own renewed cycle is already committed. Use that member's
+        # reset, not the next aggregate reset. The aggregate margin rule below stays unchanged.
+        if state.get('members') and work_hours is not None:
+            req = econ_hours if state.get('short') or coupling != 'high' else econ_chain_hours
+            draw = req * unit * context_burn
+            start = start_offset_hours
+            for member, share in quota_pools.shares(state, draw):
+                if share <= 0:
+                    continue
+                first_reset = (start + period if member.get('unstarted')
+                               else member.get('natural_reset_hours', member['reset_hours']))
+                for cycle, reserved in (member.get('future_reserved_pct') or {}).items():
+                    lo = first_reset + (cycle - 1) * period
+                    overlap = max(0.0, min(start + req, lo + period) - max(start, lo))
+                    if not overlap:
+                        continue
+                    need = overlap * unit * context_burn * share
+                    available = max(0.0, member.get('full', 100.0) - reserved)
+                    if need > available:
+                        return {'text': f'{wid} member renewed capacity ({available:.1f}% after in-flight commitments) '
+                                        f'is short of the ~{need:.1f}% modeled draw',
+                                'need_pct': need, 'full': available, 'margin_pct': 0.0}
+        reset = state.get('natural_reset_hours', state['reset_hours'])
+        offset = max(0.0, start_offset_hours - reset)
+        first_cycle = 1 + int(offset // period)
+        start_in_cycle = offset % period
+        remaining = hours_needed
+        for cycle in range(first_cycle, first_cycle + math.ceil((remaining + start_in_cycle) / period)):
+            segment = min(remaining, period - start_in_cycle)
+            if segment <= 0:
+                break
+            segment_need = segment * unit * context_burn
+            available = max(0.0, full - future.get(cycle, 0.0))
+            if available - segment_need < margin_pct:
+                return {'text': f'{wid} renewed capacity ({available:.1f}% after in-flight commitments) '
+                                f'is short of the ~{segment_need:.1f}% the work needs plus {margin_pct}% margin',
+                        'need_pct': segment_need, 'full': available, 'margin_pct': margin_pct}
+            remaining -= segment
+            start_in_cycle = 0.0
     if full - need_pct >= margin_pct:
         return None
     return {'text': text, 'need_pct': need_pct, 'full': full, 'margin_pct': margin_pct}
@@ -646,10 +691,10 @@ def evaluate_bundle(bundle, task, ctx):
     extra_credits_warning = None
     full_short = {}     # window -> the rule's estimate, refused or launched past (structured, for readers and tests)
     if not spec.get('unmetered'):
-        def exclude_if_renewal_short(wid_k, wspec_k, st_k, unit_k, work_hours=None):
+        def exclude_if_renewal_short(wid_k, wspec_k, st_k, unit_k, work_hours=None, start_offset_hours=0.0):
             refusal = renewal_capacity_refusal(
                 wid_k, wspec_k, st_k, spec, policy, now, unit_k, context_burn, econ_hours, econ_chain_hours,
-                task['coupling'], work_hours=work_hours,
+                task['coupling'], work_hours=work_hours, start_offset_hours=start_offset_hours,
             )
             if refusal is None:
                 return False
@@ -1019,7 +1064,7 @@ def evaluate_bundle(bundle, task, ctx):
                 if renewed_other is None:
                     exclude_subscription_expiry()
                     continue
-                if exclude_if_renewal_short(wid, wspec, st, unit):
+                if exclude_if_renewal_short(wid, wspec, st, unit, start_offset_hours=available_at):
                     continue
                 if st.get('short'):
                     renewed_other['unstarted'] = True
@@ -1033,15 +1078,48 @@ def evaluate_bundle(bundle, task, ctx):
                     h_bef = quota_pools.hours_before(st, lambda s: min(econ_hours, w_l) if s.get('unstarted')
                                                      else min(econ_hours, max(0.0, s['reset_hours'] - available_at)),
                                                      None if unit is None else econ_hours * unit * context_burn)
-                    if exclude_if_renewal_short(wid, wspec, st, unit, work_hours=econ_hours - h_bef):
+                    if exclude_if_renewal_short(wid, wspec, st, unit, work_hours=econ_hours - h_bef,
+                                                 start_offset_hours=available_at):
                         continue
                 elif unit is not None:
                     req_hours = econ_chain_hours if task['coupling'] == 'high' else econ_hours
                     h_bef = quota_pools.hours_before(st, lambda s: min(req_hours, max(0.0, s['reset_hours'] - available_at)),
                                                      req_hours * unit * context_burn)
-                    if exclude_if_renewal_short(wid, wspec, st, unit, work_hours=req_hours - h_bef):
+                    if exclude_if_renewal_short(wid, wspec, st, unit, work_hours=req_hours - h_bef,
+                                                 start_offset_hours=available_at):
                         continue
                 five_window_states[wid] = (wspec, {**st, 'start_offset_hours': available_at}, cap_usd_w, unit)
+        # Re-anchoring can move work onto a cycle with another live reservation. Check the
+        # actual availability at that start, not the allowance's nominal full capacity.
+        for wid, (wspec, st, _, unit) in five_window_states.items():
+            if wid == 'cadence' or unit is None or st.get('deferred_hours') is None:
+                continue
+            req = econ_hours if st['short'] or task['coupling'] != 'high' else econ_chain_hours
+            period = wspec.get('hours')
+            if period is None:
+                continue
+            if st['short']:
+                before = quota_pools.hours_before(
+                    st, lambda s: min(req, float(period)) if s.get('unstarted')
+                    else min(req, float(period), max(0.0, s['reset_hours'] - available_at)),
+                    req * unit * context_burn)
+            else:
+                before = quota_pools.hours_before(
+                    st, lambda s: min(req, float(period), max(0.0, s['reset_hours'] - available_at)),
+                    req * unit * context_burn)
+            need = before * unit * context_burn
+            margin = quota_pools.short_window_limits(spec, wid, policy, now)[2] if st['short'] else policy['safety_margin_pct']
+            if st['remaining'] - need < margin:
+                refusal = {'text': f'{wid} renewed availability after in-flight reservations cannot hold the work',
+                           'need_pct': need, 'full': st['remaining'], 'margin_pct': margin}
+                full_short.setdefault(wid, refusal)
+                if override_named:
+                    past_full.setdefault(wid, refusal)
+                else:
+                    (short_exclude if st['short'] else task_exclude)(refusal['text'])
+            else:
+                exclude_if_renewal_short(wid, wspec, st, unit, work_hours=req - before,
+                                         start_offset_hours=available_at)
     if full_short:
         result['full_capacity_short'] = full_short
     if past_full:
@@ -1094,7 +1172,10 @@ def evaluate_bundle(bundle, task, ctx):
                     if st['remaining'] <= fl_pct and not (named_fast and extra_credits_ok):
                         fast_ok = False
                         break
-                    if st['remaining'] - f_step < mg_pct or full - f_per < mg_pct:
+                    future_refusal = renewal_capacity_refusal(wid, wspec, st, spec, policy, now,
+                                                               f_unit, 1.0, f_econ_h, f_chain_h, task['coupling'],
+                                                               work_hours=f_econ_h - h_bef)
+                    if st['remaining'] - f_step < mg_pct or future_refusal:
                         if not named_fast:
                             fast_ok = False
                             break
@@ -1115,7 +1196,8 @@ def evaluate_bundle(bundle, task, ctx):
                         fast_short[wid] = {'need': f_need, 'against': f"the {st['remaining']:.0f}% left", 'margin': margin}
                     elif w_len is not None and req_h > h_bef:
                         f_rem = min(req_h - h_bef, float(w_len)) * f_unit
-                        if full - f_rem < margin:
+                        if renewal_capacity_refusal(wid, wspec, st, spec, policy, now, f_unit, 1.0,
+                                                    f_econ_h, f_chain_h, task['coupling'], work_hours=req_h - h_bef):
                             if not named_fast:
                                 fast_ok = False
                                 break

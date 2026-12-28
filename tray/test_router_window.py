@@ -1272,10 +1272,15 @@ class WindowHelperTests(unittest.TestCase):
             conn.commit()
             conn.close()
             # The repo definition, not this host's accounts: other hosts may lack a claude account.
-            res = router_data.pool_reservations(db=db, accounts=account_fleet.load_accounts(account_fleet.reference_fleet_path()))
+            import axis_scores
+            overlaid = axis_scores.five_axis_overlay(account_fleet.load_accounts(account_fleet.reference_fleet_path()))
+            res = router_data.pool_reservations(db=db, accounts=overlaid, usage={})
             self.assertIn(("claude", "seven_day"), res)
             self.assertGreater(res[("claude", "seven_day")]["pct"], 0.0)
-            self.assertEqual(res[("claude", "seven_day")]["usd"], 20.0)
+            claude_spec = overlaid["accounts"]["claude"]
+            expected_usd = round(20.0 * quota_economy.window_weight(
+                claude_spec, "seven_day", quota_economy.weight_model(claude_spec, "claude-opus-5-5", overlaid)), 2)
+            self.assertEqual(res[("claude", "seven_day")]["usd"], expected_usd)
             self.assertEqual(res[("claude", "seven_day")]["workers"][0]["agent_id"], "a1b2c3d4")
 
         sample_cards = [
@@ -1892,9 +1897,9 @@ class RotationThresholdEndToEndTests(unittest.TestCase):
 
             real_load_accounts = account_fleet.load_accounts
 
-            def custom_load_accounts(path=None):
+            def custom_load_accounts(path=None, *, read_only=False):
                 if path is not None:
-                    return real_load_accounts(path)
+                    return real_load_accounts(path, read_only=read_only)
                 merged = copy.deepcopy(base_accounts)
                 override_doc = json.loads(override_file.read_text(encoding="utf-8"))
                 merged["scoring"].update(override_doc["scoring"])

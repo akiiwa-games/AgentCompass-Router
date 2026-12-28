@@ -40,7 +40,7 @@ def subscription_env(account=None):
                  'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
                  'CLAUDE_CODE_USE_FOUNDRY'):
         env.pop(name, None)
-    discovered = ((provider_inventory.current().get('accounts') or {}).get(account) or {}) if account else {}
+    discovered = ((provider_inventory.current(read_only=True).get('accounts') or {}).get(account) or {}) if account else {}
     if discovered.get('family') == 'claude' and discovered.get('home'):
         cfg = str(discovered['home'])
         env['CLAUDE_CONFIG_DIR'] = cfg

@@ -42,7 +42,7 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setattr(account_fleet, 'REFERENCES', reference)
     monkeypatch.setenv('AGENTCOMPASS_ACCOUNTS_OVERRIDE', str(state / 'accounts-override.json'))
     monkeypatch.setenv('ROUTER_CAPACITY', str(state / 'capacity.json'))
-    monkeypatch.setattr(provider_inventory, 'apply', lambda data: None)
+    monkeypatch.setattr(provider_inventory, 'apply', lambda data, **_: None)
     monkeypatch.setattr(host_policy, 'sync_discovered', lambda data: {})
     monkeypatch.setattr(host_policy, 'load_policy', lambda: None)
     monkeypatch.setattr(host_policy, 'policy_path', lambda: (state / 'host-policy.json', False))
@@ -79,7 +79,7 @@ def test_enabled_unverified_account_explains_exclusion(tmp_path, monkeypatch):
 
 def test_unavailable_account_stays_visible_with_reason(tmp_path, monkeypatch):
     settings(tmp_path, monkeypatch)
-    def discover(data):
+    def discover(data, **_):
         data['_discovery'] = {'accounts': {'codex': {'family': 'codex', 'status': 'auth_failed', 'reason': 'expired login'}}}
     monkeypatch.setattr(provider_inventory, 'apply', discover)
     row = next(row for row in router_data.harness_model_rows() if row['account'] == 'codex')
@@ -97,7 +97,7 @@ def test_account_whose_bundles_all_show_under_another_account_gets_no_empty_row(
                'pi-google-ai-ultra': {'verified': True, 'family': 'pi', 'bundles': {
                    'g_neon': {'model': 'gemini-4-neon', 'provider': 'pi', 'harness': 'pi'}}}}}
     (account_fleet.REFERENCES / 'accounts.json').write_text(json.dumps(doc))
-    def discover(data):
+    def discover(data, **_):
         data['_discovery'] = {'accounts': {
             'pi': {'family': 'pi', 'provider': 'pi', 'status': 'ready'},
             'pi-google-ai-ultra': {'family': 'pi', 'provider': 'pi', 'status': 'ready'}}}
@@ -113,7 +113,7 @@ def test_pi_codex_models_stay_visible_when_the_codex_account_is_off(tmp_path, mo
     # spec is empty. Turning the native Codex account off must not hide them from the panel, because
     # they launch through Pi, whose own account is ready.
     settings(tmp_path, monkeypatch)
-    def discover(data):
+    def discover(data, **_):
         data['_discovery'] = {'accounts': {
             'codex': {'family': 'codex', 'provider': 'codex', 'status': 'disabled'},
             'pi': {'family': 'pi', 'provider': 'pi', 'status': 'ready', 'quota_account': 'codex'}}}
@@ -160,7 +160,7 @@ def test_harness_suspension_keeps_model_memory_and_other_harness(tmp_path, monke
     assert 'bundles' not in json.loads(target.read_text()).get('accounts', {}).get('codex', {})
 
 
-def discover_pi_on_second_login(data):
+def discover_pi_on_second_login(data, **_):
     data['accounts']['pi'] = {'bundles': {}}
     data['accounts']['codex-2'] = {'bundles': {}}
     data['accounts']['pi-google-ai-ultra'] = {'bundles': {'google': {'provider': 'pi', 'model': 'gemini-4-neon'}}}
@@ -242,7 +242,7 @@ def test_account_policy_toggle_does_not_set_unverified_account_ready(tmp_path, m
 def test_only_discovered_ready_execution_profiles_with_bundles_are_shown(tmp_path, monkeypatch):
     target = settings(tmp_path, monkeypatch)
     status = {'second': 'disabled'}
-    def discover(data):
+    def discover(data, **_):
         data['accounts']['codex-work'] = {'verified': False, 'bundles': {}}
         data['accounts']['codex']['bundles']['second_high'] = {'model': 'gpt-6.1-sol', 'provider': 'codex-work'}
         data['_discovery'] = {'accounts': {'codex': {'family': 'codex', 'status': 'ready'},
@@ -276,7 +276,7 @@ def test_discovered_model_checkbox_matches_routing_and_writes_only_the_boolean(t
     inventory = {'accounts': {'codex': {'family': 'codex', 'status': 'ready',
                                         'models': ['gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-9-new']}}}
     monkeypatch.setattr(provider_inventory, 'apply',
-                        lambda data: provider_inventory._apply_auto_bundles(data, inventory, False))
+                        lambda data, **_: provider_inventory._apply_auto_bundles(data, inventory, False))
 
     def states():
         rows = router_data.harness_model_rows()
@@ -312,7 +312,7 @@ def test_family_shaped_discovered_model_keeps_its_own_checkbox(tmp_path, monkeyp
     reference.write_text(json.dumps(doc), encoding='utf-8')
     inventory = {'accounts': {'codex': {'family': 'codex', 'status': 'ready', 'models': ['gpt-6-nova']}}}
     monkeypatch.setattr(provider_inventory, 'apply',
-                        lambda data: provider_inventory._apply_auto_bundles(data, inventory, False))
+                        lambda data, **_: provider_inventory._apply_auto_bundles(data, inventory, False))
 
     def groups():
         rows = router_data.harness_model_rows()
@@ -344,3 +344,90 @@ def test_the_tray_moves_to_a_newer_reference_set_only_when_it_rebuilds_its_accou
     router_data._cached_accounts()      # same fingerprint within the cache time: no retake
     router_data._cached_accounts()      # the state changed: rebuild
     assert calls == ['retake', 'load', 'retake', 'load']
+
+
+def test_pool_reservations_respects_post_reset_cycle_observation(tmp_path, monkeypatch):
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    import axis_scores
+    import quota_economy
+    import quota_pools
+    import usage_reading
+
+    now = datetime(2026, 11, 4, 12, tzinfo=timezone.utc)
+    db = tmp_path / 'dispatch.sqlite3'
+    conn = sqlite3.connect(db)
+    conn.execute('CREATE TABLE dispatches (data TEXT)')
+    conn.execute('INSERT INTO dispatches VALUES (?)', (json.dumps({
+        'dispatch_id': 'd-post-reset',
+        'agent_id': 'a1b2c3d4-9999',
+        'state': 'started',
+        'created_at': now.isoformat(),
+        'lease_until': (now + timedelta(hours=3)).isoformat(),
+        'expected_hours': 2.0,
+        'expected_usd': 20.0,
+        'bundle': {'account': 'claude', 'bundle_id': 'opus55_high', 'model': 'claude-opus-5-5', 'draws': ['five_hour']},
+        'request': {'title': 'post reset check'},
+    }),))
+    conn.commit()
+    conn.close()
+
+    overlaid = axis_scores.five_axis_overlay(account_fleet.load_accounts(account_fleet.reference_fleet_path()))
+    spec = overlaid['accounts']['claude']
+    wspec = spec['windows']['five_hour']
+    cap_usd = quota_economy.capacity_usd(spec, 'five_hour')
+    # Reset passed 4h ago (next whole 5h renewal is 1h ahead).
+    past_reset = (now - timedelta(hours=4)).isoformat()
+    base_win = usage_reading.window_state({'id': 'five_hour', 'used_pct': 80.0, 'resets_at': past_reset}, now)
+    assert base_win['reset_time_passed'] is True
+    rec = {
+        'stage': 'dispatch', 'dispatch_id': 'd-post-reset', 'state': 'started',
+        'at': now.isoformat(), 'lease_until': (now + timedelta(hours=3)).isoformat(),
+        'expected_hours': 2.0, 'expected_usd': 20.0,
+        'bundle': {'account': 'claude', 'bundle_id': 'opus55_high', 'model': 'claude-opus-5-5', 'draws': ['five_hour']},
+    }
+
+    # (a) Valid surface_down_at -> assumed renewal matches allocator's current-cycle reserve (half in cycle 0, half in cycle 1).
+    usage_down = {'accounts': {'claude': {
+        'status': 'stale', 'fetched_at': (now - timedelta(hours=1)).isoformat(),
+        'surface_down_at': now.isoformat(), 'windows': [base_win],
+    }}}
+    obs_down = quota_pools.cycle_observation(wspec, base_win, usage_down['accounts']['claude'], now, read_failed_ok=True)
+    st_down = quota_pools.window_state('five_hour', wspec, obs_down, spec, now, 24, account_stale=True)
+    alloc_down = quota_pools.inflight_reservations('claude', spec, 'five_hour', wspec, st_down, cap_usd,
+                                                   [rec], overlaid, overlaid.get('scoring') or {}, now)
+    got_down = router_data.pool_reservations(db=db, accounts=overlaid, now=now, usage=usage_down)
+    assert ('claude', 'five_hour') in got_down
+    assert got_down[('claude', 'five_hour')]['usd'] == round(alloc_down[0], 2)
+
+    # (b) No surface_down_at -> cycle_observation returns None -> conservative full current-cycle reserve is kept.
+    usage_expired = {'accounts': {'claude': {
+        'status': 'stale', 'fetched_at': (now - timedelta(hours=1)).isoformat(),
+        'windows': [base_win],
+    }}}
+    assert quota_pools.cycle_observation(wspec, base_win, usage_expired['accounts']['claude'], now, read_failed_ok=True) is None
+    st_none = quota_pools.window_state('five_hour', wspec, None, spec, now, 24, account_stale=True)
+    alloc_none = quota_pools.inflight_reservations('claude', spec, 'five_hour', wspec, st_none, cap_usd,
+                                                   [rec], overlaid, overlaid.get('scoring') or {}, now)
+    got_expired = router_data.pool_reservations(db=db, accounts=overlaid, now=now, usage=usage_expired)
+    assert ('claude', 'five_hour') in got_expired
+    assert got_expired[('claude', 'five_hour')]['usd'] == round(alloc_none[0], 2)
+    assert got_expired[('claude', 'five_hour')]['usd'] > got_down[('claude', 'five_hour')]['usd']
+
+
+def test_menu_additions_read_only_does_not_publish_inventory(tmp_path, monkeypatch):
+    state = tmp_path / 'state'
+    state.mkdir()
+    monkeypatch.setenv('ROUTER_STATE_DIR', str(state))
+    monkeypatch.setenv('ROUTER_PROVIDER_HOME', str(tmp_path))
+    monkeypatch.setattr(provider_inventory, 'discover', lambda **_: {'schema_version': 1, 'accounts': {}, 'launchers': {}})
+    monkeypatch.setattr(provider_inventory, 'environment_rewrites_accounts', lambda home, environ=None: False)
+    inventory_path = state / 'provider-inventory.json'
+    assert not inventory_path.exists()
+    router_data.menu_additions()
+    assert not inventory_path.exists()
+
+    sentinel = b'{"schema_version": 1, "sentinel": true}\n'
+    inventory_path.write_bytes(sentinel)
+    router_data.menu_additions()
+    assert inventory_path.read_bytes() == sentinel
