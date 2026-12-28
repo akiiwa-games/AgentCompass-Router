@@ -352,7 +352,8 @@ class FiveAxisEconomy:
                 continue
             best = max((p['fit'] for p in self.points[wkey] if p['window_spend'][wkey[1]] > 0), default=0.0)
             # Window-level quote at zero draw, before any candidate's duration or reset split.
-            burst = bool(st.get('short')) and any(not pair[0].get('short') for pair in e['states'].values())
+            burst = bool(st.get('short')) and all(
+                any(not pair[0].get('short') for pair in p['states'].values()) for p in self.points[wkey])
             quote, raw = self.price_window(wkey, recs, 0.0, 0.0, burst_short=burst)
             terms = [{'need_probability': t['over_start'], 'quota_price': t['quota_price'],
                       'health_factor': t['health_factor']} for t in raw]

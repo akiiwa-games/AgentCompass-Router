@@ -581,3 +581,84 @@ def test_deferred_renewal_availability_respects_override_named():
     assert not named_row.get('excluded')
     assert 'five_hour' in (named_row.get('full_capacity_short') or {})
     assert named_row.get('capacity_warning')
+
+
+def test_pool_inflight_reservation_conserves_current_room_and_saturates():
+    spec = {'windows': {'five_hour': {'hours': 5.0}}, 'capacity_usd': {'five_hour': 14.0}}
+    wspec = spec['windows']['five_hour']
+    accounts = {'accounts': {'acct': spec}}
+    policy = {'small_short_safety_margin_pct': 0, 'safety_margin_pct': 0}
+
+    def pooled_ab():
+        a = quota_pools.window_state(
+            'five_hour', wspec,
+            {'remaining_pct_before_reset': 10.0, 'seconds_until_reset': 3600.0},
+            {'family': 'claude'}, NOW, 24)
+        b = quota_pools.window_state(
+            'five_hour', wspec,
+            {'remaining_pct_before_reset': 100.0, 'seconds_until_reset': 3600.0},
+            {'family': 'claude'}, NOW, 24)
+        return quota_pools.pool_row({'id': 'five_hour', 'hours': 5.0, 'short': True},
+                                    [{**a, 'position': 1}, {**b, 'position': 2}])
+
+    def hold(did, total_pct):
+        return {'stage': 'dispatch', 'dispatch_id': did, 'state': 'started',
+                'at': NOW.isoformat(), 'lease_until': at(3.0), 'expected_hours': 2.0,
+                'expected_usd': 14.0 * total_pct / 100.0,
+                'bundle': {'account': 'acct', 'model': 'x', 'draws': ['five_hour']}}
+
+    # 150% over 2h across a 1h reset: 75% current (A=10, B=65), 75% cycle 1 (A=37.5, B=37.5).
+    got, _, deducted_pct = quota_pools.reserve_inflight(
+        'acct', spec, 'five_hour', wspec, pooled_ab(), [hold('r150', 150.0)], accounts, policy, NOW)
+    assert math.isclose(deducted_pct, 75.0)
+    assert math.isclose(got['remaining'], 35.0)
+    assert math.isclose(got['future_reserved_pct'][1], 75.0)
+    assert math.isclose(got['members'][0]['future_reserved_pct'][1], 37.5)
+    assert math.isclose(got['members'][1]['future_reserved_pct'][1], 37.5)
+
+    # Saturated 260% over 2h across a 1h reset: 130% current > 110% room; clamps to 0 with no leak into cycle 1.
+    sat, _, sat_deducted = quota_pools.reserve_inflight(
+        'acct', spec, 'five_hour', wspec, pooled_ab(), [hold('r260', 260.0)], accounts, policy, NOW)
+    assert math.isclose(sat_deducted, 110.0)
+    assert math.isclose(sat['remaining'], 0.0)
+    assert math.isclose(sat['future_reserved_pct'][1], 130.0)
+    assert math.isclose(sat['members'][0]['future_reserved_pct'][1], 65.0)
+    assert math.isclose(sat['members'][1]['future_reserved_pct'][1], 65.0)
+
+
+def test_pool_inflight_hold_below_floor_blocks_immediate_launch():
+    import allocator
+    import axis_scores
+    import route_simulation as sim
+    import test_fleet_parity
+    from unittest.mock import patch
+
+    acc = copy.deepcopy(sim.fresh_accounts(test_fleet_parity.shipped_template(), test_fleet_parity.snapshot()))
+    same_plan(acc)
+    overlaid = axis_scores.five_axis_overlay(acc)['accounts']['claude-2']
+    five_cap = quota_economy.capacity_usd(overlaid, 'five_hour')
+    bid, bundle = next((k, v) for k, v in acc['accounts']['claude-2']['bundles'].items()
+                       if v.get('model') == 'claude-opus-5-5' and v.get('effort') == 'high')
+    w = quota_economy.window_weight(
+        overlaid, 'five_hour', quota_economy.weight_model(overlaid, bundle['model'], acc))
+    usage = sim.snapshot(sim.synthetic_document(acc, NOW, sim.STATES['ample']), acc, NOW)
+    usage['accounts']['claude-2']['windows'] = [
+        usage_reading.window_state(raw_pool([(20.0, 100.0), (20.0, 100.0)], 'seven_day'), NOW),
+        usage_reading.window_state(raw_pool([(90.0, 1.0), (0.0, 1.0)], 'five_hour'), NOW),
+    ]
+    # 210% over 2h across a 1h reset -> 105% current hold against 110% room -> 5% left (below short-window floor).
+    rec = {'stage': 'dispatch', 'dispatch_id': 'pool-hold', 'state': 'started',
+           'at': NOW.isoformat(), 'lease_until': at(3.0), 'expected_hours': 2.0,
+           'expected_usd': (five_cap * 2.10) / w,
+           'bundle': {'account': 'claude-2', 'model': bundle['model'], 'draws': ['five_hour']}}
+    profile = {**fleet_fixture.PROFILE, 'axis_demand': dict(zip(axis_scores.FIVE_AXES, fleet_fixture.MID)),
+               'expected_hours': 1.0, 'local_only': True}
+    pub = copy.deepcopy(axis_scores.user_scores.load_public())
+    with patch.object(axis_scores.user_scores, 'load_public', return_value=pub):
+        decision = allocator.plan({'objective': 't', 'hours': 1.0, 'profile': profile}, usage, NOW,
+                                  accounts=acc, overrides=[], records=[rec],
+                                  host_policy_config={'allowed_accounts': ['claude-2']}, route={})
+    c2_rows = [c for c in decision['ranking'] if c['bundle']['account'] == 'claude-2']
+    assert c2_rows
+    for row in c2_rows:
+        assert row.get('excluded') or (row.get('available_in_hours') or 0.0) > 0.0, row['id']

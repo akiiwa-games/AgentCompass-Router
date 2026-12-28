@@ -1307,3 +1307,22 @@ def test_gl4_steep_curvature_integral():
     n = 100000
     quadrature = math.fsum(quota_economy.p_unified_point(u0 + du*(i+.5)/n, e, s) for i in range(n))/n
     assert abs(quota_economy.p_unified_integral(u0,du,e,s,1.,1.) - quadrature) < 1e-8
+
+
+def test_report_order_invariant_with_mixed_short_and_paired_points():
+    short_st = {'known': True, 'short': True, 'remaining': 70.0, 'hours': 5.0, 'reset_hours': 5.0}
+    long_st = {'known': True, 'short': False, 'remaining': 60.0, 'hours': 168.0, 'reset_hours': 84.0}
+    standalone = {'qsrc': 'acct', 'states': {'five_hour': (short_st, 14.0)}, 'window_spend': {'five_hour': 1.0}, 'fit': 0.5}
+    paired = {'qsrc': 'acct', 'states': {'five_hour': (short_st, 14.0), 'seven_day': (long_st, 785.0)},
+              'window_spend': {'five_hour': 1.0, 'seven_day': 1.0}, 'fit': 0.5}
+
+    def report_for(points):
+        econ = object.__new__(quota_economy.FiveAxisEconomy)
+        econ.step_sd = 1.0
+        econ.base_hours = 1.0
+        econ.anchor_rate = 40.0
+        econ.ref_rates = {}
+        econ.points = {('acct', 'five_hour'): points}
+        return econ.report()
+
+    assert report_for([standalone, paired]) == report_for([paired, standalone])

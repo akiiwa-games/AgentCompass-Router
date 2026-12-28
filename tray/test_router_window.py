@@ -1897,9 +1897,9 @@ class RotationThresholdEndToEndTests(unittest.TestCase):
 
             real_load_accounts = account_fleet.load_accounts
 
-            def custom_load_accounts(path=None):
+            def custom_load_accounts(path=None, *, read_only=False):
                 if path is not None:
-                    return real_load_accounts(path)
+                    return real_load_accounts(path, read_only=read_only)
                 merged = copy.deepcopy(base_accounts)
                 override_doc = json.loads(override_file.read_text(encoding="utf-8"))
                 merged["scoring"].update(override_doc["scoring"])

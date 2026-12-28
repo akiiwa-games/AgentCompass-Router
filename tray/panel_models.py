@@ -509,7 +509,7 @@ class ModelsTab:
 
         def work():
             router_priority.modules()
-            return router_priority.targets(account_fleet.load_accounts())
+            return router_priority.targets(account_fleet.load_accounts(read_only=True))
 
         def done(targets):
             if not frame.winfo_exists():

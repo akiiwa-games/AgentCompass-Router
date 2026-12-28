@@ -344,3 +344,90 @@ def test_the_tray_moves_to_a_newer_reference_set_only_when_it_rebuilds_its_accou
     router_data._cached_accounts()      # same fingerprint within the cache time: no retake
     router_data._cached_accounts()      # the state changed: rebuild
     assert calls == ['retake', 'load', 'retake', 'load']
+
+
+def test_pool_reservations_respects_post_reset_cycle_observation(tmp_path, monkeypatch):
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    import axis_scores
+    import quota_economy
+    import quota_pools
+    import usage_reading
+
+    now = datetime(2026, 11, 4, 12, tzinfo=timezone.utc)
+    db = tmp_path / 'dispatch.sqlite3'
+    conn = sqlite3.connect(db)
+    conn.execute('CREATE TABLE dispatches (data TEXT)')
+    conn.execute('INSERT INTO dispatches VALUES (?)', (json.dumps({
+        'dispatch_id': 'd-post-reset',
+        'agent_id': 'a1b2c3d4-9999',
+        'state': 'started',
+        'created_at': now.isoformat(),
+        'lease_until': (now + timedelta(hours=3)).isoformat(),
+        'expected_hours': 2.0,
+        'expected_usd': 20.0,
+        'bundle': {'account': 'claude', 'bundle_id': 'opus55_high', 'model': 'claude-opus-5-5', 'draws': ['five_hour']},
+        'request': {'title': 'post reset check'},
+    }),))
+    conn.commit()
+    conn.close()
+
+    overlaid = axis_scores.five_axis_overlay(account_fleet.load_accounts(account_fleet.reference_fleet_path()))
+    spec = overlaid['accounts']['claude']
+    wspec = spec['windows']['five_hour']
+    cap_usd = quota_economy.capacity_usd(spec, 'five_hour')
+    # Reset passed 4h ago (next whole 5h renewal is 1h ahead).
+    past_reset = (now - timedelta(hours=4)).isoformat()
+    base_win = usage_reading.window_state({'id': 'five_hour', 'used_pct': 80.0, 'resets_at': past_reset}, now)
+    assert base_win['reset_time_passed'] is True
+    rec = {
+        'stage': 'dispatch', 'dispatch_id': 'd-post-reset', 'state': 'started',
+        'at': now.isoformat(), 'lease_until': (now + timedelta(hours=3)).isoformat(),
+        'expected_hours': 2.0, 'expected_usd': 20.0,
+        'bundle': {'account': 'claude', 'bundle_id': 'opus55_high', 'model': 'claude-opus-5-5', 'draws': ['five_hour']},
+    }
+
+    # (a) Valid surface_down_at -> assumed renewal matches allocator's current-cycle reserve (half in cycle 0, half in cycle 1).
+    usage_down = {'accounts': {'claude': {
+        'status': 'stale', 'fetched_at': (now - timedelta(hours=1)).isoformat(),
+        'surface_down_at': now.isoformat(), 'windows': [base_win],
+    }}}
+    obs_down = quota_pools.cycle_observation(wspec, base_win, usage_down['accounts']['claude'], now, read_failed_ok=True)
+    st_down = quota_pools.window_state('five_hour', wspec, obs_down, spec, now, 24, account_stale=True)
+    alloc_down = quota_pools.inflight_reservations('claude', spec, 'five_hour', wspec, st_down, cap_usd,
+                                                   [rec], overlaid, overlaid.get('scoring') or {}, now)
+    got_down = router_data.pool_reservations(db=db, accounts=overlaid, now=now, usage=usage_down)
+    assert ('claude', 'five_hour') in got_down
+    assert got_down[('claude', 'five_hour')]['usd'] == round(alloc_down[0], 2)
+
+    # (b) No surface_down_at -> cycle_observation returns None -> conservative full current-cycle reserve is kept.
+    usage_expired = {'accounts': {'claude': {
+        'status': 'stale', 'fetched_at': (now - timedelta(hours=1)).isoformat(),
+        'windows': [base_win],
+    }}}
+    assert quota_pools.cycle_observation(wspec, base_win, usage_expired['accounts']['claude'], now, read_failed_ok=True) is None
+    st_none = quota_pools.window_state('five_hour', wspec, None, spec, now, 24, account_stale=True)
+    alloc_none = quota_pools.inflight_reservations('claude', spec, 'five_hour', wspec, st_none, cap_usd,
+                                                   [rec], overlaid, overlaid.get('scoring') or {}, now)
+    got_expired = router_data.pool_reservations(db=db, accounts=overlaid, now=now, usage=usage_expired)
+    assert ('claude', 'five_hour') in got_expired
+    assert got_expired[('claude', 'five_hour')]['usd'] == round(alloc_none[0], 2)
+    assert got_expired[('claude', 'five_hour')]['usd'] > got_down[('claude', 'five_hour')]['usd']
+
+
+def test_menu_additions_read_only_does_not_publish_inventory(tmp_path, monkeypatch):
+    state = tmp_path / 'state'
+    state.mkdir()
+    monkeypatch.setenv('ROUTER_STATE_DIR', str(state))
+    monkeypatch.setenv('ROUTER_PROVIDER_HOME', str(tmp_path))
+    monkeypatch.setattr(provider_inventory, 'discover', lambda **_: {'schema_version': 1, 'accounts': {}, 'launchers': {}})
+    monkeypatch.setattr(provider_inventory, 'environment_rewrites_accounts', lambda home, environ=None: False)
+    inventory_path = state / 'provider-inventory.json'
+    assert not inventory_path.exists()
+    router_data.menu_additions()
+    assert not inventory_path.exists()
+
+    sentinel = b'{"schema_version": 1, "sentinel": true}\n'
+    inventory_path.write_bytes(sentinel)
+    router_data.menu_additions()
+    assert inventory_path.read_bytes() == sentinel

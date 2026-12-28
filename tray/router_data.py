@@ -1164,7 +1164,10 @@ def pool_reservations(db: Path | None = None, accounts: dict | None = None,
             usage_row = (usage.get("accounts") or {}).get(account) or {}
             observed = next((w for w in quota_pools.turn_windows(spec, usage_row.get("windows", []))
                              if quota_pools.canonical_window_id(spec, w.get("id")) == c_wid), None)
-            state = quota_pools.window_state(c_wid, wspec, observed, spec, now, scoring.get("short_window_hours", 24))
+            observed = quota_pools.cycle_observation(wspec, observed, usage_row, now, read_failed_ok=True)
+            account_stale = usage_row.get("status") == "stale" or usage_row.get("stale") is True
+            state = quota_pools.window_state(c_wid, wspec, observed, spec, now, scoring.get("short_window_hours", 24),
+                                             account_stale=account_stale)
             by_dispatch = {}
             quota_pools.inflight_reservations(account, spec, c_wid, wspec, state, cap_usd, records,
                                               accounts, scoring, now, dispatch_reserves=by_dispatch)
@@ -1471,7 +1474,7 @@ def menu_additions() -> list[dict]:
     does not show yet, as {account, model, text} in fleet order. Each is a model `change_priority_menu` accepts."""
     modules()
     import account_fleet
-    accounts = account_fleet.load_accounts()
+    accounts = account_fleet.load_accounts(read_only=True)
     shown = {(t["account"], t["model"]) for t in router_priority.targets(accounts)}
     return [{"account": t["account"], "model": t["model"],
              "text": f"{account_label(t['account'])} / {router_priority.model_label(t['model'], accounts, t['account'])}"}
