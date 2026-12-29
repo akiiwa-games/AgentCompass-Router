@@ -928,14 +928,20 @@ def run_task(
     deadline = time.monotonic() + wait
 
     def finish(found_id, reply):
-        rc, _, _ = _accept_reply(found_id, reply, echo=True, output=output, unpack_to=unpack_to,
-                                  apply_to=apply_to, apply_manifest=apply_manifest)
-        return rc
+        return _settle_completed_delivery(found_id, reply, echo=True, output=output, unpack_to=unpack_to,
+                                          apply_to=apply_to, apply_manifest=apply_manifest)
+
+    def fail(message):
+        print(str(message), file=sys.stderr)
+        _transfer_collected(apply_manifest)
+        return EXIT_FAILED
 
     def wait_for_reply(found_id):
         code, message = wait_task(config, found_id, deadline)
         if code == EXIT_OK:
             return finish(found_id, message)
+        if code == EXIT_FAILED:
+            return fail(message)
         print(message, file=sys.stderr)
         return code
 
@@ -966,8 +972,7 @@ def run_task(
                 if found_id and "not answered" in error.lower():
                     print(f"task_id={found_id}", file=sys.stderr)
                     return wait_for_reply(found_id)
-                print(error, file=sys.stderr)
-                return EXIT_FAILED
+                return fail(error)
             return finish(found_id, reply)
     try:
         body = json.loads(raw.decode() or "{}")
@@ -979,8 +984,7 @@ def run_task(
     if status == 504 and isinstance(found, str):
         print(f"task_id={found}", file=sys.stderr)
         return wait_for_reply(found)
-    print(str(message), file=sys.stderr)
-    return EXIT_FAILED
+    return fail(message)
 
 
 def add_task_io_args(subparser: argparse.ArgumentParser, include_prompt: bool = True) -> None:

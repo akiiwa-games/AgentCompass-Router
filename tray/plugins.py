@@ -119,19 +119,27 @@ def save(config: dict, path: Path | None = None) -> None:
     with _LOCK:
         path = path or PATH
         path.parent.mkdir(parents=True, exist_ok=True)
-        preserved: dict = {}
+        document: dict = {}
+        existing_plugins: dict = {}
         try:
             existing_doc = json.loads(path.read_text(encoding="utf-8-sig"))
-            existing_plugins = existing_doc.get("plugins") if isinstance(existing_doc, dict) else None
-            if isinstance(existing_plugins, dict):
-                preserved = {k: v for k, v in existing_plugins.items() if k not in BY_ID}
+            if isinstance(existing_doc, dict):
+                document = existing_doc
+                if isinstance(document.get("plugins"), dict):
+                    existing_plugins = document["plugins"]
         except (OSError, ValueError):
             pass
-        clean = {**preserved, **{pid: {"enabled": bool(config[pid]["enabled"]), "autostart": bool(config[pid]["autostart"])}
-                                 for pid in BY_ID if pid in config}}
+        clean = {k: v for k, v in existing_plugins.items() if k not in BY_ID}
+        for pid in BY_ID:
+            if pid not in config:
+                continue
+            old = existing_plugins.get(pid)
+            clean[pid] = {**(old if isinstance(old, dict) else {}),
+                          "enabled": bool(config[pid]["enabled"]), "autostart": bool(config[pid]["autostart"])}
+        document.update(v=1, plugins=clean)
         temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp")
         try:
-            temporary.write_text(json.dumps({"v": 1, "plugins": clean}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            temporary.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             for delay in _REPLACE_RETRY_DELAYS:
                 try:
                     temporary.replace(path)
