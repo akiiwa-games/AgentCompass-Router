@@ -2,6 +2,14 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.29 - 2026-12-29
+
+- Introduced `M2_fixed` static canonical-model catalog reference rates and exact piecewise `hill1_integral`, with `P_burst_0` paired short windows using cancellation-free relative-denominator GL4 accuracy in `p_unified_integral`.
+- Made in-flight reservations cycle-accurate using stored `expected_hours`, shared `_waterfill` pool conservation, `natural_reset_hours` capacity and spend-split gates (keeping unconfirmed reset predictions as urgency horizons only), preserved committed rolling short-window cycle boundaries on deferral re-anchoring, and `deferred_hours` recovery/display offsets.
+- Kept depleted counted pool members in the fixed pressure denominator, and fixed rolling-clock `unstarted` detection to distinguish running full-remaining windows from unstarted clocks.
+- Added `read_only=True` inventory discovery on `roll --dry-run` remote workspace previews, `fast_route_lacks`, and tray read paths, and made pre-deferral observed `FiveAxisEconomy.report()` output independent of candidate order.
+- Settled foreground `run_dot_task.run_task()` completions through `_settle_completed_delivery` with transfer cleanup on terminal failures without touching `EXIT_PENDING`; made non-Windows `antigravity_plan._keyring_entry()` catch invalid base64 per entry and fall through to the next keyring user; updated `tray/plugins.py` `save()` to preserve unknown top-level keys, unknown fields inside known plugin rows, and unknown plugin rows.
+
 ## v0.7.28 - 2026-12-25
 
 - Added Gemini Helium (`gemini-helium`) to reference schema 13 with `antigravity-resilient` (`low`–`xhigh`) and `pi` (`minimal`–`xhigh`) launch efforts, curated Antigravity bundles, display label `Helium`, and calibrated scores from AA FrontierCode-AA 2.0, AA `-ln(TTFA)`, AA Time/Task, LMArena `creative_writing`, and drift-corrected Design Arena `website`/`3d` (with `tier: none` and `own_ability_median` for unmeasured ability facets).
