@@ -28,6 +28,7 @@ inside a flip never latches an account inactive.
 from datetime import datetime, timedelta, timezone
 import atexit
 import base64
+import binascii
 import hashlib
 import json
 import os
@@ -205,7 +206,10 @@ def _keyring_entry(user):
         return None
     text = done.stdout.strip() if done.returncode == 0 else ''
     if text.startswith('go-keyring-base64:'):
-        text = base64.b64decode(text.split(':', 1)[1]).decode('utf-8', 'replace')
+        try:
+            text = base64.b64decode(text.split(':', 1)[1], validate=True).decode('utf-8', 'replace')
+        except (binascii.Error, ValueError):
+            return None  # That entry is unusable; the next keyring user may be valid.
     return text or None
 
 

@@ -233,3 +233,19 @@ class AntigravityPlanTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_corrupt_non_windows_keyring_entry_falls_through():
+    import subprocess
+    valid = json.dumps({"token": {"access_token": "fixture"}})
+    encoded = "go-keyring-base64:" + base64.b64encode(valid.encode()).decode()
+    looked_up = []
+    def lookup(command, **kwargs):
+        looked_up.append(command[-1])
+        value = "go-keyring-base64:a" if len(looked_up) == 1 else encoded
+        return subprocess.CompletedProcess(command, 0, stdout=value, stderr="")
+    with patch.object(plan.sys, "platform", "linux"), \
+            patch.object(plan, "keyring_users", return_value=("first", "second")), \
+            patch.object(plan.subprocess, "run", side_effect=lookup):
+        assert plan._blob() == valid
+    assert looked_up == ["first", "second"]

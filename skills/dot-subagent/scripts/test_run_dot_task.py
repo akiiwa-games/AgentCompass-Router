@@ -448,3 +448,34 @@ class ServiceStateSentenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_foreground_transfer_cleanup_only_on_terminal_delivery():
+    # Both the wait API and the SSE fallback settle through the same delivery
+    # owner; an open task must retain its input and return branches.
+    cfg = {"completion_timeout": 60}
+    manifest = "fixture-manifest.json"
+    ok = b'data: {"id":"task_x","choices":[{"delta":{"content":"answer"}}]}\n\ndata: [DONE]\n\n'
+    failed = b'data: {"error":{"message":"terminal","task_id":"task_x"}}\n\n'
+    cases = (
+        ("wait-completed", "task_x", (runner.EXIT_OK, "answer"), (201, "task_x", b""), (200, ok), runner.EXIT_OK, True),
+        ("wait-failed", "task_x", (runner.EXIT_FAILED, "failed"), (201, "task_x", b""), (200, ok), runner.EXIT_FAILED, False),
+        ("wait-pending", "task_x", (runner.EXIT_PENDING, "open"), (201, "task_x", b""), (200, ok), runner.EXIT_PENDING, None),
+        ("sse-completed", None, (runner.EXIT_OK, "answer"), (404, None, b""), (200, ok), runner.EXIT_OK, True),
+        ("sse-failed", None, (runner.EXIT_FAILED, "failed"), (404, None, b""), (200, failed), runner.EXIT_FAILED, False),
+        ("http-failed", None, (runner.EXIT_FAILED, "failed"), (400, None, b'{}'), (400, b'{}'), runner.EXIT_FAILED, False),
+        ("http-open", None, (runner.EXIT_PENDING, "open"), (504, None, b'{"error":{"task_id":"task_x"}}'), (504, b'{}'), runner.EXIT_PENDING, None),
+    )
+    for label, task_id, waited, submitted, response, expected, terminal in cases:
+        with mock.patch.object(runner, "wait_task", return_value=waited), \
+                mock.patch.object(runner, "submit_task_api", return_value=submitted), \
+                mock.patch.object(runner, "request", return_value=response), \
+                mock.patch.object(runner, "_accept_reply", return_value=(runner.EXIT_OK, "completed", {})), \
+                mock.patch.object(runner, "_transfer_collected") as collected:
+            assert runner.run_task(cfg, "brief", None, task_id, 1, apply_manifest=manifest) == expected, label
+            if terminal is None:
+                collected.assert_not_called()
+            elif terminal:
+                collected.assert_called_once_with(manifest, completed=True)
+            else:
+                collected.assert_called_once_with(manifest)

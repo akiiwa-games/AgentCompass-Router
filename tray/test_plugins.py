@@ -873,3 +873,18 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_set_flag_preserves_forward_compatible_fields(tmp_path):
+    path = tmp_path / "plugins.json"
+    path.write_text(json.dumps({"v": 1, "future_top": 42, "plugins": {
+        "usage-float": {"enabled": False, "autostart": False, "future_field": 43},
+        "future_plugin": {"future_field": 44},
+        "dot2api": "corrupt",
+    }}), encoding="utf-8")
+    plugins.set_flag("usage-float", "enabled", True, path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["v"] == 1 and saved["future_top"] == 42
+    assert saved["plugins"]["usage-float"] == {"enabled": True, "autostart": False, "future_field": 43}
+    assert saved["plugins"]["future_plugin"] == {"future_field": 44}
+    assert saved["plugins"]["dot2api"] == plugins.defaults()["dot2api"]
