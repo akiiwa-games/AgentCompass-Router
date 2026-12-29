@@ -107,10 +107,12 @@ def five_axis_window_recovery(state, cap_usd):
     if state.get('unstarted') and used_usd <= 1e-9:
         return {'capacity_usd': pool_cap, 'used_usd': 0.0, 'elapsed_frac': 0.0, 'line_now_usd': 0.0,
                 'period_hours': L, 'reset_hours': L, 'unstarted': True}
-    tau = max(0.0, min(L, float(reset_h)))
+    at = float(state.get('deferred_hours', 0.0))
+    tau = max(0.0, min(L, float(reset_h) - at))
+    natural_tau = max(0.0, min(L, float(state.get('natural_reset_hours', reset_h)) - at))
     elapsed = (L - tau) / L
     return {'capacity_usd': pool_cap, 'used_usd': used_usd, 'elapsed_frac': elapsed, 'line_now_usd': pool_cap * elapsed,
-            'period_hours': L, 'reset_hours': tau, 'unstarted': False}
+            'period_hours': L, 'reset_hours': tau, 'natural_reset_hours': natural_tau, 'unstarted': False}
 
 
 def health_factor(time_left, room):
@@ -158,7 +160,9 @@ def p_unified_integral(u0, du, e_eff, s, spend_seg, spend_total):
         t = 1.0 - e_eff
         ya, yb = (a - e_eff) / t, (b - e_eff) / t
         d = s - 1.0
-        if max(1.0, s, abs(d)) * (yb - ya) < 1e-3:
+        za, zb = ((1 - a) + (a - e_eff) * s) / t, ((1 - b) + (b - e_eff) * s) / t
+        dz = d * (b - a) / t
+        if abs(dz) < 1e-3 * min(za, zb):
             # Four-point Gauss-Legendre on the active interval.
             mid, half = (a + b) / 2, (b - a) / 2
             active = half * math.fsum(
@@ -171,8 +175,7 @@ def p_unified_integral(u0, du, e_eff, s, spend_seg, spend_total):
                 (-1)**k * (k + 1) * d**k * (yb**(k + 3) - ya**(k + 3)) / (k + 3)
                 for k in range(20))
         else:
-            za, zb = 1.0 + d * ya, 1.0 + d * yb
-            active = t * (s * s / d**3) * ((zb - za) - 2 * math.log(zb / za) - (1 / zb - 1 / za))
+            active = t * (s * s / d**3) * (dz - 2 * math.log1p(dz / za) + dz / (za * zb))
     return max(0.0, min(1.0, (active + over) / du))
 
 
@@ -189,14 +192,15 @@ def five_axis_pace_cost(rec, spend_usd, task_hours, step_sd, *, reference_spend,
     delay = 0.0 if rec['unstarted'] else max(0.0, start_offset_hours)
     left = min(period, max(0.0, rec['reset_hours'] - delay)) if period else None
     time_left = left / period if period else 1.0
+    split_left = min(period, max(0.0, rec.get('natural_reset_hours', rec['reset_hours']) - delay)) if period else None
     room = 1 - used
     slack = 1 - time_left - used
     first = 1.0
-    if period and hours > left:
-        first = left / hours
+    if period and hours > split_left:
+        first = split_left / hours
         segments = [(first, time_left, room, draw * first, used)]
-        n_full = int((hours - left) // period)
-        tail = (hours - left) - n_full * period
+        n_full = int((hours - split_left) // period)
+        tail = (hours - split_left) - n_full * period
         if n_full:
             segments.append((n_full * period / hours, 1.0, 1.0, draw * period / hours, 0.0))
         if tail > 1e-12:
@@ -206,7 +210,7 @@ def five_axis_pace_cost(rec, spend_usd, task_hours, step_sd, *, reference_spend,
     else:
         segments = [(1.0, time_left, room, draw, used)]
         end_used = used + draw / cap
-        end_elapsed = 1 - time_left + hours / period if period else 0.0
+        end_elapsed = 1 - split_left / period + hours / period if period else 0.0
     ratio = spend / reference_spend
     scale = math.sqrt(ratio)
     effective = health = slope = 0.0
@@ -272,6 +276,22 @@ FIVE_AXIS_DEMAND_GRID = tuple(
 )
 
 
+def observed_window(state):
+    """Strip a candidate's prediction from the original (pre-deferral) physical window."""
+    if state.get('members'):
+        return quota_pools.pool_row({k: state[k] for k in ('id', 'hours', 'short', 'stale') if k in state},
+                                     [observed_window(m) for m in state['members']])
+    st = dict(state)
+    if 'natural_reset_hours' in st:
+        st['reset_hours'] = st.pop('natural_reset_hours')
+        st.pop('expected_reset_at', None)
+        expiry = st.get('expiry_hours')
+        st['end_hours'] = st['reset_hours'] if expiry is None else min(st['reset_hours'], expiry)
+        st['target_remaining'] = st.get('full', 100.0) * min(1.0, st['end_hours'] / st['hours'])
+    st.pop('start_offset_hours', None)
+    return st
+
+
 class FiveAxisEconomy:
     """A window's own health and the cost of one standard task, independent of the competing routes."""
 
@@ -293,7 +313,10 @@ class FiveAxisEconomy:
             spec = quota_pools.serving_spec(c['bundle']['account'], accounts)
             model = weight_model(spec, c['bundle']['model'], accounts)
             weighted = {wid: spend * window_weight(spec, wid, model) for wid in states}
-            entry = {'window_spend': weighted, 'cand': c, 'qsrc': qsrc, 'startable': not c.get('_five_long_wait'),
+            observed = {wid: observed_window((c.get('_five_observed_states') or {}).get(wid, st))
+                        for wid, (st, _) in states.items()}
+            entry = {'observed': observed, 'window_spend': weighted, 'cand': c, 'qsrc': qsrc,
+                     'startable': not c.get('_five_long_wait'),
                      'states': states, 'hours': hours, 'fit': float(c['components'].get('fit') or 0.0)}
             self.entries.append(entry)
         drawn = {}
@@ -347,7 +370,8 @@ class FiveAxisEconomy:
         for wkey in sorted(self.points):
             e = self.points[wkey][0]
             st, cap = e['states'][wkey[1]]
-            recs = self.rec(e, wkey[1])
+            st = e.get('observed', {}).get(wkey[1], observed_window(st))
+            recs = self.member_records(wkey, st, cap, 0.0)
             if not recs:
                 continue
             best = max((p['fit'] for p in self.points[wkey] if p['window_spend'][wkey[1]] > 0), default=0.0)
@@ -385,6 +409,8 @@ def pool_record(st, cap, recs):
     known = [r for r in known if r is not None]
     reset = st.get('reset_hours')
     hours = st.get('hours')
+    if reset is not None:
+        reset -= st.get('deferred_hours', 0.0)
     period = None if hours is None or hours == float('inf') else float(hours)
     tau = float('inf') if reset is None or reset == float('inf') or period is None else max(0.0, min(period, float(reset)))
     return {'capacity_usd': sum(r['capacity_usd'] for r in known), 'used_usd': sum(r['used_usd'] for r in known),
@@ -560,7 +586,7 @@ def apply_five_axis_economy(candidates, eligible, task, accounts, policy, pool=N
     eligible.extend(variants)
     report = econ.report()
     for c in candidates:
-        for priv in ('_five_axis_windows', '_five_window_states', '_five_econ_hours', '_five_chain_hours',
+        for priv in ('_five_axis_windows', '_five_window_states', '_five_observed_states', '_five_econ_hours', '_five_chain_hours',
                      '_five_context_burn', '_five_fast_candidate', '_five_values', '_five_short_reasons',
                      '_five_long_wait',
                      '_five_window_spend', '_five_cadence_instant', '_five_blind_msg'):

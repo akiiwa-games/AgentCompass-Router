@@ -580,7 +580,7 @@ def fast_route_lacks(bundle, accounts=None):
     """Why `bundle`'s route has no fast mode its harness can launch (fast_modes.refusal), else None."""
     import account_fleet
     if accounts is None:
-        accounts = account_fleet.load_accounts()
+        accounts = account_fleet.load_accounts(read_only=True)
     model = account_fleet.canonical(bundle.get('model'), accounts)
     return fast_modes.refusal(account_fleet.bundle_harness(bundle, bundle.get('account')), model,
                               account_fleet.row_spec(accounts, model))
@@ -803,7 +803,7 @@ def dry_run_answer(out, args, decision, workspace):
     bundle = decision.get('selected_bundle') or {}
     effective_ws, inferred = effective_remote_workspace(args, decision, workspace)
     if bundle.get('provider') in host_placement.REMOTE_SURFACES and (
-            remote := remote_workspace(args, decision, bundle, effective_ws, inferred=inferred)):
+            remote := remote_workspace(args, decision, bundle, effective_ws, inferred=inferred, read_only=True)):
         out = dict(out, remote_workspace=workspace_transfer.preview(remote['state'], remote['chosen']))
         if inferred:
             out = dict(out, assumptions=[
@@ -817,7 +817,7 @@ def dry_run_answer(out, args, decision, workspace):
                 next='Dry run: nothing recorded, pushed or launched.')
 
 
-def remote_workspace(args, decision, bundle, workspace, *, inferred=False):
+def remote_workspace(args, decision, bundle, workspace, *, inferred=False, read_only=False):
     """How the `--workspace` work reaches the remote runner the route chose: the rule the plan read
     (workspace_transfer.transfer), on the same reading of the workspace (build_task). None without that reading:
     no `--workspace`, or `--local-only`."""
@@ -828,7 +828,8 @@ def remote_workspace(args, decision, bundle, workspace, *, inferred=False):
         state = workspace_transfer._DEFERRED.get(workspace)
         if state is None:
             return None
-    abilities = account_fleet.model_spec(account_fleet.load_accounts(), bundle.get('model')).get('workspace_access')
+    accounts = account_fleet.load_accounts(read_only=True) if read_only else account_fleet.load_accounts()
+    abilities = account_fleet.model_spec(accounts, bundle.get('model')).get('workspace_access')
     access = 'read-only' if inferred else getattr(args, 'access', None)
     found = workspace_transfer.facts(state, access)
     writing = False if inferred else workspace_transfer.writes(found, decision.get('task_profile'))

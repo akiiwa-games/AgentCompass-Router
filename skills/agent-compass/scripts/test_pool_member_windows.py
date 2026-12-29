@@ -662,3 +662,52 @@ def test_pool_inflight_hold_below_floor_blocks_immediate_launch():
     assert c2_rows
     for row in c2_rows:
         assert row.get('excluded') or (row.get('available_in_hours') or 0.0) > 0.0, row['id']
+
+
+def test_deferred_rolling_cycle_keeps_committed_boundaries():
+    import allocator
+    import axis_scores
+    import route_simulation as sim
+    from unittest.mock import patch
+
+    acc = fleet_fixture.Fleet().accounts
+    overlaid = axis_scores.five_axis_overlay(acc)
+    spec = overlaid['accounts']['claude']
+    cap = quota_economy.capacity_usd(spec, 'five_hour')
+    bid = 'sonnet55_high'
+    bundle = acc['accounts']['claude']['bundles'][bid]
+    model = quota_economy.weight_model(spec, bundle['model'], acc)
+    weight = quota_economy.window_weight(spec, 'five_hour', model)
+    dur, _ = quota_economy.duration_at(overlaid['models'][bundle['model']], bundle['effort'])
+    hours = 4.75 / dur
+    profile = {**fleet_fixture.PROFILE, 'axis_demand': dict(zip(axis_scores.FIVE_AXES, fleet_fixture.MID)),
+               'expected_hours': hours}
+    records = [
+        {'stage': 'dispatch', 'dispatch_id': f'future-{start}', 'state': 'started',
+         'at': at(start), 'lease_until': at(12.), 'expected_hours': .5,
+         'expected_usd': cap*pct/weight/100,
+         'bundle': {'account': 'claude', 'model': bundle['model'], 'draws': ['five_hour']}}
+        for start, pct in ((5.5, 5), (10.5, 99))]
+    def run(start, named=False):
+        usage = sim.snapshot(sim.synthetic_document(acc, NOW, sim.STATES['ample']), acc, NOW)
+        usage['accounts']['claude']['windows'] = [
+            {'id': 'five_hour', 'remaining_pct_before_reset': 0., 'seconds_until_reset': .5*3600},
+            {'id': 'seven_day', 'remaining_pct_before_reset': 0., 'seconds_until_reset': start*3600},
+        ]
+        plan = allocator.plan({'objective': 't', 'hours': hours, 'profile': profile},
+                              usage, NOW, accounts=copy.deepcopy(acc), overrides=[], records=records,
+                              host_policy_config={'allowed_accounts': ['claude']},
+                              route={'pinned_bundle': bid, 'user_named_bundle': bid} if named else {})
+        return next(c for c in plan['ranking'] if c['id'] == bid)
+
+    assert not run(5.5)['excluded']
+    assert run(6.)['excluded']
+    named = run(6., True)
+    assert not named['excluded'] and 'five_hour' in named['full_capacity_short'] and named['capacity_warning']
+    priced = next(w for w in named['economy']['windows'] if w['window'] == 'five_hour')
+    assert math.isclose(priced['reset_in_hours'], 4.5)
+    rate = quota_economy.unit_rate(spec, 'five_hour', model, overlaid['models'][bundle['model']]) * cap / 100
+    assert math.isclose(priced['spend_before_reset'], rate * 4.5)
+    assert math.isclose(priced['spend_after_reset'], priced['spend_usd'] - rate * 4.5)
+    assert priced['spend_after_reset'] > 0
+    assert run(10.5)['excluded']
