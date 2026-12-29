@@ -91,7 +91,7 @@ def renewed_horizon(renewed, req_hours, amount=None):
     account; for a pool each member's time to its own next reset weighted by its share of the work `amount`
     (quota_pools.hours_before; equal to the length when the members are in step)."""
     at = float(renewed['deferred_hours'])
-    return quota_pools.hours_before(renewed, lambda s: min(float(req_hours), max(0.0, float(s['reset_hours']) - at)),
+    return quota_pools.hours_before(renewed, lambda s: min(float(req_hours), max(0.0, float(s.get('natural_reset_hours', s['reset_hours'])) - at)),
                                     amount)
 
 
@@ -827,7 +827,7 @@ def evaluate_bundle(bundle, task, ctx):
             if state['short']:
                 w_len = float(wspec.get('hours') or 0) or econ_hours
                 h_before = quota_pools.hours_before(state, lambda s: min(econ_hours, w_len) if (
-                    (tau := s.get('reset_hours', w_len)) is None or tau == float('inf') or s.get('unstarted'))
+                    (tau := s.get('natural_reset_hours', s.get('reset_hours', w_len))) is None or tau == float('inf') or s.get('unstarted'))
                     else min(econ_hours, max(0.0, float(tau))), None if unit is None else econ_hours * unit * context_burn)
                 step = None if unit is None else h_before * unit * context_burn
                 _, floor_pct, margin_pct = quota_pools.short_window_limits(spec, wid, policy, now)
@@ -869,10 +869,9 @@ def evaluate_bundle(bundle, task, ctx):
                         available_at, waiting_on = binding_wait(available_at, waiting_on, wait, wid, waits)
                         result['notes'].append(f'{wid} {what} for {wait:.1f}h; start after its reset' + refill_note(renewed))
                         wait_reasons[wid] = result['notes'][-1]
-                        renewed['unstarted'] = True
                         five_window_states[wid] = (wspec, renewed, cap_usd_w, unit)
                     elif not pool:
-                        short_exclude(floor_refusal or f'{wid} {what} for {wait:.1f}h')
+                        short_exclude(floor_refusal or f'{wid} {what} for {state.get("natural_reset_hours", wait):.1f}h')
                     continue
                 if exclude_if_renewal_short(wid, wspec, state, unit, work_hours=econ_hours - h_before):
                     continue
@@ -885,7 +884,7 @@ def evaluate_bundle(bundle, task, ctx):
             w_len = wspec.get('hours')
             req_hours = econ_chain_hours if task['coupling'] == 'high' else econ_hours
             h_before = quota_pools.hours_before(state, lambda s: req_hours if (
-                (tau := s.get('reset_hours')) is None or tau == float('inf') or w_len is None)
+                (tau := s.get('natural_reset_hours', s.get('reset_hours'))) is None or tau == float('inf') or w_len is None)
                 else min(req_hours, max(0.0, float(tau))), req_hours * unit * context_burn)
             need = h_before * unit * context_burn
             held_on_long = (below_floor
@@ -941,7 +940,7 @@ def evaluate_bundle(bundle, task, ctx):
                     else:
                         task_exclude(floor_refusal or (
                             f'{wid} has {state["remaining"]:.0f}% left; the work needs ~{need:.1f}% plus a {policy["safety_margin_pct"]}% margin '
-                            f'and it resets in {state["reset_hours"] / 24:.1f} days'))
+                            f"and it resets in {state.get('natural_reset_hours', state['reset_hours']) / 24:.1f} days"))
             elif not pool and exclude_if_renewal_short(wid, wspec, state, unit, work_hours=req_hours - h_before):
                 pass
             five_window_states[wid] = (wspec, state, cap_usd_w, unit)
@@ -995,6 +994,7 @@ def evaluate_bundle(bundle, task, ctx):
             else:
                 exclude(f'data error: {err} (out of automatic routing; name the model to dispatch it)')
         result['_five_window_states'] = five_window_states
+        result['_five_observed_states'] = orig_window_states
         result['_five_window_spend'] = step_usd  # price before display rounding, as for fast variants
         result['_five_econ_hours'] = econ_hours
         result['_five_chain_hours'] = econ_chain_hours
@@ -1006,6 +1006,7 @@ def evaluate_bundle(bundle, task, ctx):
     cad_got = quota_pools.cadence_window_state(bundle['account'], spec, ctx.get('records'), now)
     if cad_got is not None:
         wspec, state, cap_count = cad_got
+        orig_window_states[CADENCE] = state
         need_pct = 100.0 / cap_count
         if not pool and not user_named and state['remaining'] + 1e-9 < need_pct:
             wait = state['reset_hours']
@@ -1027,6 +1028,7 @@ def evaluate_bundle(bundle, task, ctx):
             result.setdefault('_five_axis_windows', []).append('cadence')
             five_window_states['cadence'] = (wspec, state, cap_count, None)
             result['_five_window_states'] = five_window_states
+            result['_five_observed_states'] = orig_window_states
             result['_five_window_spend'] = 1.0
             result['_five_cadence_instant'] = True
             result['_five_econ_hours'] = econ_hours
@@ -1049,16 +1051,13 @@ def evaluate_bundle(bundle, task, ctx):
                     if reanchored is None:
                         exclude_subscription_expiry()
                     else:
-                        if st.get('unstarted'):
-                            reanchored['unstarted'] = True
                         five_window_states[wid] = (wspec, reanchored, cap_usd_w, unit)
                 continue
-            orig_reset = st.get('reset_hours')
+            orig_reset = st.get('natural_reset_hours', st.get('reset_hours'))
             if w_len is None or orig_reset is None or orig_reset == float('inf'):
                 continue
             if orig_reset <= available_at:
-                if st.get('stale') or st.get('unstarted') or (
-                        st.get('expected_reset_at') and orig_reset < st.get('natural_reset_hours', orig_reset)):
+                if st.get('stale') or st.get('unstarted'):
                     continue
                 renewed_other = quota_pools.after_reset(st, float(w_len), start_hours=available_at)
                 if renewed_other is None:
@@ -1066,9 +1065,7 @@ def evaluate_bundle(bundle, task, ctx):
                     continue
                 if exclude_if_renewal_short(wid, wspec, st, unit, start_offset_hours=available_at):
                     continue
-                if st.get('short'):
-                    renewed_other['unstarted'] = True
-                elif unit is not None:
+                if not st.get('short') and unit is not None:
                     result['notes'].append(f'{wid} also renews before the {available_at:.1f}h wait ends '
                                            f'(in {orig_reset:.1f}h; priced on a full renewal)')
                 five_window_states[wid] = (wspec, renewed_other, cap_usd_w, unit)
@@ -1076,14 +1073,14 @@ def evaluate_bundle(bundle, task, ctx):
                 if st.get('short'):
                     w_l = float(w_len or 0) or econ_hours
                     h_bef = quota_pools.hours_before(st, lambda s: min(econ_hours, w_l) if s.get('unstarted')
-                                                     else min(econ_hours, max(0.0, s['reset_hours'] - available_at)),
+                                                     else min(econ_hours, max(0.0, s.get('natural_reset_hours', s['reset_hours']) - available_at)),
                                                      None if unit is None else econ_hours * unit * context_burn)
                     if exclude_if_renewal_short(wid, wspec, st, unit, work_hours=econ_hours - h_bef,
                                                  start_offset_hours=available_at):
                         continue
                 elif unit is not None:
                     req_hours = econ_chain_hours if task['coupling'] == 'high' else econ_hours
-                    h_bef = quota_pools.hours_before(st, lambda s: min(req_hours, max(0.0, s['reset_hours'] - available_at)),
+                    h_bef = quota_pools.hours_before(st, lambda s: min(req_hours, max(0.0, s.get('natural_reset_hours', s['reset_hours']) - available_at)),
                                                      req_hours * unit * context_burn)
                     if exclude_if_renewal_short(wid, wspec, st, unit, work_hours=req_hours - h_bef,
                                                  start_offset_hours=available_at):
@@ -1101,11 +1098,11 @@ def evaluate_bundle(bundle, task, ctx):
             if st['short']:
                 before = quota_pools.hours_before(
                     st, lambda s: min(req, float(period)) if s.get('unstarted')
-                    else min(req, float(period), max(0.0, s['reset_hours'] - available_at)),
+                    else min(req, float(period), max(0.0, s.get('natural_reset_hours', s['reset_hours']) - available_at)),
                     req * unit * context_burn)
             else:
                 before = quota_pools.hours_before(
-                    st, lambda s: min(req, float(period), max(0.0, s['reset_hours'] - available_at)),
+                    st, lambda s: min(req, float(period), max(0.0, s.get('natural_reset_hours', s['reset_hours']) - available_at)),
                     req * unit * context_burn)
             need = before * unit * context_burn
             margin = quota_pools.short_window_limits(spec, wid, policy, now)[2] if st['short'] else policy['safety_margin_pct']
@@ -1164,8 +1161,8 @@ def evaluate_bundle(bundle, task, ctx):
                 if st['short']:
                     w_l = float(w_len or 0) or f_econ_h
                     h_bef = quota_pools.hours_before(st, lambda s: min(f_econ_h, w_l) if (
-                        (tau := s.get('reset_hours')) is None or tau == float('inf') or s.get('unstarted'))
-                        else min(f_econ_h, max(0.0, float(tau))), f_econ_h * f_unit)
+                        (tau := s.get('natural_reset_hours', s.get('reset_hours'))) is None or tau == float('inf') or s.get('unstarted'))
+                        else min(f_econ_h, max(0.0, float(tau) - max(s.get('deferred_hours', 0), s.get('start_offset_hours', 0)))), f_econ_h * f_unit)
                     f_step = h_bef * f_unit
                     f_per = min(max(0.0, f_econ_h - h_bef), w_l) * f_unit
                     _, fl_pct, mg_pct = quota_pools.short_window_limits(spec, wid, policy, now)
@@ -1174,7 +1171,7 @@ def evaluate_bundle(bundle, task, ctx):
                         break
                     future_refusal = renewal_capacity_refusal(wid, wspec, st, spec, policy, now,
                                                                f_unit, 1.0, f_econ_h, f_chain_h, task['coupling'],
-                                                               work_hours=f_econ_h - h_bef)
+                                                               work_hours=f_econ_h - h_bef, start_offset_hours=available_at or 0.0)
                     if st['remaining'] - f_step < mg_pct or future_refusal:
                         if not named_fast:
                             fast_ok = False
@@ -1185,8 +1182,8 @@ def evaluate_bundle(bundle, task, ctx):
                 else:
                     req_h = f_chain_h if task['coupling'] == 'high' else f_econ_h
                     h_bef = quota_pools.hours_before(st, lambda s: req_h if (
-                        (tau := s.get('reset_hours')) is None or tau == float('inf') or w_len is None)
-                        else min(req_h, max(0.0, float(tau))), req_h * f_unit)
+                        (tau := s.get('natural_reset_hours', s.get('reset_hours'))) is None or tau == float('inf') or w_len is None)
+                        else min(req_h, max(0.0, float(tau) - max(s.get('deferred_hours', 0), s.get('start_offset_hours', 0)))), req_h * f_unit)
                     f_need = h_bef * f_unit
                     margin = policy['safety_margin_pct']
                     if st['remaining'] - f_need < margin:

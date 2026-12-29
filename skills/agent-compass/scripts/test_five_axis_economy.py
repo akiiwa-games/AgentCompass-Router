@@ -1326,3 +1326,52 @@ def test_report_order_invariant_with_mixed_short_and_paired_points():
         return econ.report()
 
     assert report_for([standalone, paired]) == report_for([paired, standalone])
+
+
+def test_observed_report_ignores_candidate_reset_predictions():
+    original = quota_economy.FiveAxisEconomy.report
+    compared = []
+    def report(econ):
+        normal = original(econ)
+        for key, entries in econ.points.items():
+            econ.points[key] = sorted(entries, key=lambda e: e['cand']['id'] != 'sonnet55_high')
+        permuted = original(econ)
+        compared.append((normal, permuted))
+        return permuted
+
+    run = allocator.plan
+    override = {'account': 'claude', 'model': 'claude-sonnet-5-5', 'window': 'seven_day',
+                'expected_reset_at': (NOW + timedelta(hours=1)).isoformat(),
+                'until': (NOW + timedelta(hours=24)).isoformat()}
+    with patch.object(allocator, 'plan', side_effect=lambda *a, **k: run(*a, **{**k, 'overrides': [override]})), \
+            patch.object(quota_economy.FiveAxisEconomy, 'report', report):
+        decision = Fleet().plan(.5, .2, allowed=('claude',), five_hour_used=0)
+    assert compared and compared[-1][0] == compared[-1][1]
+    weekly = next(w for w in compared[-1][1] if w['window'] == 'seven_day')
+    assert weekly['reset_in_hours'] == 84
+    assert row(decision, 'sonnet55_high')['components']['earliest_reset_hours'] == 1
+
+
+def test_prediction_does_not_refill_or_split_current_spend():
+    run = allocator.plan
+    rule = {'account': 'claude', 'model': 'claude-sonnet-5-5', 'window': 'seven_day',
+            'expected_reset_at': (NOW + timedelta(hours=.01)).isoformat(),
+            'until': (NOW + timedelta(hours=24)).isoformat()}
+    with patch.object(allocator, 'plan', side_effect=lambda *a, **k: run(*a, **{**k, 'overrides': [rule]})):
+        low = Fleet().plan(.94, .2, allowed=('claude',), five_hour_used=0, hours=2)
+        ample = Fleet().plan(.5, .2, allowed=('claude',), five_hour_used=0, hours=2)
+    blocked = next(c for c in low['ranking'] if c['id'] == 'sonnet55_high')
+    assert blocked['excluded'] and blocked.get('available_in_hours') is None
+    w = next(w for w in row(ample, 'sonnet55_high')['economy']['windows'] if w['window'] == 'seven_day')
+    assert w['reset_in_hours'] == .01
+    assert w['spend_after_reset'] == 0 and math.isclose(w['spend_before_reset'], w['spend_usd'])
+
+
+def test_unified_integral_relative_denominator_tail():
+    # Midpoint reference is independent of the analytic primitive and GL4 switch.
+    for u, du, e, s in ((.9995, .00049, 0., 1/18000),
+                        (.5, .00049, .5, 1000.),
+                        (.4, .24, .1, 1.000001)):
+        n = 200000
+        exact = math.fsum(quota_economy.p_unified_point(u + du*(i+.5)/n, e, s) for i in range(n))/n
+        assert abs(quota_economy.p_unified_integral(u, du, e, s, 1., 1.) - exact) < 1e-8

@@ -870,8 +870,13 @@ def after_reset(state, hours, *, start_hours=None, holds=None):
     wait = state['reset_hours']
     if state.get('unstarted'):
         return None  # An unstarted rolling window has no observed reset timestamp.
-    if state.get('expected_reset_at') and wait < state.get('natural_reset_hours', wait):
-        return None  # A prediction must never authorize work against an imagined refill.
+    natural = state.get('natural_reset_hours', wait)
+    if state.get('expected_reset_at') and wait < natural:
+        # A prediction cannot authorize a refill. If another observed window
+        # already postpones the start beyond the real reset, use that boundary.
+        if start_hours is None or start_hours < natural:
+            return None
+        wait = natural
     if wait <= 0 or wait == float('inf') or state.get('stale'):
         return None
     at = wait if start_hours is None else max(wait, float(start_hours))
@@ -883,7 +888,6 @@ def after_reset(state, hours, *, start_hours=None, holds=None):
     if own and own.get('known') and own['remaining'] > 0 and own['reset_hours'] > at:
         # A pool member held by another of its windows comes back with what this one has left, its reset still ahead.
         return dict(own, deferred_hours=at)
-    end = state['hours'] if left is None else min(state['hours'], left)
     full = state.get('full', 100.0)
     # A rolling limit gives back only what has left it by then (`renews_to`, cadence_window_state).
     period = state.get('hours') or hours
@@ -891,12 +895,20 @@ def after_reset(state, hours, *, start_hours=None, holds=None):
              if isinstance(period, (int, float)) and not isinstance(period, bool) and math.isfinite(period) and period > 0
              else 1)
     future = state.get('future_reserved_pct') or {}
+    # Only an empty rolling short window can start its clock on first use. A
+    # reservation in this or a later cycle fixes those boundaries to the observed clock.
+    fresh = bool(state.get('short')) and not any(i >= cycle and v > 0 for i, v in future.items())
+    reset = at + period if fresh else wait + cycle * period
+    end = reset - at if left is None else min(reset - at, left)
     renewed = dict(state, remaining=max(0.0, state.get('renews_to', full) - future.get(cycle, 0.0)),
                    future_reserved_pct={i - cycle: v for i, v in future.items() if i > cycle},
-                   reset_hours=at + state['hours'], end_hours=end,
+                   reset_hours=reset, end_hours=end,
                    target_remaining=full * min(1.0, end / state['hours']), deferred_hours=at,
                    expiry_hours=left)
-    renewed.pop('held', None)
+    for key in ('held', 'natural_reset_hours', 'expected_reset_at', 'unstarted'):
+        renewed.pop(key, None)
+    if fresh:
+        renewed['unstarted'] = True
     return renewed
 
 
@@ -909,7 +921,8 @@ def _pool_after_reset(state, hours, start_hours, holds):
         for m in state['members']:
             r = renewals.get(m['position']) if m.get('known') else None
             if r is not None and r['deferred_hours'] <= at:
-                members.append({**r, 'label': m.get('label'), 'position': m['position']})
+                members.append({**r, 'label': m.get('label'), 'position': m['position'],
+                                'start_offset_hours': at - r['deferred_hours']})
             elif m.get('known'):
                 members.append({**m, 'start_offset_hours': at})
             else:

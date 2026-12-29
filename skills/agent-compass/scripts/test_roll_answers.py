@@ -19,6 +19,9 @@ from unittest.mock import MagicMock, patch
 import dispatch_flow as flow
 import dispatch_registry as registry
 import route_judge
+import provider_inventory
+
+REAL_INVENTORY_CURRENT = provider_inventory.current
 import test_dispatch as td
 from router_test_support import cli_on_path, isolated_router_state
 
@@ -1376,7 +1379,7 @@ class NamedRouteFactRefusalTests(unittest.TestCase):
             encoding='utf-8',
         )
         self.now = datetime.now(timezone.utc).replace(microsecond=0)
-        self.enterContext(patch.object(provider_inventory, 'current', side_effect=provider_inventory.discover))
+        self.enterContext(patch.object(provider_inventory, 'current', side_effect=lambda **_: provider_inventory.discover()))
         self.enterContext(patch.object(
             provider_inventory, '_which', side_effect=lambda product, *a, **k: 'fixture-claude' if product == 'claude' else None,
         ))
@@ -2193,3 +2196,33 @@ class NamedRouteFactRefusalTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_remote_dry_run_does_not_publish_inventory():
+    import tempfile
+    import roll
+    import provider_inventory as inventory
+    import workspace_transfer as wt
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        repo = root / 'repo'
+        repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        (repo / 'calc.py').write_text('x = 1\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(repo), 'add', 'calc.py'], check=True)
+        state = wt.read(str(repo), probe=lambda address: False)
+        args = argparse.Namespace(_workspace_state=state, access='read-only', dry_run=True)
+        bundle = {'provider': 'dot', 'account': 'dot', 'model': 'dot'}
+        decision = {'selected_bundle': bundle}
+        target = root / 'provider-inventory.json'
+        with patch.dict(os.environ, {'ROUTER_STATE_DIR': d}), \
+                patch.object(inventory, 'current', REAL_INVENTORY_CURRENT), \
+                patch.object(inventory, 'discover', return_value={'schema': 'test', 'accounts': {}, 'launchers': {}}), \
+                patch.object(inventory, 'environment_rewrites_accounts', return_value=False):
+            assert 'remote_workspace' in roll.dry_run_answer({}, args, decision, str(repo))
+            assert not target.exists()
+            target.write_text('sentinel', encoding='utf-8')
+            roll.dry_run_answer({}, args, decision, str(repo))
+            assert target.read_text(encoding='utf-8') == 'sentinel'
+            roll.remote_workspace(args, decision, bundle, str(repo))
+            assert json.loads(target.read_text(encoding='utf-8'))['schema'] == 'test'
