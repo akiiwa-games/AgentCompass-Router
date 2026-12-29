@@ -4007,7 +4007,7 @@ def test_legacy_account_flag_does_not_break_rotation_check(tmp_path, monkeypatch
     monkeypatch.setenv('ROUTER_HOST_POLICY', str(policy))
     monkeypatch.setattr(account_fleet, 'accounts_override_path', lambda: override)
     monkeypatch.setattr(host_policy, 'policy_path', lambda: (policy, False))
-    monkeypatch.setattr(provider_inventory, 'current', lambda: {'accounts': {}})
+    monkeypatch.setattr(provider_inventory, 'current', lambda *, read_only=False: {'accounts': {}})
     threshold = worker_sessions.rotation_threshold(worker_sessions.shipped_scoring())
 
     override.write_text(json.dumps({'schema_version': 2, 'accounts': {'codex': {'verified': False}}}), encoding='utf-8')

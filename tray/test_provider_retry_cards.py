@@ -225,7 +225,7 @@ def test_account_cards_and_model_rows_surface_live_model_exclusions_and_unreadab
     rtr_mock.usage_snapshot.return_value = {'accounts': {}}
     monkeypatch.setattr(router_data, 'modules', lambda: (alloc, rtr_mock))
     monkeypatch.setattr(usage_reading, 'usage_snapshot', rtr_mock.usage_snapshot)
-    monkeypatch.setattr(provider_inventory, 'current', lambda: {'accounts': {
+    monkeypatch.setattr(provider_inventory, 'current', lambda *, read_only=False: {'accounts': {
         'antigravity': {'family': 'antigravity', 'status': 'ready', 'identity': 'id-agy'},
         'codex': {'family': 'codex', 'status': 'ready', 'identity': 'id-codex'},
     }})

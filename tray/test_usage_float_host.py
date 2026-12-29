@@ -319,7 +319,7 @@ class HostedSingleReaderTests(unittest.TestCase):
                     else (h / ".agent-compass" / "host-policy.json", False)
                 ),
             ),
-            (provider_inventory, "current", lambda: {"accounts": {}, "launchers": {}}),
+            (provider_inventory, "current", lambda *, read_only=False: {"accounts": {}, "launchers": {}}),
         ):
             p = mock.patch.object(target, attr, repl)
             p.start()
