@@ -1447,9 +1447,10 @@ _SKIP_CATCHUP_STATUS = frozenset({
 })
 
 
-# How a send whose earlier attempt Paseo answered `agent_request_outcome_unknown` ended: the notice was in the parent's
-# timeline, or it was sent once under the next derived id (paseo_dispatch_bridge.mjs deliverNotice).
-_UNKNOWN_OUTCOME_ENDINGS = ('found', 'resent')
+# How a send resolved without a fresh full delivery: found in the parent's timeline after `agent_request_outcome_unknown`,
+# sent once under the next derived id, or deduplicated against Paseo's native `agent_finished` notification
+# (paseo_dispatch_bridge.mjs deliverNotice).
+_UNKNOWN_OUTCOME_ENDINGS = ('found', 'resent', 'native')
 
 
 def end_notice_message_id(dispatch_id):

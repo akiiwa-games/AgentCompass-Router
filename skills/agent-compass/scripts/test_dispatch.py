@@ -1525,10 +1525,14 @@ except ValueError as e:
         for answer, source, sent in (
                 ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'outcome': 'found', 'message_id': used},
                  'catchup_found', False),
+                ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'outcome': 'native', 'message_id': used},
+                 'catchup_native', False),
                 ({'ok': True, 'sent': True, 'message_id': used, 'outcome': 'resent'}, 'catchup_resent', True),
                 # a catch-up that reads a receipt the watcher resolved
                 ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'delivery_outcome': 'resent',
                   'message_id': used}, 'watcher_resent', False),
+                ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'delivery_outcome': 'native',
+                  'message_id': used}, 'watcher_native', False),
                 ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'delivery_outcome': 'found',
                   'message_id': used}, 'watcher_found', False)):
             stored, state, when = self._due_notice()
@@ -1537,7 +1541,7 @@ except ValueError as e:
             self.assertEqual(got, [stored['dispatch_id']] if sent else [])
             notice = registry.inspect(stored['dispatch_id'])['end_notice']
             self.assertEqual((notice['source'], notice['message_id']), (source, used))
-        for outcome in ('found', 'resent'):
+        for outcome in ('found', 'resent', 'native'):
             stored, _state, _when = self._due_notice('delivered', delivered=['terminal'], delivery_outcome=outcome,
                                                      delivery_message_id=used)
             self.assertEqual((stored['end_notice']['source'], stored['end_notice']['message_id']), ('watcher_' + outcome, used))
