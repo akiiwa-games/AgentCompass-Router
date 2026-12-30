@@ -661,21 +661,24 @@ class QuotaPage:
         self.worker_rows = workers
         if cards is not getattr(self, "_rendered_quota_cards", None):
             self.quota_cards_loaded(cards)
-        self.worker_table.heading("bar", text=worker_cap_heading(limit))
-        self.worker_table.delete(*self.worker_table.get_children())
-        for index, worker in enumerate(workers):
-            share = (worker["historical_tokens"] or 0) / worker["limit"] if worker["limit"] else 0
-            blocks = min(10, int(round(share * 10)))
-            bar = "█" * blocks + "░" * (10 - blocks) + f" {share * 100:.0f}%"
-            tag = (("danger",) if share >= 1 else ("warn",) if share >= 0.8
-                   else ("muted",) if worker["state"] == _tr("近期待命") else ())
-            self.worker_table.insert("", "end", iid=str(index), tags=tag, values=(
-                (worker["agent_id"] or "")[:8], worker["title"], worker.get("label") or worker["bundle"], worker["state"],
-                tokens_text(worker["compacted_tokens"]), tokens_text(worker["context_tokens"]),
-                tokens_text(worker["historical_tokens"]), bar if worker["telemetry"] != "unknown" else _tr("遥测不可用")))
-        if not workers:
-            self.worker_table.insert("", "end", values=("", _tr("当前没有在途或活跃的 worker"), "", "", "", "", "", ""),
-                                     tags=("muted",))
+        workers_snapshot = (limit, workers)
+        if workers_snapshot != getattr(self, "_rendered_workers_snapshot", None):
+            self._rendered_workers_snapshot = workers_snapshot
+            self.worker_table.heading("bar", text=worker_cap_heading(limit))
+            self.worker_table.delete(*self.worker_table.get_children())
+            for index, worker in enumerate(workers):
+                share = (worker["historical_tokens"] or 0) / worker["limit"] if worker["limit"] else 0
+                blocks = min(10, int(round(share * 10)))
+                bar = "█" * blocks + "░" * (10 - blocks) + f" {share * 100:.0f}%"
+                tag = (("danger",) if share >= 1 else ("warn",) if share >= 0.8
+                       else ("muted",) if worker["state"] == _tr("近期待命") else ())
+                self.worker_table.insert("", "end", iid=str(index), tags=tag, values=(
+                    (worker["agent_id"] or "")[:8], worker["title"], worker.get("label") or worker["bundle"], worker["state"],
+                    tokens_text(worker["compacted_tokens"]), tokens_text(worker["context_tokens"]),
+                    tokens_text(worker["historical_tokens"]), bar if worker["telemetry"] != "unknown" else _tr("遥测不可用")))
+            if not workers:
+                self.worker_table.insert("", "end", values=("", _tr("当前没有在途或活跃的 worker"), "", "", "", "", "", ""),
+                                         tags=("muted",))
         running = sum(1 for w in workers if w["state"] != _tr("近期待命"))
         self.status.set(_tr('已读取 {0} 个账号、{1} 个在途 worker、{2} 个近期待命 · {3}').format(f'{len(cards)}', f'{running}', f'{len(workers) - running}', f"{time.strftime('%H:%M:%S')}"))
 

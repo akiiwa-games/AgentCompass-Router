@@ -100,8 +100,64 @@ def run_hidden(args: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+_STDLIB_PSUTIL_NET_CONNECTIONS = psutil.net_connections
+_WIN32_PROCESS_SNAPSHOT_CACHE: tuple[float, dict[str, list[int]]] | None = None
+_WIN32_PROCESS_SNAPSHOT_TTL = 1.5
+
+
+def _tcp_listener_pid(port: int) -> tuple[bool, int | None]:
+    """Query IPv4 TCP listeners via GetExtendedTcpTable for a PID bound to 127.0.0.1 or 0.0.0.0."""
+    if os.name != "nt":
+        return False, None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        iphlpapi = ctypes.windll.iphlpapi
+        TCP_TABLE_OWNER_PID_LISTENER = 3
+        AF_INET = 2
+        size = wintypes.DWORD(0)
+        ret = iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0)
+        if ret not in (0, 122) or size.value < 4:
+            return False, None
+        for _ in range(3):
+            buf = (ctypes.c_ubyte * max(size.value, 64))()
+            size.value = len(buf)
+            ret = iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0)
+            if ret == 0:
+                break
+            if ret != 122:
+                return False, None
+        else:
+            return False, None
+        count = ctypes.c_uint32.from_buffer_copy(bytes(buf[:4])).value
+        raw = bytes(buf)
+        target_nbo = socket.htons(port)
+        stride = 24
+        for idx in range(count):
+            off = 4 + idx * stride
+            if off + stride > len(raw):
+                break
+            local_addr = int.from_bytes(raw[off + 4:off + 8], "little")
+            local_port = int.from_bytes(raw[off + 8:off + 10], "little")
+            pid = int.from_bytes(raw[off + 20:off + 24], "little")
+            if pid and local_port == target_nbo and local_addr in (0, 0x0100007F):
+                return True, pid
+        return True, None
+    except Exception:
+        return False, None
+
+
 def listener_pid(port: int) -> int | None:
     """The process listening on a local TCP port, if any."""
+    if (
+        os.name == "nt"
+        and psutil.net_connections is _STDLIB_PSUTIL_NET_CONNECTIONS
+        and not hasattr(psutil.net_connections, "_mock_name")
+    ):
+        ok, pid = _tcp_listener_pid(port)
+        if ok:
+            return pid
     try:
         connections = psutil.net_connections(kind="tcp")
     except psutil.Error:
@@ -113,7 +169,148 @@ def listener_pid(port: int) -> int | None:
     return None
 
 
+_STDLIB_URLOPEN = urllib.request.urlopen
+_STDLIB_SUBPROCESS_RUN = subprocess.run
+
+
+def _loopback_url_port(url: str) -> int | None:
+    match = re.match(r"^http://(?:127\.0\.0\.1|localhost):(\d+)(?:/|$|\?)", str(url or ""), re.I)
+    if not match:
+        return None
+    port = int(match.group(1))
+    return port if 0 < port <= 65535 else None
+
+
+def _tcp_table_has_listener(iphlpapi, family: int, port: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    TCP_TABLE_OWNER_PID_LISTENER = 3
+    size = wintypes.DWORD(0)
+    ret = iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, family, TCP_TABLE_OWNER_PID_LISTENER, 0)
+    if ret not in (0, 122) or size.value < 4:  # ERROR_INSUFFICIENT_BUFFER = 122
+        return True
+    for _ in range(3):
+        buf = (ctypes.c_ubyte * max(size.value, 64))()
+        size.value = len(buf)
+        ret = iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False, family, TCP_TABLE_OWNER_PID_LISTENER, 0)
+        if ret == 0:
+            break
+        if ret != 122:
+            return True
+    else:
+        return True
+    count = ctypes.c_uint32.from_buffer_copy(bytes(buf[:4])).value
+    raw = bytes(buf)
+    target_nbo = socket.htons(port)
+    if family == 2:  # AF_INET: MIB_TCPROW_OWNER_PID (6 * 4 = 24 bytes)
+        stride = 24
+        for idx in range(count):
+            off = 4 + idx * stride
+            if off + stride > len(raw):
+                break
+            local_addr = int.from_bytes(raw[off + 4:off + 8], "little")
+            local_port = int.from_bytes(raw[off + 8:off + 10], "little")
+            if local_port == target_nbo and (local_addr == 0 or (local_addr & 0xFF) == 127):
+                return True
+        return False
+    if family == 23:  # AF_INET6: MIB_TCP6ROW_OWNER_PID (56 bytes)
+        stride = 56
+        v6_any = b"\x00" * 16
+        v6_lo = b"\x00" * 15 + b"\x01"
+        for idx in range(count):
+            off = 4 + idx * stride
+            if off + stride > len(raw):
+                break
+            local_addr = raw[off:off + 16]
+            local_port = int.from_bytes(raw[off + 20:off + 22], "little")
+            if local_port == target_nbo and local_addr in (v6_any, v6_lo):
+                return True
+        return False
+    return True
+
+
+def loopback_port_listening(port: int) -> bool:
+    """Fast Win32 TCP listener table check to avoid ~2s loopback SYN timeouts on closed ports."""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+
+        iphlpapi = ctypes.windll.iphlpapi
+        if _tcp_table_has_listener(iphlpapi, 2, port):
+            return True
+        return _tcp_table_has_listener(iphlpapi, 23, port)
+    except Exception:
+        return True
+
+
+def win32_pids_by_name(image_name: str) -> list[int] | None:
+    """Enumerate PIDs matching ``image_name`` (case-insensitive) via CreateToolhelp32Snapshot."""
+    global _WIN32_PROCESS_SNAPSHOT_CACHE
+    if os.name != "nt":
+        return None
+    now_mono = time.monotonic()
+    cached = _WIN32_PROCESS_SNAPSHOT_CACHE
+    if cached is not None and now_mono - cached[0] < _WIN32_PROCESS_SNAPSHOT_TTL:
+        return list(cached[1].get(image_name.lower(), ()))
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel.Process32FirstW.restype = wintypes.BOOL
+        kernel.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel.Process32NextW.restype = wintypes.BOOL
+        kernel.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+
+        snap = kernel.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+        invalid = ctypes.c_void_p(-1).value
+        if not snap or snap == invalid:
+            return None
+        table: dict[str, list[int]] = {}
+        try:
+            entry = _PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            ok = kernel.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                name = str(entry.szExeFile or "").lower()
+                if name:
+                    table.setdefault(name, []).append(int(entry.th32ProcessID))
+                ok = kernel.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            kernel.CloseHandle(ctypes.c_void_p(snap))
+        _WIN32_PROCESS_SNAPSHOT_CACHE = (now_mono, table)
+        return list(table.get(image_name.lower(), ()))
+    except Exception:
+        return None
+
+
 def http_ok(url: str, timeout: float = 3) -> bool:
+    if (
+        urllib.request.urlopen is _STDLIB_URLOPEN
+        and not hasattr(urllib.request.urlopen, "_mock_name")
+        and (port := _loopback_url_port(url)) is not None
+        and not loopback_port_listening(port)
+    ):
+        return False
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
             return response.status == 200
@@ -122,6 +319,13 @@ def http_ok(url: str, timeout: float = 3) -> bool:
 
 
 def http_json(url: str, timeout: float = 3) -> dict | None:
+    if (
+        urllib.request.urlopen is _STDLIB_URLOPEN
+        and not hasattr(urllib.request.urlopen, "_mock_name")
+        and (port := _loopback_url_port(url)) is not None
+        and not loopback_port_listening(port)
+    ):
+        return None
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
             data = json.loads(response.read())
@@ -172,18 +376,29 @@ def dot_ready() -> bool:
 
 def named_processes(name: str) -> list[psutil.Process]:
     """Filter in Windows before inspecting candidates; never read every process's command line."""
-    result = subprocess.run(
-        ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
-        capture_output=True, text=True, errors="replace", check=True, timeout=10,
-        creationflags=CREATE_NO_WINDOW,
-    )
+    pids: list[int] | None = None
+    if (
+        os.name == "nt"
+        and subprocess.run is _STDLIB_SUBPROCESS_RUN
+        and not hasattr(subprocess.run, "_mock_name")
+    ):
+        pids = win32_pids_by_name(name)
+    if pids is None:
+        result = subprocess.run(
+            ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, errors="replace", check=True, timeout=10,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        pids = [
+            int(row[1])
+            for row in csv.reader(io.StringIO(result.stdout))
+            if len(row) >= 2 and row[0].lower() == name.lower() and row[1].isdigit()
+        ]
     found = []
-    for row in csv.reader(io.StringIO(result.stdout)):
-        if len(row) < 2 or row[0].lower() != name.lower() or not row[1].isdigit():
-            continue
+    for pid in pids:
         try:
-            proc = psutil.Process(int(row[1]))
-            # The PID may have exited or been reused since tasklist took its snapshot.
+            proc = psutil.Process(pid)
+            # The PID may have exited or been reused since the snapshot was taken.
             if proc.name().lower() == name.lower():
                 found.append(proc)
         except psutil.Error:

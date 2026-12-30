@@ -81,6 +81,82 @@ class OpenCodeGoUsageTests(unittest.TestCase):
         self.assertEqual(usage._opencode_go_credential('opencode-go', {'type': 'key', 'key': 'k'}),
                          {'type': 'key', 'key': 'k'})
 
+    def test_sqlite_credential_read_matches_rules_and_invalidates_on_update(self):
+        import json
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            db_dir = home / '.local' / 'share' / 'opencode'
+            db_dir.mkdir(parents=True)
+            db_path = db_dir / 'opencode.db'
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.execute(
+                    'CREATE TABLE credential (integration_id TEXT, value TEXT, active INTEGER, time_updated INTEGER)'
+                )
+                rows = [
+                    ('opencode', json.dumps({'type': 'oauth', 'access': 'bad', 'expires': 1,
+                                             'metadata': {'server': 'https://example.invalid', 'orgID': 'org_1'}}), 1, 10),
+                    ('opencode', json.dumps({'type': 'oauth', 'access': 'good', 'expires': 9,
+                                             'metadata': {'server': 'https://console.opencode.ai', 'orgID': 'wrk_1'}}), 1, 5),
+                    ('opencode-go', json.dumps({'type': 'key', 'key': 'k_old'}), 0, 20),
+                ]
+                conn.executemany('INSERT INTO credential VALUES (?, ?, ?, ?)', rows)
+                conn.commit()
+            finally:
+                conn.close()
+
+            with patch.object(usage, 'HOME', home), \
+                 patch.object(usage, '_OPENCODE_GO_CRED_CACHE', None), \
+                 patch.dict('os.environ', {'OPENCODE_DB_PATH': '', 'XDG_DATA_HOME': ''}, clear=False):
+                first = usage._opencode_go_credentials()
+                # Foreign active row is skipped; older valid active row is selected; inactive go row is ignored.
+                self.assertEqual(first['opencode'], {'type': 'console', 'access': 'good', 'expires': 9, 'orgID': 'wrk_1'})
+                self.assertIsNone(first['go'])
+
+                conn = sqlite3.connect(db_path)
+                try:
+                    conn.execute(
+                        'UPDATE credential SET active = 1, time_updated = 30 WHERE integration_id = ?',
+                        ('opencode-go',),
+                    )
+                    conn.execute(
+                        'UPDATE credential SET active = 0 WHERE integration_id = ? AND time_updated = 5',
+                        ('opencode',),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                # Force a distinct file stamp even on coarse filesystems.
+                stat = db_path.stat()
+                import os
+                os.utime(db_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+
+                second = usage._opencode_go_credentials()
+                self.assertIsNone(second['opencode'])
+                self.assertEqual(second['go'], {'type': 'key', 'key': 'k_old'})
+
+            # When opencode.db is absent, credential lookup must fall back to the CLI export rather than returning empty.
+            missing_home = home / 'missing-db'
+            missing_home.mkdir()
+            exported = json.dumps([{
+                'active': True,
+                'integrationID': 'opencode-go',
+                'value': {'type': 'key', 'key': 'k_exported'},
+            }])
+            import subscription_cli
+            with patch.object(usage, 'HOME', missing_home), \
+                 patch.object(usage, '_OPENCODE_GO_CRED_CACHE', None), \
+                 patch.dict('os.environ', {'OPENCODE_DB_PATH': '', 'XDG_DATA_HOME': ''}, clear=False), \
+                 patch.object(subscription_cli, 'cli_prefix', return_value=['opencode']), \
+                 patch.object(subscription_cli, 'run_process', return_value=(0, exported, '')) as run_proc:
+                fallback = usage._opencode_go_credentials()
+                run_proc.assert_called_once()
+                self.assertEqual(fallback['go'], {'type': 'key', 'key': 'k_exported'})
+
 
 if __name__ == '__main__':
     unittest.main()

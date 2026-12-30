@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from i18n import translate as _tr
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,84 @@ import uuid
 import psutil
 
 DIRECTORY = Path.home() / ".agent-compass" / "controls"
+
+
+def _event_names(directory: Path) -> tuple[str, str]:
+    digest = hashlib.sha1(os.path.normcase(os.path.abspath(str(directory))).encode("utf-8")).hexdigest()[:12]
+    return f"Local\\AgentCompassCtrl_{digest}_Req", f"Local\\AgentCompassCtrl_{digest}_Resp"
+
+
+def _kernel32():
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateEventW.restype = kernel.OpenEventW.restype = ctypes.c_void_p
+    kernel.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
+    kernel.OpenEventW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+    kernel.SetEvent.argtypes = kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.GetCurrentProcess.argtypes = []
+    kernel.DuplicateHandle.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint32,
+        ctypes.c_int,
+        ctypes.c_uint32,
+    ]
+    kernel.DuplicateHandle.restype = ctypes.c_int
+    kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel.WaitForSingleObject.restype = ctypes.c_uint32
+    return kernel
+
+
+def duplicate_event_handle(handle):
+    if not handle or os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        kernel = _kernel32()
+        proc = kernel.GetCurrentProcess()
+        dup = ctypes.c_void_p()
+        if kernel.DuplicateHandle(proc, handle, proc, ctypes.byref(dup), 0, False, 2):  # DUPLICATE_SAME_ACCESS
+            return dup.value
+    except Exception:
+        return None
+    return None
+
+
+def _create_event(name: str):
+    if os.name != "nt":
+        return None
+    try:
+        return _kernel32().CreateEventW(None, False, False, name)
+    except Exception:
+        return None
+
+
+def _signal_event(name: str) -> None:
+    if os.name != "nt":
+        return
+    try:
+        kernel = _kernel32()
+        handle = kernel.OpenEventW(0x0002, False, name)  # EVENT_MODIFY_STATE
+        if handle:
+            try:
+                kernel.SetEvent(handle)
+            finally:
+                kernel.CloseHandle(handle)
+    except Exception:
+        pass
+
+
+def _close_event(handle) -> None:
+    if handle and os.name == "nt":
+        try:
+            _kernel32().CloseHandle(handle)
+        except Exception:
+            pass
 
 
 def component_directory(component: str) -> Path:
@@ -48,17 +127,28 @@ def read_snapshot(component: str) -> dict | None:
         return None
 
 
+def _safe_unlink(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def send_action(component: str, action: str, timeout: float = 10) -> str:
     snapshot = read_snapshot(component)
     if snapshot is None:
         raise RuntimeError(_tr('{0} 界面未运行').format(f'{component}'))
     directory = component_directory(component)
+    req_name, resp_name = _event_names(directory)
+    resp_event = _create_event(resp_name)
     request = directory / f"{uuid.uuid4().hex}.request.json"
     response = request.with_name(request.name.replace(".request.", ".response."))
     deadline = time.monotonic() + timeout
-    write_json(request, {"instance": snapshot["instance"], "action": action,
-                         "expires": time.time() + timeout})
     try:
+        write_json(request, {"instance": snapshot["instance"], "action": action,
+                             "expires": time.time() + timeout})
+        _signal_event(req_name)
+        kernel = _kernel32() if resp_event else None
         while time.monotonic() < deadline:
             try:
                 result = json.loads(response.read_text(encoding="utf-8"))
@@ -66,11 +156,16 @@ def send_action(component: str, action: str, timeout: float = 10) -> str:
                     raise RuntimeError(result.get("error") or _tr("操作失败"))
                 return result.get("message") or _tr("操作完成")
             except FileNotFoundError:
-                time.sleep(0.05)
+                remaining_ms = max(1, min(50, int((deadline - time.monotonic()) * 1000)))
+                if kernel is not None and resp_event:
+                    kernel.WaitForSingleObject(resp_event, remaining_ms)
+                else:
+                    time.sleep(0.01)
         raise TimeoutError(_tr('{0} 未响应，请重新打开界面').format(f'{component}'))
     finally:
-        request.unlink(missing_ok=True)
-        response.unlink(missing_ok=True)
+        _close_event(resp_event)
+        _safe_unlink(request)
+        _safe_unlink(response)
 
 
 class ControlServer:
@@ -81,6 +176,9 @@ class ControlServer:
         self.started = time.time()
         self.actions = {}
         self.key = None
+        self._req_name, self._resp_name = _event_names(self.directory)
+        self._req_event = _create_event(self._req_name)
+        self._closed = False
 
     def publish(self, items: list[dict], actions: dict) -> None:
         self.actions = actions
@@ -106,12 +204,25 @@ class ControlServer:
                     raise RuntimeError(_tr("该操作当前不可用"))
                 message = action()
                 write_json(response, {"ok": True, "message": message if isinstance(message, str) else _tr("操作完成")})
+                _safe_unlink(request)
+                _signal_event(self._resp_name)
             except Exception as error:
                 write_json(response, {"ok": False, "error": str(error)})
+                _safe_unlink(request)
+                _signal_event(self._resp_name)
             finally:
-                request.unlink(missing_ok=True)
+                _safe_unlink(request)
 
     def close(self) -> None:
+        self._closed = True
+        handle = getattr(self, "_req_event", None)
+        self._req_event = None
+        if handle and os.name == "nt":
+            try:
+                _kernel32().SetEvent(handle)
+            except Exception:
+                pass
+        _close_event(handle)
         path = self.directory / "menu.json"
         try:
             if json.loads(path.read_text(encoding="utf-8")).get("instance") == self.instance:

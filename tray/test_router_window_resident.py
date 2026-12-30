@@ -168,6 +168,57 @@ class ResidentPanelTests(unittest.TestCase):
             self.assertFalse(page._page_hidden)
             self.assertTrue(page_stack.shown(inner))
 
+    def test_show_event_wakes_panel_without_waiting_for_poll_timer(self):
+        if os.name != "nt":
+            self.skipTest("Windows only")
+        import threading
+        import time
+
+        rw, root, panel = self.make_panel()
+        event = rw._kernel32().CreateEventW(None, False, False, None)
+        self.assertTrue(event)
+
+        def _cleanup_event():
+            panel.closing = True
+            panel.show_event = 0
+            rw._kernel32().SetEvent(event)
+            rw._kernel32().CloseHandle(event)
+
+        self.addCleanup(_cleanup_event)
+        panel.stay_resident(event, os.getpid())
+        self.addCleanup(lambda: panel.parent_handle and rw._kernel32().CloseHandle(panel.parent_handle))
+        with mock.patch.object(panel, "trim_memory"):
+            panel.hide()
+        if panel._poll_id:
+            root.after_cancel(panel._poll_id)
+            panel._poll_id = None
+        woken = []
+        t_signal = [0.0]
+        fired = [False]
+
+        def on_reveal():
+            woken.append(time.perf_counter())
+            fired[0] = True
+            root.quit()
+
+        def signaler():
+            time.sleep(0.02)
+            t_signal[0] = time.perf_counter()
+            rw._kernel32().SetEvent(event)
+
+        timeout_id = root.after(1000, root.quit)
+        t = threading.Thread(target=signaler, daemon=True)
+        try:
+            with mock.patch.object(panel, "reveal", side_effect=on_reveal):
+                t.start()
+                root.mainloop()
+        finally:
+            t.join(1.0)
+            if fired[0]:
+                root.after_cancel(timeout_id)
+        self.assertEqual(len(woken), 1)
+        self.assertLess((woken[0] - t_signal[0]) * 1000, 50.0)
+
 
 if __name__ == "__main__":
     unittest.main()

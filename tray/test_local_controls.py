@@ -101,6 +101,47 @@ class ControlsTests(unittest.TestCase):
         server.publish([], {})
         self.assertEqual(controls.read_snapshot("usage-float")["instance"], server.instance)
 
+    def test_event_signaled_round_trip_finishes_under_15ms(self):
+        if os.name != "nt":
+            self.skipTest("Windows only")
+        import ctypes
+        server = self.server()
+        self.assertTrue(server._req_event)
+        server.publish([{"label": "刷新", "id": "refresh"}], {"refresh": lambda: None})
+        stop = threading.Event()
+        ready = threading.Event()
+
+        def waiter():
+            kernel = ctypes.windll.kernel32
+            ready.set()
+            while not stop.is_set() and server._req_event:
+                if kernel.WaitForSingleObject(server._req_event, 50) == 0:
+                    server.poll()
+
+        t = threading.Thread(target=waiter, daemon=True)
+        t.start()
+        ready.wait(1)
+        try:
+            # Warm once so ctypes overhead doesn't skew the measured round-trip.
+            controls.send_action("usage-float", "refresh", timeout=1)
+            start = time.perf_counter()
+            self.assertEqual(controls.send_action("usage-float", "refresh", timeout=1), "操作完成")
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            self.assertLess(elapsed_ms, 15.0)
+        finally:
+            stop.set()
+            t.join(1)
+
+    def test_send_action_closes_response_event_when_write_fails(self):
+        server = self.server()
+        server.publish([], {})
+        with mock.patch.object(controls, "_create_event", return_value=12345), \
+                mock.patch.object(controls, "_close_event") as close_event, \
+                mock.patch.object(controls, "write_json", side_effect=PermissionError("denied")):
+            with self.assertRaises(PermissionError):
+                controls.send_action("usage-float", "refresh", timeout=1)
+        close_event.assert_called_once_with(12345)
+
 
 class ComponentLifecycleTests(unittest.TestCase):
     def test_component_action_during_update_does_not_launch_or_send_commands(self):

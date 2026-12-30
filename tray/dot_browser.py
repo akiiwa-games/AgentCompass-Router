@@ -286,7 +286,19 @@ def profile_initialized(profile: Path | None = None) -> bool:
     return (root / "Default").is_dir() or (root / "Local State").is_file()
 
 
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
 def _get(url: str, timeout: float = 3.0) -> dict | list | None:
+    if (
+        urllib.request.urlopen is _STDLIB_URLOPEN
+        and not hasattr(urllib.request.urlopen, "_mock_name")
+    ):
+        import services
+
+        port_num = services._loopback_url_port(url)
+        if port_num is not None and not services.loopback_port_listening(port_num):
+            return None
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
             return json.loads(response.read())

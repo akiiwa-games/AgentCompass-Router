@@ -55,12 +55,20 @@ STATUS_COLORS = {"ok": (GREEN, GREEN_SOFT), "warn": (AMBER, AMBER_SOFT), "error"
                  "stopped": (MUTED, "#F1F5F9")}
 
 
+_MONO_FONT: str | None = None
+_COMPASS_CACHE: dict[tuple[int, bool], object] = {}
+
+
 def mono_font(root) -> str:
     """Cascadia Mono when installed, else Consolas."""
+    global _MONO_FONT
+    if _MONO_FONT is not None:
+        return _MONO_FONT
     try:
         from tkinter import font
 
-        return MONO if MONO in font.families(root) else "Consolas"
+        _MONO_FONT = MONO if MONO in font.families(root) else "Consolas"
+        return _MONO_FONT
     except Exception:
         return "Consolas"
 
@@ -70,19 +78,25 @@ def apply(root, title: str | None = None, geometry: str | None = None, minsize: 
     global FACTOR
     from tkinter import ttk
 
-    try:
-        FACTOR = max(1.0, float(root.tk.call("tk", "scaling")) / (96 / 72))
-    except Exception:
-        FACTOR = 1.0
+    master = getattr(root, "master", None)
+    already_styled = master is not None and bool(getattr(master, "_agentcompass_styled", False))
+    if not already_styled:
+        try:
+            FACTOR = max(1.0, float(root.tk.call("tk", "scaling")) / (96 / 72))
+        except Exception:
+            FACTOR = 1.0
     if title:
         root.title(title)
-    set_window_icon(root)
+    if not already_styled:
+        set_window_icon(root)
     if geometry:
         width, height = (int(v) for v in geometry.split("x"))
         root.geometry(f"{px(width)}x{px(height)}")
     if minsize:
         root.minsize(px(minsize[0]), px(minsize[1]))
     root.configure(bg=BG)
+    if already_styled:
+        return ttk.Style(root)
     mono = mono_font(root)
     style = ttk.Style(root)
     style.theme_use("clam")
@@ -151,6 +165,7 @@ def apply(root, title: str | None = None, geometry: str | None = None, minsize: 
                     relief="flat", padding=(6, 4))
     style.map("Slim.Treeview", background=[("selected", SELECTED)], foreground=[("selected", INK)])
     style.map("Slim.Treeview.Heading", background=[("active", BG)])
+    root._agentcompass_styled = True
     return style
 
 
@@ -192,6 +207,10 @@ def compass_image(size: int = 64, tile: bool = True):
 
     from PIL import Image, ImageDraw
 
+    cache_key = (int(size), bool(tile))
+    cached = _COMPASS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached.copy()
     scale = 4 * size / 64
     image = Image.new("RGBA", (size * 4, size * 4), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
@@ -225,7 +244,9 @@ def compass_image(size: int = 64, tile: bool = True):
     pivot = 2.6 if tile else 3.2
     draw.ellipse((*at(cx - pivot, cy - pivot), *at(cx + pivot, cy + pivot)), fill="#F8FAFC", outline=(15, 23, 42, 255),
                  width=max(1, round(0.8 * scale)))
-    return image.resize((size, size), Image.LANCZOS)
+    result = image.resize((size, size), Image.LANCZOS)
+    _COMPASS_CACHE[cache_key] = result
+    return result.copy()
 
 
 def window_icon_path(cache_dir: Path | None = None) -> Path:

@@ -627,6 +627,29 @@ def _run_as_found(root: Path, args: list[str], context: str) -> int:
         return 1
 
 
+def _signal_warm_panel() -> bool:
+    """Fast-path second-launch reveal: signal the resident panel's named event without loading the tray."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenEventW.restype = ctypes.c_void_p
+        kernel.OpenEventW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+        kernel.SetEvent.argtypes = kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel.OpenEventW(0x0002, False, "Local\\AgentCompassWindowShow")  # EVENT_MODIFY_STATE
+        if not handle:
+            return False
+        try:
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
+            return bool(kernel.SetEvent(handle))
+        finally:
+            kernel.CloseHandle(handle)
+    except Exception:
+        return False
+
+
 def run_tray(install_root: Path | None = None, argv: list[str] | None = None) -> int:
     root = Path(install_root).resolve() if install_root is not None else install_root_from_executable()
     args = list(sys.argv if argv is None else argv)
@@ -635,6 +658,8 @@ def run_tray(install_root: Path | None = None, argv: list[str] | None = None) ->
     # Read once and drop it: a tray restarted later inherits this environment and must judge its own package.
     rolled_back = os.environ.pop("AGENTCOMPASS_ROLLBACK_RETRY", None) == "1"
     if tray_running_elsewhere():
+        if "--attach-only" not in args[1:] and _signal_warm_panel():
+            return 0
         # A second launch (Start menu, shortcut) only opens the running tray's window. That tray owns the
         # package; this process must not repair or replace app\current under it.
         return _run_as_found(root, args, "second tray launch")

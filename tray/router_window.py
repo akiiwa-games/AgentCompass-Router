@@ -50,8 +50,34 @@ def _kernel32():
     kernel.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
     kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
     kernel.SetEvent.argtypes = kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.GetCurrentProcess.argtypes = []
+    kernel.DuplicateHandle.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint32,
+        ctypes.c_int,
+        ctypes.c_uint32,
+    ]
+    kernel.DuplicateHandle.restype = ctypes.c_int
     kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     return kernel
+
+
+def _duplicate_handle(handle):
+    if not handle or os.name != "nt":
+        return None
+    try:
+        kernel = _kernel32()
+        proc = kernel.GetCurrentProcess()
+        dup = ctypes.c_void_p()
+        if kernel.DuplicateHandle(proc, handle, proc, ctypes.byref(dup), 0, False, 2):  # DUPLICATE_SAME_ACCESS
+            return dup.value
+    except Exception:
+        return None
+    return None
 
 
 def warm_window_running() -> bool:
@@ -131,11 +157,13 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         self.auto_replayed = False
         self._generation = 0
         self._cards_cache = None
-        self._startup_version = self._read_disk_version()
-        self._version_checked_at = time.monotonic()
+        self._startup_version = None
+        self._version_checked_at = 0.0
         self._version_superseded = False
         self._superseded_notified = False
+        self._show_signaled = False
         root.bind("<<PanelResult>>", lambda e: self.drain_results())
+        root.bind("<<PanelShow>>", lambda e: self._consume_show_signal())
         root.bind("<<PrevWindow>>", self.tab_back)
         root.bind("<Button-1>", lambda e: self.close_model_menu(), add="+")
         with freeze_redraw(self.root):
@@ -189,7 +217,7 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         with freeze_redraw(self.root):
             self.shell.destroy()
             # These caches refer to destroyed widgets, not the underlying account/model data.
-            for name in ("quota_shape", "account_shape", "_cards_cache", "model_shape", "model_widgets", "model_inventory"):
+            for name in ("quota_shape", "account_shape", "_cards_cache", "_rendered_workers_snapshot", "model_shape", "model_widgets", "model_inventory"):
                 self.__dict__.pop(name, None)
             self._dna_redraw_pending = False
             self.build_shell(page)
@@ -259,6 +287,10 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
     def version_superseded(self) -> bool:
         if getattr(self, "_version_superseded", False):
             return True
+        if getattr(self, "_startup_version", None) is None:
+            self._startup_version = self._read_disk_version()
+            self._version_checked_at = time.monotonic()
+            return False
         now = time.monotonic()
         if now - getattr(self, "_version_checked_at", 0.0) < 2.0:
             return False
@@ -273,12 +305,16 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         return False
 
     def _release_show_event(self) -> None:
-        if getattr(self, "show_event", None):
+        self._show_waiter_stop = True
+        handle = getattr(self, "show_event", None)
+        self.show_event = None
+        if handle:
             try:
-                _kernel32().CloseHandle(self.show_event)
+                kernel = _kernel32()
+                kernel.SetEvent(handle)
+                kernel.CloseHandle(handle)
             except Exception:
                 pass
-            self.show_event = None
         self.resident = False
 
     def poll(self):
@@ -291,7 +327,8 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             self._poll_id = self.root.after(30, self.poll)
             return
         self.drain_results()
-        if self.show_requested():
+        if getattr(self, "_show_signaled", False) or self.show_requested():
+            self._show_signaled = False
             self.reveal()
         hidden = self.hidden()
         parent_ok = self.parent_alive()
@@ -331,12 +368,49 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
     show_event = None
     parent_handle = None
 
+    def _consume_show_signal(self) -> None:
+        if getattr(self, "_show_signaled", False) and not self.closing:
+            self._show_signaled = False
+            self.reveal()
+
     def stay_resident(self, event, parent_pid: int) -> None:
         """Keep this process after the window closes while the tray `parent_pid` runs; `event` asks it to show."""
         self.show_event = event
+        self._show_waiter_stop = False
         if parent_pid:
             self.parent_handle = _kernel32().OpenProcess(0x00100000, False, parent_pid)  # SYNCHRONIZE
         self.resident = bool(self.show_event and self.parent_handle)
+        if (
+            self.resident
+            and os.name == "nt"
+            and isinstance(event, int)
+            and event > 0
+            and type(self.root).__module__.startswith("tkinter")
+            and not hasattr(self.root, "_mock_name")
+        ):
+            wait_handle = _duplicate_handle(event)
+            if wait_handle:
+                def _wait_show():
+                    kernel = _kernel32()
+                    try:
+                        while not self.closing and not getattr(self, "_show_waiter_stop", False):
+                            try:
+                                res = kernel.WaitForSingleObject(wait_handle, 250)
+                            except Exception:
+                                break
+                            if res == 0 and not self.closing and not getattr(self, "_show_waiter_stop", False):
+                                self._show_signaled = True
+                                try:
+                                    self.root.event_generate("<<PanelShow>>", when="tail")
+                                except Exception:
+                                    break
+                    finally:
+                        try:
+                            kernel.CloseHandle(wait_handle)
+                        except Exception:
+                            pass
+
+                threading.Thread(target=_wait_show, daemon=True, name="panel-show-waiter").start()
 
     def show_requested(self) -> bool:
         return bool(self.show_event) and _kernel32().WaitForSingleObject(self.show_event, 0) == 0
@@ -358,11 +432,10 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         self.trim_due = True
 
     def reveal(self):
-        """Show the window again: read the page on screen afresh, then bring the window to the front."""
+        """Show the window again: bring the window to the front immediately, then read the page on screen afresh."""
         was_hidden = self.hidden()
         self.stale.update(self.built)
         self.stale.discard(self.current)
-        self.refresh_page(self.current)
         if was_hidden:
             self.root.deiconify()
             page = self.pages[self.current]
@@ -370,6 +443,7 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             page_stack.notify(page, True)
         self.root.lift()
         self.root.focus_force()
+        self.refresh_page(self.current)
 
     def refresh_page(self, key):
         if key == "scores" and self.score_saving:
@@ -382,17 +456,12 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             {"scoring": self.load_ledger, "quota": self.load_quota, "plugins": self.load_plugins}[key]()
 
     def trim_memory(self):
-        """While hidden, hand the working set back to Windows; pages fault back in when the window shows."""
+        """While hidden, run a light generation-0 collection without evicting hot Tk/Python pages via EmptyWorkingSet."""
         if not self.hidden() or sys.platform != "win32":
             return
         import gc
 
-        gc.collect()
-        kernel = _kernel32()
-        kernel.GetCurrentProcess.restype = ctypes.c_void_p
-        psapi = ctypes.WinDLL("psapi")
-        psapi.EmptyWorkingSet.argtypes = [ctypes.c_void_p]
-        psapi.EmptyWorkingSet(kernel.GetCurrentProcess())
+        gc.collect(0)
 
     def close(self):
         if self.resident and self.parent_alive() and not self.version_superseded():
@@ -432,7 +501,7 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         if not force and cached is not None and now - cached[0] < 1.5:
             return cached[1]
         data = self.data_module()
-        if (force or cached is None) and hasattr(data, "_invalidate_accounts_cache"):
+        if force and hasattr(data, "_invalidate_accounts_cache"):
             data._invalidate_accounts_cache()
         cards = data.account_cards()
         if cards and any("reserved_pct" not in w for c in cards for w in c.get("windows") or ()):
@@ -579,10 +648,16 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             return
         self.close_model_menu()
         already_built = key in self.built
+        prev = self.current
         self.current = key
-        for name in self.nav:
-            active = name == key
-            self.paint_nav(name, theme.ACCENT if active else theme.INK, "#FFFFFF" if active else "#CBD5E1", active)
+        if prev is None:
+            for name in self.nav:
+                active = name == key
+                self.paint_nav(name, theme.ACCENT if active else theme.INK, "#FFFFFF" if active else "#CBD5E1", active)
+        else:
+            if prev in self.nav:
+                self.paint_nav(prev, theme.INK, "#CBD5E1", False)
+            self.paint_nav(key, theme.ACCENT, "#FFFFFF", True)
         if not already_built:
             self.build_page(key)
         elif (key in self.stale or key == "quota") and key != "plugins":
@@ -596,8 +671,8 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         if key == 'plugins' and already_built:
             self.load_plugins()
 
-    PREBUILD_DELAY_MS = 1200  # after the opening page has drawn and its first reads are in
-    PREBUILD_GAP_MS = 250  # between pages, so clicks and redraws get through
+    PREBUILD_DELAY_MS = 120  # after the opening page has drawn and its first reads are in
+    PREBUILD_GAP_MS = 35  # between pages, so clicks and redraws get through
     prebuilding = False  # inside prebuild_next(): the page being built is covered
 
     def start_prebuild(self):

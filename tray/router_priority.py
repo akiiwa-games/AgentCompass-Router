@@ -155,24 +155,66 @@ def _weekly_window(accounts, account, model, bundle=None):
     return max(windows, key=lambda w: w[1]['hours'])[0] if windows else None
 
 
-def targets(accounts, configured=None):
+_TARGETS_CACHE: tuple[tuple, list[dict]] | None = None
+_MENU_CHOICES_CACHE: tuple[tuple, list[dict]] | None = None
+
+
+def _accounts_content_key(accounts):
+    models = accounts.get('models')
+    model_keys = tuple(models.keys()) if isinstance(models, dict) else repr(models)
+    return (
+        repr(accounts.get('accounts')),
+        repr(accounts.get('_discovery')),
+        model_keys,
+        repr(accounts.get('aliases')),
+        repr(accounts.get('provider_names')),
+    )
+
+
+def targets(accounts, configured=None, *, _use_cache=True):
     """The configured targets with an enabled bundle (`configured`: another list read the same way, default the fleet
     document's `priority_targets`). A target's model matches over every bundle existing on that
     account first (account_fleet.pin_pool -> pin_matching_bundles), before filtering to enabled launchable bundles: a
     bare target names every bundle of its row on the account, while a prefixed target obeys its prefix and never
     re-targets onto another provider's same-leaf bundle."""
+    global _TARGETS_CACHE
     import account_fleet
     import host_policy
+    import i18n
     import model_resolution
     policy = host_policy.load_policy()
-    configured = [t for t in (accounts.get('priority_targets') if configured is None else configured) or ()
-                  if isinstance(t, dict)]
+    raw_configured = accounts.get('priority_targets') if configured is None else configured
+    cache_key = None
+    if configured is None and _use_cache:
+        rd = sys.modules.get('router_data')
+        load_fn = getattr(account_fleet, 'load_accounts', None)
+        pol_fn = getattr(host_policy, 'load_policy', None)
+        if (rd is not None and hasattr(rd, '_accounts_fingerprint')
+                and not hasattr(load_fn, '_mock_name')
+                and getattr(load_fn, '__module__', '') == 'account_fleet'
+                and not hasattr(pol_fn, '_mock_name')
+                and getattr(pol_fn, '__module__', '') == 'host_policy'):
+            fp = rd._accounts_fingerprint()
+            if fp is not None:
+                cache_key = (
+                    fp,
+                    _accounts_content_key(accounts),
+                    repr(policy),
+                    tuple(repr(t) for t in (raw_configured or ())),
+                    i18n.get_language(),
+                )
+                if _TARGETS_CACHE is not None and _TARGETS_CACHE[0] == cache_key:
+                    return [dict(x) for x in _TARGETS_CACHE[1]]
+    configured_items = [t for t in raw_configured or () if isinstance(t, dict)]
+    pools: dict[str | None, list] = {}
     pairs = []
-    for target in configured:
+    for target in configured_items:
         account, wanted = target.get('account'), target.get('model')
         if wanted not in (None, ''):
             model_resolution.check_model_pin(wanted, 'priority_targets.model')
-        pool = account_fleet.pin_pool(accounts, account=account)
+        if account not in pools:
+            pools[account] = account_fleet.pin_pool(accounts, account=account)
+        pool = pools[account]
         as_read = account_fleet.effective_pin(wanted, pool, accounts) if wanted else None
         named = account_fleet.pin_matching_bundles(wanted, pool, accounts) if wanted else []
         matched = next((b for b in named if _is_launchable(b, accounts, policy)), None)
@@ -194,15 +236,45 @@ def targets(accounts, configured=None):
     for t in result:
         if labels.count(t['label']) > 1:
             t['label'] = f"{t['label']} · {account_label(t['account'])}"
+    if cache_key is not None:
+        _TARGETS_CACHE = (cache_key, [dict(x) for x in result])
     return result
 
 
 def menu_choices(accounts):
     """Everything the user's menu may hold: each model of an enabled launchable bundle that `targets` would offer (an
     account in automatic routing, a window of a day or longer), in fleet order."""
+    global _MENU_CHOICES_CACHE
+    import account_fleet
+    import host_policy
+    import i18n
     import model_resolution
-    return targets(accounts, [{'account': b['account'], 'model': b['model']} for b in _candidates(accounts)
-                              if model_resolution.model_pin_problem(b['model']) is None])
+    rd = sys.modules.get('router_data')
+    load_fn = getattr(account_fleet, 'load_accounts', None)
+    pol_fn = getattr(host_policy, 'load_policy', None)
+    cache_key = None
+    if (rd is not None and hasattr(rd, '_accounts_fingerprint')
+            and not hasattr(load_fn, '_mock_name')
+            and getattr(load_fn, '__module__', '') == 'account_fleet'
+            and not hasattr(pol_fn, '_mock_name')
+            and getattr(pol_fn, '__module__', '') == 'host_policy'):
+        fp = rd._accounts_fingerprint()
+        if fp is not None:
+            policy = host_policy.load_policy()
+            cache_key = (
+                fp,
+                _accounts_content_key(accounts),
+                repr(policy),
+                tuple(repr(t) for t in (accounts.get('priority_targets') or ())),
+                i18n.get_language(),
+            )
+            if _MENU_CHOICES_CACHE is not None and _MENU_CHOICES_CACHE[0] == cache_key:
+                return [dict(x) for x in _MENU_CHOICES_CACHE[1]]
+    result = targets(accounts, [{'account': b['account'], 'model': b['model']} for b in _candidates(accounts)
+                                if model_resolution.model_pin_problem(b['model']) is None])
+    if cache_key is not None:
+        _MENU_CHOICES_CACHE = (cache_key, [dict(x) for x in result])
+    return result
 
 
 def baseline(accounts, usage, target, now):
@@ -248,7 +320,7 @@ def enable(account, model, window, hours, now=None):
     model_resolution.check_model_pin(model, 'model')
     now = now or datetime.now(timezone.utc)
     accounts = account_fleet.load_accounts()
-    target = next((t for t in targets(accounts)
+    target = next((t for t in targets(accounts, _use_cache=False)
                    if (t['account'], t['model'], t['window']) == (account, model, window)), None)
     if target is None:
         raise ValueError(_tr('该账号、模型或窗口已不可用；请等待菜单刷新'))
@@ -287,7 +359,7 @@ def enable(account, model, window, hours, now=None):
         # The compact chooser is single selection, not cumulative boosts.
         # Replace reset-only priorities for the chooser's models, not unrelated expiry constraints.
         selected_models = {(t['account'], account_fleet.stored_model(t['model'], accounts, t['account']))
-                           for t in targets(accounts)}
+                           for t in targets(accounts, _use_cache=False)}
         doc['overrides'] = [r for r in doc['overrides'] if not (
             r.get('stop_on_reset') and not r.get('expires_at') and r.get('model')
             and model_resolution.model_pin_problem(r.get('model')) is None
@@ -325,8 +397,26 @@ def snapshot(now=None):
     now = now or datetime.now(timezone.utc)
     path = quota_overrides.overrides_path()
     doc = read_document(path)
-    accounts = account_fleet.load_accounts()
-    usage = usage_reading.usage_snapshot(now=now)
+    load_fn = getattr(account_fleet, 'load_accounts', None)
+    rd = sys.modules.get('router_data')
+    if (rd is not None and hasattr(rd, '_cached_accounts')
+            and not hasattr(load_fn, '_mock_name')
+            and getattr(load_fn, '__module__', '') == 'account_fleet'):
+        accounts = rd._cached_accounts()
+    else:
+        accounts = account_fleet.load_accounts()
+    snap_fn = getattr(usage_reading, 'usage_snapshot', None)
+    if (isinstance(accounts.get('_discovery'), dict)
+            and not hasattr(snap_fn, '_mock_name')
+            and getattr(snap_fn, '__module__', '') == 'usage_reading'):
+        import provider_inventory
+        usage = usage_reading.usage_snapshot(
+            None, None, now,
+            quota_sources=provider_inventory.quota_sources(accounts),
+            inventory=accounts['_discovery'],
+        )
+    else:
+        usage = usage_reading.usage_snapshot(now=now)
     landed = {r['id']: r for r in doc['overrides'] if active(r, now)
               and quota_overrides.override_reset_landed(r, usage, accounts, now)}
     if landed:

@@ -163,6 +163,21 @@ class ModelResolutionTests(unittest.TestCase):
                 self.assertIn(name, shipped, name)
         self.assertEqual(self.accounts['models']['gpt-6.1-terra']['context_window'], 500000)
 
+    def test_resolve_in_reflects_same_size_in_place_catalog_mutation(self):
+        from model_resolution import resolve_in
+        doc = {
+            'models': {'one': {}, 'two': {}},
+            'aliases': {},
+            'families': {'rows': []},
+            'provider_names': {
+                'defaults': {'svc': {'model': 'one', 'status': None}},
+                'rows': {},
+            },
+        }
+        self.assertEqual(resolve_in('svc', doc)['key'], 'one')
+        doc['provider_names']['defaults']['svc']['model'] = 'two'
+        self.assertEqual(resolve_in('svc', doc)['key'], 'two')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -370,7 +370,7 @@ def offer_router_setup() -> None:
         log_error(exc)
 
 
-PREWARM_DELAY = 8.0
+PREWARM_DELAY = 1.0
 
 
 def prewarm_window() -> None:

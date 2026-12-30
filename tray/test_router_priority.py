@@ -515,6 +515,19 @@ class PriorityTests(unittest.TestCase):
         self.assertEqual(rows[0]['id'], 'old_panel_boost')
         self.assertEqual(rows[0]['until'], (self.now + timedelta(hours=12)).isoformat())
 
+    def test_targets_cache_tracks_accounts_document_content(self):
+        base = account_fleet.load_accounts()
+        with patch.object(priority, '_TARGETS_CACHE', None), \
+                patch.object(router_data, '_accounts_fingerprint', return_value=('same-fp',)):
+            first = priority.targets(base)
+            self.assertTrue(first)
+            target_account = first[0]['account']
+            modified = copy.deepcopy(base)
+            modified['accounts'][target_account]['verified'] = False
+            modified['accounts'][target_account]['enabled'] = False
+            second = priority.targets(modified)
+            self.assertFalse(any(t['account'] == target_account for t in second))
+
 
 if __name__ == '__main__':
     unittest.main()

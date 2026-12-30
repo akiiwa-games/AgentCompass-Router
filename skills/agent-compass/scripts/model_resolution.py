@@ -14,9 +14,15 @@ matched lowercase. The serving provider of a name is the endpoint a caller knows
 gateway account, a Magpie preset or `account:<kind>`), else the provider part of a `provider/name` id
 (serving_providers); the release check (audit/gateway_coverage.py) reads the same functions.
 """
+from functools import lru_cache
 import re
 
 import public_data
+
+
+@lru_cache(maxsize=256)
+def _compiled_regex(pattern: str) -> re.Pattern:
+    return re.compile(pattern)
 
 
 # A `:effort` suffix names an effort, not a vendor tag: `claude-opus-5-5:medium` asks for Medium.
@@ -304,9 +310,148 @@ def resolve_model(raw_model_name, known_models, aliases, families, provider_name
     return found(None, 'unknown')
 
 
+_RESOLVE_IN_CACHE: dict[tuple, tuple[object, object, frozenset, tuple, tuple, dict, dict]] = {}
+_RESOLVE_IN_CACHE_MAX = 8
+
+
+def _resolve_model_prepared(raw_model_name, known, sorted_known, aliases, compiled_families, provider_names, providers=()):
+    def exact(name):
+        seen = set()
+        while name in aliases and name not in seen:
+            seen.add(name)
+            name = aliases[name]
+        return name if name in known else None
+
+    raw, effort = split_model_effort(raw_model_name)
+    name = raw.rsplit('/', 1)[-1].lower()
+
+    def found(key, source, named_effort=None, provider=None, *, bare=None):
+        return {'key': key, 'source': source, 'effort': effort or named_effort,
+                'bare': name if bare is None else bare, 'provider': provider}
+
+    def declared_row(full, spelling, served, dash_effort):
+        declared = _declared_at(served, provider_names)
+        if len({(d.get('model'), d.get('status')) for _, _, d in declared}) > 1:
+            return found(None, 'conflict', dash_effort, bare=spelling)
+        if declared:
+            by, served_name = min((p, c) for p, c, _ in declared)
+            d = next(d for p, c, d in declared if (p, c) == (by, served_name))
+            if d.get('model') is None:
+                return found(None, d.get('status'), dash_effort, provider=by, bare=served_name)
+            if d['model'] not in known:
+                raise public_data.ReferenceDataError(f"provider_names rows[{by!r}] names row {d['model']!r}, which the "
+                                                     'catalog does not have')
+            return found(d['model'], 'provider', dash_effort, provider=by, bare=spelling)
+        default = default_for(full, provider_names)
+        if isinstance(default, dict):
+            if default.get('model') not in known:
+                raise public_data.ReferenceDataError(f"provider_names defaults[{full!r}] names row "
+                                                     f"{default.get('model')!r}, which the catalog does not have")
+            return found(default['model'], 'default', dash_effort, bare=spelling)
+        return None
+
+    pairs = serving_providers(raw, providers)
+    served_steps = [undecorated(n) for _, n in pairs]
+    full_steps = undecorated(raw)
+    for step, (spelling, dash_effort) in enumerate(undecorated(name)):
+        if dash_effort is None:
+            name = spelling
+        served = [(p, steps[step][0]) for (p, _), steps in zip(pairs, served_steps) if step < len(steps)]
+        full = full_steps[step][0] if step < len(full_steps) else spelling
+        if (hit := declared_row(full, spelling, served, dash_effort)) is not None:
+            return hit
+        if step == 0:
+            for candidate in slash_suffixes(raw):
+                if match := exact(candidate):
+                    return found(match, 'exact' if candidate == raw and match == raw else 'alias')
+                if candidate.lower() != candidate and (match := exact(candidate.lower())):
+                    return found(match, 'alias')
+        else:
+            for candidate in slash_suffixes(full):
+                if match := exact(candidate):
+                    return found(match, 'alias', dash_effort, bare=spelling)
+    row = next((f for pat, f in compiled_families if pat.search(name)), None)
+    if row is not None:
+        target = next((t for t in row['models'] if t in known), None)
+        return found(target, 'family' if target else 'unknown')
+    for prefix in sorted_known:
+        if name.startswith(prefix + '-') or name.startswith(prefix + ':'):
+            if match := exact(prefix):
+                return found(match, 'family')
+    return found(None, 'unknown')
+
+
 def resolve_in(raw_model_name, accounts, providers=()):
     """resolve_model against a catalog document (accounts.json shape): its models, aliases, families and provider_names
     table. `providers`: the endpoints the caller knows serve the name (serving_providers)."""
     accounts = accounts if isinstance(accounts, dict) else {}
-    return resolve_model(raw_model_name, accounts.get('models') or {}, accounts.get('aliases') or {},
-                         family_patterns(accounts), provider_name_table(accounts), providers)
+    models = accounts.get('models') or {}
+    aliases = accounts.get('aliases') or {}
+    families_raw = accounts.get('families')
+    pnames_raw = accounts.get('provider_names')
+    can_cache = (
+        isinstance(models, dict)
+        and isinstance(aliases, dict)
+        and isinstance(families_raw, dict)
+        and isinstance(families_raw.get('rows'), list)
+        and isinstance(pnames_raw, dict)
+        and isinstance(pnames_raw.get('rows'), dict)
+        and isinstance(pnames_raw.get('defaults'), dict)
+        and all(isinstance(k, str) and isinstance(v, str) for k, v in aliases.items())
+        and all(
+            isinstance(f, dict)
+            and isinstance(f.get('pattern'), str)
+            and isinstance(f.get('models'), (list, tuple))
+            and all(isinstance(m, str) for m in f['models'])
+            for f in families_raw['rows']
+        )
+    )
+    if not can_cache:
+        return resolve_model(raw_model_name, models, aliases, family_patterns(accounts),
+                             provider_name_table(accounts), providers)
+    prov_key = tuple(providers or ())
+    try:
+        query_key = (raw_model_name if isinstance(raw_model_name, str) else str(raw_model_name or ''), prov_key)
+        hash(query_key)
+        models_key = tuple(k for k, v in models.items() if isinstance(v, dict))
+        aliases_items = tuple(aliases.items())
+        fam_key = tuple((f['pattern'], tuple(f['models'])) for f in families_raw['rows'])
+        def_key = tuple(
+            (k, d.get('model'), d.get('status'))
+            for k, d in pnames_raw['defaults'].items()
+            if isinstance(d, dict)
+        )
+        rows_key = tuple(
+            (p, tuple((k, d.get('model'), d.get('status')) for k, d in prows.items() if isinstance(d, dict)))
+            for p, prows in pnames_raw['rows'].items()
+            if isinstance(prows, dict)
+        )
+        cat_key = (models_key, aliases_items, fam_key, def_key, rows_key)
+        hash(cat_key)
+    except TypeError:
+        return resolve_model(raw_model_name, models, aliases, family_patterns(accounts),
+                             provider_name_table(accounts), providers)
+    entry = _RESOLVE_IN_CACHE.get(cat_key)
+    if entry is None:
+        known_keys = frozenset(models_key)
+        sorted_known = tuple(sorted(known_keys, key=lambda x: (-len(x), x)))
+        compiled_families = tuple((_compiled_regex(pat), {'pattern': pat, 'models': mods}) for pat, mods in fam_key)
+        aliases_map = dict(aliases_items)
+        pnames_snap = {
+            'defaults': {k: {'model': m, 'status': s} for k, m, s in def_key},
+            'rows': {p: {k: {'model': m, 'status': s} for k, m, s in items} for p, items in rows_key},
+        }
+        memo: dict[tuple, dict] = {}
+        if len(_RESOLVE_IN_CACHE) >= _RESOLVE_IN_CACHE_MAX:
+            _RESOLVE_IN_CACHE.pop(next(iter(_RESOLVE_IN_CACHE)))
+        entry = (known_keys, sorted_known, compiled_families, aliases_map, pnames_snap, memo)
+        _RESOLVE_IN_CACHE[cat_key] = entry
+    known_keys, sorted_known, compiled_families, aliases_map, pnames_snap, memo = entry
+    hit = memo.get(query_key)
+    if hit is not None:
+        return dict(hit)
+    res = _resolve_model_prepared(raw_model_name, known_keys, sorted_known, aliases_map,
+                                  compiled_families, pnames_snap, prov_key)
+    if len(memo) < 4096:
+        memo[query_key] = res
+    return dict(res)

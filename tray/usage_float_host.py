@@ -226,6 +226,21 @@ def attach(root, scope, watched_cache: Path | None = None):
     cache_ticks = 0
     last_sig = _file_signature(watched_cache)
 
+    def _poll_once():
+        nonlocal error_reported
+        try:
+            server.poll()
+            if root.winfo_exists():
+                publish()
+        except TclError:
+            server.close()
+        except Exception:
+            if not error_reported:
+                logging.getLogger(__name__).exception("Usage Float control update failed; retrying")
+                error_reported = True
+        else:
+            error_reported = False
+
     def poll():
         nonlocal error_reported, cache_ticks, last_sig
         try:
@@ -263,6 +278,35 @@ def attach(root, scope, watched_cache: Path | None = None):
                 server.close()
 
     poll()
+    req_event = getattr(server, "_req_event", None)
+    if (
+        os.name == "nt"
+        and isinstance(req_event, int)
+        and req_event > 0
+        and type(root).__module__.startswith("tkinter")
+        and not hasattr(root, "_mock_name")
+    ):
+        wait_handle = local_controls.duplicate_event_handle(req_event)
+        if wait_handle:
+            root.bind("<<ControlWake>>", lambda _e: _poll_once(), add="+")
+
+            def _wait_requests():
+                kernel = local_controls._kernel32()
+                try:
+                    while not getattr(server, "_closed", True):
+                        try:
+                            res = kernel.WaitForSingleObject(wait_handle, 250)
+                        except Exception:
+                            break
+                        if res == 0 and not getattr(server, "_closed", True):
+                            try:
+                                root.event_generate("<<ControlWake>>", when="tail")
+                            except Exception:
+                                break
+                finally:
+                    local_controls._close_event(wait_handle)
+
+            threading.Thread(target=_wait_requests, daemon=True, name="uf-control-wake").start()
     return server
 
 

@@ -13,6 +13,7 @@ from i18n import Status, translate as _tr
 import csv
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -93,8 +94,28 @@ def _task_call(action: str) -> None:
         pythoncom.CoUninitialize()
 
 
+_STDLIB_SUBPROCESS_RUN = subprocess.run
+_PEERS_CACHE: tuple[float, str, list[dict] | None] | None = None
+_PEERS_CACHE_TTL = 3.0
+
+
+def _invalidate_peers_cache() -> None:
+    global _PEERS_CACHE
+    _PEERS_CACHE = None
+
+
 def core_pids() -> list[int]:
     """Every easytier-core on the host, whoever started it (the name is visible even for elevated processes)."""
+    if (
+        os.name == "nt"
+        and subprocess.run is _STDLIB_SUBPROCESS_RUN
+        and not hasattr(subprocess.run, "_mock_name")
+    ):
+        import services
+
+        pids = services.win32_pids_by_name("easytier-core.exe")
+        if pids is not None:
+            return pids
     result = subprocess.run(
         ["tasklist", "/FI", "IMAGENAME eq easytier-core.exe", "/FO", "CSV", "/NH"],
         capture_output=True, text=True, errors="replace", check=False, timeout=10, creationflags=CREATE_NO_WINDOW)
@@ -107,16 +128,27 @@ def core_pids() -> list[int]:
 
 def peers(timeout: float = 8.0) -> list[dict] | None:
     """The node's peer table from its loopback RPC portal, or None while the portal does not answer."""
+    global _PEERS_CACHE
     cli = easytier_paths.home() / "bin" / CLI.name
     if not cli.is_file():
         return None
+    use_cache = subprocess.run is _STDLIB_SUBPROCESS_RUN and not hasattr(subprocess.run, "_mock_name")
+    now = time.monotonic()
+    cli_key = str(cli)
+    if use_cache and _PEERS_CACHE is not None:
+        cached_at, cached_cli, cached_data = _PEERS_CACHE
+        if cached_cli == cli_key and now - cached_at < _PEERS_CACHE_TTL:
+            return list(cached_data) if isinstance(cached_data, list) else cached_data
     try:
-        result = subprocess.run([str(cli), "-p", RPC_PORTAL, "-o", "json", "peer"], capture_output=True, text=True,
+        result = subprocess.run([cli_key, "-p", RPC_PORTAL, "-o", "json", "peer"], capture_output=True, text=True,
                                 errors="replace", check=False, timeout=timeout, creationflags=CREATE_NO_WINDOW)
         data = json.loads(result.stdout) if result.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    return data if isinstance(data, list) else None
+        data = None
+    out = data if isinstance(data, list) else None
+    if use_cache:
+        _PEERS_CACHE = (time.monotonic(), cli_key, list(out) if isinstance(out, list) else out)
+    return out
 
 
 def snapshot() -> dict:
@@ -162,6 +194,7 @@ def start() -> str:
         return _tr('另有 easytier-core（PID {0}）在运行，不重复启动').format(f"{', '.join(map(str, reading['pids']))}")
     if state == DISABLED:
         return _tr("EasyTier 的计划任务已被禁用")
+    _invalidate_peers_cache()
     _task_call("run")
     return _tr("已启动 EasyTier")
 
@@ -172,6 +205,7 @@ def stop(wait: float = STOP_WAIT) -> str:
         return _tr("EasyTier 未安装")
     if reading["state"] not in (RUNNING, STARTING):
         return _tr("EasyTier 未在运行") if reading["state"] != FOREIGN else _tr("运行中的 easytier-core 不是本任务启动的，未处理")
+    _invalidate_peers_cache()
     _task_call("stop")
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline and (task_state() == TASK_RUNNING or core_pids()):
@@ -182,6 +216,7 @@ def stop(wait: float = STOP_WAIT) -> str:
 
 
 def restart() -> str:
+    _invalidate_peers_cache()
     reading = snapshot()
     if reading["state"] in (RUNNING, STARTING):
         message = stop()

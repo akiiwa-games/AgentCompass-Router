@@ -120,11 +120,20 @@ def read_ledger(path=None, limit=500):
     path = path or ledger_path()
     try:
         size = path.stat().st_size
-        if size > LEDGER_TAIL_BYTES:
+        if size > LEDGER_TAIL_BYTES or (isinstance(limit, int) and limit > 0 and size > 256 * 1024):
+            max_window = min(size, LEDGER_TAIL_BYTES)
+            window = max_window if not (isinstance(limit, int) and limit > 0) else min(max_window, max(256 * 1024, limit * 8192))
             with path.open('rb') as stream:
-                stream.seek(size - LEDGER_TAIL_BYTES)
-                text = stream.read().decode('utf-8', errors='replace')
-            text = text.partition('\n')[2]       # the first line is cut mid-record
+                while True:
+                    offset = size - window
+                    stream.seek(offset)
+                    chunk = stream.read(window)
+                    if offset == 0 or window >= max_window or (isinstance(limit, int) and limit > 0 and chunk.count(b'\n') >= limit + 1):
+                        break
+                    window = min(max_window, window * 2)
+            text = chunk.decode('utf-8-sig' if offset == 0 else 'utf-8', errors='replace')
+            if offset > 0:
+                text = text.partition('\n')[2]       # the first line is cut mid-record
         else:
             text = path.read_text(encoding='utf-8-sig')
         lines = text.splitlines()[-limit:]

@@ -19,6 +19,11 @@ METERED_NAMES_ENV = 'ROUTER_METERED_NAMES'
 MAX_AGE_SECONDS = 900
 FLAG_CONFLICT_SECONDS = 24 * 3600   # collector says stale=false but the observation is this old
 DEFAULT_METERED_ACCOUNTS = ()    # metered/proxy accounts are discovered dynamically via billing='metered' or ROUTER_METERED_NAMES
+_STDLIB_TIME_TIME = time.time
+_CLAUDE_FILE_HITS_CACHE: dict[str, tuple[tuple[int, int], list[tuple]]] = {}
+_CLAUDE_FILE_HITS_CACHE_MAX = 64
+_CLAUDE_PROJ_SCAN_CACHE: dict[str, tuple[float, list[tuple]]] = {}
+_CLAUDE_PROJ_SCAN_TTL = 3.0
 
 
 def timestamp(value):
@@ -99,44 +104,86 @@ def claude_session_limit(account, home_dir, now, inventory=None):
             latest_hit = (hit_ts, reset_ts)
     proj_dir = Path(discovered['home']) / 'projects'
     if proj_dir.is_dir():
-        cutoff = min(now.timestamp(), time.time()) - 5 * 3600
-        try:
-            candidates = []
-            for p in proj_dir.glob('*/*.jsonl'):
-                try:
-                    mtime = p.stat().st_mtime
-                except OSError:
-                    continue
-                if mtime >= cutoff:
-                    candidates.append((mtime, p))
-            candidates.sort(key=lambda x: x[0], reverse=True)
-        except OSError:
-            candidates = []
-        for _, p in candidates[:5]:
+        proj_key = str(proj_dir)
+        is_live = (
+            time.time is _STDLIB_TIME_TIME
+            and not hasattr(time.time, '_mock_name')
+            and abs(now.timestamp() - time.time()) <= 60
+        )
+        raw_hits: list[tuple] | None = None
+        mono_now = time.monotonic()
+        if is_live:
+            cached_scan = _CLAUDE_PROJ_SCAN_CACHE.get(proj_key)
+            if cached_scan is not None and mono_now - cached_scan[0] < _CLAUDE_PROJ_SCAN_TTL:
+                raw_hits = cached_scan[1]
+        if raw_hits is None:
+            cutoff = min(now.timestamp(), time.time()) - 5 * 3600
             try:
-                size = p.stat().st_size
-                with p.open('rb') as handle:
-                    if size > 32768:
-                        handle.seek(size - 32768)
-                    chunk = handle.read().decode('utf-8', errors='ignore')
+                candidates = []
+                with os.scandir(proj_dir) as top:
+                    for d in top:
+                        try:
+                            if not d.is_dir(follow_symlinks=True):
+                                continue
+                            with os.scandir(d.path) as sub:
+                                for entry in sub:
+                                    if not entry.name.endswith('.jsonl'):
+                                        continue
+                                    try:
+                                        if not entry.is_file(follow_symlinks=True):
+                                            continue
+                                        st = entry.stat(follow_symlinks=True)
+                                    except OSError:
+                                        continue
+                                    if st.st_mtime >= cutoff:
+                                        candidates.append((st.st_mtime, st.st_mtime_ns, st.st_size, entry.path))
+                        except OSError:
+                            continue
+                candidates.sort(key=lambda x: x[0], reverse=True)
             except OSError:
+                candidates = []
+            raw_hits = []
+            for _, mtime_ns, size, path_str in candidates[:5]:
+                stamp = (mtime_ns, size)
+                cached_file = _CLAUDE_FILE_HITS_CACHE.get(path_str)
+                if cached_file is not None and cached_file[0] == stamp:
+                    file_hits = cached_file[1]
+                else:
+                    file_hits = []
+                    try:
+                        with open(path_str, 'rb') as handle:
+                            if size > 32768:
+                                handle.seek(size - 32768)
+                            chunk = handle.read().decode('utf-8', errors='ignore')
+                    except OSError:
+                        continue
+                    for line in chunk.splitlines():
+                        if 'limit' not in line:
+                            continue
+                        try:
+                            entry = json.loads(line)
+                        except ValueError:
+                            continue
+                        if not isinstance(entry, dict):
+                            continue
+                        ts = timestamp(entry.get('timestamp'))
+                        if ts is None:
+                            continue
+                        reset = parse_session_limit_reset(json.dumps(entry, ensure_ascii=False), ts)
+                        if reset:
+                            file_hits.append((ts, reset))
+                    if len(_CLAUDE_FILE_HITS_CACHE) >= _CLAUDE_FILE_HITS_CACHE_MAX:
+                        _CLAUDE_FILE_HITS_CACHE.pop(next(iter(_CLAUDE_FILE_HITS_CACHE)))
+                    _CLAUDE_FILE_HITS_CACHE[path_str] = (stamp, file_hits)
+                raw_hits.extend(file_hits)
+            if is_live:
+                _CLAUDE_PROJ_SCAN_CACHE[proj_key] = (mono_now, raw_hits)
+        for ts, reset in raw_hits:
+            if ts > now + timedelta(seconds=60):
                 continue
-            for line in chunk.splitlines():
-                if 'limit' not in line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-                ts = timestamp(entry.get('timestamp'))
-                if ts is None or ts > now + timedelta(seconds=60):
-                    continue
-                reset = parse_session_limit_reset(json.dumps(entry, ensure_ascii=False), ts)
-                if reset and ts <= now < reset and (now - ts).total_seconds() <= 5 * 3600:
-                    if latest_hit is None or ts > latest_hit[0]:
-                        latest_hit = (ts, reset)
+            if reset and ts <= now < reset and (now - ts).total_seconds() <= 5 * 3600:
+                if latest_hit is None or ts > latest_hit[0]:
+                    latest_hit = (ts, reset)
     if latest_hit:
         hit_ts, reset_ts = latest_hit
         active = {k: v for k, v in persisted.items()

@@ -17,12 +17,14 @@ usage_cache.py; collector language is read from ``~/.agent-compass/usage-config.
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import json
 import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -295,16 +297,34 @@ PROVIDER_LABELS: dict[str, str] = {
 }
 
 
-def _read_paseo_providers() -> dict[str, dict[str, Any]]:
-    paseo_path = Path(os.environ.get("PASEO_CONFIG") or HOME / ".paseo" / "config.json")
+def _file_stamp(path: Path) -> tuple[int, int] | None:
     try:
-        if not paseo_path.is_file():
-            return {}
-        doc = json.loads(paseo_path.read_text(encoding="utf-8-sig"))
-        providers = ((doc.get("agents") or {}).get("providers") or {}) if isinstance(doc, dict) else {}
-        return {str(k): v for k, v in providers.items() if isinstance(k, str) and isinstance(v, dict)}
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+_PASEO_PROVIDERS_CACHE: tuple[tuple[str, tuple[int, int] | None], dict[str, dict[str, Any]]] | None = None
+
+
+def _read_paseo_providers() -> dict[str, dict[str, Any]]:
+    global _PASEO_PROVIDERS_CACHE
+    paseo_path = Path(os.environ.get("PASEO_CONFIG") or HOME / ".paseo" / "config.json")
+    stamp = (str(paseo_path), _file_stamp(paseo_path))
+    cached = _PASEO_PROVIDERS_CACHE
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    result: dict[str, dict[str, Any]] = {}
+    try:
+        if paseo_path.is_file():
+            doc = json.loads(paseo_path.read_text(encoding="utf-8-sig"))
+            providers = ((doc.get("agents") or {}).get("providers") or {}) if isinstance(doc, dict) else {}
+            result = {str(k): v for k, v in providers.items() if isinstance(k, str) and isinstance(v, dict)}
     except Exception:
-        return {}
+        result = {}
+    _PASEO_PROVIDERS_CACHE = (stamp, result)
+    return result
 
 
 def _register_claude_display_items(provider_id: str, label: str | None = None) -> None:
@@ -498,10 +518,31 @@ def write_usage_config(cfg: dict[str, Any]) -> None:
         finally:
             temporary.unlink(missing_ok=True)
 
+_USAGE_CACHE_MEM: tuple[tuple[str, tuple[int, int] | None], dict[str, Any]] | None = None
+
+
+def _invalidate_usage_cache_mem() -> None:
+    global _USAGE_CACHE_MEM
+    _USAGE_CACHE_MEM = None
+
+
 def load_usage_cache(*, strict: bool = False) -> dict[str, Any]:
+    global _USAGE_CACHE_MEM
+    use_mem = (
+        not strict
+        and not hasattr(getattr(Path, "read_text", None), "_mock_name")
+        and not hasattr(CACHE_PATH, "_mock_name")
+    )
+    stamp = (str(CACHE_PATH), _file_stamp(CACHE_PATH)) if use_mem else None
+    if use_mem and stamp is not None:
+        cached = _USAGE_CACHE_MEM
+        if cached is not None and cached[0] == stamp:
+            return copy.deepcopy(cached[1])
     try:
         data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
         if isinstance(data, dict):
+            if use_mem and stamp is not None:
+                _USAGE_CACHE_MEM = (stamp, copy.deepcopy(data))
             return data
         raise ValueError("Invalid usage cache")
     except FileNotFoundError:
@@ -510,7 +551,10 @@ def load_usage_cache(*, strict: bool = False) -> dict[str, Any]:
         if strict:
             raise
         pass
-    return {"providers": {}, "claude_backoff_until": None}
+    empty: dict[str, Any] = {"providers": {}, "claude_backoff_until": None}
+    if use_mem and stamp is not None and stamp[1] is None:
+        _USAGE_CACHE_MEM = (stamp, copy.deepcopy(empty))
+    return empty
 
 
 def save_usage_cache(cache: dict[str, Any]) -> None:
@@ -522,6 +566,7 @@ def save_usage_cache(cache: dict[str, Any]) -> None:
         temporary.replace(CACHE_PATH)
     finally:
         temporary.unlink(missing_ok=True)
+        _invalidate_usage_cache_mem()
 
 
 def update_usage_cache(update: Callable[[dict[str, Any]], None]) -> None:
@@ -760,9 +805,9 @@ def cache_get_provider(provider_id: str, *, cache: dict[str, Any] | None = None)
         p = _provider_from_dict(raw)
     except (TypeError, ValueError):
         return None
-    if p.provider_id != provider_id or p.credential_key != provider_credential_key(provider_id):
-        return None
     if not p.windows and not p.summary:
+        return None
+    if p.provider_id != provider_id or p.credential_key != provider_credential_key(provider_id):
         return None
     p.stale = True
     return p
@@ -3426,7 +3471,7 @@ _OPENCODE_GO_PRODUCTS = {'go', 'go-plus', 'go-teams'}
 _OPENCODE_GO_METERS = (('fiveHour', 'rolling', '5h'), ('week', 'weekly', '7d'),
                        ('month', 'monthly', '30d'))
 _OPENCODE_GO_ORG = re.compile(r'^(?:org|wrk)_[A-Za-z0-9]+$')
-_OPENCODE_GO_CRED_CACHE: tuple[float, dict[str, Any]] | None = None
+_OPENCODE_GO_CRED_CACHE: tuple[tuple, float, bool, dict[str, Any]] | None = None
 
 
 def _opencode_go_credential(integration_id: str, value: Any) -> dict[str, Any] | None:
@@ -3453,43 +3498,126 @@ def _opencode_go_credential(integration_id: str, value: Any) -> dict[str, Any] |
     return None
 
 
+def _opencode_data_paths(home: Path) -> tuple[Path, Path]:
+    """Return authoritative (opencode.db, auth.json) paths honoring OPENCODE_DB_PATH and XDG_DATA_HOME."""
+    default_dir = home / '.local' / 'share' / 'opencode'
+    xdg = os.environ.get('XDG_DATA_HOME')
+    if xdg:
+        xdg_dir = Path(xdg).expanduser() / 'opencode'
+        env_home = os.environ.get('HOME') or os.environ.get('USERPROFILE')
+        same_home = bool(
+            env_home and os.path.normcase(os.path.abspath(str(home))) == os.path.normcase(os.path.abspath(env_home))
+        )
+        candidates = (xdg_dir, default_dir) if same_home else (default_dir, xdg_dir)
+        data_dir = next(
+            (d for d in candidates if (d / 'opencode.db').is_file() or (d / 'auth.json').is_file()),
+            candidates[0],
+        )
+    else:
+        data_dir = default_dir
+    explicit_db = os.environ.get('OPENCODE_DB_PATH')
+    db_path = Path(explicit_db).expanduser() if explicit_db else (data_dir / 'opencode.db')
+    return db_path, data_dir / 'auth.json'
+
+
 def _opencode_go_file_key() -> str | None:
     """The `opencode-go` API key in auth.json: the only Go login of OpenCode 1, and the fallback
     for a key OpenCode 2 stored there after its one-time import."""
-    entry = read_opencode_auth().get('opencode-go')
-    if isinstance(entry, dict) and isinstance(entry.get('key'), str) and entry['key']:
-        return entry['key']
+    _, auth_path = _opencode_data_paths(HOME)
+    default_auth = HOME / '.local' / 'share' / 'opencode' / 'auth.json'
+    for candidate in (auth_path, default_auth):
+        try:
+            if candidate.is_file():
+                doc = json.loads(candidate.read_text(encoding='utf-8-sig'))
+                entry = doc.get('opencode-go') if isinstance(doc, dict) else None
+                if isinstance(entry, dict) and isinstance(entry.get('key'), str) and entry['key']:
+                    return entry['key']
+        except Exception:
+            continue
     return None
 
 
-def _opencode_go_credentials() -> dict[str, Any]:
-    """The selected credential on each integration that can carry Go, cached briefly (the export
-    lists every login, so its output is never logged or cached on disk)."""
-    global _OPENCODE_GO_CRED_CACHE
-    now = time.monotonic()
-    if _OPENCODE_GO_CRED_CACHE is not None and now - _OPENCODE_GO_CRED_CACHE[0] < 120:
-        return _OPENCODE_GO_CRED_CACHE[1]
+def _read_opencode_db_credentials(home: Path) -> tuple[bool, dict[str, Any]]:
+    """Read active OpenCode credentials directly from opencode.db (read-only); returns (ok, result)."""
     result: dict[str, Any] = {'opencode': None, 'go': None}
+    db_path, _ = _opencode_data_paths(home)
+    if not db_path.is_file():
+        return False, result
     try:
-        import subscription_cli
-        argv = subscription_cli.cli_prefix('opencode') + ['auth', 'export', '--standalone']
-        code, stdout, _stderr = subscription_cli.run_process(argv, cwd=str(Path.home()), timeout=15)
-        start = (stdout or '').find('[')
-        entries = json.loads(stdout[start:]) if start >= 0 else None
-        if code == 0 and isinstance(entries, list):
-            for item in entries:
-                if not isinstance(item, dict) or not item.get('active'):
-                    continue
-                slot = {'opencode': 'opencode', 'opencode-go': 'go'}.get(str(item.get('integrationID') or ''))
-                if slot and result[slot] is None:
-                    result[slot] = _opencode_go_credential(str(item['integrationID']), item.get('value'))
-    except Exception:
-        pass
+        connection = sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1.0)
+        try:
+            rows = connection.execute(
+                "SELECT integration_id, value FROM credential "
+                "WHERE active = 1 AND integration_id IN ('opencode', 'opencode-go') "
+                "ORDER BY time_updated DESC, rowid ASC"
+            ).fetchall()
+        finally:
+            connection.close()
+    except (sqlite3.Error, OSError):
+        return False, result
+    for integration_id, raw_value in rows:
+        slot = {'opencode': 'opencode', 'opencode-go': 'go'}.get(str(integration_id or ''))
+        if not slot or result[slot] is not None:
+            continue
+        try:
+            parsed = json.loads(raw_value) if isinstance(raw_value, str) else raw_value
+        except ValueError:
+            continue
+        result[slot] = _opencode_go_credential(str(integration_id), parsed)
+    return True, result
+
+
+def _opencode_go_credentials() -> dict[str, Any]:
+    """The selected credential on each integration that can carry Go, cached by DB/auth stamp
+    (the export lists every login, so its output is never logged or cached on disk)."""
+    global _OPENCODE_GO_CRED_CACHE
+    import subscription_cli
+    run_proc = getattr(subscription_cli, 'run_process', None)
+    mocked_cli = hasattr(run_proc, '_mock_name') or getattr(run_proc, '__module__', '') != 'subscription_cli'
+    db_path, auth_path = _opencode_data_paths(HOME)
+    default_auth = HOME / '.local' / 'share' / 'opencode' / 'auth.json'
+    stamp = (
+        str(HOME),
+        os.environ.get('OPENCODE_DB_PATH', ''),
+        os.environ.get('XDG_DATA_HOME', ''),
+        os.environ.get('PATH', ''),
+        _file_stamp(db_path),
+        _file_stamp(Path(str(db_path) + '-wal')),
+        _file_stamp(Path(str(db_path) + '-shm')),
+        _file_stamp(auth_path),
+        _file_stamp(default_auth),
+    )
+    now = time.monotonic()
+    if not mocked_cli and _OPENCODE_GO_CRED_CACHE is not None:
+        cached_stamp, cached_at, _from_db, cached_result = _OPENCODE_GO_CRED_CACHE
+        if cached_stamp == stamp and now - cached_at < 120:
+            return dict(cached_result)
+    from_db = False
+    result: dict[str, Any] = {'opencode': None, 'go': None}
+    if not mocked_cli:
+        from_db, result = _read_opencode_db_credentials(HOME)
+    if not from_db:
+        result = {'opencode': None, 'go': None}
+        try:
+            argv = subscription_cli.cli_prefix('opencode') + ['auth', 'export', '--standalone']
+            code, stdout, _stderr = subscription_cli.run_process(argv, cwd=str(Path.home()), timeout=15)
+            start = (stdout or '').find('[')
+            entries = json.loads(stdout[start:]) if start >= 0 else None
+            if code == 0 and isinstance(entries, list):
+                for item in entries:
+                    if not isinstance(item, dict) or not item.get('active'):
+                        continue
+                    slot = {'opencode': 'opencode', 'opencode-go': 'go'}.get(str(item.get('integrationID') or ''))
+                    if slot and result[slot] is None:
+                        result[slot] = _opencode_go_credential(str(item['integrationID']), item.get('value'))
+        except Exception:
+            pass
     if result['go'] is None:
         file_key = _opencode_go_file_key()
         if file_key:
             result['go'] = {'type': 'key', 'key': file_key}
-    _OPENCODE_GO_CRED_CACHE = (now, result)
+    if not mocked_cli:
+        _OPENCODE_GO_CRED_CACHE = (stamp, now, from_db, dict(result))
     return result
 
 

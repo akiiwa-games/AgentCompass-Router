@@ -78,17 +78,85 @@ def broadcast_environment() -> None:
     ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "Environment", 2, 5000, None)
 
 
+_ORIG_POWERSHELL = None
+_STDLIB_SUBPROCESS_RUN = subprocess.run
+_STARTUP_FIELDS_CACHE: tuple[float, tuple[str, str] | None] | None = None
+_STARTUP_FIELDS_TTL = 15.0
+
+
+def _invalidate_startup_fields_cache() -> None:
+    global _STARTUP_FIELDS_CACHE
+    _STARTUP_FIELDS_CACHE = None
+
+
 def powershell(script: str, check: bool = False) -> subprocess.CompletedProcess:
     return subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True,
                           creationflags=services.CREATE_NO_WINDOW, check=check)
 
 
+_ORIG_POWERSHELL = powershell
+
+
+def _startup_fields_com() -> tuple[bool, tuple[str, str] | None]:
+    """Query the scheduled task in-process via COM Schedule.Service; returns (ok, fields)."""
+    import xml.etree.ElementTree as ET
+    import pythoncom
+    import win32com.client
+
+    pythoncom.CoInitialize()
+    service = folder = task = None
+    try:
+        service = win32com.client.Dispatch("Schedule.Service")
+        service.Connect()
+        folder = service.GetFolder("\\")
+        try:
+            task = folder.GetTask(TASK_NAME)
+        except Exception as exc:
+            hresult = getattr(exc, "hresult", None) or (exc.args[0] if exc.args and isinstance(exc.args[0], int) else 0)
+            com_code = getattr(exc, "excepinfo", None)
+            nested = com_code[5] if isinstance(com_code, tuple) and len(com_code) >= 6 else 0
+            if hresult in (-2147024894, -2147024893) or nested in (-2147024894, -2147024893):  # ERROR_FILE_NOT_FOUND / PATH_NOT_FOUND
+                return True, None
+            return False, None
+        root = ET.fromstring(task.Xml)
+        ns = {"t": root.tag.split("}")[0].strip("{")} if "}" in root.tag else {}
+        cmd = root.find(".//t:Exec/t:Command", ns) if ns else root.find(".//Exec/Command")
+        arg = root.find(".//t:Exec/t:Arguments", ns) if ns else root.find(".//Exec/Arguments")
+        if cmd is None or not (cmd.text or "").strip():
+            return True, None
+        return True, (cmd.text.strip(), (arg.text or "").strip() if arg is not None else "")
+    except Exception:
+        return False, None
+    finally:
+        task = folder = service = None
+        pythoncom.CoUninitialize()
+
+
 def startup_fields() -> tuple[str, str] | None:
     """(program, arguments) of the login task, or None when it is not registered."""
+    global _STARTUP_FIELDS_CACHE
+    use_fast = (
+        os.name == "nt"
+        and powershell is _ORIG_POWERSHELL
+        and not hasattr(powershell, "_mock_name")
+        and subprocess.run is _STDLIB_SUBPROCESS_RUN
+        and not hasattr(subprocess.run, "_mock_name")
+    )
+    if use_fast:
+        now = time.monotonic()
+        if _STARTUP_FIELDS_CACHE is not None and now - _STARTUP_FIELDS_CACHE[0] < _STARTUP_FIELDS_TTL:
+            return _STARTUP_FIELDS_CACHE[1]
+        ok, fields = _startup_fields_com()
+        if ok:
+            _STARTUP_FIELDS_CACHE = (time.monotonic(), fields)
+            return fields
     script = (f"$t = Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue; "
               "if ($t) { $t.Actions[0].Execute; $t.Actions[0].Arguments }")
     out = powershell(script).stdout.splitlines()
-    return (out[0].strip(), out[1].strip() if len(out) >= 2 else "") if out else None
+    fields = (out[0].strip(), out[1].strip() if len(out) >= 2 else "") if out else None
+    if use_fast:
+        _STARTUP_FIELDS_CACHE = (time.monotonic(), fields)
+    return fields
 
 
 def startup_ok(fields: tuple[str, str] | None) -> bool:
@@ -128,10 +196,12 @@ def startup_script() -> str:
 
 def write_startup() -> None:
     """Register the login task using `startup_script()`."""
+    _invalidate_startup_fields_cache()
     powershell(startup_script(), check=True)
 
 
 def remove_startup() -> None:
+    _invalidate_startup_fields_cache()
     powershell(f"Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue")
 
 

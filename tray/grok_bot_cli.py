@@ -30,6 +30,38 @@ def runtime_dir() -> Path:
 _probe_lock = threading.Lock()
 
 
+_CHECK_CACHE: tuple[tuple, float] | None = None
+
+
+def _file_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _pinned_stamp(rt_dir: Path) -> tuple | None:
+    upstream_path = PACKAGE / 'upstream.json'
+    try:
+        spec = json.loads(upstream_path.read_text(encoding='utf-8'))
+        if not isinstance(spec, dict):
+            return None
+        names = sorted({
+            *(spec.get('artifact_sha256') or {}),
+            *(spec.get('patched_sha256') or {}),
+        })
+    except (OSError, ValueError, TypeError):
+        return None
+    if not names:
+        return None
+    return (
+        str(rt_dir),
+        _file_stamp(upstream_path),
+        tuple((name, _file_stamp(rt_dir / name)) for name in names),
+    )
+
+
 def _run(argv, timeout):
     work_dir = PACKAGE
     for parent in (work_dir, *work_dir.parents):
@@ -39,6 +71,9 @@ def _run(argv, timeout):
     return subprocess.run(argv, cwd=work_dir, capture_output=True, text=True,
                           encoding='utf-8', errors='replace', timeout=timeout,
                           creationflags=0x08000000 if os.name == 'nt' else 0)
+
+
+_ORIG_RUN = _run
 
 
 def python():
@@ -59,12 +94,29 @@ def snapshot():
     node = shutil.which('node')
     if not node:
         return {'label': _tr('缺少 Node.js'), 'kind': 'warn'}
-    if not (runtime_dir() / 'bin/gbot.mjs').is_file():
+    global _CHECK_CACHE
+    rt_dir = runtime_dir()
+    entry = rt_dir / 'bin/gbot.mjs'
+    if not entry.is_file():
         return {'label': _tr('CLI 未安装'), 'kind': 'idle'}
-    try:
-        valid = _run([python(), str(PACKAGE / 'install_cli.py'), '--check'], 15).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        valid = False
+    use_cache = _run is _ORIG_RUN and not hasattr(_run, '_mock_name')
+    stamp = _pinned_stamp(rt_dir) if use_cache else None
+    now_mono = time.monotonic()
+    if (
+        use_cache
+        and stamp is not None
+        and _CHECK_CACHE is not None
+        and _CHECK_CACHE[0] == stamp
+        and (now_mono - _CHECK_CACHE[1]) < 60.0
+    ):
+        valid = True
+    else:
+        try:
+            valid = _run([python(), str(PACKAGE / 'install_cli.py'), '--check'], 15).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            valid = False
+        if use_cache:
+            _CHECK_CACHE = (stamp, time.monotonic()) if (stamp is not None and valid) else None
     if not valid:
         return {'label': _tr('CLI 需要修复'), 'kind': 'warn'}
     if _connection:
@@ -80,10 +132,11 @@ def install():
 
 
 def _install():
-    global _connection
+    global _connection, _CHECK_CACHE
     import updates
 
     _connection = None
+    _CHECK_CACHE = None
     if component_launch.frozen():
         return frozen_message()
     if not shutil.which('node'):

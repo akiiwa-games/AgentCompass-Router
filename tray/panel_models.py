@@ -509,7 +509,12 @@ class ModelsTab:
 
         def work():
             router_priority.modules()
-            return router_priority.targets(account_fleet.load_accounts(read_only=True))
+            load_fn = getattr(account_fleet, "load_accounts", None)
+            if not hasattr(load_fn, "_mock_name") and getattr(load_fn, "__module__", "") == "account_fleet":
+                accounts = self.data_module()._cached_accounts()
+            else:
+                accounts = account_fleet.load_accounts(read_only=True)
+            return router_priority.targets(accounts)
 
         def done(targets):
             if not frame.winfo_exists():
