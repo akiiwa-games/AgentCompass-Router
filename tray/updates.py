@@ -1939,6 +1939,312 @@ def _restart_tray_step(state_dir: Path | None = None) -> str:
     return _tr("正在重启托盘…")
 
 
+_BREAKAWAY_OK = 0x0800
+_SILENT_BREAKAWAY_OK = 0x1000
+_CREATE_BREAKAWAY_FROM_JOB = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+_CREATE_SUSPENDED = 0x00000004
+_ERROR_ACCESS_DENIED = 5
+
+
+def _current_process_in_job() -> bool:
+    """Return True when the current process belongs to any Windows Job Object (conservatively True on error)."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+        kernel.IsProcessInJob.restype = wintypes.BOOL
+        inside = wintypes.BOOL()
+        if not kernel.IsProcessInJob(kernel.GetCurrentProcess(), None, ctypes.byref(inside)):
+            return True
+        return bool(inside.value)
+    except Exception:
+        return True
+
+
+def _inner_job_flags() -> int | None:
+    """Read LimitFlags of the innermost Windows Job Object, or None if unavailable."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _BasicLimits(ctypes.Structure):
+            _fields_ = [
+                ("process_time", ctypes.c_longlong),
+                ("job_time", ctypes.c_longlong),
+                ("flags", wintypes.DWORD),
+                ("min_working_set", ctypes.c_size_t),
+                ("max_working_set", ctypes.c_size_t),
+                ("active_processes", wintypes.DWORD),
+                ("affinity", ctypes.c_size_t),
+                ("priority", wintypes.DWORD),
+                ("scheduling", wintypes.DWORD),
+            ]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+        ]
+        kernel.QueryInformationJobObject.restype = wintypes.BOOL
+        limits = _BasicLimits()
+        if not kernel.QueryInformationJobObject(None, 2, ctypes.byref(limits), ctypes.sizeof(limits), None):
+            return None
+        return int(limits.flags)
+    except Exception:
+        return None
+
+
+def _probe_breaks_out_of_all_jobs(*, use_breakaway: bool) -> bool:
+    """Verify via a suspended OS process that a spawned child leaves every Job Object (including nested jobs)."""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _StartupInfoW(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("lpReserved", wintypes.LPWSTR),
+                ("lpDesktop", wintypes.LPWSTR),
+                ("lpTitle", wintypes.LPWSTR),
+                ("dwX", wintypes.DWORD),
+                ("dwY", wintypes.DWORD),
+                ("dwXSize", wintypes.DWORD),
+                ("dwYSize", wintypes.DWORD),
+                ("dwXCountChars", wintypes.DWORD),
+                ("dwYCountChars", wintypes.DWORD),
+                ("dwFillAttribute", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD),
+                ("wShowWindow", wintypes.WORD),
+                ("cbReserved2", wintypes.WORD),
+                ("lpReserved2", ctypes.c_void_p),
+                ("hStdInput", wintypes.HANDLE),
+                ("hStdOutput", wintypes.HANDLE),
+                ("hStdError", wintypes.HANDLE),
+            ]
+
+        class _ProcessInformation(ctypes.Structure):
+            _fields_ = [
+                ("hProcess", wintypes.HANDLE),
+                ("hThread", wintypes.HANDLE),
+                ("dwProcessId", wintypes.DWORD),
+                ("dwThreadId", wintypes.DWORD),
+            ]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetSystemDirectoryW.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+        kernel.GetSystemDirectoryW.restype = wintypes.UINT
+        kernel.CreateProcessW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPWSTR,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.BOOL,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.LPCWSTR,
+            ctypes.POINTER(_StartupInfoW),
+            ctypes.POINTER(_ProcessInformation),
+        ]
+        kernel.CreateProcessW.restype = wintypes.BOOL
+        kernel.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+        kernel.IsProcessInJob.restype = wintypes.BOOL
+        kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel.TerminateProcess.restype = wintypes.BOOL
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+        sys_buf = ctypes.create_unicode_buffer(260)
+        length = kernel.GetSystemDirectoryW(sys_buf, len(sys_buf))
+        if not length or length >= len(sys_buf):
+            return False
+        probe_exe = os.path.join(sys_buf.value, "cmd.exe")
+        if not os.path.isfile(probe_exe):
+            return False
+        si = _StartupInfoW()
+        si.cb = ctypes.sizeof(_StartupInfoW)
+        pi = _ProcessInformation()
+        flags = services.CREATE_NO_WINDOW | _CREATE_SUSPENDED | (_CREATE_BREAKAWAY_FROM_JOB if use_breakaway else 0)
+        ok = kernel.CreateProcessW(probe_exe, None, None, None, False, flags, None, None, ctypes.byref(si), ctypes.byref(pi))
+        if not ok:
+            return False
+        try:
+            inside = wintypes.BOOL()
+            checked = bool(kernel.IsProcessInJob(pi.hProcess, None, ctypes.byref(inside)))
+            return checked and not bool(inside.value)
+        finally:
+            kernel.TerminateProcess(pi.hProcess, 0)
+            kernel.WaitForSingleObject(pi.hProcess, 1000)
+            kernel.CloseHandle(pi.hThread)
+            kernel.CloseHandle(pi.hProcess)
+    except Exception:
+        return False
+
+
+class _ScheduledInstallerHandle:
+    """Process-like handle for an installer launched outside all Job Objects via Task Scheduler."""
+
+    def __init__(self, pid: int, *, inst_root: Path | None = None, target_ver: str = "") -> None:
+        self.pid = int(pid or 0)
+        self.returncode: int | None = None
+        self._inst_root = inst_root
+        self._target_ver = str(target_ver or "").strip().lstrip("vV")
+
+    def wait(self) -> int:
+        if self.pid > 0 and os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel.WaitForSingleObject.restype = wintypes.DWORD
+            kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel.OpenProcess(0x00101000, False, self.pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+            if handle:
+                try:
+                    kernel.WaitForSingleObject(handle, 0xFFFFFFFF)
+                    code = wintypes.DWORD(0)
+                    if kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+                        self.returncode = int(code.value)
+                        return self.returncode
+                finally:
+                    kernel.CloseHandle(handle)
+        import update_status
+
+        deadline = time.monotonic() + 5.0
+        while not update_status._installer_process_running() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        while update_status._installer_process_running():
+            time.sleep(0.25)
+        if self._inst_root is not None and self._target_ver:
+            cur = local_version(self._inst_root).strip().lstrip("vV")
+            self.returncode = 0 if (cur and cur != "0.0.0" and cur == self._target_ver) else 1
+            return self.returncode
+        self.returncode = 0
+        return 0
+
+
+def _launch_installer_via_scheduler(
+    installer_exe: Path,
+    installer_args: list[str],
+    *,
+    inst_root: Path | None = None,
+    target_ver: str = "",
+) -> _ScheduledInstallerHandle:
+    """Run the installer through Task Scheduler so it starts outside non-breakaway or nested Job Objects."""
+    import pythoncom
+    import win32com.client
+
+    task_name = f"AgentCompass-Update-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    pythoncom.CoInitialize()
+    service = folder = task_def = action = registered = running = None
+    try:
+        service = win32com.client.Dispatch("Schedule.Service")
+        service.Connect()
+        folder = service.GetFolder("\\")
+        task_def = service.NewTask(0)
+        task_def.Principal.LogonType = 3  # TASK_LOGON_INTERACTIVE_TOKEN
+        task_def.Principal.RunLevel = 0  # TASK_RUNLEVEL_LUA
+        task_def.Settings.Enabled = True
+        task_def.Settings.Hidden = True
+        task_def.Settings.AllowDemandStart = True
+        task_def.Settings.StartWhenAvailable = False
+        task_def.Settings.DisallowStartIfOnBatteries = False
+        task_def.Settings.StopIfGoingOnBatteries = False
+        task_def.Settings.ExecutionTimeLimit = "PT30M"
+        task_def.Settings.MultipleInstances = 2  # TASK_INSTANCES_IGNORE_NEW
+        action = task_def.Actions.Create(0)  # TASK_ACTION_EXEC
+        action.Path = str(installer_exe)
+        action.Arguments = subprocess.list2cmdline(installer_args)
+        action.WorkingDirectory = str(installer_exe.parent)
+        registered = folder.RegisterTaskDefinition(task_name, task_def, 6, None, None, 3)
+        running = registered.Run(None)
+        engine_pid = int(getattr(running, "EnginePID", 0) or 0)
+        poll_deadline = time.monotonic() + 1.0
+        while engine_pid <= 0 and time.monotonic() < poll_deadline:
+            time.sleep(0.05)
+            try:
+                running.Refresh()
+            except Exception:
+                break
+            engine_pid = int(getattr(running, "EnginePID", 0) or 0)
+        if engine_pid <= 0:
+            time.sleep(0.3)
+        return _ScheduledInstallerHandle(engine_pid, inst_root=inst_root, target_ver=target_ver)
+    finally:
+        if folder is not None:
+            try:
+                folder.DeleteTask(task_name, 0)
+            except Exception:
+                pass
+        running = registered = action = task_def = folder = service = None
+        pythoncom.CoUninitialize()
+
+
+def _launch_detached_installer(
+    installer_exe: Path,
+    installer_args: list[str],
+    *,
+    inst_root: Path | None = None,
+    target_ver: str = "",
+):
+    """Launch the silent installer outside any KILL_ON_JOB_CLOSE Job Object so PrepareToInstall's taskkill cannot abort it."""
+    cmd = [str(installer_exe), *installer_args]
+    base_flags = services.CREATE_NO_WINDOW | services.CREATE_NEW_PROCESS_GROUP
+    popen_kwargs = {
+        "cwd": str(installer_exe.parent),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name != "nt" or not _current_process_in_job():
+        return subprocess.Popen(cmd, creationflags=base_flags, **popen_kwargs)
+
+    flags = _inner_job_flags()
+    if flags is not None and (flags & (_BREAKAWAY_OK | _SILENT_BREAKAWAY_OK)):
+        use_breakaway = bool(flags & _BREAKAWAY_OK)
+        if _probe_breaks_out_of_all_jobs(use_breakaway=use_breakaway):
+            launch_flags = base_flags | (_CREATE_BREAKAWAY_FROM_JOB if use_breakaway else 0)
+            try:
+                return subprocess.Popen(cmd, creationflags=launch_flags, **popen_kwargs)
+            except OSError as exc:
+                if not (isinstance(exc, PermissionError) or getattr(exc, "winerror", None) == _ERROR_ACCESS_DENIED):
+                    raise
+
+    try:
+        return _launch_installer_via_scheduler(
+            installer_exe,
+            installer_args,
+            inst_root=inst_root,
+            target_ver=target_ver,
+        )
+    except Exception as exc:
+        raise RuntimeError(
+            _tr("当前父进程禁止子进程脱离作业对象，且无法通过计划任务启动安装包：{0}。请直接运行 {1} {2}").format(
+                exc,
+                subprocess.list2cmdline([str(installer_exe)]),
+                subprocess.list2cmdline(installer_args),
+            )
+        ) from exc
+
+
 def update_agentcompass(
     progress=None,
     *,
@@ -2147,15 +2453,21 @@ def update_agentcompass(
                             "install_root": str(inst_root),
                         },
                     )
-                    proc = subprocess.Popen(
-                        [str(installer_exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
-                        cwd=str(installer_exe.parent),
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        creationflags=services.CREATE_NO_WINDOW | services.CREATE_NEW_PROCESS_GROUP,
-                        close_fds=True,
-                    )
+                    installer_args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+                    try:
+                        proc = _launch_detached_installer(
+                            installer_exe,
+                            installer_args,
+                            inst_root=inst_root,
+                            target_ver=target_ver,
+                        )
+                    except Exception:
+                        try:
+                            import deploy
+                            deploy.consume_restart_marker(state_dir=state_dir)
+                        except Exception:
+                            pass
+                        raise
                     proc_pid = getattr(proc, "pid", None)
                     if isinstance(proc_pid, int) and proc_pid > 0:
                         report(

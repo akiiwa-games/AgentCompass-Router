@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import sys
 import time
 import unittest
@@ -1125,6 +1126,7 @@ class IncrementalCodePackageUpdateTests(unittest.TestCase):
             fake_proc.wait.return_value = 5
             with (
                 mock.patch.object(sys, "executable", str(inst_root / "AgentCompass.exe")),
+                mock.patch.object(updates, "_current_process_in_job", return_value=False),
                 mock.patch.object(updates.subprocess, "Popen", return_value=fake_proc),
             ):
                 with self.assertRaisesRegex(RuntimeError, "退出码 5"):
@@ -1780,6 +1782,174 @@ class RateLimitAndFallbackTests(unittest.TestCase):
                     runner=lambda args, cwd=None, env=None: "",
                     restart_fn=lambda: "restarted",
                 )
+
+
+class DetachedInstallerLaunchTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object behavior")
+    def test_breakaway_ok_job_launches_installer_with_create_breakaway_from_job(self):
+        with TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "AgentCompass-tray-setup.exe"
+            exe.write_bytes(b"setup")
+            fake_proc = mock.Mock(pid=12345, returncode=0)
+            with (
+                mock.patch.object(updates, "_current_process_in_job", return_value=True),
+                mock.patch.object(updates, "_inner_job_flags", return_value=0x2800),
+                mock.patch.object(updates, "_probe_breaks_out_of_all_jobs", return_value=True) as probe,
+                mock.patch.object(updates, "_launch_installer_via_scheduler") as sched,
+                mock.patch.object(updates.subprocess, "Popen", return_value=fake_proc) as popen,
+            ):
+                proc = updates._launch_detached_installer(exe, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+            self.assertIs(proc, fake_proc)
+            probe.assert_called_once_with(use_breakaway=True)
+            sched.assert_not_called()
+            self.assertTrue(popen.call_args.kwargs["creationflags"] & updates._CREATE_BREAKAWAY_FROM_JOB)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object behavior")
+    def test_non_breakaway_or_nested_job_uses_scheduler_and_cleans_marker_on_error(self):
+        import update_status
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            exe = base / "AgentCompass-tray-setup.exe"
+            exe.write_bytes(b"setup")
+            sentinel = mock.Mock(pid=54321)
+
+            # 1. Single 0x2000 job (no BREAKAWAY_OK) -> scheduler, never Popen
+            with (
+                mock.patch.object(updates, "_current_process_in_job", return_value=True),
+                mock.patch.object(updates, "_inner_job_flags", return_value=0x2000),
+                mock.patch.object(updates, "_launch_installer_via_scheduler", return_value=sentinel) as sched,
+                mock.patch.object(updates.subprocess, "Popen") as popen,
+            ):
+                self.assertIs(
+                    updates._launch_detached_installer(exe, ["/VERYSILENT"], inst_root=base, target_ver="0.7.30"),
+                    sentinel,
+                )
+            sched.assert_called_once()
+            popen.assert_not_called()
+
+            # 2. Nested job (inner 0x2800, probe reports child still in outer job) -> scheduler, never Popen
+            with (
+                mock.patch.object(updates, "_current_process_in_job", return_value=True),
+                mock.patch.object(updates, "_inner_job_flags", return_value=0x2800),
+                mock.patch.object(updates, "_probe_breaks_out_of_all_jobs", return_value=False),
+                mock.patch.object(updates, "_launch_installer_via_scheduler", return_value=sentinel) as sched,
+                mock.patch.object(updates.subprocess, "Popen") as popen,
+            ):
+                self.assertIs(updates._launch_detached_installer(exe, ["/VERYSILENT"]), sentinel)
+            sched.assert_called_once()
+            popen.assert_not_called()
+
+            # 3. Scheduler failure raises and cleans tray-restarted.json + finalizes update-status.json as failed
+            state_dir = base / "state"
+            home = base / "home"
+            home.mkdir()
+            inst_root = _make_modular_installer_dir(base, version="0.7.29", runtime_fp="1" * 64)
+            setup_bytes = b"MZ-installer"
+            setup_sha = hashlib.sha256(setup_bytes).hexdigest()
+            with (
+                mock.patch.object(sys, "executable", str(inst_root / "AgentCompass.exe")),
+                mock.patch.object(updates, "_current_process_in_job", return_value=True),
+                mock.patch.object(updates, "_inner_job_flags", return_value=0x2000),
+                mock.patch.object(updates, "_launch_installer_via_scheduler", side_effect=OSError("no desktop session")),
+                mock.patch.object(updates.subprocess, "Popen") as popen,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "no desktop session"):
+                    updates.update_agentcompass(
+                        root=inst_root,
+                        home=home,
+                        state_dir=state_dir,
+                        which_path=None,
+                        frozen=True,
+                        release={
+                            "tag_name": "v0.7.30",
+                            "assets": [
+                                {
+                                    "name": "AgentCompass-tray-setup.exe",
+                                    "url": "https://example.com/AgentCompass-tray-setup.exe",
+                                    "digest": f"sha256:{setup_sha}",
+                                }
+                            ],
+                        },
+                        opener=lambda req, timeout=300: _Body(setup_bytes),
+                        runner=None,
+                    )
+            popen.assert_not_called()
+            self.assertFalse((state_dir / "tray-restarted.json").exists())
+            status = update_status.read_status(state_dir)
+            self.assertFalse(status["running"])
+            self.assertIn("更新失败", status["results"]["AgentCompass"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows COM Task Scheduler behavior")
+    def test_scheduler_releases_action_before_couninitialize_and_quotes_paths(self):
+        import types
+
+        with TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "dir with spaces" / "AgentCompass-tray-setup.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"setup")
+            args = ["/VERYSILENT", r"/DIR=C:\Program Files\Agent Compass"]
+            events: list[str] = []
+            captured: dict[str, str] = {}
+
+            class _Ref:
+                def __init__(self, label: str, **attrs):
+                    object.__setattr__(self, "_label", label)
+                    for k, v in attrs.items():
+                        object.__setattr__(self, k, v)
+
+                def __setattr__(self, name, value):
+                    if self._label == "action" and name == "Arguments":
+                        captured["arguments"] = value
+                    object.__setattr__(self, name, value)
+
+                def __del__(self):
+                    events.append(f"del:{self._label}")
+
+            def _make_service(_name: str):
+                action = _Ref("action")
+                running = _Ref("running", EnginePID=4242)
+                registered = _Ref("registered", Run=lambda _arg: running)
+                task_def = _Ref(
+                    "task_def",
+                    Principal=_Ref("principal"),
+                    Settings=_Ref("settings"),
+                    Actions=_Ref("actions", Create=lambda _kind: action),
+                )
+                folder = _Ref(
+                    "folder",
+                    RegisterTaskDefinition=lambda *_a: registered,
+                    DeleteTask=lambda *_a: events.append("delete_task"),
+                )
+                return _Ref("service", Connect=lambda: None, GetFolder=lambda _p: folder, NewTask=lambda _v: task_def)
+
+            fake_pythoncom = types.SimpleNamespace(
+                CoInitialize=lambda: events.append("co_init"),
+                CoUninitialize=lambda: events.append("co_uninit"),
+            )
+            fake_win32com_client = types.SimpleNamespace(Dispatch=_make_service)
+            fake_win32com = types.SimpleNamespace(client=fake_win32com_client)
+            with mock.patch.dict(
+                sys.modules,
+                {"pythoncom": fake_pythoncom, "win32com": fake_win32com, "win32com.client": fake_win32com_client},
+            ):
+                handle = updates._launch_installer_via_scheduler(exe, args)
+            self.assertEqual(handle.pid, 4242)
+            self.assertEqual(captured["arguments"], updates.subprocess.list2cmdline(args))
+            co_uninit_idx = events.index("co_uninit")
+            for label in ("action", "running", "registered", "task_def", "folder", "service"):
+                self.assertLess(events.index(f"del:{label}"), co_uninit_idx, f"{label} released after CoUninitialize")
+
+            # Fallback error message also quotes exe path and arguments containing spaces.
+            with (
+                mock.patch.object(updates, "_current_process_in_job", return_value=True),
+                mock.patch.object(updates, "_inner_job_flags", return_value=0x2000),
+                mock.patch.object(updates, "_launch_installer_via_scheduler", side_effect=OSError("boom")),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    updates._launch_detached_installer(exe, args)
+            expected_cmd = f'{updates.subprocess.list2cmdline([str(exe)])} {updates.subprocess.list2cmdline(args)}'
+            self.assertIn(expected_cmd, str(ctx.exception))
 
 
 if __name__ == "__main__":

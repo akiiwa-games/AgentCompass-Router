@@ -35,6 +35,7 @@ EN = {
     "没有可派发的模型；请在“模型管理”中刷新并检查选择": "No dispatchable models; refresh and check the selection in Manage Models.",
     "无法确认账号可启动，已排除派发；请登录 CLI 并刷新额度，或重新运行 setup 确认登录": "Launch readiness unverified; excluded from routing. Sign in to the CLI and refresh usage, or rerun setup to confirm sign-in.",
     '用托盘里的「更新 AgentCompass」升级': 'upgrade with "Update AgentCompass" in the tray',
+    '当前父进程禁止子进程脱离作业对象，且无法通过计划任务启动安装包：{0}。请直接运行 {1} {2}': 'The parent process blocks breakaway from its Job Object and Task Scheduler could not launch the installer ({0}). Run directly: {1} {2}',
     '用 uv tool upgrade agentcompass 升级，或从 {0} 下载安装器': 'upgrade with uv tool upgrade agentcompass, or download the installer from {0}',
     'AgentCompass {0}：读不到 GitHub 发布（{1}）。{2}': 'AgentCompass {0}: could not read GitHub releases ({1}); {2}',
     '（GitHub 暂时读不到：{0}；按 {1} 读到的发布判断）': ' (GitHub unreachable: {0}; judged by the release read at {1})',
