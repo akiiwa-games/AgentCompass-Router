@@ -44,16 +44,16 @@ def frames_from_window(args, state):
         return x0 - left, y0 - upper, x1 - left, y1 - upper
 
     card = rect(panel.list_stack.master.outer)
-    x, y = rect(view.canvas)[:2]
     start = quota_line.FIRST - .1
     count = round((quota_line.LAST - start) * args.fps / args.speed)
     stories = [min(quota_line.LAST, start + i * args.speed / args.fps) for i in range(count + 1)]
     args.frames, args.durations, checks, poster = [], [], {}, None
     # Ledger rows are newest first: the earlier decision (window spared) is the last row, the headline the first.
     for index in (len(panel.ledger_rows) - 1, 0):
-        panel.plan_loaded(router_data.replay(panel.ledger_rows[index]))
+        panel.plan_loaded(router_data.replay(panel.ledger_rows[index]), ledger_row=panel.ledger_rows[index])
         panel.theatre.skip()
         shots.pump(root, 10)
+        x, y = rect(view.canvas)[:2]  # read per decision: the summary above the view may wrap to another height
         settled = shots.shoot(top, args.scale)
         # A renderer of its own: the window's is advanced only by the window, which the checks below compare against.
         film = quota_line.QuotaLineRenderer(view.data, view.renderer.w, view.renderer.h, ui_theme.FACTOR)

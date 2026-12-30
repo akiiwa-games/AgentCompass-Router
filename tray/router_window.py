@@ -937,8 +937,8 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
                          stretch=key == columns[-1][0] or width > 180)
         bar = ttk.Scrollbar(frame, orient="vertical", command=table.yview)
         table.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")  # first: a table asking for more than there is must not push it out
         table.pack(side="left", fill="both", expand=True)
-        bar.pack(side="right", fill="y")
         table.tag_configure("muted", foreground=theme.FAINT)
         table.tag_configure("win", foreground=theme.ACCENT)
         table.tag_configure("warn", foreground="#B45309")

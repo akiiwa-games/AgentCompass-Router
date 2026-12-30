@@ -1,6 +1,6 @@
 """Render the real AgentCompass Decision Compass page off-screen with synthetic data (Windows).
 
-    python docs/tools/render_ui_screenshots.py <output.png> [--scale 1.5] [--view radar|theatre] [--list quota]
+    python docs/tools/render_ui_screenshots.py <output.png> [--scale 1.5] [--view radar|theatre] [--list blocked|quota]
                                                                [--size 880x560] [--lang zh]
 
 The window lives on a private, never-displayed Win32 desktop (CreateDesktop) owned by a worker
@@ -92,7 +92,6 @@ def open_page(args, state: Path, view: str = "radar"):
     router_data.STATE_DIR = state
     import decision_theatre
     import router_window
-    import synthetic_decisions as demo
     import ui_theme
     import tkinter as tk
 
@@ -115,12 +114,9 @@ def open_page(args, state: Path, view: str = "radar"):
     if view == "radar":
         panel.render_radar()  # the static radar a user gets by picking a candidate
     panel.theatre_enabled.set(True)  # the default; only the freeze above turned it off
-    panel.objective.insert("1.0", demo.HEADLINE)
-    for column, width in (("at", 88), ("kind", 112), ("choice", 134), ("task", 96)):
-        panel.ledger_table.column(column, width=ui_theme.px(width))
     panel._suppress_next_select = True
     panel.ledger_table.selection_set("0")
-    panel.show_list(getattr(args, "list", "ledger"))
+    panel.show_list(getattr(args, "list", "breakdown"))
     pump(root, 20)
     return root, panel, ctypes.windll.user32.GetParent(root.winfo_id())
 
@@ -189,7 +185,8 @@ def main() -> None:
     parser.add_argument("--scale", type=float, default=1.5, help="display scale, 1.5 = 150%% DPI")
     parser.add_argument("--view", choices=("radar", "theatre"), default="radar")
     parser.add_argument("--moment", type=float, default=7.75, help="theatre story time (s) to freeze")
-    parser.add_argument("--list", choices=("ledger", "breakdown", "quota"), default="ledger", help="tab of the list card")
+    parser.add_argument("--list", choices=("breakdown", "blocked", "quota"), default="breakdown",
+                        help="tab of the routing-result card")
     parser.add_argument("--size", help="window size at 96 dpi, e.g. 1120x720 (default: the app's own)")
     parser.add_argument("--lang", choices=("en", "zh"), default="en", help="interface language")
     args = parser.parse_args()

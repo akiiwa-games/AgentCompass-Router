@@ -203,6 +203,84 @@ PLAN = {"choice": "opus", "decision": {"margin": 0.05},
                     candidate("flash", "gemini-3.8-flash-high", None, excluded=["below ability floor"])]}
 
 
+class ResultOverviewTests(unittest.TestCase):
+    """panel_scoring.result_overview: what the routing-result card says for each kind of decision."""
+
+    def overview(self, result, ledger_row=None):
+        import panel_scoring
+        return panel_scoring.result_overview(result, router_data.decision_pair(result), ledger_row)
+
+    def test_a_decision_names_its_winner_lead_window_and_what_changed_the_price_or_the_start(self):
+        first = {**PLAN["ranking"][0], "capacity": {"window": "week", "remaining": 62.4}, "expected_pct": 3.21}
+        result = {**PLAN, "theatre_source": "recomputed", "task": {"objective": "fix\n the  lock"},
+                  "decision": {"reason": "full reason; and more", "start_after_hours": 1.5, "warnings": ["w1", "w2"],
+                               "fast_reason": "fast pays", "better_if_waiting": {"bundle": "sol", "hours": 2}},
+                  "ranking": [first, *PLAN["ranking"][1:]], "ranking_omitted": {"eligible": 2, "excluded": 12}}
+        view = self.overview(result)
+        self.assertEqual((view["badge_text"], view["badge_kind"], view["score_text"]), ("胜出", "ok", "0.500 · 领先次选 0.050"))
+        self.assertEqual(view["detail"], "week 剩 62% · 本单 ~3.2% · 成本 0.010 · 加成 +0.20 · 延迟 1.5h · 2 项提醒")
+        self.assertTrue(view["task_meta"].endswith(" · 重算"))
+        self.assertEqual([view[k] for k in ("eligible_count", "blocked_count", "omitted_eligible", "omitted_excluded")], [3, 1, 2, 12])
+        lines = view["tooltip"].splitlines()
+        self.assertEqual(lines[0], "fix the lock")
+        for line in ("ID  opus · sol", "full reason; and more", "w1", "w2", "fast pays", "等待 2h 后更优：sol"):
+            self.assertIn(line, lines)
+
+    def test_a_missing_capacity_window_is_read_from_the_quota_line_then_the_reason(self):
+        first = {**PLAN["ranking"][0], "quota_line": {"window": "claude-a"}}
+        result = {**PLAN, "ranking": [first, *PLAN["ranking"][1:]],
+                  "quota_line": {"windows": {"claude-a": {"label": "Claude A", "capacity_usd": 400, "used_usd": 240}}}}
+        self.assertTrue(self.overview(result)["detail"].startswith("Claude A 剩 40% · "))
+        first["quota_line"] = None
+        first["economy"] = {"binding_window": "week"}
+        self.assertTrue(self.overview(result)["detail"].startswith("week · "))
+        self.assertTrue(self.overview({**PLAN, "decision": {"reason": "opus scored; rest"}})["detail"].startswith("opus scored · "))
+
+    def test_the_score_says_tied_or_leading_and_never_a_negative_lead(self):
+        def score(own, rival=None):
+            ranking = [candidate("a", "claude-opus-5-5", own)] + ([candidate("b", "gpt-6.1-sol", rival)] if rival is not None else [])
+            return self.overview({"choice": "a", "ranking": ranking})["score_text"]
+        self.assertEqual([score(.5, .5), score(.5), score(.5, .6), score(.5, .4998)],
+                         ["0.500 · 并列", "0.500", "0.500", "0.500 · 领先次选 0.0002"])
+
+    def test_a_winner_scored_below_the_runner_up_is_behind_it(self):
+        import i18n
+        import panel_scoring
+        result = {"choice": "a", "ranking": [candidate("a", "m1", .5), candidate("b", "m2", .6)]}
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with mock.patch.object(router_data, "STATE_DIR", directory):
+            for lang, wanted, wrong in (("zh", "低 0.1000", "领先"), ("en", "behind 0.1000", "lead")):
+                i18n.set_language(lang)
+                rows, _ = panel_scoring.verdict_summary(result, router_data.decision_pair(result))
+                self.assertTrue(rows[1][1].endswith(wanted), rows[1])
+                tooltip = self.overview(result)["tooltip"]
+                self.assertIn(wanted, tooltip)
+                self.assertNotIn(wrong, tooltip)
+
+    def test_a_record_without_a_ranking_shows_its_note_and_a_named_route_its_bundle(self):
+        named = {"stage": "record", "source": "constraint_record", "constraint": "user_override", "choice": "constraint",
+                 "objective": "review the change", "bundle": {"bundle_id": "x", "model": "unlisted-model", "effort": "medium"}}
+        view = self.overview(router_data.replay(named), named)
+        self.assertEqual((view["badge_text"], view["badge_kind"], view["task_meta"]), ("点名", "info", "点名"))
+        self.assertEqual(view["headline"], "unlisted-model · 中")
+        self.assertIn("user_override", view["detail"])
+        self.assertTrue(view["tooltip"].startswith("review the change"))
+        stale = {"choice": None, "ranking": [], "theatre_source": "unreplayable", "replay_note": "no profile"}
+        view = self.overview(stale, {"choice": "old_bundle"})
+        self.assertEqual([view[k] for k in ("badge_text", "badge_kind", "headline", "detail")], ["无法重放", "warn", "old_bundle", "no profile"])
+
+    def test_an_unscored_an_unroutable_and_an_empty_decision_say_so(self):
+        view = self.overview({"status": "blocked", "error": "scorer_unavailable", "choice": "none", "ranking": [],
+                              "scorer": {"fallback_detail": "timed out"}})
+        self.assertEqual((view["badge_text"], view["badge_kind"], view["detail"]), ("未完成评分", "error", "timed out"))
+        view = self.overview({"choice": "none", "ranking": PLAN["ranking"][3:], "decision": {"reason": "No eligible bundle."}})
+        self.assertEqual((view["badge_text"], view["badge_kind"], view["detail"], view["blocked_count"]),
+                         ("无可用候选", "error", "No eligible bundle.", 1))
+        self.assertEqual(self.overview({"choice": "none", "ranking": []})["detail"], "没有可用候选")
+        view = self.overview({})
+        self.assertEqual((view["badge_text"], view["badge_kind"], view["detail"], view["tooltip"]), ("待选择", "idle", "暂无路由决策记录", ""))
+
+
 @pytest.mark.slow
 class DecisionBindingTests(unittest.TestCase):
     def test_theatre_and_static_strip_integrate_without_showing_a_window(self):
@@ -216,12 +294,15 @@ class DecisionBindingTests(unittest.TestCase):
             panel.plan_loaded(PLAN)
             self.assertEqual(panel.theatre.scene.winner.id,'opus')
             self.assertTrue(panel.verdict_strip.canvas.grid_info())
+            # The film has the card to itself; the pickers and the pair's legend belong to the static radar.
+            self.assertEqual((panel.verdict_box.winfo_manager(), panel.radar_meta.winfo_manager()), ("", ""))
             self.assertIn('Opus 5.5',panel.verdict.get())
             panel.theatre_enabled.set(False)
             panel.toggle_theatre()
             self.assertEqual(panel.theatre.elapsed,decision_theatre.DURATION)
             panel.render_radar()
             self.assertTrue(panel.radar.canvas.pack_info())
+            self.assertEqual((panel.verdict_box.winfo_manager(), panel.radar_meta.winfo_manager()), ("pack", "pack"))
             self.assertEqual(panel.theatre.canvas.winfo_manager(), "")
 
     def test_a_quota_record_the_view_cannot_read_does_not_stop_the_decision_from_loading(self):
@@ -272,8 +353,15 @@ class DecisionBindingTests(unittest.TestCase):
             self.assertEqual(panel.theatre.on_frame, panel.quota_line.follow)
             panel.show_list("quota")
             self.assertTrue(panel.quota_frame.pack_info())
-            self.assertEqual(panel.ledger_frame.winfo_manager(), "")
             self.assertEqual(panel.list_switch.value, "quota")
+            # The three views take turns in the result card; the recent decisions stay visible above it.
+            frames = {"breakdown": panel.breakdown_frame, "blocked": panel.blocked_frame, "quota": panel.quota_frame}
+            for shown_view in ("breakdown", "blocked", "quota"):
+                panel.show_list(shown_view)
+                self.assertTrue(panel.ledger_frame.pack_info())
+                self.assertEqual([name for name, frame in frames.items() if frame.winfo_manager()], [shown_view])
+            for removed in ("simulate_button", "objective", "preset"):
+                self.assertFalse(hasattr(panel, removed), removed)
             panel.plan_loaded({**PLAN, "ranking": ranking, "quota_line": {"windows": {"claude": window}}})
             self.assertEqual([item["key"] for item in panel.quota_line.data["windows"]], ["claude"])
             self.assertEqual(panel.quota_line.data["winner"]["window"], "claude")
@@ -300,8 +388,131 @@ class DecisionBindingTests(unittest.TestCase):
             with mock.patch.object(panel, "replay_theatre") as replay:
                 bound["<Button-1>"](None)
                 replay.assert_called_once_with()
-            panel.show_list("ledger")
-            self.assertEqual(panel.quota_frame.winfo_manager(), "")
+
+    def test_result_card_follows_the_loaded_decision(self):
+        import router_window
+        import tk_test_support
+        root = tk_test_support.shared_tk_root(self)
+        root.withdraw()
+        with mock.patch.object(router_window.Panel, 'run'), mock.patch.object(router_window.Panel, 'prefill'), \
+                mock.patch.object(router_window.theme, 'set_window_icon'):
+            panel = router_window.Panel(root, 'scoring')
+            tab = lambda name: panel.list_switch.buttons[name].cget("text")
+            self.assertEqual((panel.result_detail.cget("text"), tab("breakdown"), tab("blocked")),
+                             ("暂无路由决策记录", "候选", "已拦截"))
+            panel.plan_loaded({**PLAN, "ranking_omitted": {"eligible": 2, "excluded": 12}})
+            self.assertEqual((tab("breakdown"), tab("blocked"), panel.result_omitted.cget("text")), ("候选 3", "已拦截 1", "另略 14 条"))
+            self.assertTrue(panel.result_omitted.winfo_manager())
+            # The gap column: the winner, then each score minus the winner's; an arrow marks a boost.
+            self.assertEqual([panel.breakdown.item(i, "values")[4] for i in panel.breakdown.get_children()],
+                             ["胜出 ↑", "-0.020", "-0.050 ↑"])
+            # An eligible row becomes the comparison; the winner's row goes back to the automatic runner-up.
+            panel.breakdown.selection_set("1")
+            panel.pick_from_breakdown()
+            self.assertEqual(panel.picked(panel.pick_b), "opus_x")
+            panel.breakdown.selection_set("0")
+            panel.pick_from_breakdown()
+            self.assertIsNone(panel.picked(panel.pick_b))
+            panel.blocked_table.selection_set("3")
+            panel.pick_from_blocked()
+            self.assertIn("below ability floor", panel.status.get())
+            self.assertEqual(panel.blocked_row_tip("3"), "flash · a\nbelow ability floor")
+            # A decision without a ranking leaves nothing of the one before it.
+            panel.plan_loaded({"choice": None, "ranking": [], "theatre_source": "unreplayable", "replay_note": "no profile"})
+            self.assertEqual((panel.breakdown.get_children(), panel.blocked_table.get_children()), ((), ()))
+            self.assertEqual((tab("breakdown"), tab("blocked"), panel.result_omitted.winfo_manager()), ("候选 0", "已拦截 0", ""))
+            self.assertEqual((panel.result_detail.cget("text"), panel.verdict.get()), ("no profile", "no profile"))
+            self.assertEqual(panel.theatre.canvas.winfo_manager(), "")
+
+    @contextlib.contextmanager
+    def compass(self):
+        """A Decision Compass page whose background jobs are held; yields the panel and the mocked `run`."""
+        import router_window
+        import tk_test_support
+        root = tk_test_support.shared_tk_root(self)
+        root.withdraw()
+        with mock.patch.object(router_window.Panel, 'prefill'), mock.patch.object(router_window.theme, 'set_window_icon'), \
+                mock.patch.object(router_window.Panel, 'run') as submit:
+            yield router_window.Panel(root, 'scoring'), submit
+
+    def test_only_the_latest_replay_lands_and_brings_its_own_row(self):
+        with self.compass() as (panel, submit):
+            rows = panel.ledger_rows = [{"objective": "a  long\nobjective"}, {"objective": "second"}]
+            for index in range(2):
+                panel.ledger_table.insert("", "end", iid=str(index))
+            self.assertEqual(panel.ledger_row_tip("0"), "a long objective\n— · —")
+
+            def pick(*iids):
+                panel.ledger_table.selection_set(iids)
+                submit.reset_mock()
+                panel.replay_selected()
+                return submit.call_args.args[1] if submit.called else None
+            named = {"choice": None, "ranking": [], "theatre_source": "unreplayable", "replay_note": "stale"}
+            # A, B, then A again: the newest answer lands first and neither older one replaces it, not even A's own.
+            finish = [pick("0"), pick("1"), pick("0")]
+            self.assertIsNone(getattr(panel, "_applied_ledger_row", None))   # nothing is applied before it arrives
+            finish[2](PLAN)
+            finish[1](named)
+            finish[0](named)
+            self.assertIs(panel.plan_result, PLAN)
+            self.assertIs(panel._applied_ledger_row, rows[0])
+            self.assertTrue(panel.result_badge._tooltip_text.startswith("a long objective\n"))
+            # No selection, or a result loaded directly, drops the replay in flight.
+            pending = pick("1")
+            pick()
+            pending(named)
+            self.assertIs(panel.plan_result, PLAN)
+            pending = pick("1")
+            panel.plan_loaded(PLAN)
+            pending(named)
+            self.assertIs(panel.plan_result, PLAN)
+            # That direct result has no row, so nothing of the earlier one is shown with it.
+            self.assertIsNone(panel._applied_ledger_row)
+            self.assertNotIn("objective", panel.result_badge._tooltip_text)
+
+    def test_a_named_route_plays_nothing_and_keeps_its_note_through_a_language_change(self):
+        named = {"stage": "record", "source": "constraint_record", "constraint": "user_override", "choice": "constraint",
+                 "objective": "review", "bundle": {"bundle_id": "x", "model": "unlisted-model", "effort": "medium"}}
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with mock.patch.object(router_data, "STATE_DIR", directory), self.compass() as (panel, _):
+            self.assertEqual(str(panel.replay_button["state"]), "disabled")
+            panel.plan_loaded(PLAN)
+            self.assertEqual(str(panel.replay_button["state"]), "normal")
+            canvas = panel.quota_line.canvas
+            canvas.winfo_id()    # a window that was never shown exists, and takes events, only once its id is asked for
+
+            def click():
+                canvas.event_generate("<Button-1>", x=5, y=5)
+            with mock.patch.object(panel.theatre, "play") as play:
+                click()
+            play.assert_called_once()    # the click reaches the page, so its silence below means something
+            panel.plan_loaded(router_data.replay(named), ledger_row=named)
+            self.assertEqual(str(panel.replay_button["state"]), "disabled")
+            with mock.patch.object(panel.theatre, "play") as play:
+                panel.replay_theatre()
+                click()
+            play.assert_not_called()
+            self.assertEqual((panel.verdict_box.winfo_manager(), panel.theatre.canvas.winfo_manager()), ("pack", ""))
+            self.assertIn("user_override", panel.verdict.get())
+            panel.change_language("en")
+            self.assertIs(panel._applied_ledger_row, named)
+            self.assertEqual((panel.result_badge.cget("text").strip(), panel.result_headline.cget("text")),
+                             ("Named", "unlisted-model · Medium"))
+
+    def test_candidates_without_a_recorded_winner_are_not_given_one(self):
+        with self.compass() as (panel, _):
+            for choice in (None, "none", "not_listed", "flash"):    # flash is listed, but blocked
+                panel.plan_loaded({**PLAN, "choice": choice, "decision": {}})
+                self.assertEqual(panel.result_badge.cget("text").strip(), "未记录胜出")
+                self.assertEqual((panel.result_headline.cget("text"), panel.result_score.cget("text"), panel.result_detail.cget("text")),
+                                 ("—", "", "仅有候选评分，未记录胜出项"))
+                self.assertEqual(panel.list_switch.buttons["breakdown"].cget("text"), "候选 3")
+                items = [panel.breakdown.item(i) for i in panel.breakdown.get_children()]
+                self.assertEqual([item["values"][4] for item in items], ["— ↑", "—", "— ↑"])
+                self.assertFalse(any("win" in item["tags"] for item in items))
+                self.assertEqual(panel.status.get(), "评分完成：4 个候选，未记录胜出")
+                for text in (panel.result_badge._tooltip_text, panel.verdict.get()):
+                    self.assertFalse([line for line in text.splitlines() if line.startswith("胜出")])
 
     def test_static_radar_shows_the_pair_s_values_and_nothing_about_the_task(self):
         import router_window
@@ -954,9 +1165,21 @@ class LanguageTests(unittest.TestCase):
             self.assertEqual(panel.radar.series[0]['label'], 'Opus 5.5 · High · 0.500')
             # Short names in the candidates table and pickers; two identical Opus bundles keep their raw ids.
             labels = [panel.breakdown.item(i, 'values')[0] for i in panel.breakdown.get_children()]
-            self.assertEqual(labels, ['opus', 'opus_x', 'Sol 6.1 · High', 'Flash 3.8 · High'])
+            self.assertEqual(labels, ['opus', 'opus_x', 'Sol 6.1 · High'])
+            blocked = [list(panel.blocked_table.item(i, 'values')) for i in panel.blocked_table.get_children()]
+            self.assertEqual(blocked, [['Flash 3.8 · High', 'below ability floor']])
             self.assertIn('Sol 6.1 · High', panel.pick_a.cget('values'))
-            self.assertEqual(panel.breakdown_row_tip('2'), 'sol · a')
+            self.assertEqual(panel.breakdown_row_tip('2'), 'sol · a\nboost +0.10')
+
+            def shown_texts(widget):
+                texts = [str(widget.cget('text'))] if 'text' in widget.keys() else []
+                if widget.winfo_class() == 'Treeview':
+                    texts += [widget.heading(column, 'text') for column in widget['columns']]
+                return texts + [text for child in widget.winfo_children() for text in shown_texts(child)]
+            texts = shown_texts(panel.pages['scoring'])
+            self.assertIn('Routing Result', texts)
+            self.assertIn('Blocked 1', texts)
+            self.assertEqual([text for text in texts if any('\u4e00' <= char <= '\u9fff' for char in text)], [])
             self.assertNotIn('ledger', panel.status.get())
             self.assertEqual(panel.radar.axes[0][1], "Creativity")
             self.assertEqual(panel.radar_title.cget("text"), "Capabilities & Quota")
@@ -1684,8 +1907,6 @@ class ScorerConfigTests(unittest.TestCase):
         with mock.patch.object(router_window.Panel, "run"), mock.patch.object(router_window.Panel, "prefill"), \
                 mock.patch.object(router_window.theme, "set_window_icon"):
             panel = router_window.Panel(root, "scoring")
-            option_labels = [w.cget("text") for w in panel._option_items[1:]]
-            self.assertNotIn("小模型打分", option_labels)
             panel.plan_loaded(unavail)
             self.assertIn("未完成评分：小模型分类器不可用（timed out）", panel.status.get())
             self.assertNotIn("胜出 none", panel.status.get())

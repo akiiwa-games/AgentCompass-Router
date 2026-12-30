@@ -338,6 +338,10 @@ class Segmented:
             active = key == value
             button.configure(bg=self.active_bg if active else self.track, fg=ACCENT if active else MUTED)
 
+    def set_label(self, value, label: str) -> None:
+        if value in self.buttons:
+            self.buttons[value].configure(text=label)
+
 
 def dpi_aware() -> None:
     try:
