@@ -2153,7 +2153,7 @@ def _launch_installer_via_scheduler(
 
     task_name = f"AgentCompass-Update-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     pythoncom.CoInitialize()
-    service = folder = task_def = registered = running = None
+    service = folder = task_def = action = registered = running = None
     try:
         service = win32com.client.Dispatch("Schedule.Service")
         service.Connect()
@@ -2171,7 +2171,7 @@ def _launch_installer_via_scheduler(
         task_def.Settings.MultipleInstances = 2  # TASK_INSTANCES_IGNORE_NEW
         action = task_def.Actions.Create(0)  # TASK_ACTION_EXEC
         action.Path = str(installer_exe)
-        action.Arguments = " ".join(installer_args)
+        action.Arguments = subprocess.list2cmdline(installer_args)
         action.WorkingDirectory = str(installer_exe.parent)
         registered = folder.RegisterTaskDefinition(task_name, task_def, 6, None, None, 3)
         running = registered.Run(None)
@@ -2193,7 +2193,7 @@ def _launch_installer_via_scheduler(
                 folder.DeleteTask(task_name, 0)
             except Exception:
                 pass
-        running = registered = task_def = folder = service = None
+        running = registered = action = task_def = folder = service = None
         pythoncom.CoUninitialize()
 
 
@@ -2238,7 +2238,9 @@ def _launch_detached_installer(
     except Exception as exc:
         raise RuntimeError(
             _tr("当前父进程禁止子进程脱离作业对象，且无法通过计划任务启动安装包：{0}。请直接运行 {1} {2}").format(
-                exc, installer_exe, " ".join(installer_args)
+                exc,
+                subprocess.list2cmdline([str(installer_exe)]),
+                subprocess.list2cmdline(installer_args),
             )
         ) from exc
 
