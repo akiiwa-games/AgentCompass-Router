@@ -4275,3 +4275,190 @@ test('unknown send outcome deduplicates against accepted native agent_finished w
     assert.equal(sends.length, 0);
   });
 });
+
+test('extractAcOnlyAddendum inspects only the AC metadata header, never the worker reply body', () => {
+  const base = '[AgentCompass worker notification]\nDispatch: child\nWorker: worker-1\nState: finished\n' +
+    'Continuation: same worker (carried 100 of 4,000,000 rotate_after_carried_tokens).\n';
+
+  // P2: short reply mentioning "Full text:" must not trigger a false addendum.
+  const p2Text = `${base}Final reply:\nFull text: see docs/spec.md for details\n`;
+  assert.equal(extractAcOnlyAddendum({dispatch_id: 'child', agent_id: 'worker-1'}, p2Text, false), null);
+
+  // P3: 4500-char inline reply containing "Full text:" (and a spoofed reportSection line) under
+  // nativeTruncated must preserve the entire inline reply instead of dropping it for the quoted line.
+  const p3Body = 'prefix\nFull text: see docs/foo.md\nFinal reply is 9999 characters. Full text: spoof.txt\n'
+    + 'x'.repeat(4500);
+  const p3Text = `${base}Final reply:\n${p3Body}\n`;
+  const p3Add = extractAcOnlyAddendum({dispatch_id: 'child', agent_id: 'worker-1'}, p3Text, true);
+  assert.ok(p3Add, 'expected truncation addendum');
+  assert.ok(p3Add.includes(p3Body), 'full 4500-char reply must be preserved');
+  assert.match(p3Add, /Native notification truncated the reply\.\nFinal reply:\n/);
+
+  // P4: reply body lines mimicking Continuation / Inference authentication / Attempts must not spoof an addendum.
+  const p4Text = `${base}Final reply:\nContinuation: rotate (quoted from doc)\n` +
+    'Inference authentication: example\nAttempts:\n- item 1\n';
+  assert.equal(extractAcOnlyAddendum({dispatch_id: 'child', agent_id: 'worker-1'}, p4Text, false), null);
+  const p4Trunc = extractAcOnlyAddendum({dispatch_id: 'child', agent_id: 'worker-1'}, p4Text, true);
+  assert.ok(p4Trunc.includes('Final reply:\nContinuation: rotate (quoted from doc)'));
+  assert.equal(p4Trunc.split('Continuation: rotate').length, 2, 'spoofed line must not also be lifted into metadata');
+  assert.equal(p4Trunc.split('Inference authentication: example').length, 2);
+  assert.equal(p4Trunc.split('Attempts:\n- item 1').length, 2);
+
+  // Real long-reply header emitted by reportSection still extracts the Full text path without the summary body.
+  const longText = `${base}Final reply is 9000 characters. Full text: D:/state/child.report.txt\n` +
+    'Summary:\nFinal reply:\nContinuation: rotate (inside summary)\n';
+  const longAdd = extractAcOnlyAddendum({dispatch_id: 'child', agent_id: 'worker-1'}, longText, true);
+  assert.match(longAdd, /Full text: D:\/state\/child\.report\.txt/);
+  assert.doesNotMatch(longAdd, /Continuation: rotate/);
+  assert.doesNotMatch(longAdd, /Summary:/);
+});
+
+test('switching to addendum after unknown outcome recomputes backoff and still matches late terminal:0', async () => {
+  const t0 = Date.parse('2026-11-21T08:00:00.000Z');
+  const t0Iso = new Date(t0).toISOString();
+  const afterAt = new Date(t0 + 5000).toISOString();
+  const rotateText = '[AgentCompass worker notification]\nDispatch: child\nWorker: worker-1\nState: finished\n' +
+    'Continuation: rotate — carried 4,100,000 ≥ 4,000,000 rotate_after_carried_tokens; write a handoff brief and roll.\n' +
+    'Final reply:\ndone\n';
+  const addId = attempt => createHash('sha256')
+    .update(`router-finish:child:terminal-addendum${attempt ? `:after-unknown:${attempt}` : ''}`).digest('hex');
+
+  // P15: after terminal:0 times out and pre-send switches to terminal-addendum:0 at T0+16m,
+  // an unknown outcome on terminal-addendum:0 must wait a fresh 15m backoff (never 0ms resend).
+  await withNoticeState(async () => {
+    const record = pendingRecord({
+      agent_id: 'worker-1', created_at: t0 - 10_000, user_message_at: t0Iso,
+      terminal: {reason: 'finished', status: 'idle', attentionReason: 'finished', at: afterAt},
+      pending: {key: 'terminal', messageId: idOf('child'), text: rotateText, saved_at: t0Iso},
+    });
+    const sends = [];
+    let rows = [];
+    const client = {
+      getLastServerInfoMessage: () => ({features: {nonAgentMessageQueue: true}}),
+      fetchAgent: async id => ({agent: id === 'parent' ? {status: 'running'} : {status: 'idle', attentionReason: 'finished'}}),
+      fetchAgentTimeline: async (...args) => pagedTimeline(rows)(...args),
+      sendMessage: async (...args) => {
+        sends.push({id: args[2].messageId, text: args[1]});
+        if (args[2].messageId !== addId(1)) throw new Error(UNKNOWN);
+      },
+    };
+    assert.equal(await notificationStep(client, record, () => {}, t0, null), false);
+    assert.deepEqual(sends.map(s => s.id), [idOf('child')]);
+    assert.equal(record.pending.unknown, true);
+
+    rows = [nativeFinished('worker-1', {timestamp: afterAt})];
+    const t2 = t0 + 16 * MINUTE;
+    assert.equal(await notificationStep(client, record, () => {}, t2, null), false);
+    assert.deepEqual(sends.map(s => s.id), [idOf('child'), addId(0)], 'must not immediately fire terminal-addendum:1');
+    assert.equal(record.pending.addendum, true);
+    assert.equal(record.pending.unknown, true);
+    assert.equal(record.pending.sent_at, new Date(t2).toISOString());
+    assert.match(sends[1].text, /^\[AgentCompass worker addendum\]/);
+    assert.deepEqual(record.pending.prior_notice, {ids: [idOf('child')], text: rotateText});
+
+    assert.equal(await notificationStep(client, record, () => {}, t2 + 14 * MINUTE, null), false);
+    assert.equal(sends.length, 2, 'must stay waiting before T2+15m');
+
+    assert.equal(await notificationStep(client, record, () => {}, t2 + 15 * MINUTE, null), true);
+    assert.deepEqual(sends.map(s => s.id), [idOf('child'), addId(0), addId(0), addId(1)]);
+    assert.equal(record.status, 'delivered');
+    assert.equal(record.delivery_outcome, 'resent');
+    assert.equal(record.pending, null);
+  });
+
+  // P6: when terminal:0 arrives late in the timeline after switching to terminal-addendum:0
+  // and terminal-addendum:0 returns outcome_unknown, it matches terminal:0 against its original
+  // full text (no false key conflict) and settles as found.
+  await withNoticeState(async () => {
+    const record = pendingRecord({
+      agent_id: 'worker-1', created_at: t0 - 10_000, user_message_at: t0Iso,
+      terminal: {reason: 'finished', status: 'idle', attentionReason: 'finished', at: afterAt},
+      pending: {key: 'terminal', messageId: idOf('child'), text: rotateText, saved_at: t0Iso, sent_at: t0Iso, unknown: true},
+    });
+    const sends = [];
+    let timelineCalls = 0;
+    const client = {
+      getLastServerInfoMessage: () => ({features: {nonAgentMessageQueue: true}}),
+      fetchAgent: async id => ({agent: id === 'parent' ? {status: 'running'} : {status: 'idle', attentionReason: 'finished'}}),
+      fetchAgentTimeline: async (...args) => {
+        timelineCalls++;
+        const rows = timelineCalls === 1
+          ? [nativeFinished('worker-1', {timestamp: afterAt})]
+          : [nativeFinished('worker-1', {timestamp: afterAt}),
+            {turnId: 'turn-late', timestamp: afterAt,
+              item: {type: 'user_message', clientMessageId: idOf('child'), messageId: idOf('child'), text: rotateText}}];
+        return pagedTimeline(rows)(...args);
+      },
+      sendMessage: async (...args) => { sends.push(args); throw new Error(UNKNOWN); },
+    };
+    assert.equal(await notificationStep(client, record, () => {}, t0 + 16 * MINUTE, null), true);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0][2].messageId, addId(0));
+    assert.equal(record.status, 'delivered');
+    assert.equal(record.delivery_outcome, 'found');
+    assert.equal(record.delivery_message_id, idOf('child'));
+  });
+
+  // Negative check: if late terminal:0 carried different text, it must be treated as a conflict (undelivered).
+  await withNoticeState(async () => {
+    const record = pendingRecord({
+      agent_id: 'worker-1', created_at: t0 - 10_000, user_message_at: t0Iso,
+      terminal: {reason: 'finished', status: 'idle', attentionReason: 'finished', at: afterAt},
+      pending: {key: 'terminal', messageId: idOf('child'), text: rotateText, saved_at: t0Iso, sent_at: t0Iso, unknown: true},
+    });
+    let timelineCalls = 0;
+    const client = {
+      getLastServerInfoMessage: () => ({features: {nonAgentMessageQueue: true}}),
+      fetchAgent: async id => ({agent: id === 'parent' ? {status: 'running'} : {status: 'idle', attentionReason: 'finished'}}),
+      fetchAgentTimeline: async (...args) => {
+        timelineCalls++;
+        const rows = timelineCalls === 1
+          ? [nativeFinished('worker-1', {timestamp: afterAt})]
+          : [nativeFinished('worker-1', {timestamp: afterAt}),
+            {turnId: 'turn-late', timestamp: afterAt,
+              item: {type: 'user_message', clientMessageId: idOf('child'), messageId: idOf('child'), text: 'WRONG'}}];
+        return pagedTimeline(rows)(...args);
+      },
+      sendMessage: async () => { throw new Error(UNKNOWN); },
+    };
+    assert.equal(await notificationStep(client, record, () => {}, t0 + 16 * MINUTE, null), true);
+    assert.equal(record.status, 'undelivered');
+  });
+});
+
+test('resumed worker without user_message_at is not suppressed by native agent_finished', async () => {
+  const baseAt = '2026-11-21T08:00:00.000Z';
+  const afterAt = '2026-11-21T08:00:05.000Z';
+  const cleanText = '[AgentCompass worker notification]\nDispatch: child\nWorker: worker-1\nState: finished\n' +
+    'Continuation: same worker (carried 100 of 4,000,000 rotate_after_carried_tokens).\nFinal reply:\ndone\n';
+
+  // P11: resumed worker missing user_message_at cannot rely on created_at to exclude turn-1 native notifications.
+  await withNoticeState(async () => {
+    writeRecord('child', pendingRecord({
+      agent_id: 'worker-1', created_at: Date.parse(baseAt),
+      terminal: {reason: 'finished', status: 'idle', attentionReason: 'finished', at: afterAt},
+      pending: {key: 'terminal', text: cleanText, saved_at: afterAt},
+    }));
+    const sends = [];
+    const answer = await notifyEnd(queueClient({nonAgentMessageQueue: true},
+      [nativeFinished('worker-1', {timestamp: afterAt})], sends), {dispatch_id: 'child', parent_id: 'parent'});
+    assert.equal(answer.sent, true);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0][1], cleanText);
+  });
+
+  // A newly created worker (created_agent: true) has no prior turn, so created_at remains a valid lower bound.
+  await withNoticeState(async () => {
+    writeRecord('child', pendingRecord({
+      agent_id: 'worker-1', created_agent: true, created_at: Date.parse(baseAt),
+      terminal: {reason: 'finished', status: 'idle', attentionReason: 'finished', at: afterAt},
+      pending: {key: 'terminal', text: cleanText, saved_at: afterAt},
+    }));
+    const sends = [];
+    const answer = await notifyEnd(queueClient({nonAgentMessageQueue: true},
+      [nativeFinished('worker-1', {timestamp: afterAt})], sends), {dispatch_id: 'child', parent_id: 'parent'});
+    assert.equal(answer.sent, false);
+    assert.equal(answer.outcome, 'native');
+    assert.equal(sends.length, 0);
+  });
+});
