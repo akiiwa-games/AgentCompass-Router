@@ -373,6 +373,7 @@ class RadarChartCanvas:
         self._last_size = None
         self._animation_id = None
         self._display_values = []
+        self._draw_pending = False
         self._renderer = None
         self._photo = None
         self._destroyed = False
@@ -412,6 +413,12 @@ class RadarChartCanvas:
         start = [previous[i] if previous_axes == [axis[0] for axis in self.axes] and i < len(previous)
                  else [0] * len(self.axes) for i in range(len(target))]
         visible = page_stack.shown(self.canvas)
+        if not visible and self.canvas.winfo_ismapped():
+            # A late read can land after a switch. Keep the new data, not a costly bitmap
+            # for a covered chart that may be replaced by the decision film before it is seen.
+            self._display_values = target
+            self._draw_pending = True
+            return
         self.draw(start if visible else target)
         if start != target and visible:
             self.animate(start)
@@ -441,6 +448,8 @@ class RadarChartCanvas:
         self.cancel_animation()
 
     def on_map(self, _event):
+        if self._draw_pending:
+            self.draw()
         if len(self.axes) >= 3 and self.series:
             self.cancel_animation()
             self.animate([[0] * len(self.axes) for _ in self.series])
@@ -476,6 +485,7 @@ class RadarChartCanvas:
         return width / 2, cy, radius
 
     def draw(self, values=None) -> None:
+        self._draw_pending = False
         self.cancel_animation()
         self._display_values = self.target_values() if values is None else values
         theme = self.theme

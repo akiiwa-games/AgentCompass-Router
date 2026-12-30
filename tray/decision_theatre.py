@@ -983,6 +983,7 @@ class DecisionTheatre:
         self.canvas = tk.Canvas(parent,bg=theme.CARD,highlightthickness=0,bd=0,
                                 width=theme.px(300),height=theme.px(320),takefocus=True)
         self.scene = self.renderer = self.photo = None
+        self._painted_elapsed = None
         self.after_id = None
         self.pending = False
         self.running = False
@@ -1050,7 +1051,10 @@ class DecisionTheatre:
         self.start()
 
     def page_shown(self):
-        self.start()
+        # A covered canvas retains its photo. An interrupted film still needs its final frame;
+        # a new scene or a resize invalidates the renderer.
+        if self.pending or self.renderer is None or self._painted_elapsed != DURATION:
+            self.start()
 
     def page_hidden(self):
         self.stop()
@@ -1079,6 +1083,7 @@ class DecisionTheatre:
             self.canvas.itemconfigure(self.item,image=self.photo)
         else:
             self.photo.paste(frame)
+        self._painted_elapsed = self.elapsed
 
     def tick(self):
         self.after_id = None

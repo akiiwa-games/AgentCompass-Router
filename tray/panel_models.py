@@ -504,7 +504,16 @@ class ModelsTab:
     def load_boost(self):
         self._boost_refreshed = time.monotonic()
         data = self.data_module()
-        self.run(lambda: (data.overrides(), data.menu_additions()), self.boost_loaded)
+        # Only the editor's combobox consumes the fleet-wide menu scan, never the page strip.
+        dialog = getattr(self, 'boost_dialog', None)
+        editing = dialog is not None and dialog.winfo_exists()
+
+        def apply(value):
+            # Opening (or reopening) the editor starts its own read including the choices.
+            if dialog is getattr(self, 'boost_dialog', None):
+                self.boost_loaded(value)
+
+        self.run(lambda: (data.overrides(), data.menu_additions() if editing else []), apply)
 
     def boost_loaded(self, value):
         dialog = getattr(self, "boost_dialog", None)
