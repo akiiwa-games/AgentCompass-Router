@@ -84,6 +84,23 @@ class UnreplayableRowTests(unittest.TestCase):
         self.assertEqual((result["theatre_source"], result["ranking"]), ("unreplayable", []))
         self.assertIn("opus55_medium", result["replay_note"])
 
+    def test_no_choice_snapshots_are_listed_and_replayed_without_a_winner(self):
+        import panel_scoring
+        candidate = {'id': 'a', 'score': .5, 'bundle': {'model': 'alpha'}}
+        undecided = {'stage': 'plan', 'choice': None, 'decision_snapshot': {'ranking': [candidate]},
+                     'bundle': candidate['bundle']}
+        blocked = {'stage': 'plan', 'choice': None, 'ranking': [], 'status': 'blocked', 'error': 'scorer_unavailable'}
+        ledger = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'ledger.jsonl'
+        ledger.write_text(''.join(json.dumps(r) + '\n' for r in (undecided, blocked)), encoding='utf-8')
+        rows, skipped = router_data.recent_ledger_with_skipped(path=ledger)
+        self.assertEqual((rows, skipped), ([blocked, undecided], 0))
+        for row, badge in zip(rows, ('未完成评分', '未记录胜出')):
+            self.assertEqual(router_data.ledger_summary(row)['choice_label'], '—')
+            result = router_data.replay(row)
+            self.assertEqual(result['theatre_source'], 'snapshot')
+            view = panel_scoring.result_overview(result, router_data.decision_pair(result), row)
+            self.assertEqual((view['badge_text'], view['score_text']), (panel_scoring._tr(badge), ''))
+
     def test_build_task_refuses_rather_than_reclassifies(self):
         allocator, _ = router_data.modules()
         for old_profile in (OLD, MISSING_FLAGS, MISSING_DEMAND):

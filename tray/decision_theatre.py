@@ -274,12 +274,11 @@ def scene_from_result(result):
                               tuple(str(x) for x in item.get("excluded") or []),
                               str(bundle.get("effort") or item.get("effort") or ""), bool(bundle.get("fast"))))
     rows.sort(key=lambda c: (bool(c.excluded), c.score is None, -(c.score or 0)))
-    choice = result.get("choice") or (result.get("selected_bundle") or {}).get("bundle_id")
-    winner = next((c for c in rows if c.id == choice), None)
     eligible = [c for c in rows if not c.excluded and c.score is not None]
+    winner = next((c for c in eligible if c.id == result.get("choice")), None)
     # Compare models, as the existing compass does; several accounts/efforts of
     # one model must not masquerade as two different contenders.
-    first = winner if winner in eligible else next(iter(eligible), None)
+    first = winner or next(iter(eligible), None)
     second = next((c for c in eligible if first and c.name != first.name), None)
     pair = tuple(c for c in (first, second) if c and c.values)
     return Scene(title, kind, tuple(rows), pair, winner, result.get("theatre_source") == "recomputed")

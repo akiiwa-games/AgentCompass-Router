@@ -102,6 +102,15 @@ def test_scene_preserves_real_choice_scores_and_deduplicates_models():
     assert scene.candidates[-1].excluded == ('offline',)
 
 
+def test_only_an_eligible_recorded_choice_can_win_the_film():
+    source = result()
+    blocked = dt.scene_from_result(dict(source, choice='excluded'))
+    missing = dt.scene_from_result(dict(source, choice=None, selected_bundle={'bundle_id': 'a'}))
+    unscored = dt.scene_from_result(dict(choice='a', ranking=[dict(id='a', score=None)]))
+    assert (blocked.winner, missing.winner, unscored.winner) == (None, None, None)
+    assert blocked.pair == missing.pair == dt.scene_from_result(source).pair
+
+
 def test_snapshot_is_not_recomputed_and_missing_fields_are_not_invented():
     source=result()
     row=dict(decision_snapshot=source,objective='fallback title')

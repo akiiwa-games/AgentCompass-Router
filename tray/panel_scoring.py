@@ -663,8 +663,11 @@ class ScoringPage:
         # Open on the latest real decision so the radar is never empty on first sight.
         if self.ledger_rows and not self.plan_result and not self.auto_replayed:
             snapshot = self.ledger_rows
+            request = getattr(self, "_replay_request", 0)
+
             def selected(found):
-                if self.ledger_rows is snapshot and not self.auto_replayed and not self.plan_result and not self.ledger_table.selection():
+                if (request == getattr(self, "_replay_request", 0) and self.ledger_rows is snapshot
+                        and not self.auto_replayed and not self.plan_result and not self.ledger_table.selection()):
                     self.auto_replayed = True
                     self.auto_selected(found)
             self.run(lambda: self.latest_decision(snapshot), selected)
