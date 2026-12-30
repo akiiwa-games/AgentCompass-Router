@@ -81,5 +81,20 @@ class NativeIconTests(unittest.TestCase):
                 self.assertNotEqual(icon, 0)
 
 
+class SegmentedTests(unittest.TestCase):
+    def test_set_label_changes_one_option_and_ignores_an_unknown_one(self):
+        require_tk()
+        from tk_test_support import shared_tk_root
+        root = shared_tk_root(self)
+        root.withdraw()
+        switch = theme.Segmented(root, (("a", "A"), ("b", "B")), lambda value: None)
+        self.addCleanup(switch.frame.destroy)
+        switch.set("a")
+        switch.set_label("b", "B 12")
+        switch.set_label("c", "C")
+        self.assertEqual({key: button.cget("text") for key, button in switch.buttons.items()}, {"a": "A", "b": "B 12"})
+        self.assertEqual(switch.value, "a")
+
+
 if __name__ == "__main__":
     unittest.main()
