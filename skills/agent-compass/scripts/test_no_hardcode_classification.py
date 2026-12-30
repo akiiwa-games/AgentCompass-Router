@@ -305,6 +305,16 @@ ALLOWED_TAINT_SINK_STATEMENTS = {
         'title = next((s.strip().lstrip("# ") for s in title.splitlines() if s.strip()), "")',
     ): 'formats task title for Decision Theatre canvas animation',
     (
+        'tray/panel_scoring.py',
+        'result_overview',
+        'objective_line = " ".join(str(objective).split())',
+    ): 'collapses whitespace in task objective for Decision Compass tooltip display',
+    (
+        'tray/panel_scoring.py',
+        'ledger_row_tip',
+        'objective = " ".join(str(row.get("objective") or row.get("task_id") or "").split())',
+    ): 'collapses whitespace in ledger objective for Decision Compass tooltip display',
+    (
         'tray/router_data.py',
         'ledger_summary',
         'objective = " ".join(str(row.get("objective") or row.get("task_id") or "").split())',

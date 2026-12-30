@@ -830,7 +830,8 @@ class PackagingTests(unittest.TestCase):
         return (app / "state.json").read_bytes(), current, sorted(path.name for path in app.iterdir())
 
     def _run_tray_isolated(self, app_bootstrap, install_root: Path, argv: list[str], error_log: Path,
-                           mutex_name: str | None = None, retry_env: str | None = None, after=None):
+                           mutex_name: str | None = None, show_event_name: str | None = None,
+                           retry_env: str | None = None, after=None):
         import os
         import sys
         import uuid
@@ -838,12 +839,14 @@ class PackagingTests(unittest.TestCase):
         saved_path = list(sys.path)
         saved_modules = dict(sys.modules)
         sys.modules.pop("component_launch", None)
-        # A unique mutex name: the real tray on this machine holds Local\AgentCompassTray.
+        # Unique names: the real tray on this machine holds Local\AgentCompassTray and Local\AgentCompassWindowShow.
         mutex_name = mutex_name or f"Local\\AgentCompassTrayTest_{uuid.uuid4().hex}"
+        show_event_name = show_event_name or f"Local\\AgentCompassWindowShowTest_{uuid.uuid4().hex}"
         try:
             with mock.patch.dict(os.environ, {}, clear=False), \
                     mock.patch.object(app_bootstrap, "error_log_path", return_value=error_log), \
-                    mock.patch.object(app_bootstrap, "TRAY_MUTEX_NAME", mutex_name):
+                    mock.patch.object(app_bootstrap, "TRAY_MUTEX_NAME", mutex_name), \
+                    mock.patch.object(app_bootstrap, "SHOW_EVENT_NAME", show_event_name):
                 os.environ.pop("AGENTCOMPASS_ROLLBACK_RETRY", None)
                 if retry_env is not None:
                     os.environ["AGENTCOMPASS_ROLLBACK_RETRY"] = retry_env
@@ -972,6 +975,72 @@ class PackagingTests(unittest.TestCase):
             rc = self._run_tray_isolated(app_bootstrap, install_root, ["AgentCompass.exe"], error_log, mutex_name=mutex_name)
             self.assertEqual(rc, 1)
             self.assertEqual(self._app_snapshot(install_root), before)
+
+    def test_a_second_launch_signals_the_warm_panel_event_unless_attach_only(self):
+        import ctypes
+        import uuid
+        from tempfile import TemporaryDirectory
+
+        app_bootstrap = self._load_packaging_module("app_bootstrap")
+        mutex_name = f"Local\\AgentCompassTrayTest_{uuid.uuid4().hex}"
+        event_name = f"Local\\AgentCompassWindowShowTest_{uuid.uuid4().hex}"
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateMutexW.restype = ctypes.c_void_p
+        kernel.CreateEventW.restype = ctypes.c_void_p
+        kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        running_tray = kernel.CreateMutexW(None, False, mutex_name)
+        show_event = kernel.CreateEventW(None, False, False, event_name)
+        self.addCleanup(kernel.CloseHandle, ctypes.c_void_p(running_tray))
+        self.addCleanup(kernel.CloseHandle, ctypes.c_void_p(show_event))
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install_root = self._stage_previous_and_current(
+                base, {"tray/app.pyw": "raise RuntimeError('should not load on fast path')\n"},
+            )
+            error_log = base / "tray-errors.log"
+            before = self._app_snapshot(install_root)
+
+            rc = self._run_tray_isolated(
+                app_bootstrap, install_root, ["AgentCompass.exe"], error_log,
+                mutex_name=mutex_name, show_event_name=event_name,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(kernel.WaitForSingleObject(ctypes.c_void_p(show_event), 0), 0)
+            self.assertEqual(self._app_snapshot(install_root), before)
+
+            rc_attach = self._run_tray_isolated(
+                app_bootstrap, install_root, ["AgentCompass.exe", "--attach-only"], error_log,
+                mutex_name=mutex_name, show_event_name=event_name,
+            )
+            self.assertEqual(rc_attach, 1)
+            self.assertEqual(kernel.WaitForSingleObject(ctypes.c_void_p(show_event), 0), 0x00000102)
+            self.assertEqual(self._app_snapshot(install_root), before)
+
+    def test_zero_dispatch_taskkill_tree_ok_handles_only_proven_post_order_exit_race(self):
+        zdc = self._load_packaging_module("zero_dispatch_check")
+        self.assertTrue(zdc._taskkill_tree_ok(
+            0, wrapper_alive_before=True, wrapper_exited=True, identified=True, child_exited=True,
+        ))
+        for code in (128, 255):
+            self.assertTrue(zdc._taskkill_tree_ok(
+                code, wrapper_alive_before=True, wrapper_exited=True, identified=True, child_exited=True,
+            ))
+            self.assertFalse(zdc._taskkill_tree_ok(
+                code, wrapper_alive_before=True, wrapper_exited=True, identified=True, child_exited=False,
+            ))
+            self.assertFalse(zdc._taskkill_tree_ok(
+                code, wrapper_alive_before=True, wrapper_exited=False, identified=True, child_exited=True,
+            ))
+            self.assertFalse(zdc._taskkill_tree_ok(
+                code, wrapper_alive_before=True, wrapper_exited=True, identified=False, child_exited=True,
+            ))
+            self.assertFalse(zdc._taskkill_tree_ok(
+                code, wrapper_alive_before=False, wrapper_exited=True, identified=True, child_exited=True,
+            ))
+        self.assertFalse(zdc._taskkill_tree_ok(
+            1, wrapper_alive_before=True, wrapper_exited=True, identified=True, child_exited=True,
+        ))
 
     def test_the_rollback_retry_flag_is_consumed_so_a_later_restart_judges_its_own_package(self):
         import json

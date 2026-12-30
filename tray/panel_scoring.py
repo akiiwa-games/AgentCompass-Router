@@ -177,7 +177,8 @@ def result_overview(result: dict, pair: list[dict], ledger_row: dict | None = No
     objective = next((text for text in (source.get("objective") for source in (
         row, result.get("task") or {}, decision.get("task") or {}, result)) if text), "")
     better = decision.get("better_if_waiting")
-    lines = [" ".join(str(objective).split()), *lines, *(str(w) for w in decision.get("warnings") or ()),
+    objective_line = " ".join(str(objective).split())
+    lines = [objective_line, *lines, *(str(w) for w in decision.get("warnings") or ()),
              str(decision.get("fast_reason") or ""),
              _tr("等待 {0}h 后更优：{1}").format(better.get("hours"), better.get("bundle")) if isinstance(better, dict) else ""]
     out["tooltip"] = "\n".join(line for line in lines if line)

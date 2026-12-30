@@ -560,6 +560,20 @@ def check_cli_worker(z: Zero, op, tag: str, result, scenario: str, expect_exit: 
     return full, worker, recorded
 
 
+def _taskkill_tree_ok(returncode: int, *, wrapper_alive_before: bool, wrapper_exited: bool,
+                      identified: bool, child_exited: bool) -> bool:
+    """Accept Windows taskkill /F /T post-order exit race codes only when the whole tree is proven gone."""
+    if returncode == 0:
+        return True
+    return (
+        wrapper_alive_before
+        and returncode in (128, 255)
+        and wrapper_exited
+        and identified
+        and child_exited
+    )
+
+
 def check_cli_cancel(z: Zero, op, task: str, worker: dict):
     """Do not cancel a still-starting wrapper and mistake its exit for the worker's exit."""
     def same_process(info):
@@ -569,12 +583,13 @@ def check_cli_cancel(z: Zero, op, task: str, worker: dict):
         ticks = process_start_ticks(info["pid"])
         return ticks is not None and ticks != info["started"]
 
-    def stop(result, reason):
+    def stop(result, reason, ok=None):
         if result is None:
             op.check(reason, False, "refused to stop an unverified process")
             return
         op.log(result.args, f"{reason}; wrapper={worker.get('pid')}, worker={child.get('pid')}", result)
-        op.check(reason, result.returncode == 0, (result.returncode, result.stdout, result.stderr))
+        passed = result.returncode == 0 if ok is None else ok
+        op.check(reason, passed, (result.returncode, result.stdout, result.stderr))
 
     first_line = task.splitlines()[0]
     record = z.wait_for(lambda: next((w for w in z.workers() if w["scenario"] == "hang" and
@@ -589,11 +604,23 @@ def check_cli_cancel(z: Zero, op, task: str, worker: dict):
              {"brief": first_line, "receipt": child, "fixture_pid": (record or {}).get("pid")})
     root_alive = same_process(worker)
     op.check("the returned wrapper process is alive", root_alive, worker.get("pid"))
+    kill_result = None
+    wrapper_exited = False
     if root_alive:
-        stop(z.kill(worker["pid"], worker["started"]), "the caller's taskkill of the wrapper tree succeeds")
-        op.check("the wrapper exited", z.wait_for(lambda: stopped(worker), 20), worker["pid"])
+        kill_result = z.kill(worker["pid"], worker["started"])
+        wrapper_exited = z.wait_for(lambda: stopped(worker), 20)
+    exited = z.wait_for(lambda: stopped(child), 20) if identified else False
+    if root_alive:
+        ok = (kill_result is not None and _taskkill_tree_ok(
+            kill_result.returncode,
+            wrapper_alive_before=root_alive,
+            wrapper_exited=wrapper_exited,
+            identified=identified,
+            child_exited=exited,
+        ))
+        stop(kill_result, "the caller's taskkill of the wrapper tree succeeds", ok=ok)
+        op.check("the wrapper exited", wrapper_exited, worker["pid"])
     if identified:
-        exited = z.wait_for(lambda: stopped(child), 20)
         op.check("the real CLI worker exited with the wrapper", exited, child)
         if not exited:  # cleanup only; never turn a missed worker into a pass
             stop(z.kill_worker(record), "cleanup of the escaped worker succeeds")

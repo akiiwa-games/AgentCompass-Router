@@ -60,6 +60,7 @@ TRAY_STARTED_ATTR = "_agentcompass_tray_started"
 ERROR_LOG_MAX_BYTES = 1_000_000
 # tray/app.pyw single_instance(): held by the tray that owns the package for as long as it runs.
 TRAY_MUTEX_NAME = "Local\\AgentCompassTray"
+SHOW_EVENT_NAME = "Local\\AgentCompassWindowShow"
 
 CORE_TRAY_SYNTAX_FILES = (
     "tray/app.pyw",
@@ -638,7 +639,7 @@ def _signal_warm_panel() -> bool:
         kernel.OpenEventW.restype = ctypes.c_void_p
         kernel.OpenEventW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
         kernel.SetEvent.argtypes = kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-        handle = kernel.OpenEventW(0x0002, False, "Local\\AgentCompassWindowShow")  # EVENT_MODIFY_STATE
+        handle = kernel.OpenEventW(0x0002, False, SHOW_EVENT_NAME)  # EVENT_MODIFY_STATE
         if not handle:
             return False
         try:
