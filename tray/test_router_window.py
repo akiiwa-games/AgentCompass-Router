@@ -243,6 +243,20 @@ class ResultOverviewTests(unittest.TestCase):
         self.assertEqual([score(.5, .5), score(.5), score(.5, .6), score(.5, .4998)],
                          ["0.500 · 并列", "0.500", "0.500", "0.500 · 领先次选 0.0002"])
 
+    def test_a_winner_scored_below_the_runner_up_is_behind_it(self):
+        import i18n
+        import panel_scoring
+        result = {"choice": "a", "ranking": [candidate("a", "m1", .5), candidate("b", "m2", .6)]}
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with mock.patch.object(router_data, "STATE_DIR", directory):
+            for lang, wanted, wrong in (("zh", "低 0.1000", "领先"), ("en", "behind 0.1000", "lead")):
+                i18n.set_language(lang)
+                rows, _ = panel_scoring.verdict_summary(result, router_data.decision_pair(result))
+                self.assertTrue(rows[1][1].endswith(wanted), rows[1])
+                tooltip = self.overview(result)["tooltip"]
+                self.assertIn(wanted, tooltip)
+                self.assertNotIn(wrong, tooltip)
+
     def test_a_record_without_a_ranking_shows_its_note_and_a_named_route_its_bundle(self):
         named = {"stage": "record", "source": "constraint_record", "constraint": "user_override", "choice": "constraint",
                  "objective": "review the change", "bundle": {"bundle_id": "x", "model": "unlisted-model", "effort": "medium"}}
@@ -410,28 +424,95 @@ class DecisionBindingTests(unittest.TestCase):
             self.assertEqual((panel.result_detail.cget("text"), panel.verdict.get()), ("no profile", "no profile"))
             self.assertEqual(panel.theatre.canvas.winfo_manager(), "")
 
-    def test_a_slow_replay_does_not_replace_the_row_picked_after_it(self):
+    @contextlib.contextmanager
+    def compass(self):
+        """A Decision Compass page whose background jobs are held; yields the panel and the mocked `run`."""
         import router_window
         import tk_test_support
         root = tk_test_support.shared_tk_root(self)
         root.withdraw()
         with mock.patch.object(router_window.Panel, 'prefill'), mock.patch.object(router_window.theme, 'set_window_icon'), \
                 mock.patch.object(router_window.Panel, 'run') as submit:
-            panel = router_window.Panel(root, 'scoring')
-            panel.ledger_rows = [{"objective": "a  long\nobjective"}, {"objective": "second"}]
+            yield router_window.Panel(root, 'scoring'), submit
+
+    def test_only_the_latest_replay_lands_and_brings_its_own_row(self):
+        with self.compass() as (panel, submit):
+            rows = panel.ledger_rows = [{"objective": "a  long\nobjective"}, {"objective": "second"}]
             for index in range(2):
                 panel.ledger_table.insert("", "end", iid=str(index))
-            finish = []
-            for index in ("0", "1"):
-                panel.ledger_table.selection_set(index)
+            self.assertEqual(panel.ledger_row_tip("0"), "a long objective\n— · —")
+
+            def pick(*iids):
+                panel.ledger_table.selection_set(iids)
                 submit.reset_mock()
                 panel.replay_selected()
-                finish.append(submit.call_args.args[1])
-            with mock.patch.object(panel, "plan_loaded") as load:
-                finish[1](PLAN)
-                finish[0]({"choice": "stale"})
-            load.assert_called_once_with(PLAN)
-            self.assertEqual(panel.ledger_row_tip("0"), "a long objective\n— · —")
+                return submit.call_args.args[1] if submit.called else None
+            named = {"choice": None, "ranking": [], "theatre_source": "unreplayable", "replay_note": "stale"}
+            # A, B, then A again: the newest answer lands first and neither older one replaces it, not even A's own.
+            finish = [pick("0"), pick("1"), pick("0")]
+            self.assertIsNone(getattr(panel, "_applied_ledger_row", None))   # nothing is applied before it arrives
+            finish[2](PLAN)
+            finish[1](named)
+            finish[0](named)
+            self.assertIs(panel.plan_result, PLAN)
+            self.assertIs(panel._applied_ledger_row, rows[0])
+            self.assertTrue(panel.result_badge._tooltip_text.startswith("a long objective\n"))
+            # No selection, or a result loaded directly, drops the replay in flight.
+            pending = pick("1")
+            pick()
+            pending(named)
+            self.assertIs(panel.plan_result, PLAN)
+            pending = pick("1")
+            panel.plan_loaded(PLAN)
+            pending(named)
+            self.assertIs(panel.plan_result, PLAN)
+            # That direct result has no row, so nothing of the earlier one is shown with it.
+            self.assertIsNone(panel._applied_ledger_row)
+            self.assertNotIn("objective", panel.result_badge._tooltip_text)
+
+    def test_a_named_route_plays_nothing_and_keeps_its_note_through_a_language_change(self):
+        named = {"stage": "record", "source": "constraint_record", "constraint": "user_override", "choice": "constraint",
+                 "objective": "review", "bundle": {"bundle_id": "x", "model": "unlisted-model", "effort": "medium"}}
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with mock.patch.object(router_data, "STATE_DIR", directory), self.compass() as (panel, _):
+            self.assertEqual(str(panel.replay_button["state"]), "disabled")
+            panel.plan_loaded(PLAN)
+            self.assertEqual(str(panel.replay_button["state"]), "normal")
+            canvas = panel.quota_line.canvas
+            canvas.winfo_id()    # a window that was never shown exists, and takes events, only once its id is asked for
+
+            def click():
+                canvas.event_generate("<Button-1>", x=5, y=5)
+            with mock.patch.object(panel.theatre, "play") as play:
+                click()
+            play.assert_called_once()    # the click reaches the page, so its silence below means something
+            panel.plan_loaded(router_data.replay(named), ledger_row=named)
+            self.assertEqual(str(panel.replay_button["state"]), "disabled")
+            with mock.patch.object(panel.theatre, "play") as play:
+                panel.replay_theatre()
+                click()
+            play.assert_not_called()
+            self.assertEqual((panel.verdict_box.winfo_manager(), panel.theatre.canvas.winfo_manager()), ("pack", ""))
+            self.assertIn("user_override", panel.verdict.get())
+            panel.change_language("en")
+            self.assertIs(panel._applied_ledger_row, named)
+            self.assertEqual((panel.result_badge.cget("text").strip(), panel.result_headline.cget("text")),
+                             ("Named", "unlisted-model · Medium"))
+
+    def test_candidates_without_a_recorded_winner_are_not_given_one(self):
+        with self.compass() as (panel, _):
+            for choice in (None, "none", "not_listed", "flash"):    # flash is listed, but blocked
+                panel.plan_loaded({**PLAN, "choice": choice, "decision": {}})
+                self.assertEqual(panel.result_badge.cget("text").strip(), "未记录胜出")
+                self.assertEqual((panel.result_headline.cget("text"), panel.result_score.cget("text"), panel.result_detail.cget("text")),
+                                 ("—", "", "仅有候选评分，未记录胜出项"))
+                self.assertEqual(panel.list_switch.buttons["breakdown"].cget("text"), "候选 3")
+                items = [panel.breakdown.item(i) for i in panel.breakdown.get_children()]
+                self.assertEqual([item["values"][4] for item in items], ["— ↑", "—", "— ↑"])
+                self.assertFalse(any("win" in item["tags"] for item in items))
+                self.assertEqual(panel.status.get(), "评分完成：4 个候选，未记录胜出")
+                for text in (panel.result_badge._tooltip_text, panel.verdict.get()):
+                    self.assertFalse([line for line in text.splitlines() if line.startswith("胜出")])
 
     def test_static_radar_shows_the_pair_s_values_and_nothing_about_the_task(self):
         import router_window

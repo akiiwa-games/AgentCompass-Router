@@ -34,11 +34,13 @@ def verdict_summary(result: dict, pair: list[dict]) -> tuple[list[tuple[str, str
             return [("", _tr("未完成评分：小模型分类器不可用（{0}）").format(detail))], ""
         return [("", reason or _tr("没有可用候选"))], ""
     first = pair[0]
-    rows = [(_tr("胜出"), f"{decision_summary.candidate_label(first)}  {fmt(first['score'])}")]
+    # A pair picked by hand, or a decision that recorded no winner, does not make its first candidate the winner.
+    rows = [(_tr("胜出") if first["id"] == result.get("choice") else _tr("候选"), f"{decision_summary.candidate_label(first)}  {fmt(first['score'])}")]
     if len(pair) > 1:
         second = pair[1]
         lead = (first.get("score") or 0.0) - (second.get("score") or 0.0)
-        gap = _tr("并列") if abs(lead) < 0.00005 else _tr("领先 {0}").format(fmt(lead, 4))
+        gap = (_tr("并列") if abs(lead) < 0.00005 else _tr("领先 {0}").format(fmt(lead, 4)) if lead > 0
+               else _tr("低 {0}").format(fmt(abs(lead), 4)))
         rows.append((_tr("次选"), f"{decision_summary.candidate_label(second)}  {fmt(second['score'])} · {gap}"))
     rows.append((_tr("任务"), decision_summary.task_label(result)))
     candidate = next((c for c in (result or {}).get("ranking") or [] if c.get("id") == first["id"]), {})
@@ -72,6 +74,11 @@ def scorer_failure(result: dict) -> str | None:
 
 def eligible_row(row: dict) -> bool:
     return not row["excluded"] and row["score"] is not None
+
+
+def recorded_winner(result: dict, rows: list[dict]) -> dict | None:
+    """The eligible candidate the decision names as its choice, or None when it names none of them."""
+    return next((r for r in rows if eligible_row(r) and r["id"] == result.get("choice")), None)
 
 
 def score_gap(value: float, sign: bool = False) -> str:
@@ -119,6 +126,7 @@ def result_overview(result: dict, pair: list[dict], ledger_row: dict | None = No
     omitted = result.get("ranking_omitted") or {}
     reason = " ".join(str(decision.get("reason") or "").split())
     failure = scorer_failure(result)
+    first = recorded_winner(result, rows)
     recomputed = result.get("theatre_source") == "recomputed"
     out = {"score_text": "", "headline": "—",
            "task_meta": decision_summary.task_label(result) + (" · " + _tr("重算") if recomputed else "") if result else "",
@@ -144,8 +152,10 @@ def result_overview(result: dict, pair: list[dict], ledger_row: dict | None = No
         if out["blocked_count"]:
             out["headline"] = _tr("已拦截 {0}").format(out["blocked_count"])
         lines.append(out["detail"])
+    elif first is None:
+        out.update(badge_text=_tr("未记录胜出"), badge_kind="warn", detail=reason or _tr("仅有候选评分，未记录胜出项"))
+        lines.append(out["detail"])
     else:
-        first = pair[0]
         candidate = next((c for c in result.get("ranking") or [] if c.get("id") == first["id"]), {})
         parts = quota_parts(result, candidate)
         if first.get("boost"):
@@ -197,7 +207,7 @@ class ScoringPage:
         self.theatre_enabled = tk.BooleanVar(value=True)
         ttk.Checkbutton(left_head, text=_tr("动画"), variable=self.theatre_enabled,
                         command=self.toggle_theatre).pack(side="right")
-        replay = ttk.Button(left_head, text="↻", style="Tiny.TButton", width=3,
+        replay = self.replay_button = ttk.Button(left_head, text="↻", style="Tiny.TButton", width=3,
                             command=self.replay_theatre)
         replay.pack(side="right", padx=(0, 5))
         replay._tooltip_text = _tr("重播 · 点击画面或按 Esc 跳过")
@@ -239,7 +249,7 @@ class ScoringPage:
         self.load_scoring_models()
         self.load_ledger()
         if self.plan_result:
-            self.plan_loaded(self.plan_result)
+            self.plan_loaded(self.plan_result, ledger_row=getattr(self, "_applied_ledger_row", None))
         else:
             self.show_overview()
 
@@ -256,8 +266,8 @@ class ScoringPage:
         tasks_body.pack_propagate(False)
         tasks_body.pack(fill="both", expand=True)
         self.ledger_frame, self.ledger_table = self.tree(tasks_body, (
-            ("at", _tr("时间"), 94, "w"), ("kind", _tr("类型"), 102 if i18n.is_en() else 74, "w"),
-            ("choice", _tr("胜出"), 112 if i18n.is_en() else 104, "w"), ("task", _tr("任务"), 96, "w")), 5)
+            ("at", _tr("时间"), 90, "w"), ("kind", _tr("类型"), 100 if i18n.is_en() else 68, "w"),
+            ("choice", _tr("胜出"), 130 if i18n.is_en() else 124, "w"), ("task", _tr("任务"), 96, "w")), 5)
         self.fit_columns(self.ledger_table, "task", 64, give=("kind", "choice"))
         self.ledger_frame.pack(fill="both", expand=True)
         self.ledger_table.bind("<<TreeviewSelect>>", lambda e: self.replay_selected())
@@ -502,7 +512,8 @@ class ScoringPage:
     def show_overview(self):
         """The routing-result card for the loaded decision, or its empty state."""
         result = self.plan_result or {}
-        view = result_overview(result, self.data_module().decision_pair(result), getattr(self, "_selected_ledger_row", None))
+        view = result_overview(result, self.data_module().decision_pair(result), getattr(self, "_applied_ledger_row", None))
+        self.replay_button.configure(state="normal" if self.has_film() else "disabled")
         theme.set_pill(self.result_badge, view["badge_text"], view["badge_kind"])
         self.result_headline.configure(text=view["headline"])
         self.result_score.configure(text=view["score_text"])
@@ -523,18 +534,20 @@ class ScoringPage:
         if getattr(self, "_suppress_next_select", False):
             self._suppress_next_select = False
             return
+        # Only the latest request may land: a new selection, no selection, or any other load drops the ones in flight.
+        self._replay_request = request = getattr(self, "_replay_request", 0) + 1
         selected = self.ledger_table.selection()
         if not selected:
-            self._selected_ledger_row = None
             return
-        row = self._selected_ledger_row = self.ledger_rows[int(selected[0])]
-        # A slower replay of a row picked before this one must not land under this row's name.
+        row = self.ledger_rows[int(selected[0])]
         self.run(lambda: self.data_module().replay(row),
-                 lambda result: self.plan_loaded(result) if self._selected_ledger_row in (None, row) else None,
+                 lambda result: self.plan_loaded(result, ledger_row=row) if self._replay_request == request else None,
                  tr("正在读取台账中保存的该次决策…", "Loading this decision from the ledger…"))
 
-    def plan_loaded(self, result):
-        self.plan_result = result or {}
+    def plan_loaded(self, result, ledger_row=None):
+        """Show a decision; `ledger_row` is the recent-decisions row it was replayed from, None for any other result."""
+        self._replay_request = getattr(self, "_replay_request", 0) + 1
+        self.plan_result, self._applied_ledger_row = result or {}, ledger_row
         # The quota view keeps a record it cannot read to itself: the rest of the decision always loads.
         self.quota_line.show(self.plan_result)
         if self.quota_line.error is not None:
@@ -554,14 +567,14 @@ class ScoringPage:
             self.show_verdict([("", self.plan_result["replay_note"])])  # no ranking: neither a radar nor a film
             self.status.set(self.plan_result["replay_note"])
             return
-        choice = self.plan_result.get("choice")
-        winner = next((label for label, row in zip(self.breakdown_labels, rows) if row["id"] == choice), choice or "—")
+        first = recorded_winner(self.plan_result, rows)
         scorer = self.plan_result.get("scorer") or {}
         failure = scorer_failure(self.plan_result)
         if failure is not None:
             message = _tr('未完成评分：小模型分类器不可用（{0}）').format(failure)
         else:
-            message = _tr('评分完成：{0} 个候选，胜出 {1}').format(f'{len(rows)}', f"{winner}")
+            message = (_tr('评分完成：{0} 个候选，未记录胜出').format(len(rows)) if first is None else
+                       _tr('评分完成：{0} 个候选，胜出 {1}').format(len(rows), self.breakdown_labels[rows.index(first)]))
             if self.plan_result.get("theatre_source") == "recomputed":
                 message += tr("（按当前额度重算）", " (recomputed with current quota)")
             if scorer:
@@ -576,21 +589,25 @@ class ScoringPage:
         table is its index in breakdown_rows."""
         self.breakdown.delete(*self.breakdown.get_children())
         self.blocked_table.delete(*self.blocked_table.get_children())
-        choice = self.plan_result.get("choice")
-        pair = self.data_module().decision_pair(self.plan_result)
+        first = recorded_winner(self.plan_result, self.breakdown_rows)
         for index, (label, row) in enumerate(zip(self.breakdown_labels, self.breakdown_rows)):
             if not eligible_row(row):
                 self.blocked_table.insert("", "end", iid=str(index), tags=("muted",),
                                           values=(label, "；".join(row["excluded"]) or "—"))
                 continue
-            winner, gap = row["id"] == choice, row["score"] - pair[0]["score"]
-            delta = _tr("胜出") if winner else _tr("并列") if abs(gap) < 0.00005 else score_gap(gap, True)
-            self.breakdown.insert("", "end", iid=str(index), tags=("win",) if winner else (),
+            gap = None if first is None else row["score"] - first["score"]
+            delta = ("—" if gap is None else _tr("胜出") if row is first else _tr("并列") if abs(gap) < 0.00005
+                     else score_gap(gap, True))
+            self.breakdown.insert("", "end", iid=str(index), tags=("win",) if row is first else (),
                                   values=(label, fmt(row["score"]), fmt(row["fit"], 2), fmt(row["opportunity_cost"], 3),
                                           delta + (" ↑" if row["boost"] > 0 else "")))
 
+    def has_film(self):
+        """False for no decision and for a record without a ranking: there is nothing to play."""
+        return bool(self.plan_result) and self.plan_result.get("theatre_source") != "unreplayable"
+
     def replay_theatre(self):
-        if not self.plan_result or not hasattr(self, "theatre"):
+        if not self.has_film() or not hasattr(self, "theatre"):
             return
         self.radar.canvas.pack_forget()
         self.radar_meta.pack_forget()
@@ -668,11 +685,10 @@ class ScoringPage:
         if found is None:
             return
         index, result = found
-        self._selected_ledger_row = self.ledger_rows[index]
         self._suppress_next_select = True
         self.ledger_table.selection_set(str(index))
         self.ledger_table.see(str(index))
-        self.plan_loaded(result)
+        self.plan_loaded(result, ledger_row=self.ledger_rows[index])
 
     def ledger_row_tip(self, iid):
         rows = getattr(self, "ledger_rows", ())
