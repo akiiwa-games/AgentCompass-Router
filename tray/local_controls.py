@@ -108,7 +108,14 @@ def write_json(path: Path, value: dict) -> None:
     temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-        temporary.replace(path)
+        for attempt in range(5):
+            try:
+                temporary.replace(path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.005)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -147,6 +154,13 @@ def send_action(component: str, action: str, timeout: float = 10) -> str:
     try:
         write_json(request, {"instance": snapshot["instance"], "action": action,
                              "expires": time.time() + timeout})
+        if os.name == "nt" and action in ("show", "settings") and isinstance(snapshot.get("pid"), int):
+            try:
+                import ctypes
+
+                ctypes.windll.user32.AllowSetForegroundWindow(int(snapshot["pid"]))
+            except Exception:
+                pass
         _signal_event(req_name)
         kernel = _kernel32() if resp_event else None
         while time.monotonic() < deadline:

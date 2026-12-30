@@ -84,6 +84,10 @@ class ModelsTab:
             import cli_updates
             self.cli_auto.set(cli_updates.get_auto_update())
         self.read_model_rows()
+        if self.prebuilding:
+            self.load_cli(probe=False)
+            self.load_boost()
+            return
         self.load_cli(prefill=initial)
         self.load_boost()
         fp = self._catalog_input_fp()
@@ -670,10 +674,14 @@ class ModelsTab:
         import update_status
         self.run(update_status.open_log, self.say())
 
-    def load_cli(self, summary=None, result=None, prefill=False):
+    def load_cli(self, summary=None, result=None, prefill=False, *, probe=True):
         import cli_updates
         self._cli_generation = getattr(self, "_cli_generation", 0) + 1
         generation = self._cli_generation
+        if not probe:
+            self.run(lambda: cli_updates.snapshot(probe=False),
+                     lambda rows: self.cli_loaded(rows) if generation == self._cli_generation else None)
+            return
         probed = False
         if prefill:
             self.run(lambda: cli_updates.snapshot(probe=False),

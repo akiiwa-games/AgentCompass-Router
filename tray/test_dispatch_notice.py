@@ -698,6 +698,202 @@ class DispatchNoticeUnitTests(unittest.TestCase):
             with mock.patch.object(services.psutil, "Process", return_value=live_proc):
                 self.assertFalse(services.dispatch_notice_needed(now=now))
 
+    def test_indexed_notice_gate_and_needs_reader_match_full_scan_and_skip_settled_history(self):
+        now = datetime(2026, 11, 21, 12, 0, 0, tzinfo=timezone.utc)
+        self.configure_paseo_daemon()
+        old_time = now - timedelta(days=5)
+        old_done = base_paseo_row(
+            "d-old-settled",
+            state="completed",
+            agent_id="w-old",
+            now=old_time,
+            end_notice={"state": "sent", "source": "watcher", "message_id": "m-old"},
+        )
+        old_done["hard_until"] = (old_time + timedelta(hours=24)).isoformat()
+        seed_dispatch_row(self.db_path, old_done)
+
+        due_row = base_paseo_row(
+            "d-due-with-later",
+            state="completed",
+            agent_id="w-resume-chain",
+            now=now - timedelta(minutes=10),
+            end_notice={"state": "due", "message_id": registry.end_notice_message_id("d-due-with-later")},
+        )
+        later_row = base_paseo_row(
+            "d-later-resume",
+            state="completed",
+            agent_id="w-resume-chain",
+            now=now - timedelta(minutes=2),
+            end_notice={"state": "sent", "source": "watcher", "message_id": "m-later"},
+        )
+        later_row["operation"] = "resume"
+        later_row["started_at"] = (now - timedelta(minutes=2)).isoformat()
+        seed_dispatch_row(self.db_path, due_row)
+        seed_dispatch_row(self.db_path, later_row)
+        self.write_receipt("d-due-with-later", status="delivery_failed")
+
+        await_row = base_paseo_row("d-await-idx", state="failed", agent_id="w-await-idx", now=now)
+        await_row["observed_at"] = await_row["launched_at"]
+        seed_dispatch_row(self.db_path, await_row)
+        self.write_receipt("d-await-idx", status="watching", pid=999999)
+
+        root_fb = base_paseo_row("d-fb-root", state="failed", agent_id="w-fb-1", now=now - timedelta(minutes=5))
+        root_fb["fallback"] = {
+            "state": "retrying",
+            "current": "d-fb-child",
+            "retry_of": "d-fb-child",
+            "retry_at": (now + timedelta(minutes=5)).isoformat(),
+            "until": (now + timedelta(minutes=30)).isoformat(),
+            "handled": {"d-fb-child": {"action": "scheduled"}},
+        }
+        child_fb = base_paseo_row("d-fb-child", state="failed", agent_id="w-fb-2", now=now - timedelta(minutes=3))
+        child_fb["attempt_of"] = "d-fb-root"
+        child_fb["hard_until"] = (now - timedelta(minutes=1)).isoformat()
+        seed_dispatch_row(self.db_path, root_fb)
+        seed_dispatch_row(self.db_path, child_fb)
+
+        fast_gate = registry.notice_gate_rows(path=self.db_path, now=now)
+        fast_gate_ids = {r["dispatch_id"] for r in fast_gate}
+        self.assertNotIn("d-old-settled", fast_gate_ids)
+        self.assertIn("d-due-with-later", fast_gate_ids)
+        self.assertIn("d-fb-root", fast_gate_ids)
+        self.assertIn("d-fb-child", fast_gate_ids)
+
+        fast_needs = registry.needs_reader(path=self.db_path, now=now)
+        full_rows = registry.read_dispatches(path=self.db_path)
+        with mock.patch.object(registry, "read_dispatches", return_value=full_rows):
+            full_needs = registry.needs_reader(path=self.db_path, now=now)
+        self.assertEqual(fast_needs, full_needs)
+        self.assertEqual(fast_needs["observe"], ["d-await-idx"])
+        self.assertEqual(fast_needs["due"], ["d-due-with-later"])
+
+    def test_review_regressions_upgrade_indexes_query_plans_malformed_child_and_resume_order(self):
+        now = datetime(2026, 11, 21, 12, 0, 0, tzinfo=timezone.utc)
+        self.configure_paseo_daemon()
+
+        # 1. Pre-upgrade DB stays untouched on read-only gate/reader and gains indexes via dispatch_notice_tick.
+        old_db = self.db_path.with_name("pre-upgrade.sqlite3")
+        old_db.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(old_db)
+        conn.execute("CREATE TABLE decisions (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        conn.execute("CREATE TABLE dispatches (id TEXT PRIMARY KEY, decision_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)")
+        for sql in registry._DISPATCH_INDEXES:
+            idx_name = sql.split("IF NOT EXISTS ", 1)[1].split(" ON ", 1)[0].strip()
+            if idx_name not in (
+                "idx_dispatches_due_notice",
+                "idx_dispatches_open_fallback",
+                "idx_dispatches_failed_hold",
+                "idx_dispatches_attempt_of",
+            ):
+                conn.execute(sql)
+        conn.commit()
+        conn.close()
+        self.assertFalse(registry.has_current_indexes(old_db))
+        self.assertEqual(registry.notice_gate_rows(path=old_db, now=now), [])
+        self.assertFalse(registry.needs_reader(path=old_db, now=now)["needed"])
+        self.assertFalse(registry.has_current_indexes(old_db))
+        with mock.patch.dict(os.environ, {"ROUTER_DISPATCH_DB": str(old_db)}, clear=False):
+            services._verified_dispatch_index_dbs.clear()
+            self.assertFalse(services.dispatch_notice_tick(force=True))
+        self.assertTrue(registry.has_current_indexes(old_db))
+
+        # 2. After ANALYZE on settled history (including final fallbacks), every gate/reader SQL branch uses an index.
+        conn = sqlite3.connect(old_db)
+        pad = "x" * 256
+        for i in range(1500):
+            doc = {
+                "dispatch_id": f"s-{i}",
+                "state": "completed",
+                "hard_until": "2026-10-01T00:00:00+00:00",
+                "released_at": "2026-10-01T00:00:00+00:00",
+                "updated_at": "2026-10-01T00:00:00+00:00",
+                "end_notice": {"state": "sent"},
+                "pad": pad,
+            }
+            if i < 100:
+                doc["fallback"] = {"state": "final", "handled": {f"c-{i}": {"action": "relaunched"}}}
+            conn.execute("INSERT INTO dispatches VALUES (?, ?, ?)", (f"s-{i}", f"dec-{i}", json.dumps(doc)))
+        conn.execute("ANALYZE")
+        floor = registry._iso_date_floor(now, hours=48)
+        plan_queries = [
+            ("SELECT rowid FROM dispatches WHERE json_extract(data, '$.end_notice.state') = 'due'", ()),
+            (
+                "SELECT rowid FROM dispatches WHERE json_extract(data, '$.state') = 'failed' "
+                "AND COALESCE(NULLIF(json_extract(data, '$.released_at'), ''), json_extract(data, '$.updated_at')) > ?",
+                (floor,),
+            ),
+            ("SELECT rowid FROM dispatches WHERE json_extract(data, '$.state') = ?", ("launching",)),
+            ("SELECT rowid FROM dispatches WHERE json_extract(data, '$.state') = ?", ("expired",)),
+            (
+                "SELECT rowid FROM dispatches WHERE json_extract(data, '$.state') = ? "
+                "AND json_extract(data, '$.hard_until') > ?",
+                ("expired", floor),
+            ),
+            (
+                "SELECT rowid FROM dispatches WHERE json_extract(data, '$.fallback') IS NOT NULL "
+                "AND (COALESCE(json_extract(data, '$.fallback.state'), '') != 'final' "
+                "OR instr(json_extract(data, '$.fallback'), '\"pending\"') > 0)",
+                (),
+            ),
+            (
+                "SELECT rowid, data FROM dispatches WHERE json_extract(data, '$.attempt_of') IS NOT NULL "
+                "AND json_extract(data, '$.attempt_of') IN (?, ?)",
+                ("s-0", "s-1"),
+            ),
+        ]
+        for sql, params in plan_queries:
+            details = [r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall()]
+            joined = " | ".join(details)
+            self.assertIn("INDEX", joined, f"missing index for {sql}: {joined}")
+            self.assertNotIn("sqlite_autoindex_dispatches", joined, f"PK scan for {sql}: {joined}")
+        conn.close()
+
+        # 3. Malformed child hard_until does not hide a failed child whose root is live and hold is active.
+        root_row = base_paseo_row("d-mal-root", state="completed", agent_id="w-mal-root", now=now - timedelta(minutes=5))
+        root_row["hard_until"] = (now + timedelta(hours=23)).isoformat()
+        child_row = base_paseo_row("d-mal-child", state="failed", agent_id="w-mal-child", now=now - timedelta(minutes=1))
+        child_row["attempt_of"] = "d-mal-root"
+        child_row["observed_at"] = child_row["launched_at"]
+        child_row["released_at"] = (now - timedelta(seconds=10)).isoformat()
+        child_row["hard_until"] = "2020-bad"
+        seed_dispatch_row(self.db_path, root_row)
+        seed_dispatch_row(self.db_path, child_row)
+        self.write_receipt("d-mal-child", status="watching", pid=999999)
+        self.assertIn("d-mal-child", registry.needs_reader(path=self.db_path, now=now)["observe"])
+        self.assertEqual([r["dispatch_id"] for r in registry.awaiting_fallback(path=self.db_path, now=now)], ["d-mal-child"])
+
+        # 4. Same-agent landed resumes preserve rowid order for end_notice.continued_by.
+        order_db = self.db_path.with_name("resume-order.sqlite3")
+        orig = base_paseo_row(
+            "d-ord-orig",
+            state="completed",
+            agent_id="w-ord",
+            now=now - timedelta(minutes=15),
+            end_notice={"state": "due", "message_id": registry.end_notice_message_id("d-ord-orig")},
+        )
+        res1 = base_paseo_row(
+            "d-ord-r1",
+            state="completed",
+            agent_id="w-ord",
+            now=now - timedelta(minutes=10),
+            end_notice={"state": "sent", "source": "watcher", "message_id": "m-r1"},
+        )
+        res1["operation"] = "resume"
+        res1["started_at"] = (now - timedelta(minutes=10)).isoformat()
+        res2 = base_paseo_row(
+            "d-ord-r2",
+            state="completed",
+            agent_id="w-ord",
+            now=now - timedelta(minutes=5),
+            end_notice={"state": "due", "message_id": registry.end_notice_message_id("d-ord-r2")},
+        )
+        res2["operation"] = "resume"
+        res2["started_at"] = (now - timedelta(minutes=5)).isoformat()
+        for row in (orig, res1, res2):
+            seed_dispatch_row(order_db, row)
+        registry.due_end_notices(path=order_db, now=now)
+        self.assertEqual(registry.inspect("d-ord-orig", path=order_db)["end_notice"]["continued_by"], "d-ord-r1")
+
     def test_due_notice_from_needs_reader_without_paseo_daemon_starts_no_pass_across_ticks(self):
         now = datetime(2026, 11, 21, 12, 0, 0, tzinfo=timezone.utc)
         seed_dispatch_row(

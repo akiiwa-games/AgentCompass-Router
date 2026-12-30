@@ -198,6 +198,10 @@ def write_startup() -> None:
     """Register the login task using `startup_script()`."""
     _invalidate_startup_fields_cache()
     powershell(startup_script(), check=True)
+    try:
+        services.ensure_dispatch_indexes()
+    except Exception:
+        pass
 
 
 def remove_startup() -> None:
@@ -572,7 +576,7 @@ def _process_has_visible_window(pid: int) -> bool:
                     if (
                         (win32gui.GetWindowLong(hwnd, -20) & 0x00000080)  # WS_EX_TOOLWINDOW (parked warm panel)
                         and not win32gui.IsIconic(hwnd)
-                        and win32gui.GetWindowRect(hwnd)[0] <= -20000
+                        and win32gui.GetWindowRect(hwnd)[0] <= -12000  # matches router_window.OFFSCREEN_THRESHOLD
                     ):
                         return True
                     visible = True

@@ -109,43 +109,71 @@ class PluginsPage:
                 ttk.Button(actions, text=_tr("登录导入账号"), style="Tiny.TButton",
                            command=lambda p=plugin.id: self.import_account(p)).pack(side="left", padx=(4, 0))
             self.plugin_widgets[plugin.id] = {"status": status, "info": info, "enabled": enabled, "autostart": autostart}
-        self.prefill(self._prefill_plugins_info, lambda _v: None)
-        self.load_plugins()
+        self._plugins_page_generation = page_gen = getattr(self, "_plugins_page_generation", 0) + 1
+        self._plugins_load_generation = 0
+        self.tunnel_url = ""
+        self.prefill(
+            self._read_plugins_prefill_info,
+            lambda payload, g=page_gen: self._apply_plugins_prefill_info(payload, page_generation=g),
+        )
+        if not self.prebuilding:
+            self.load_plugins()
 
-    def _prefill_plugins_info(self):
+    def _read_plugins_prefill_info(self) -> tuple[str, dict[str, str]]:
+        tunnel_url = ""
+        infos: dict[str, str] = {}
         for plugin in plugins.PLUGINS:
-            widgets = self.plugin_widgets.get(plugin.id)
-            if not widgets:
-                continue
             deployed = (plugins.plugin_root(plugin.id) / ".git").exists()
             if plugin.id == "grok-bot":
                 import grok_bot_cli
-                widgets["info"].set(grok_bot_cli.info())
+                infos[plugin.id] = grok_bot_cli.info()
             elif plugin.id == "dot2api":
                 import dot_browser
 
                 dot = self.data_module().dot_details()
-                self.tunnel_url = dot.get("tunnel_url") or ""
+                tunnel_url = dot.get("tunnel_url") or ""
                 browser = dot_browser.status(probe_running=False)
                 browser_note = (
                     _tr("已配置独立 Chrome") if browser["profile_ready"]
                     else _tr("缺 Chrome") if not browser["chrome_found"]
                     else _tr("未登录 ChatGPT")
                 )
-                widgets["info"].set(
-                    f"{self.tunnel_url or _tr('隧道未发布')} · {browser_note}"
-                    if (deployed or self.tunnel_url)
+                infos[plugin.id] = (
+                    f"{tunnel_url or _tr('隧道未发布')} · {browser_note}"
+                    if (deployed or tunnel_url)
                     else _tr("未下载 · 启用后自动部署")
                 )
             elif plugin.id == "easytier":
-                widgets["info"].set(_tr("正在读取对端…"))
+                infos[plugin.id] = _tr("正在读取对端…")
             elif plugin.id == "muse2api" and deployed:
                 import gateways
 
                 chrome = _tr("Chrome 已找到") if gateways.chrome_path().is_file() else _tr("缺 Chrome")
-                widgets["info"].set(_tr('{0}/v1 · {1} · muse.ai cookie 在管理台导入').format(f'{gateways.MUSE_URL}', f'{chrome}'))
+                infos[plugin.id] = _tr('{0}/v1 · {1} · muse.ai cookie 在管理台导入').format(f'{gateways.MUSE_URL}', f'{chrome}')
             else:
-                widgets["info"].set(str(plugins.plugin_root(plugin.id)) if deployed else _tr("未下载 · 启用后自动部署"))
+                infos[plugin.id] = str(plugins.plugin_root(plugin.id)) if deployed else _tr("未下载 · 启用后自动部署")
+        return tunnel_url, infos
+
+    def _apply_plugins_prefill_info(
+        self,
+        payload: tuple[str, dict[str, str]],
+        *,
+        page_generation: int | None = None,
+    ) -> None:
+        if page_generation is not None and page_generation != getattr(self, "_plugins_page_generation", 0):
+            return
+        if getattr(self, "_plugins_load_generation", 0) != 0:
+            return
+        tunnel_url, infos = payload
+        if not getattr(self, "tunnel_url", "") and tunnel_url:
+            self.tunnel_url = tunnel_url
+        for plugin_id, text in infos.items():
+            widgets = getattr(self, "plugin_widgets", {}).get(plugin_id)
+            if widgets and "info" in widgets:
+                widgets["info"].set(text)
+
+    def _prefill_plugins_info(self):
+        self._apply_plugins_prefill_info(self._read_plugins_prefill_info())
 
     def plugin_actions(self, plugin_id):
         import services
@@ -324,6 +352,7 @@ class PluginsPage:
             update_result = None
         if probe and not keep_status:
             self._grok_auto_check_pending = True
+        page_gen = getattr(self, "_plugins_page_generation", 0)
         self._plugins_load_generation = getattr(self, '_plugins_load_generation', 0) + 1
         generation = self._plugins_load_generation
 
@@ -369,7 +398,10 @@ class PluginsPage:
                 extras["dot2api"]["browser"] = found["dot2api"][1]
             return config, labels, extras
         def done(value):
-            if generation == self._plugins_load_generation:
+            if (
+                page_gen == getattr(self, "_plugins_page_generation", 0)
+                and generation == self._plugins_load_generation
+            ):
                 config, labels, extras = value
                 for (pid, key), (rec_gen, flag_val) in (getattr(self, "_user_plugin_flags", None) or {}).items():
                     if rec_gen >= generation and pid in config and isinstance(config[pid], dict):

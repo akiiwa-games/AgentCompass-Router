@@ -236,19 +236,20 @@ class ResidentPanelTests(unittest.TestCase):
                 mock.patch.object(root, "winfo_screenheight", return_value=1080), \
                 mock.patch.object(rw, "_set_parked_exstyle") as set_ex, \
                 mock.patch.object(rw, "_top_hwnd", return_value=0x1234), \
+                mock.patch.object(rw, "_clamp_to_visible_monitor", side_effect=lambda _r, cx, cy: (cx, cy)), \
                 mock.patch.object(panel, "refresh_page"):
             with mock.patch.object(panel, "_use_offscreen_parking", return_value=True):
                 panel.enable_offscreen_parking(initially_hidden=True)
                 self.assertTrue(panel.hidden())
                 deicon.assert_called_once_with()
                 self.assertIn(f"+{rw.OFFSCREEN_PARK_POS[0]}+{rw.OFFSCREEN_PARK_POS[1]}", geom.call_args.args[0])
-                attrs.assert_any_call("-alpha", 0.0)
+                attrs.assert_not_called()
                 set_ex.assert_called_with(0x1234, True)
 
                 panel.reveal()
                 self.assertFalse(panel.hidden())
                 set_ex.assert_called_with(0x1234, False)
-                attrs.assert_any_call("-alpha", 1.0)
+                attrs.assert_not_called()
                 restored_pos = panel._parked_pos
                 self.assertEqual(geom.call_args.args[0], f"+{restored_pos[0]}+{restored_pos[1]}")
 
@@ -258,6 +259,7 @@ class ResidentPanelTests(unittest.TestCase):
                 self.assertTrue(panel.hidden())
                 self.assertEqual(panel._parked_pos, (240, 180))
                 self.assertEqual(geom.call_args.args[0], f"+{rw.OFFSCREEN_PARK_POS[0]}+{rw.OFFSCREEN_PARK_POS[1]}")
+                attrs.assert_not_called()
 
                 panel.reveal()
                 dlg = panel.cwd_dialog = panel.tk.Toplevel(root)
@@ -277,6 +279,22 @@ class ResidentPanelTests(unittest.TestCase):
                     self.assertEqual(panel.cwd_pattern.get(), "D:/draft")
                 dlg.destroy()
 
+                deicon.reset_mock()
+                with mock.patch.object(root, "state", return_value="iconic"):
+                    panel.reveal()
+                deicon.assert_called_once_with()
+
+        # _set_parked_exstyle clears WS_EX_LAYERED and notifies Win32 via SWP_FRAMECHANGED.
+        fake_user32 = mock.Mock()
+        fake_user32.GetWindowLongPtrW.return_value = 0x000C0100  # APPWINDOW | LAYERED
+        with mock.patch.object(rw.ctypes, "WinDLL", return_value=fake_user32):
+            rw._set_parked_exstyle(0x1234, False)
+        written_ex = fake_user32.SetWindowLongPtrW.call_args.args[2]
+        self.assertEqual(written_ex & rw._WS_EX_LAYERED, 0)
+        self.assertTrue(written_ex & rw._WS_EX_APPWINDOW)
+        self.assertEqual(written_ex & rw._WS_EX_TOOLWINDOW, 0)
+        self.assertEqual(fake_user32.SetWindowPos.call_args.args[6] & 0x0020, 0x0020)
+
         def check_enum(exstyle, iconic, rect):
             with mock.patch("win32gui.EnumWindows", side_effect=lambda cb, _p: cb(101, None)), \
                     mock.patch("win32process.GetWindowThreadProcessId", return_value=(1, 9999)), \
@@ -288,6 +306,7 @@ class ResidentPanelTests(unittest.TestCase):
                 return deploy._process_has_visible_window(9999)
 
         self.assertFalse(check_enum(0x00000080, False, (-32000, -32000, -30980, -31340)))
+        self.assertFalse(check_enum(0x00000080, False, (-12800, -12800, -11800, -12100)))  # 250% DPI
         self.assertTrue(check_enum(0x00000080, False, (200, 200, 770, 510)))
         self.assertTrue(check_enum(0, True, (-32000, -32000, -30980, -31340)))
 
@@ -349,6 +368,46 @@ class ResidentPanelTests(unittest.TestCase):
                 mock.patch.object(panel.cli_auto_check, "instate", return_value=False):
             panel.load_models(initial=False)
             refresh.assert_called_once_with()
+
+
+    def test_prebuild_cli_and_version_callbacks_cannot_overwrite_live_results(self):
+        import cli_updates, updates
+
+        rw, root, panel = self.make_panel()
+        panel.show("models")
+        panel.show("system")
+        jobs = []
+        prefills = []
+        with mock.patch.object(panel, "run", side_effect=lambda work, done=None, *a, **kw: jobs.append((work, done))), \
+                mock.patch.object(panel, "prefill", side_effect=lambda work, done=None: prefills.append((work, done))), \
+                mock.patch.object(panel, "read_model_rows"), \
+                mock.patch.object(panel, "load_boost"), \
+                mock.patch.object(panel.cli_auto_check, "instate", return_value=False), \
+                mock.patch.object(cli_updates, "snapshot", side_effect=lambda probe=True: [{"id": "codex", "path": "codex.cmd", "source": "npm", "status": "outdated" if probe else "unchecked", "can_update": True}]):
+            panel.prebuilding = True
+            panel.load_models(initial=True)
+            prebuild_cli_work, prebuild_cli_done = jobs[-1]
+            stale_cli_rows = prebuild_cli_work()
+            panel.prebuilding = False
+            panel.load_cli()
+            live_cli_work, live_cli_done = jobs[-1]
+            live_cli_done(live_cli_work())
+            self.assertEqual(panel.cli_inventory[0]["status"], "outdated")
+            prebuild_cli_done(stale_cli_rows)
+            self.assertEqual(panel.cli_inventory[0]["status"], "outdated")
+            self.assertIn("1 可更新", panel.cli_status.get())
+
+            panel.prebuilding = True
+            panel.load_system(initial=True)
+            prebuild_ver_done = jobs[-1][1]
+            panel.prebuilding = False
+            panel.load_system(initial=False)
+            live_ver_done = jobs[-1][1]
+            live_ver_done((True, {"ok": True, "tray_version": "0.7.29", "display_version": "AgentCompass 0.7.29", "update_available": True, "update_label": "v0.7.30", "status_line": "new"}))
+            self.assertTrue(panel.ac_version_info["update_available"])
+            prebuild_ver_done((False, {"ok": True, "tray_version": "0.7.29", "display_version": "AgentCompass 0.7.29", "update_available": False, "status_line": "cached"}))
+            self.assertTrue(panel.ac_version_info["update_available"])
+            self.assertTrue(panel.autostart_var.get())
 
 
 if __name__ == "__main__":

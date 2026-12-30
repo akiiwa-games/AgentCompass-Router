@@ -412,7 +412,8 @@ class QuotaPage:
         for widget in (page, self.quota_holder, self.quota_body, self.quota_grid):
             widget.bind("<Configure>", self.sync_quota_geometry, add="+")
 
-        self.prefill(self.cached_account_cards, self.quota_cards_loaded)
+        if not self.prebuilding:
+            self.prefill(self.cached_account_cards, self.quota_cards_loaded)
         self.load_quota()
 
     def show_quota_tip(self, event, widgets):

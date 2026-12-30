@@ -1172,6 +1172,28 @@ _dispatch_notice: dict = {
     "doubled": False,
     "evaluated_reasons": None,
 }
+_verified_dispatch_index_dbs: dict[Path, tuple[int, int, int]] = {}
+
+
+def ensure_dispatch_indexes(db: Path | None = None) -> None:
+    """Install missing partial indexes on an existing dispatch registry once per file identity."""
+    target = Path(db) if db is not None else _dispatch_db_path()
+    try:
+        st = target.stat()
+    except OSError:
+        return
+    if not target.is_file():
+        return
+    key = target.resolve()
+    sig = (st.st_ino, st.st_ctime_ns, st.st_size)
+    if _verified_dispatch_index_dbs.get(key) == sig:
+        return
+    try:
+        _router("dispatch_registry").ensure_indexes(path=target, timeout=1.0)
+        post = target.stat()
+        _verified_dispatch_index_dbs[key] = (post.st_ino, post.st_ctime_ns, post.st_size)
+    except (sqlite3.Error, OSError, ValueError):
+        pass
 
 
 def _reset_dispatch_notice_backoff() -> None:
@@ -1325,7 +1347,7 @@ def _local_dispatch_notice_reasons(now: datetime | None = None) -> frozenset[tup
     dispatch_registry = _router("dispatch_registry")
     current = now or dispatch_registry.utcnow()
     try:
-        stored = dispatch_registry.read_dispatches(path=db, timeout=0.5)
+        stored = dispatch_registry.notice_gate_rows(path=db, timeout=0.5, now=current)
     except sqlite3.Error as exc:
         return frozenset({("*", "sqlite_locked")}) if _sqlite_locked(exc) else frozenset()
     except (OSError, ValueError):
@@ -1520,6 +1542,7 @@ def dispatch_notice_tick(force: bool = False) -> bool:
     now_mono = time.monotonic()
     if not force and started is not None and now_mono - started < DISPATCH_NOTICE_INTERVAL:
         return False
+    ensure_dispatch_indexes()
     _dispatch_notice["evaluated_reasons"] = None
     if not dispatch_notice_needed():
         _reset_dispatch_notice_backoff()

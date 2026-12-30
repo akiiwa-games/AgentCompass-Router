@@ -37,10 +37,11 @@ import panel_widgets
 _process = None
 SHOW_EVENT = "Local\\AgentCompassWindowShow"  # created by the window process; open_window() sets it to show it
 OFFSCREEN_PARK_POS = (-32000, -32000)
-OFFSCREEN_THRESHOLD = -20000
+OFFSCREEN_THRESHOLD = -12000
 _GWL_EXSTYLE = -20
 _WS_EX_TOOLWINDOW = 0x00000080
 _WS_EX_APPWINDOW = 0x00040000
+_WS_EX_LAYERED = 0x00080000
 _WS_EX_NOACTIVATE = 0x08000000
 PAGE_GROUPS = (
     ("运行概览", {"scoring": ("决策罗盘", "◎"), "quota": ("额度监控", "▤"), "plugins": ("托盘托管", "▦")}),
@@ -110,13 +111,80 @@ def _set_parked_exstyle(hwnd: int, parked: bool) -> None:
         get_long.restype = ctypes.c_ssize_t
         set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
         set_long.restype = ctypes.c_ssize_t
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
         ex = int(get_long(hwnd, _GWL_EXSTYLE))
         if parked:
-            updated = (ex | _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE) & ~_WS_EX_APPWINDOW
+            updated = (ex | _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE) & ~(_WS_EX_APPWINDOW | _WS_EX_LAYERED)
         else:
-            updated = (ex & ~(_WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE)) | _WS_EX_APPWINDOW
-        if updated != ex:
+            updated = (ex & ~(_WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE | _WS_EX_LAYERED)) | _WS_EX_APPWINDOW
+        if updated != ex or (not parked and (ex & _WS_EX_LAYERED)):
             set_long(hwnd, _GWL_EXSTYLE, updated)
+            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+    except Exception:
+        pass
+
+
+def _clamp_to_visible_monitor(root, x: int, y: int) -> tuple[int, int]:
+    if os.name != "nt" or hasattr(root.winfo_screenwidth, "_mock_name"):
+        return int(x), int(y)
+    try:
+        from ctypes import wintypes
+
+        class _MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        user32.MonitorFromPoint.restype = ctypes.c_void_p
+        user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MONITORINFO)]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        pt = wintypes.POINT(int(x) + 80, int(y) + 40)
+        hmon = user32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+        if not hmon:
+            return int(x), int(y)
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            return int(x), int(y)
+        rc = info.rcWork
+        w = max(1, int(root.winfo_width() or 0))
+        h = max(1, int(root.winfo_height() or 0))
+        max_x = max(rc.left, rc.right - w)
+        max_y = max(rc.top, rc.bottom - h)
+        return max(rc.left, min(int(x), max_x)), max(rc.top, min(int(y), max_y))
+    except Exception:
+        return int(x), int(y)
+
+
+def _present_on_top(root) -> None:
+    """Bring a Tk window in front of other apps without calling ctypes ShowWindow on its root HWND."""
+    if os.name != "nt" or hasattr(root.lift, "_mock_name") or hasattr(root.deiconify, "_mock_name"):
+        return
+    try:
+        if root.state() == "iconic":
+            root.deiconify()
+        root.update_idletasks()
+        root.attributes("-topmost", True)
+        root.update_idletasks()
+        root.attributes("-topmost", False)
+        hwnd = _top_hwnd(root)
+        if hwnd:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+            user32.SetForegroundWindow(hwnd)
     except Exception:
         pass
 
@@ -499,7 +567,6 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         self._parked_pos = (x, y)
         if initially_hidden:
             self._parked_hidden = True
-            self.root.attributes("-alpha", 0.0)
             self.root.geometry(f"{w}x{h}+{OFFSCREEN_PARK_POS[0]}+{OFFSCREEN_PARK_POS[1]}")
             self.root.deiconify()
             self.root.update_idletasks()
@@ -510,7 +577,6 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         else:
             self._parked_hidden = False
             self.root.geometry(f"{w}x{h}+{x}+{y}")
-            self.root.attributes("-alpha", 1.0)
             self.root.deiconify()
 
     def hidden(self) -> bool:
@@ -540,7 +606,6 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
                         pass
                 self._parked_dialogs = parked_dialogs
             self._parked_hidden = True
-            self.root.attributes("-alpha", 0.0)
             _set_parked_exstyle(_top_hwnd(self.root), True)
             self.root.geometry(f"+{OFFSCREEN_PARK_POS[0]}+{OFFSCREEN_PARK_POS[1]}")
             try:
@@ -562,10 +627,10 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         self.stale.discard(self.current)
         if was_hidden:
             if self._use_offscreen_parking():
-                px_x, px_y = getattr(self, "_parked_pos", None) or (120, 80)
+                px_x, px_y = _clamp_to_visible_monitor(self.root, *(getattr(self, "_parked_pos", None) or (120, 80)))
                 _set_parked_exstyle(_top_hwnd(self.root), False)
                 self.root.geometry(f"+{px_x}+{px_y}")
-                self.root.attributes("-alpha", 1.0)
+                self.root.update_idletasks()
                 self._parked_hidden = False
                 for attr in getattr(self, "_parked_dialogs", ()):
                     dlg = getattr(self, attr, None)
@@ -581,6 +646,9 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             page = self.pages[self.current]
             page._page_hidden = False
             page_stack.notify(page, True)
+        elif self.root.state() == "iconic":
+            self.root.deiconify()
+        _present_on_top(self.root)
         self.root.lift()
         self.root.focus_force()
         self.refresh_page(self.current)

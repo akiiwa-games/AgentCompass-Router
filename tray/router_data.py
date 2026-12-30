@@ -168,6 +168,7 @@ def _user_scores_path() -> Path:
 
 
 _ACCOUNTS_CACHE_LOCK = threading.Lock()
+_ACCOUNTS_COMPUTE_LOCK = threading.Lock()
 _ACCOUNTS_CACHE: tuple[tuple, float, dict] | None = None
 _OVERLAID_ACCOUNTS_CACHE: tuple[tuple, dict] | None = None
 _ACCOUNT_CARDS_CACHE: tuple[tuple, float, list[dict]] | None = None
@@ -306,12 +307,18 @@ def _cached_accounts() -> dict:
         cached = _ACCOUNTS_CACHE
         if cached is not None and cached[0] == fp and now - cached[1] < 60.0:
             return cached[2]
-    public_data.retake()  # the tray's defined point: it moves to a newer reference set only here, as a whole
-    accounts = public_data.with_fallback(account_fleet.load_accounts, read_only=True)
-    fp_after = _accounts_fingerprint() or fp
-    with _ACCOUNTS_CACHE_LOCK:
-        _ACCOUNTS_CACHE = (fp_after, time.monotonic(), accounts)
-    return accounts
+    with _ACCOUNTS_COMPUTE_LOCK:
+        now = time.monotonic()
+        with _ACCOUNTS_CACHE_LOCK:
+            cached = _ACCOUNTS_CACHE
+            if cached is not None and cached[0] == fp and now - cached[1] < 60.0:
+                return cached[2]
+        public_data.retake()  # the tray's defined point: it moves to a newer reference set only here, as a whole
+        accounts = public_data.with_fallback(account_fleet.load_accounts, read_only=True)
+        fp_after = _accounts_fingerprint() or fp
+        with _ACCOUNTS_CACHE_LOCK:
+            _ACCOUNTS_CACHE = (fp_after, time.monotonic(), accounts)
+        return accounts
 
 
 def _cached_overlaid_accounts() -> dict:

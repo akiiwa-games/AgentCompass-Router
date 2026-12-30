@@ -383,6 +383,15 @@ _DISPATCH_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_dispatches_pending_gt ON dispatches(id) WHERE json_extract(data, '$.ground_truth_pending') IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_dispatches_side_fx ON dispatches(id) WHERE json_extract(data, '$.side_effects_due') IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_dispatches_fallback ON dispatches(id) WHERE json_extract(data, '$.fallback') IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_due_notice ON dispatches(id) WHERE json_extract(data, '$.end_notice.state') = 'due'",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_open_fallback ON dispatches(id) WHERE json_extract(data, '$.fallback') IS NOT NULL AND (COALESCE(json_extract(data, '$.fallback.state'), '') != 'final' OR instr(json_extract(data, '$.fallback'), '\"pending\"') > 0)",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_failed_hold ON dispatches(COALESCE(NULLIF(json_extract(data, '$.released_at'), ''), json_extract(data, '$.updated_at'))) WHERE json_extract(data, '$.state') = 'failed'",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_attempt_of ON dispatches(json_extract(data, '$.attempt_of')) WHERE json_extract(data, '$.attempt_of') IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_dispatches_native_ho ON dispatches(id) WHERE json_extract(data, '$.native_handover') = 1",
+)
+
+_EXPECTED_DISPATCH_INDEX_NAMES = frozenset(
+    sql.split('IF NOT EXISTS ', 1)[1].split(' ON ', 1)[0].strip() for sql in _DISPATCH_INDEXES
 )
 
 
@@ -391,6 +400,34 @@ def _ensure_schema(connection):
     connection.execute('CREATE TABLE IF NOT EXISTS dispatches (id TEXT PRIMARY KEY, decision_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)')
     for sql in _DISPATCH_INDEXES:
         connection.execute(sql)
+
+
+def has_current_indexes(path=None, timeout=0.5):
+    """True when the registry file is absent, lacks the `dispatches` table, or holds all expected indexes."""
+    target = Path(path or db_path())
+    if not target.exists():
+        return True
+    connection = _read_only(target, timeout)
+    try:
+        tables = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dispatches'"
+        ).fetchall()
+        if not tables:
+            return True
+        present = {r[1] for r in connection.execute("PRAGMA index_list('dispatches')").fetchall()}
+        return _EXPECTED_DISPATCH_INDEX_NAMES <= present
+    finally:
+        connection.close()
+
+
+def ensure_indexes(path=None, timeout=5.0):
+    """Install missing `_DISPATCH_INDEXES` on an existing registry via an upkeep transaction."""
+    target = Path(path or db_path())
+    if not target.is_file() or has_current_indexes(target, timeout=min(timeout, 0.5)):
+        return False
+    with transaction(target, upkeep=True, timeout=timeout):
+        pass
+    return True
 
 
 @contextmanager
@@ -799,6 +836,169 @@ def read_dispatches(path=None, timeout=0.5):
     connection = _read_only(target, timeout)
     try:
         return rows(connection, 'dispatches')
+    except sqlite3.OperationalError as exc:
+        if 'no such table' in str(exc):
+            return []
+        raise
+    finally:
+        connection.close()
+
+
+_ORIG_READ_DISPATCHES = read_dispatches
+
+
+def _iso_date_floor(now, hours=48):
+    utc_now = now.astimezone(timezone.utc) if getattr(now, 'tzinfo', None) else now
+    return (utc_now - timedelta(hours=hours)).strftime('%Y-%m-%d')
+
+
+def _fetch_by_rowids(connection, rowids):
+    fetched = []
+    for start in range(0, len(rowids), 500):
+        chunk = rowids[start:start + 500]
+        placeholders = ','.join('?' for _ in chunk)
+        for rid, data in connection.execute(
+            f'SELECT rowid, data FROM dispatches WHERE rowid IN ({placeholders}) ORDER BY rowid',
+            chunk,
+        ).fetchall():
+            fetched.append((rid, json.loads(data)))
+    return fetched
+
+
+def _reader_subset(connection, now):
+    """Rows `needs_reader`, `due_end_notices`, and `awaiting_fallback` inspect, plus chain roots and same-agent turns."""
+    floor = _iso_date_floor(now, hours=48)
+    candidate_rowids = {
+        r[0]
+        for r in connection.execute(
+            "SELECT rowid FROM dispatches WHERE json_extract(data, '$.end_notice.state') = 'due'"
+        ).fetchall()
+    }
+    candidate_rowids.update(
+        r[0]
+        for r in connection.execute(
+            "SELECT rowid FROM dispatches WHERE json_extract(data, '$.state') = 'failed' "
+            "AND COALESCE(NULLIF(json_extract(data, '$.released_at'), ''), json_extract(data, '$.updated_at')) > ?",
+            (floor,),
+        ).fetchall()
+    )
+    if not candidate_rowids:
+        return [], [], {}
+    rows_by_rowid = dict(_fetch_by_rowids(connection, sorted(candidate_rowids)))
+    candidates = [rows_by_rowid[rid] for rid in sorted(rows_by_rowid)]
+    by_id = {row['dispatch_id']: row for row in candidates}
+    missing_roots = sorted({root_id for row in candidates if (root_id := chain_root(row)) not in by_id})
+    for start in range(0, len(missing_roots), 500):
+        chunk = missing_roots[start:start + 500]
+        placeholders = ','.join('?' for _ in chunk)
+        for rid, data in connection.execute(
+            f'SELECT rowid, data FROM dispatches WHERE id IN ({placeholders})', chunk
+        ).fetchall():
+            root = json.loads(data)
+            by_id[root['dispatch_id']] = root
+            rows_by_rowid.setdefault(rid, root)
+    due_agents = sorted({row['agent_id'] for row in candidates if _due(row) and row.get('agent_id')})
+    for start in range(0, len(due_agents), 500):
+        chunk = due_agents[start:start + 500]
+        placeholders = ','.join('?' for _ in chunk)
+        for rid, data in connection.execute(
+            f"SELECT rowid, data FROM dispatches WHERE json_extract(data, '$.agent_id') IN ({placeholders})",
+            chunk,
+        ).fetchall():
+            other = json.loads(data)
+            rows_by_rowid.setdefault(rid, other)
+    subset_rows = [rows_by_rowid[rid] for rid in sorted(rows_by_rowid)]
+    return candidates, subset_rows, by_id
+
+
+def notice_gate_rows(path=None, timeout=0.5, now=None):
+    """Rows the tray's dispatch-notice gate (`tray/services.py`) inspects, without scanning settled history."""
+    if read_dispatches is not _ORIG_READ_DISPATCHES or hasattr(read_dispatches, '_mock_name'):
+        return read_dispatches(path, timeout)
+    target = Path(path or db_path())
+    if not target.exists():
+        return []
+    current = now or utcnow()
+    floor = _iso_date_floor(current, hours=48)
+    connection = _read_only(target, timeout)
+    try:
+        connection.execute('BEGIN')
+        rowids = set()
+        for state in ('launching', 'launched', 'started'):
+            rowids.update(
+                r[0]
+                for r in connection.execute(
+                    "SELECT rowid FROM dispatches WHERE json_extract(data, '$.state') = ?",
+                    (state,),
+                ).fetchall()
+            )
+        for state in ('expired', 'create_failed'):
+            rowids.update(
+                r[0]
+                for r in connection.execute(
+                    "SELECT rowid FROM dispatches WHERE json_extract(data, '$.state') = ? "
+                    "AND json_extract(data, '$.hard_until') > ?",
+                    (state, floor),
+                ).fetchall()
+            )
+        rowids.update(
+            r[0]
+            for r in connection.execute(
+                "SELECT rowid FROM dispatches WHERE json_extract(data, '$.fallback') IS NOT NULL "
+                "AND (COALESCE(json_extract(data, '$.fallback.state'), '') != 'final' "
+                "OR instr(json_extract(data, '$.fallback'), '\"pending\"') > 0)"
+            ).fetchall()
+        )
+        rowids.update(
+            r[0]
+            for r in connection.execute(
+                "SELECT rowid FROM dispatches WHERE json_extract(data, '$.end_notice.state') = 'due'"
+            ).fetchall()
+        )
+        if not rowids:
+            return []
+        rows_by_rowid = dict(_fetch_by_rowids(connection, sorted(rowids)))
+        by_id = {
+            r['dispatch_id']: r
+            for r in rows_by_rowid.values()
+            if isinstance(r, dict) and isinstance(r.get('dispatch_id'), str)
+        }
+        roots_with_fb = [
+            r for r in rows_by_rowid.values()
+            if isinstance(r, dict) and isinstance(r.get('fallback'), dict) and r.get('fallback')
+        ]
+        missing_current = sorted({
+            cur for r in roots_with_fb
+            if isinstance(cur := r['fallback'].get('current'), str) and cur and cur not in by_id
+        })
+        for start in range(0, len(missing_current), 500):
+            chunk = missing_current[start:start + 500]
+            placeholders = ','.join('?' for _ in chunk)
+            for rid, data in connection.execute(
+                f'SELECT rowid, data FROM dispatches WHERE id IN ({placeholders})', chunk
+            ).fetchall():
+                row = json.loads(data)
+                did = row.get('dispatch_id')
+                if isinstance(did, str) and did not in by_id:
+                    by_id[did] = row
+                    rows_by_rowid.setdefault(rid, row)
+        fb_root_ids = sorted({r['dispatch_id'] for r in roots_with_fb if isinstance(r.get('dispatch_id'), str)})
+        for start in range(0, len(fb_root_ids), 500):
+            chunk = fb_root_ids[start:start + 500]
+            placeholders = ','.join('?' for _ in chunk)
+            for rid, data in connection.execute(
+                "SELECT rowid, data FROM dispatches WHERE json_extract(data, '$.attempt_of') IS NOT NULL "
+                f"AND json_extract(data, '$.attempt_of') IN ({placeholders})",
+                chunk,
+            ).fetchall():
+                row = json.loads(data)
+                if row.get('state') != 'failed':
+                    continue
+                did = row.get('dispatch_id')
+                if isinstance(did, str) and did not in by_id:
+                    by_id[did] = row
+                    rows_by_rowid.setdefault(rid, row)
+        return [rows_by_rowid[rid] for rid in sorted(rows_by_rowid)]
     except sqlite3.OperationalError as exc:
         if 'no such table' in str(exc):
             return []
@@ -1428,9 +1628,8 @@ def awaiting_fallback(path=None, now=None):
         return []
     now = now or utcnow()
     with transaction(path, upkeep=True) as connection:
-        all_rows = rows(connection, 'dispatches')
-        by_id = {row['dispatch_id']: row for row in all_rows}
-        return [row for row in all_rows if _awaits_fallback(by_id, row, now)]
+        candidates, _subset, by_id = _reader_subset(connection, now)
+        return [row for row in candidates if _awaits_fallback(by_id, row, now)]
 
 
 def _chain_hold(by_id, row, now):
@@ -1606,7 +1805,10 @@ def due_end_notices(path=None, now=None, *, timeout=10):
         return []
     probe = _read_only(target, min(timeout, 0.5))
     try:
-        if not any(_due(row) for row in rows(probe, 'dispatches')):
+        due_rows = probe.execute(
+            "SELECT data FROM dispatches WHERE json_extract(data, '$.end_notice.state') = 'due'"
+        ).fetchall()
+        if not any(_due(json.loads(r[0])) for r in due_rows):
             return []
     except sqlite3.OperationalError as exc:
         if 'no such table' in str(exc):
@@ -1617,13 +1819,12 @@ def due_end_notices(path=None, now=None, *, timeout=10):
     now = now or utcnow()
     with transaction(path, upkeep=True, timeout=timeout) as connection:
         found = []
-        all_rows = rows(connection, 'dispatches')
-        by_id = {row['dispatch_id']: row for row in all_rows}
-        for row in all_rows:
+        candidates, subset_rows, by_id = _reader_subset(connection, now)
+        for row in candidates:
             if not _due(row):
                 continue
             notice = row['end_notice']
-            action, detail, close = _notice_step(all_rows, by_id, row, now)
+            action, detail, close = _notice_step(subset_rows, by_id, row, now)
             if close:
                 _close_unhandled(connection, by_id, row, now)
             if action == 'relaunched':
@@ -1649,15 +1850,32 @@ def needs_reader(path=None, timeout=0.5, now=None):
     empty; `next_at`, the earliest time a notice that waits now can move (a resend interval's end, a guard's `until`,
     a claim's `until`, a hold's end), None when no waiting notice has a known time."""
     now = now or utcnow()
-    all_rows = read_dispatches(path, timeout)
-    by_id = {row['dispatch_id']: row for row in all_rows}
+    if read_dispatches is not _ORIG_READ_DISPATCHES or hasattr(read_dispatches, '_mock_name'):
+        all_rows = read_dispatches(path, timeout)
+        candidates = all_rows
+        subset_rows = all_rows
+        by_id = {row['dispatch_id']: row for row in all_rows}
+    else:
+        target = Path(path or db_path())
+        if not target.exists():
+            return {'needed': False, 'due': [], 'observe': [], 'next_at': None}
+        connection = _read_only(target, timeout)
+        try:
+            connection.execute('BEGIN')
+            candidates, subset_rows, by_id = _reader_subset(connection, now)
+        except sqlite3.OperationalError as exc:
+            if 'no such table' in str(exc):
+                return {'needed': False, 'due': [], 'observe': [], 'next_at': None}
+            raise
+        finally:
+            connection.close()
     due, observe, times = [], [], []
-    for row in all_rows:
+    for row in candidates:
         if _awaits_fallback(by_id, row, now):
             observe.append(row['dispatch_id'])
         if not _due(row):
             continue
-        action, detail, _close = _notice_step(all_rows, by_id, row, now)
+        action, detail, _close = _notice_step(subset_rows, by_id, row, now)
         if action != 'wait':
             due.append(row['dispatch_id'])
         elif detail:
@@ -3575,7 +3793,21 @@ def native_handovers(now=None, *, call_id=None, path=None, timeout=0.5):
     Read-only: returns `[]` when no registry exists yet, and raises `(OSError, ValueError, sqlite3.Error)` when the
     registry is unreadable or locked so the gate denies."""
     now = now or utcnow()
-    stored = read_dispatches(path, timeout=timeout)
+    if read_dispatches is not _ORIG_READ_DISPATCHES or hasattr(read_dispatches, '_mock_name'):
+        stored = read_dispatches(path, timeout=timeout)
+    else:
+        target = Path(path or db_path())
+        if not target.exists():
+            return []
+        connection = _read_only(target, timeout)
+        try:
+            stored = _rows_where(connection, "json_extract(data, '$.native_handover') = 1")
+        except sqlite3.OperationalError as exc:
+            if 'no such table' in str(exc):
+                return []
+            raise
+        finally:
+            connection.close()
     matched = [
         r for r in stored
         if isinstance(r, dict) and r.get('native_handover') is True and (

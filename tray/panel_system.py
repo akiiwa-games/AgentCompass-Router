@@ -52,6 +52,8 @@ class SystemTab:
         self._saved_repo = getattr(self, "_saved_repo", "")
         self._startup_request = 0
         self._repo_request = self._scorer_request = 0
+        self._version_request = 0
+        self._version_network_loaded = False
         self.load_system(initial=True)
 
     def build_version_card(self, frame):
@@ -138,12 +140,17 @@ class SystemTab:
         if hasattr(self, "ac_check_update_button") and force:
             self.ac_check_update_button.state(["disabled"])
 
+        self._version_request = version_request = getattr(self, "_version_request", 0) + 1
+
         def work():
             return updates.version_status(force=force, network=True)
 
         def done(status):
             if hasattr(self, "ac_check_update_button"):
                 self.ac_check_update_button.state(["!disabled"])
+            if version_request != getattr(self, "_version_request", 0):
+                return
+            self._version_network_loaded = True
             self.ac_version_loaded(status)
             if force and isinstance(status, dict) and status.get("status_line"):
                 self.status.set(status["status_line"])
@@ -190,6 +197,8 @@ class SystemTab:
                 self.ac_update_button.state(["!disabled"])
                 self.ac_update_button.configure(text=_tr("更新 AgentCompass"))
             if isinstance(result.get("status"), dict):
+                self._version_request = getattr(self, "_version_request", 0) + 1
+                self._version_network_loaded = False
                 self.ac_version_loaded(result["status"])
             summary = result.get("summary") or ""
             if not result.get("ok") and hasattr(self, "ac_version_pill"):
@@ -370,17 +379,32 @@ class SystemTab:
 
         read = self.prefill if initial else self.run
         read(lambda: (self.data_module().dot_details(), self._read_scorer_safe()), apply)
-        if initial and not self.prebuilding:
-            self.prefill(self._read_version_safe, self.ac_version_loaded)
+        self._version_request = version_request = getattr(self, "_version_request", 0) + 1
+        prebuilding = bool(self.prebuilding)
+        if initial and not prebuilding:
+            self.prefill(
+                self._read_version_safe,
+                lambda status: (
+                    self.ac_version_loaded(status)
+                    if version_request == getattr(self, "_version_request", 0)
+                    and not getattr(self, "_version_network_loaded", False)
+                    else None
+                ),
+            )
         self._startup_request += 1
         request = self._startup_request
 
         def version_loaded(pair):
             if request == self._startup_request:
                 self.autostart_var.set(bool(pair[0]))
-            self.ac_version_loaded(pair[1])
+            if version_request == getattr(self, "_version_request", 0) and (
+                not prebuilding or not getattr(self, "_version_network_loaded", False)
+            ):
+                if not prebuilding:
+                    self._version_network_loaded = True
+                self.ac_version_loaded(pair[1])
 
-        self.run(lambda: (deploy.startup_enabled(), self._read_version_safe(network=True)), version_loaded)
+        self.run(lambda: (deploy.startup_enabled(), self._read_version_safe(network=not prebuilding)), version_loaded)
 
     def toggle_tray_autostart(self):
         import deploy

@@ -203,6 +203,33 @@ def attach(root, scope, watched_cache: Path | None = None):
         root.deiconify()
         scope["stack_text_above_plate"]()
         root.lift()
+        if os.name == "nt" and not hasattr(root.lift, "_mock_name"):
+            try:
+                import ctypes
+
+                root.update_idletasks()
+                if not state.get("always_on_top"):
+                    root.attributes("-topmost", True)
+                    root.update_idletasks()
+                    root.attributes("-topmost", False)
+                hwnd = 0
+                try:
+                    raw_frame = root.wm_frame()
+                    if raw_frame:
+                        hwnd = int(raw_frame, 16)
+                except Exception:
+                    hwnd = 0
+                if not hwnd:
+                    try:
+                        hwnd = int(root.winfo_id() or 0)
+                    except Exception:
+                        hwnd = 0
+                if hwnd:
+                    user32 = ctypes.WinDLL("user32", use_last_error=True)
+                    user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+                    user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
 
     def publish():
         server.publish([

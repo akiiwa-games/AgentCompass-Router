@@ -857,10 +857,33 @@ class HostedServicesPageEndToEndRegressionTests(unittest.TestCase):
             panel.check_grok_bot()
             self.assertEqual(panel.status.get(), "Grok Bot 连接正常")
 
-        # 6. UI-thread prefill and plugins_loaded never probe the Dot Chrome CDP port synchronously
+        # 6. UI-thread prefill and plugins_loaded never probe the Dot Chrome CDP port synchronously,
+        #    and _read_plugins_prefill_info touches no Tk widget/StringVar so it is safe on worker threads.
         import dot_browser
         with mock.patch.object(dot_browser, "running", side_effect=AssertionError("UI thread must not probe CDP port")):
-            panel._prefill_plugins_info()
+            panel.plugin_widgets["dot2api"]["info"].set("already-loaded")
+            panel.tunnel_url = ""
+            panel._plugins_load_generation = 1
+            tunnel_url, infos = panel._read_plugins_prefill_info()
+            self.assertIsInstance(infos, dict)
+            panel._apply_plugins_prefill_info(("https://old.invalid", infos))
+            self.assertEqual(panel.plugin_widgets["dot2api"]["info"].get(), "already-loaded")
+            self.assertEqual(panel.tunnel_url, "")
+            panel.copy_tunnel()
+            self.assertEqual(panel.status.get(), "还没有隧道 URL")
+            # Rebuilding the plugins page advances page generation and rejects stale prefill callbacks.
+            old_page_gen = getattr(panel, "_plugins_page_generation", 0)
+            panel.prebuilding = True
+            panel.build_plugins(panel.ttk.Frame(panel.root))
+            self.assertEqual(panel._plugins_page_generation, old_page_gen + 1)
+            self.assertEqual(panel._plugins_load_generation, 0)
+            panel.tunnel_url = ""
+            panel.plugin_widgets["dot2api"]["info"].set("fresh-page")
+            panel._apply_plugins_prefill_info(("https://old-page.invalid", infos), page_generation=old_page_gen)
+            self.assertEqual(panel.tunnel_url, "")
+            self.assertEqual(panel.plugin_widgets["dot2api"]["info"].get(), "fresh-page")
+            panel.prebuilding = False
+            panel._apply_plugins_prefill_info((tunnel_url, infos), page_generation=panel._plugins_page_generation)
             panel.plugins_loaded((
                 plugins.load(self.plugins_path),
                 {p.id: i18n.Status("运行中", "ok") for p in plugins.PLUGINS},
