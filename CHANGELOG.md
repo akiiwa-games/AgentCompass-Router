@@ -2,6 +2,12 @@
 
 One entry per released tag, newest first. The full notes of each release are on the [Releases](https://github.com/akiiwa-games/AgentCompass-Router/releases) page.
 
+## v0.7.30 - 2026-12-30
+
+- Accelerated tray, panel, local IPC, and usage reads, parked the warm resident panel offscreen while removing `WS_EX_LAYERED` compositing lag and restoring foreground reveal, and added partial SQLite indexes on `dispatch.sqlite3` so 10-second notice-gate polling no longer scans the full table.
+- Redesigned the Decision Compass to show **Recent Decisions** (top right) and **Routing Result** (bottom right, with Eligible, Blocked, and Quota Line views) side by side, removed the inline simulator panel, and kept replayed rows, quota lines, and decision films bound to the selected decision without inventing a winner.
+- Hardened tray and usage caches with input-stability and invalidation-generation fences (`tray/router_data.py`, `tray/cli_updates.py`), content-hashed JSON stamps and direct SQLite / no-DB-only export caching (`usage_core.py`), request-generation guards on Quota and Decision Compass async loads (`panel_quota.py`, `panel_scoring.py`), eligible-only film winners (`decision_theatre.py`), and preserved valid null-choice snapshot rows in `recent_ledger_with_skipped()`.
+
 ## v0.7.29 - 2026-12-29
 
 - Introduced `M2_fixed` static canonical-model catalog reference rates and exact piecewise `hill1_integral`, with `P_burst_0` paired short windows using cancellation-free relative-denominator GL4 accuracy in `p_unified_integral`.
