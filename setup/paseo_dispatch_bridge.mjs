@@ -479,6 +479,93 @@ function rejectionRow(entry) {
     && item.text.startsWith(SYSTEM_ERROR_PREFIX);
 }
 
+// Use `queue` when the connected Paseo host advertises `features.nonAgentMessageQueue` (v0.18.2+):
+// it delivers immediately when the parent is idle and queues behind an active turn without steering
+// or falling back to interrupt/turn-replacement. On older hosts, `@getpaseo/client` rejects `queue`
+// without `sourceAgentId`, so omit `activeTurnBehavior` and let the host apply its default.
+export function parentNoticeSendOptions(client, messageId) {
+  const supportsQueue = client?.getLastServerInfoMessage?.()?.features?.nonAgentMessageQueue === true;
+  return {messageId, ...(supportsQueue ? {activeTurnBehavior: 'queue'} : {})};
+}
+
+// Paseo projects native subscription notifications into the parent canonical timeline as completed
+// `tool_call` entries (`agent-messages/envelope.js`), with first line `Agent <id> (<title>) finished.`
+// (or `Agent <id> finished.` when untitled) and replies truncated past 4000 chars (`notification.js`).
+const NATIVE_TRUNCATED_RE = /\n\[truncated \d+ chars; use get_agent_activity for the full response\]\s*(?:<\/agent-response>)?\s*$/;
+const NATIVE_LOOKBACK_PAGES = 5;
+const AC_ONLY_VERDICT_RE = /^Continuation: (?:rotate|roll)\b[^\n]*/m;
+const AUTH_LINE_RE = /^Inference authentication: [^\n]+/m;
+const FULL_TEXT_LINE_RE = /Full text: [^\n]+/;
+const ATTEMPTS_BLOCK_RE = /^Attempts:\n(?:- [^\n]*\n?)+/m;
+
+export function isNativeFinishedForWorker(entry, workerId) {
+  const item = entry?.item;
+  if (!workerId || item?.type !== 'tool_call' || item?.name !== 'agent_finished' || item?.status !== 'completed')
+    return false;
+  const text = item?.detail?.type === 'plain_text' && typeof item.detail.text === 'string' ? item.detail.text : '';
+  if (!text) return false;
+  const head = text.split('\n', 1)[0].trim();
+  return head === `Agent ${workerId} finished.`
+    || (head.startsWith(`Agent ${workerId} (`) && head.endsWith(') finished.'));
+}
+
+function nativeFinishedTruncated(entry) {
+  const text = entry?.item?.detail?.text;
+  return typeof text === 'string' && NATIVE_TRUNCATED_RE.test(text);
+}
+
+// Earliest timestamp a native `agent_finished` for this turn can carry. Uses `user_message_at`
+// (which `noteUserMessage` bounds to >= launch time on resumed workers) or `created_at` — never
+// `terminal.at`, because Paseo's native notification can land before the watcher's next poll.
+function nativeTurnSince(record) {
+  const userMsgAt = typeof record?.user_message_at === 'string' ? Date.parse(record.user_message_at) : NaN;
+  if (Number.isFinite(userMsgAt)) return userMsgAt;
+  const createdAt = typeof record?.created_at === 'number' ? record.created_at : Date.parse(record?.created_at ?? '');
+  return Number.isFinite(createdAt) ? createdAt : null;
+}
+
+function nativeTarget(record) {
+  if (record?.pending?.key !== 'terminal' || record.pending.conflicted === true || record.pending.addendum === true)
+    return null;
+  if (record.terminal?.reason !== 'finished' || NOTHING_RUNS.has(record.fallback?.result)) return null;
+  const workerId = record.agent_id ?? record.dispatch_id;
+  const since = nativeTurnSince(record);
+  if (!workerId || !Number.isFinite(since)) return null;
+  return {workerId, since, maxPages: NATIVE_LOOKBACK_PAGES};
+}
+
+// Extract only AC-provided information that Paseo's native `agent_finished` does not carry:
+// non-`same worker` continuation verdicts (`rotate`/`roll`), inference authentication notices,
+// multi-attempt summaries, and full-text handoffs when the reply exceeds native's 4000-char limit.
+// Returns null when native `agent_finished` already covers the whole outcome.
+export function extractAcOnlyAddendum(record, pendingText, nativeTruncated = false) {
+  const text = typeof pendingText === 'string' ? pendingText : '';
+  const parts = [];
+  const verdict = AC_ONLY_VERDICT_RE.exec(text);
+  if (verdict) parts.push(verdict[0].trim());
+  const auth = AUTH_LINE_RE.exec(text);
+  if (auth) parts.push(auth[0].trim());
+  const attempts = ATTEMPTS_BLOCK_RE.exec(text);
+  if (attempts) parts.push(attempts[0].trim());
+  const fullText = FULL_TEXT_LINE_RE.exec(text);
+  if (fullText) {
+    parts.push(`Native notification truncated the reply.\n${fullText[0].trim()}`);
+  } else if (nativeTruncated) {
+    const replyAt = text.indexOf('Final reply:\n');
+    parts.push(replyAt >= 0
+      ? `Native notification truncated the reply.\n${text.slice(replyAt).trim()}`
+      : 'Native notification truncated the reply; use get_agent_activity for the full response.');
+  }
+  if (!parts.length) return null;
+  const targetId = record.agent_id ?? record.dispatch_id;
+  const dispatchLine = /^Dispatch: [^\n]+/m.exec(text)?.[0] ?? `Dispatch: ${record.dispatch_id}`;
+  const attemptLine = /^Attempt dispatch: [^\n]+/m.exec(text)?.[0];
+  return `[AgentCompass worker addendum]\n${dispatchLine}\n` +
+    (attemptLine ? `${attemptLine}\n` : '') +
+    `Worker: ${targetId}\nNative notification: agent_finished already delivered\n` +
+    parts.join('\n') + '\n';
+}
+
 // The id of the parent's timeline row that is this notice, or null. Paseo records a message sent without a source
 // under the id it was sent with (`clientMessageId`, and `messageId`), so the ids say which notice it is and no text of
 // the parent's conversation is kept: a row under one of these ids is compared with the expected text in memory. The ids
@@ -487,31 +574,49 @@ function rejectionRow(entry) {
 // prompt whose turn failed to start is recorded with no `turnId` and followed at once by Paseo's error row
 // (agent-manager.ts recordSubmittedPrompt `rejected`, then turn_failed). A rejected prompt never reaches provider
 // history, and a timeline Paseo rebuilt from that history after a restart has no `turnId` on any row and no error rows,
-// so a row there counts. Paged back from the newest; the page that reaches rows older than `since` is the last read. A
-// page that cannot be read throws, and nothing is decided. An accepted row is the delivery only when its text is this
-// notice's (`exact`); under another text the id is taken, and this notice was not delivered.
-async function noticeInTimeline(client, parentId, ids, since, text) {
+// so a row there counts. When `native` is supplied, an accepted native Paseo `agent_finished` tool_call for the same
+// worker at or after `native.since` (bounded to `native.maxPages` tail pages) is returned only if no AC row matched
+// (so a key conflict on AC's own id is never masked). Paged back from the newest; the page that reaches rows older
+// than `since` is the last read. A page that cannot be read throws, and nothing is decided. An accepted row is the
+// delivery only when its text is this notice's (`exact`); under another text the id is taken, and this notice was not
+// delivered.
+async function noticeInTimeline(client, parentId, ids, since, text, native = null, {nativeOnly = false} = {}) {
   const wanted = new Set(ids);
   let taken = null;
+  let nativeMatch = null;
   let cursor = null;
   let newer = null;   // the first row of the newer page: the row after this page's last
+  let pages = 0;
   for (;;) {
     const page = await client.fetchAgentTimeline(parentId, {direction: cursor ? 'before' : 'tail',
       ...(cursor ? {cursor} : {}), limit: TIMELINE_PAGE, projection: 'canonical'});
+    pages++;
     const entries = page?.entries ?? [];
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i], item = entry?.item;
-      if (item?.type !== 'user_message') continue;
-      const id = wanted.has(item.clientMessageId) ? item.clientMessageId : wanted.has(item.messageId) ? item.messageId : null;
-      if (!id) continue;
       const next = i + 1 < entries.length ? entries[i + 1] : newer;
-      if (!(typeof entry.turnId === 'string' && entry.turnId) && rejectionRow(next)) continue;
-      if (item.text === text) return {id, exact: true};
-      taken ??= {id, exact: false};
+      const rejected = !(typeof entry.turnId === 'string' && entry.turnId) && rejectionRow(next);
+      if (item?.type === 'user_message' && wanted.size) {
+        const id = wanted.has(item.clientMessageId) ? item.clientMessageId : wanted.has(item.messageId) ? item.messageId : null;
+        if (!id || rejected) continue;
+        if (item.text === text) return {id, exact: true};
+        taken ??= {id, exact: false};
+      } else if (native && !nativeMatch && pages <= native.maxPages && isNativeFinishedForWorker(entry, native.workerId)) {
+        const rowAt = Date.parse(entry?.timestamp ?? '');
+        if (!Number.isFinite(rowAt) || rowAt < native.since || rejected) continue;
+        nativeMatch = {id: typeof item.callId === 'string' && item.callId ? item.callId : 'native:agent_finished',
+          exact: true, native: true, truncated: nativeFinishedTruncated(entry)};
+      }
     }
+    if (nativeOnly && nativeMatch) return nativeMatch;
     if (entries.length) newer = entries[0];
     const oldest = Date.parse(entries[0]?.timestamp ?? '');
-    if (!page?.hasOlder || !page.startCursor || (Number.isFinite(oldest) && oldest < since)) return taken;
+    const nativeOpen = Boolean(native && !nativeMatch && pages < native.maxPages);
+    const stopAt = nativeOnly ? native.since : (nativeOpen ? Math.min(since, native.since) : since);
+    if (!page?.hasOlder || !page.startCursor || (nativeOnly && pages >= native.maxPages)
+        || (Number.isFinite(oldest) && oldest < stopAt)) {
+      return taken ?? nativeMatch;
+    }
     cursor = page.startCursor;
   }
 }
@@ -544,8 +649,9 @@ async function conflictedNotice(client, parentId, ids, since, text, messageId) {
 async function deliverNotice(client, record, persist, now = Date.now()) {
   const pending = record.pending;
   const attempt = Number.isInteger(pending.attempt) && pending.attempt > 0 ? pending.attempt : 0;
-  pending.messageId = noticeMessageId(record.dispatch_id, pending.key, attempt);
-  const usedIds = () => Array.from({length: attempt + 1}, (_, n) => noticeMessageId(record.dispatch_id, pending.key, n));
+  const idKey = () => (pending.addendum === true ? 'terminal-addendum' : pending.key);
+  pending.messageId = noticeMessageId(record.dispatch_id, idKey(), attempt);
+  const usedIds = () => Array.from({length: attempt + 1}, (_, n) => noticeMessageId(record.dispatch_id, idKey(), n));
   // Paseo already answered a key conflict for this notice (`conflicted`, saved before it was looked up): nothing is
   // sent again, by this observer or any other; only an accepted row of its text says it was delivered.
   if (pending.conflicted === true)
@@ -555,16 +661,38 @@ async function deliverNotice(client, record, persist, now = Date.now()) {
     delete pending.unknown;
     persist();
   };
-  if (typeof pending.sent_at !== 'string' || !Number.isFinite(Date.parse(pending.sent_at)))
+  const firstSend = typeof pending.sent_at !== 'string' || !Number.isFinite(Date.parse(pending.sent_at));
+  if (firstSend)
     pending.sent_at = new Date(now).toISOString();
   const nextAt = Date.parse(pending.sent_at) + (RESEND_AFTER_MS[attempt] ?? 0);
   if (pending.unknown === true && now < nextAt) return {outcome: 'waiting', messageId: pending.messageId};
-  persist();
+  const native = nativeTarget(record);
   const send = () => client.sendMessage(record.parent_id, pending.text,
-    {messageId: pending.messageId, activeTurnBehavior: 'steer'});
+    parentNoticeSendOptions(client, pending.messageId));
+  // Before sending a clean `finished` notice, check if Paseo's native `agent_finished` already landed
+  // for this worker and turn. On a flaky timeline read, proceed with a queued send rather than stalling.
+  if (native && attempt === 0 && typeof client.fetchAgentTimeline === 'function') {
+    const existing = await noticeInTimeline(client, record.parent_id, firstSend ? [] : usedIds(),
+      noticeSince(record, now), pending.text, native, {nativeOnly: firstSend}).catch(() => null);
+    if (existing?.native) {
+      const addendum = extractAcOnlyAddendum(record, pending.text, existing.truncated);
+      if (!addendum) return {outcome: 'native', messageId: pending.messageId, nativeCallId: existing.id};
+      record.native_call_id = existing.id;
+      pending.addendum = true;
+      pending.text = addendum;
+      pending.messageId = noticeMessageId(record.dispatch_id, idKey(), attempt);
+      pending.sent_at = new Date(now).toISOString();
+      delete pending.unknown;
+    } else if (existing) {
+      return existing.exact ? {outcome: 'found', messageId: existing.id}
+        : {outcome: 'undelivered', messageId: pending.messageId};
+    }
+  }
+  persist();
   try {
     await send();
-    return {outcome: 'sent', messageId: pending.messageId};
+    return {outcome: 'sent', messageId: pending.messageId,
+      ...(record.native_call_id ? {nativeCallId: record.native_call_id} : {})};
   } catch (error) {
     if (keyConflict(error)) {
       conflicted();
@@ -573,7 +701,33 @@ async function deliverNotice(client, record, persist, now = Date.now()) {
     if (!outcomeUnknown(error)) throw error;
   }
   const ids = usedIds();
-  const found = await noticeInTimeline(client, record.parent_id, ids, noticeSince(record, now), pending.text);
+  const found = await noticeInTimeline(client, record.parent_id, ids, noticeSince(record, now), pending.text, native);
+  if (found?.native) {
+    const addendum = extractAcOnlyAddendum(record, pending.text, found.truncated);
+    if (!addendum) return {outcome: 'native', messageId: pending.messageId, nativeCallId: found.id};
+    if (attempt + 1 >= NOTICE_IDS) return {outcome: 'undelivered', messageId: pending.messageId};
+    if (now < nextAt) {
+      pending.unknown = true;
+      persist();
+      return {outcome: 'waiting', messageId: pending.messageId};
+    }
+    record.native_call_id = found.id;
+    pending.addendum = true;
+    pending.text = addendum;
+    pending.attempt = attempt + 1;
+    pending.messageId = noticeMessageId(record.dispatch_id, idKey(), pending.attempt);
+    pending.sent_at = new Date(now).toISOString();
+    delete pending.unknown;
+    persist();
+    try { await send(); }
+    catch (error) {
+      if (!keyConflict(error)) throw error;
+      conflicted();
+      return conflictedNotice(client, record.parent_id, usedIds(),
+        noticeSince(record, now), pending.text, pending.messageId);
+    }
+    return {outcome: 'resent', messageId: pending.messageId, nativeCallId: found.id};
+  }
   if (found) return found.exact ? {outcome: 'found', messageId: found.id}
     : {outcome: 'undelivered', messageId: pending.messageId};
   if (attempt + 1 >= NOTICE_IDS) return {outcome: 'undelivered', messageId: pending.messageId};
@@ -583,7 +737,7 @@ async function deliverNotice(client, record, persist, now = Date.now()) {
     return {outcome: 'waiting', messageId: pending.messageId};
   }
   pending.attempt = attempt + 1;
-  pending.messageId = noticeMessageId(record.dispatch_id, pending.key, pending.attempt);
+  pending.messageId = noticeMessageId(record.dispatch_id, idKey(), pending.attempt);
   pending.sent_at = new Date(now).toISOString();
   delete pending.unknown;
   persist();
@@ -597,11 +751,12 @@ async function deliverNotice(client, record, persist, now = Date.now()) {
   return {outcome: 'resent', messageId: pending.messageId};
 }
 
-// Record how a terminal notice's send ended. `delivered` for a send, a find or a resend; `undelivered` keeps the
-// pending text off the receipt's next sends (nothing more is sent) and the next catch-up records it on the row.
+// Record how a terminal notice's send ended. `delivered` for a send, a find, a native dedup or a resend; `undelivered`
+// keeps the pending text off the receipt's next sends (nothing more is sent) and the next catch-up records it on the row.
 function settleTerminal(record, result) {
   record.delivery_message_id = result.messageId;
   if (result.outcome !== 'sent') record.delivery_outcome = result.outcome;
+  if (result.nativeCallId) record.native_call_id = result.nativeCallId;
   record.pending = null;
   if (result.outcome === 'undelivered') {
     record.status = 'undelivered';
@@ -1348,7 +1503,8 @@ async function catchUp(client, file, input, record, save, now) {
   save('release');
   const id = {message_id: result.messageId};
   if (result.outcome === 'undelivered') return {ok: true, sent: false, error: 'notice_undelivered', outcome: 'undelivered', ...id};
-  if (result.outcome === 'found') return {ok: true, sent: false, already: true, evidence: 'delivered', outcome: 'found', ...id};
+  if (result.outcome === 'found' || result.outcome === 'native')
+    return {ok: true, sent: false, already: true, evidence: 'delivered', outcome: result.outcome, ...id};
   return {ok: true, sent: true, ...id, ...(result.outcome === 'resent' ? {outcome: 'resent'} : {})};
 }
 
@@ -1370,7 +1526,7 @@ export async function sendNotice(client, input, now = Date.now()) {
   const prior = input.check_first ? await lookUp() : null;
   if (prior) return answer(prior);
   try {
-    await client.sendMessage(input.parent_id, input.text, {messageId: input.message_id, activeTurnBehavior: 'steer'});
+    await client.sendMessage(input.parent_id, input.text, parentNoticeSendOptions(client, input.message_id));
     return {ok: true, sent: true, message_id: input.message_id};
   } catch (error) {
     if (keyConflict(error)) {

@@ -1035,7 +1035,8 @@ def deliver_end_notices(now=None, path=None, host=None, *, timeout=10):
     that evidence is not a delivery: the notice stays due. When Paseo answered that an earlier send's outcome is
     unknown, the bridge looks for the notice in the parent's timeline: found is `catchup_found`, not found and sent
     once under the next derived id `catchup_resent`; a receipt the watcher resolved that way is `watcher_found` or
-    `watcher_resent`. A next id that is not due yet (`notice_resend_wait`), a live watcher (`watcher_pending`), a receipt
+    `watcher_resent`. A clean `finished` notice already covered by Paseo's native `agent_finished` notification is
+    `catchup_native` / `watcher_native`. A next id that is not due yet (`notice_resend_wait`), a live watcher (`watcher_pending`), a receipt
     another process wrote meanwhile (`receipt_changed`) and a watcher still running the attempt's fallback
     (`fallback_pending`) leave the notice due. A notice whose ids are used up without Paseo confirming a send or the
     timeline showing it is recorded `watcher_undelivered` / `catchup_undelivered`: nothing more is sent, and the
@@ -1068,8 +1069,9 @@ def deliver_end_notices(now=None, path=None, host=None, *, timeout=10):
             sent.append(dispatch_id)
         elif response.get('already') and response.get('evidence') == 'delivered':
             resolved = response.get('delivery_outcome')
-            source = ('catchup_found' if response.get('outcome') == 'found'
-                      else 'watcher_' + resolved if resolved in ('found', 'resent') else 'watcher')
+            source = ('catchup_native' if response.get('outcome') == 'native'
+                      else 'catchup_found' if response.get('outcome') == 'found'
+                      else 'watcher_' + resolved if resolved in ('found', 'resent', 'native') else 'watcher')
             registry.mark_end_notice_sent(dispatch_id, source, path=path, message_id=used)
         elif response.get('already') and response.get('evidence') == 'skipped':
             source = response.get('skipped')

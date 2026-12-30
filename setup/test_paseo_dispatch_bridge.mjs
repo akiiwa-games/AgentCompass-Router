@@ -15,7 +15,8 @@ import {execute, project, normalizeProviderModels, notificationStep, notificatio
   workedBeforeRetrying, endedOnReply, turnFailure, followupEnding, followupStreamEnding, claimFollowupWatch, saveFollowupFailure, RETRY_STUCK_CODE, TURN_FAILED_CODE, fallbackArgv, abandonArgv, runFallback,
   attemptsNote, notificationFile, agentResumed, settleArgv, settleBeforeExit, enterRecovery, leaveRecovery, reviveRetryWatch,
   finalReplyText, reportSection, composeNotice, notifyEnd, hostFailure, hostFailureClass, CONDITIONS, RECORDED_ENDS, takeReceipt,
-  BridgeError, createClient, continuationVerdict, PASEO_CLIENT_VERSION, REPORT_INLINE_LIMIT, REPORT_SUMMARY_LIMIT, sendNotice} from './paseo_dispatch_bridge.mjs';
+  BridgeError, createClient, continuationVerdict, PASEO_CLIENT_VERSION, REPORT_INLINE_LIMIT, REPORT_SUMMARY_LIMIT, sendNotice,
+  parentNoticeSendOptions, isNativeFinishedForWorker, extractAcOnlyAddendum} from './paseo_dispatch_bridge.mjs';
 
 const notifier = async () => ({status: 'watching', pid: 123, state_file: 'fixture.json'});
 
@@ -276,7 +277,7 @@ test('finished and failed workers notify even without native messaging tools', a
     assert.match(f.calls[0][1], /redo or correction/);
     assert.match(f.calls[0][1], ending);
     assert.doesNotMatch(f.calls[0][1], /get_agent_activity/);
-    assert.equal(f.calls[0][2].activeTurnBehavior, 'steer');
+    assert.equal(f.calls[0][2].activeTurnBehavior, undefined);
     assert.equal(f.saved[0].pending.messageId, f.calls[0][2].messageId);
     await notificationStep(f.client, f.record, f.persist, 20);
     assert.equal(f.calls.length, 1);
@@ -4061,4 +4062,216 @@ test('a second catch-up while the first looks up a key conflict changes nothing,
       assert.equal(sends.length, 1);
     });
   }
+});
+
+// Native Paseo `agent_finished` tool_call row as projected by server agent-messages/envelope.js.
+const nativeFinished = (workerId, {title = 'Worker Title', reply = 'done', timestamp = '2026-11-21T08:00:05.000Z',
+  turnId = 'turn-native', callId = `paseo-agent-message:sub-1:idle:${workerId}`, truncated = false} = {}) => ({
+  turnId,
+  timestamp,
+  item: {
+    type: 'tool_call',
+    callId,
+    name: 'agent_finished',
+    status: 'completed',
+    error: null,
+    detail: {
+      type: 'plain_text',
+      label: title,
+      text: `Agent ${workerId} (${title}) finished.\n\n<agent-response>\n${reply}` +
+        (truncated ? '\n[truncated 500 chars; use get_agent_activity for the full response]' : '') +
+        '\n</agent-response>',
+      icon: 'bot',
+    },
+  },
+});
+
+const queueClient = (features, entries, sends) => ({
+  getLastServerInfoMessage: () => (features === null ? null : {features}),
+  fetchAgent: async id => ({agent: {id, status: 'running'}}),
+  fetchAgentTimeline: pagedTimeline(entries),
+  sendMessage: async (...args) => { sends.push(args); },
+});
+
+test('parent notices queue when host supports nonAgentMessageQueue and omit activeTurnBehavior on older hosts', async () => {
+  await withNoticeState(async () => {
+    const id = 'a'.repeat(64);
+    assert.deepEqual(parentNoticeSendOptions(queueClient({nonAgentMessageQueue: true}, [], []), id),
+      {messageId: id, activeTurnBehavior: 'queue'});
+    assert.deepEqual(parentNoticeSendOptions(queueClient({}, [], []), id), {messageId: id});
+    assert.deepEqual(parentNoticeSendOptions(queueClient(null, [], []), id), {messageId: id});
+    const qSends = [], oldSends = [];
+    await sendNotice(queueClient({nonAgentMessageQueue: true}, [], qSends), {parent_id: 'parent', text: 'hi', message_id: id});
+    await sendNotice(queueClient({}, [], oldSends), {parent_id: 'parent', text: 'hi', message_id: id});
+    assert.equal(qSends[0][2].activeTurnBehavior, 'queue');
+    assert.equal('activeTurnBehavior' in oldSends[0][2], false);
+    writeRecord('qchild', pendingRecord({dispatch_id: 'qchild', pending: {key: 'terminal', text: 'THE NOTICE', saved_at: SAVED_AT}}));
+    const nSends = [];
+    const res = await notifyEnd(queueClient({nonAgentMessageQueue: true}, [], nSends), {dispatch_id: 'qchild', parent_id: 'parent'});
+    assert.equal(res.sent, true);
+    assert.equal(nSends[0][2].activeTurnBehavior, 'queue');
+  });
+});
+
+test('native agent_finished suppresses duplicate clean finished notice without losing AC-only essentials or non-finished endings', async () => {
+  const baseAt = '2026-11-21T08:00:00.000Z';
+  const beforeAt = '2026-11-21T07:59:50.000Z';
+  const afterAt = '2026-11-21T08:00:05.000Z';
+  const cleanText = '[AgentCompass worker notification]\nDispatch: child\nWorker: worker-1\nState: finished\n' +
+    'Continuation: same worker (carried 100 of 4,000,000 rotate_after_carried_tokens).\nFinal reply:\ndone\n';
+
+  // Rule: accepted native agent_finished for the same worker at/after user_message_at (even before terminal.at)
+  // suppresses a clean finished AC notice completely.
+  await withNoticeState(async () => {
+    const file = writeRecord('child', pendingRecord({
+      agent_id: 'worker-1', created_at: Date.parse(baseAt) - 10_000, user_message_at: baseAt,
+      terminal: {reason: 'finished', status: 'idle', attentionReason: 'finished', at: '2026-11-21T08:00:10.000Z'},
+      pending: {key: 'terminal', text: cleanText, saved_at: '2026-11-21T08:00:10.000Z'},
+    }));
+    const sends = [];
+    const answer = await notifyEnd(queueClient({nonAgentMessageQueue: true}, [nativeFinished('worker-1', {timestamp: afterAt})], sends),
+      {dispatch_id: 'child', parent_id: 'parent'});
+    assert.equal(answer.ok, true);
+    assert.equal(answer.sent, false);
+    assert.equal(answer.already, true);
+    assert.equal(answer.evidence, 'delivered');
+    assert.equal(answer.outcome, 'native');
+    assert.equal(sends.length, 0);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(saved.status, 'delivered');
+    assert.equal(saved.delivery_outcome, 'native');
+    assert.equal(saved.native_call_id, 'paseo-agent-message:sub-1:idle:worker-1');
+  });
+
+  // Rule: stale previous-turn native agent_finished, rejected native row, or another worker never suppress.
+  for (const [label, rows] of [
+    ['stale turn', [nativeFinished('worker-1', {timestamp: beforeAt})]],
+    ['rejected native', [{...nativeFinished('worker-1', {timestamp: afterAt}), turnId: undefined}, systemError()]],
+    ['other worker', [nativeFinished('worker-2', {timestamp: afterAt})]],
+    ['unsubscribed', []],
+  ]) {
+    await withNoticeState(async () => {
+      writeRecord('child', pendingRecord({
+        agent_id: 'worker-1', created_at: Date.parse(baseAt), user_message_at: baseAt,
+        terminal: {reason: 'finished', status: 'idle', attentionReason: 'finished', at: afterAt},
+        pending: {key: 'terminal', text: cleanText, saved_at: afterAt},
+      }));
+      const sends = [];
+      const answer = await notifyEnd(queueClient({nonAgentMessageQueue: true}, rows, sends),
+        {dispatch_id: 'child', parent_id: 'parent'});
+      assert.equal(answer.sent, true, label);
+      assert.equal(sends.length, 1, label);
+      assert.equal(sends[0][1], cleanText, label);
+    });
+  }
+
+  // Rule: non-finished endings and NOTHING_RUNS summaries never suppress even when native agent_finished exists.
+  for (const [label, extra] of [
+    ['error', {terminal: {reason: 'error', status: 'error', at: afterAt, failure_code: TURN_FAILED_CODE}}],
+    ['create_failed', {terminal: {reason: 'creation failed', at: afterAt}}],
+    ['retry_stuck', {terminal: {reason: 'provider retry stuck', at: afterAt}}],
+    ['nothing_runs', {terminal: {reason: 'finished', at: afterAt}, fallback: {result: 'blocked', text: 'blocked'}}],
+  ]) {
+    await withNoticeState(async () => {
+      writeRecord('child', pendingRecord({
+        agent_id: 'worker-1', created_at: Date.parse(baseAt), user_message_at: baseAt, ...extra,
+        pending: {key: 'terminal', text: cleanText, saved_at: afterAt},
+      }));
+      const sends = [];
+      const answer = await notifyEnd(queueClient({nonAgentMessageQueue: true}, [nativeFinished('worker-1', {timestamp: afterAt})], sends),
+        {dispatch_id: 'child', parent_id: 'parent'});
+      assert.equal(answer.sent, true, label);
+      assert.equal(sends[0][1], cleanText, label);
+    });
+  }
+
+  // Rule: AC-only essentials (rotate/roll, auth, attempts, Full text, native truncation) send a queued compact addendum
+  // under a distinct derived message id without duplicating the full notice body when a file path is present.
+  const rotateText = '[AgentCompass worker notification]\nDispatch: root-1\nAttempt dispatch: child\nWorker: worker-1\n' +
+    'State: finished\nContinuation: rotate — carried 4,100,000 ≥ 4,000,000 rotate_after_carried_tokens; write a handoff brief and roll.\n' +
+    'Inference authentication: expired.\nAttempts:\n- a1 failed\n- a2 completed\n' +
+    'Final reply is 9000 characters. Full text: D:/state/child.report.txt\nSummary:\nhead\n';
+  await withNoticeState(async () => {
+    writeRecord('child', pendingRecord({
+      agent_id: 'worker-1', created_at: Date.parse(baseAt), user_message_at: baseAt,
+      terminal: {reason: 'finished', status: 'idle', attentionReason: 'finished', at: afterAt},
+      pending: {key: 'terminal', text: rotateText, saved_at: afterAt},
+    }));
+    const sends = [];
+    const answer = await notifyEnd(queueClient({nonAgentMessageQueue: true},
+      [nativeFinished('worker-1', {timestamp: afterAt, truncated: true})], sends),
+    {dispatch_id: 'child', parent_id: 'parent'});
+    assert.equal(answer.sent, true);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0][2].activeTurnBehavior, 'queue');
+    assert.notEqual(sends[0][2].messageId, idOf('child'));
+    assert.equal(sends[0][2].messageId, createHash('sha256').update('router-finish:child:terminal-addendum').digest('hex'));
+    assert.match(sends[0][1], /^\[AgentCompass worker addendum\]/);
+    assert.match(sends[0][1], /Continuation: rotate/);
+    assert.match(sends[0][1], /Inference authentication: expired\./);
+    assert.match(sends[0][1], /Attempts:\n- a1 failed\n- a2 completed/);
+    assert.match(sends[0][1], /Full text: D:\/state\/child\.report\.txt/);
+    assert.doesNotMatch(sends[0][1], /Summary:\nhead/);
+  });
+
+  // Rule: title parentheses and untitled native rows match accurately.
+  assert.equal(isNativeFinishedForWorker(nativeFinished('w-1', {title: 'Step 1 (a)'}), 'w-1'), true);
+  assert.equal(isNativeFinishedForWorker({turnId: 't', timestamp: afterAt, item: {type: 'tool_call', callId: 'c',
+    name: 'agent_finished', status: 'completed', detail: {type: 'plain_text', text: 'Agent w-1 finished.'}}}, 'w-1'), true);
+  assert.equal(extractAcOnlyAddendum({dispatch_id: 'd', agent_id: 'w'}, cleanText, false), null);
+  assert.match(extractAcOnlyAddendum({dispatch_id: 'd', agent_id: 'w'}, cleanText, true), /Final reply:\ndone/);
+});
+
+test('unknown send outcome deduplicates against accepted native agent_finished without masking AC key conflicts', async () => {
+  const baseAt = '2026-11-21T08:00:00.000Z';
+  const afterAt = '2026-11-21T08:00:05.000Z';
+  const cleanText = '[AgentCompass worker notification]\nDispatch: child\nWorker: worker-1\nState: finished\n' +
+    'Continuation: same worker (carried 100 of 4,000,000 rotate_after_carried_tokens).\nFinal reply:\ndone\n';
+
+  await withNoticeState(async () => {
+    writeRecord('child', pendingRecord({
+      agent_id: 'worker-1', created_at: Date.parse(baseAt), user_message_at: baseAt,
+      terminal: {reason: 'finished', status: 'idle', attentionReason: 'finished', at: afterAt},
+      pending: {key: 'terminal', messageId: idOf('child'), text: cleanText, saved_at: SAVED_AT, sent_at: SAVED_AT},
+    }));
+    const sends = [];
+    const client = {
+      getLastServerInfoMessage: () => ({features: {nonAgentMessageQueue: true}}),
+      fetchAgent: async id => ({agent: {id, status: 'running'}}),
+      fetchAgentTimeline: pagedTimeline([nativeFinished('worker-1', {timestamp: afterAt})]),
+      sendMessage: async (...args) => { sends.push(args); throw new Error(UNKNOWN); },
+    };
+    // Because pre-send already detects native, simulate the race where native lands DURING the sendMessage call.
+    let timelineCalls = 0;
+    client.fetchAgentTimeline = async (...args) => {
+      timelineCalls++;
+      return pagedTimeline(timelineCalls === 1 ? [] : [nativeFinished('worker-1', {timestamp: afterAt})])(...args);
+    };
+    const answer = await notifyEnd(client, {dispatch_id: 'child', parent_id: 'parent'}, LATER);
+    assert.deepEqual(answer, {ok: true, sent: false, already: true, evidence: 'delivered', outcome: 'native',
+      message_id: idOf('child')});
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0][2].activeTurnBehavior, 'queue');
+  });
+
+  // Rule: a key conflict (another text under AC's own messageId) is NOT masked by a native agent_finished row.
+  await withNoticeState(async () => {
+    writeRecord('child', pendingRecord({
+      agent_id: 'worker-1', created_at: Date.parse(baseAt), user_message_at: baseAt,
+      terminal: {reason: 'finished', status: 'idle', attentionReason: 'finished', at: afterAt},
+      pending: {key: 'terminal', messageId: idOf('child'), text: cleanText, saved_at: SAVED_AT, sent_at: SAVED_AT},
+    }));
+    const conflictRow = {turnId: 't-1', timestamp: afterAt,
+      item: {type: 'user_message', clientMessageId: idOf('child'), messageId: idOf('child'), text: 'DIFFERENT TEXT'}};
+    const sends = [];
+    const client = {
+      getLastServerInfoMessage: () => ({features: {nonAgentMessageQueue: true}}),
+      fetchAgent: async id => ({agent: {id, status: 'running'}}),
+      fetchAgentTimeline: pagedTimeline([conflictRow, nativeFinished('worker-1', {timestamp: afterAt})]),
+      sendMessage: async (...args) => { sends.push(args); throw new Error(UNKNOWN); },
+    };
+    const answer = await notifyEnd(client, {dispatch_id: 'child', parent_id: 'parent'}, LATER);
+    assert.equal(answer.error, 'notice_undelivered');
+    assert.equal(sends.length, 0);
+  });
 });
