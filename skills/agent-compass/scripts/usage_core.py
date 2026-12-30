@@ -297,32 +297,28 @@ PROVIDER_LABELS: dict[str, str] = {
 }
 
 
-def _file_stamp(path: Path) -> tuple[int, int] | None:
-    try:
-        st = path.stat()
-        return (st.st_mtime_ns, st.st_size)
-    except OSError:
-        return None
+def _json_stamp(path: Path, text: str) -> tuple[str, bytes]:
+    # Fingerprint the exact input parsed, not metadata a restore can preserve.
+    return str(path), hashlib.sha256(text.encode('utf-8')).digest()
 
 
-_PASEO_PROVIDERS_CACHE: tuple[tuple[str, tuple[int, int] | None], dict[str, dict[str, Any]]] | None = None
+_PASEO_PROVIDERS_CACHE: tuple[tuple[str, bytes], dict[str, dict[str, Any]]] | None = None
 
 
 def _read_paseo_providers() -> dict[str, dict[str, Any]]:
     global _PASEO_PROVIDERS_CACHE
     paseo_path = Path(os.environ.get("PASEO_CONFIG") or HOME / ".paseo" / "config.json")
-    stamp = (str(paseo_path), _file_stamp(paseo_path))
-    cached = _PASEO_PROVIDERS_CACHE
-    if cached is not None and cached[0] == stamp:
-        return cached[1]
-    result: dict[str, dict[str, Any]] = {}
     try:
-        if paseo_path.is_file():
-            doc = json.loads(paseo_path.read_text(encoding="utf-8-sig"))
-            providers = ((doc.get("agents") or {}).get("providers") or {}) if isinstance(doc, dict) else {}
-            result = {str(k): v for k, v in providers.items() if isinstance(k, str) and isinstance(v, dict)}
+        text = paseo_path.read_text(encoding="utf-8-sig")
+        stamp = _json_stamp(paseo_path, text)
+        cached = _PASEO_PROVIDERS_CACHE
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        doc = json.loads(text)
+        providers = ((doc.get("agents") or {}).get("providers") or {}) if isinstance(doc, dict) else {}
+        result = {str(k): v for k, v in providers.items() if isinstance(k, str) and isinstance(v, dict)}
     except Exception:
-        result = {}
+        return {}
     _PASEO_PROVIDERS_CACHE = (stamp, result)
     return result
 
@@ -518,7 +514,7 @@ def write_usage_config(cfg: dict[str, Any]) -> None:
         finally:
             temporary.unlink(missing_ok=True)
 
-_USAGE_CACHE_MEM: tuple[tuple[str, tuple[int, int] | None], dict[str, Any]] | None = None
+_USAGE_CACHE_MEM: tuple[tuple[str, bytes], dict[str, Any]] | None = None
 
 
 def _invalidate_usage_cache_mem() -> None:
@@ -528,20 +524,15 @@ def _invalidate_usage_cache_mem() -> None:
 
 def load_usage_cache(*, strict: bool = False) -> dict[str, Any]:
     global _USAGE_CACHE_MEM
-    use_mem = (
-        not strict
-        and not hasattr(getattr(Path, "read_text", None), "_mock_name")
-        and not hasattr(CACHE_PATH, "_mock_name")
-    )
-    stamp = (str(CACHE_PATH), _file_stamp(CACHE_PATH)) if use_mem else None
-    if use_mem and stamp is not None:
-        cached = _USAGE_CACHE_MEM
-        if cached is not None and cached[0] == stamp:
-            return copy.deepcopy(cached[1])
     try:
-        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        text = CACHE_PATH.read_text(encoding="utf-8")
+        stamp = None if strict else _json_stamp(CACHE_PATH, text)
+        cached = _USAGE_CACHE_MEM
+        if stamp is not None and cached is not None and cached[0] == stamp:
+            return copy.deepcopy(cached[1])
+        data = json.loads(text)
         if isinstance(data, dict):
-            if use_mem and stamp is not None:
+            if stamp is not None:
                 _USAGE_CACHE_MEM = (stamp, copy.deepcopy(data))
             return data
         raise ValueError("Invalid usage cache")
@@ -550,11 +541,7 @@ def load_usage_cache(*, strict: bool = False) -> dict[str, Any]:
     except Exception:
         if strict:
             raise
-        pass
-    empty: dict[str, Any] = {"providers": {}, "claude_backoff_until": None}
-    if use_mem and stamp is not None and stamp[1] is None:
-        _USAGE_CACHE_MEM = (stamp, copy.deepcopy(empty))
-    return empty
+    return {"providers": {}, "claude_backoff_until": None}
 
 
 def save_usage_cache(cache: dict[str, Any]) -> None:
@@ -3471,7 +3458,7 @@ _OPENCODE_GO_PRODUCTS = {'go', 'go-plus', 'go-teams'}
 _OPENCODE_GO_METERS = (('fiveHour', 'rolling', '5h'), ('week', 'weekly', '7d'),
                        ('month', 'monthly', '30d'))
 _OPENCODE_GO_ORG = re.compile(r'^(?:org|wrk)_[A-Za-z0-9]+$')
-_OPENCODE_GO_CRED_CACHE: tuple[tuple, float, bool, dict[str, Any]] | None = None
+_OPENCODE_GO_CRED_CACHE: tuple[tuple, float, dict[str, Any]] | None = None
 
 
 def _opencode_go_credential(integration_id: str, value: Any) -> dict[str, Any] | None:
@@ -3567,29 +3554,36 @@ def _read_opencode_db_credentials(home: Path) -> tuple[bool, dict[str, Any]]:
     return True, result
 
 
+def _opencode_export_stamp(db_path: Path, auth_path: Path) -> tuple | None:
+    # SQLite (including WAL) is authoritative. Query the small credential table rather than
+    # hashing a potentially huge database or caching an export while the DB is locked.
+    if db_path.is_file():
+        return None
+    default_auth = HOME / '.local' / 'share' / 'opencode' / 'auth.json'
+    files = []
+    for path in dict.fromkeys((auth_path, default_auth)):
+        try:
+            files.append(_json_stamp(path, path.read_text(encoding='utf-8-sig')))
+        except FileNotFoundError:
+            files.append((str(path), None))
+        except (OSError, UnicodeError):
+            return None
+    return (str(HOME), str(db_path), os.environ.get('OPENCODE_DB_PATH'), os.environ.get('XDG_DATA_HOME'),
+            os.environ.get('PATH'), tuple(files))
+
+
 def _opencode_go_credentials() -> dict[str, Any]:
-    """The selected credential on each integration that can carry Go, cached by DB/auth stamp
-    (the export lists every login, so its output is never logged or cached on disk)."""
+    """Read active credentials. Only the expensive no-DB CLI fallback is cached, in memory only."""
     global _OPENCODE_GO_CRED_CACHE
     import subscription_cli
     run_proc = getattr(subscription_cli, 'run_process', None)
     mocked_cli = hasattr(run_proc, '_mock_name') or getattr(run_proc, '__module__', '') != 'subscription_cli'
     db_path, auth_path = _opencode_data_paths(HOME)
-    default_auth = HOME / '.local' / 'share' / 'opencode' / 'auth.json'
-    stamp = (
-        str(HOME),
-        os.environ.get('OPENCODE_DB_PATH', ''),
-        os.environ.get('XDG_DATA_HOME', ''),
-        os.environ.get('PATH', ''),
-        _file_stamp(db_path),
-        _file_stamp(Path(str(db_path) + '-wal')),
-        _file_stamp(Path(str(db_path) + '-shm')),
-        _file_stamp(auth_path),
-        _file_stamp(default_auth),
-    )
+    stamp = None if mocked_cli else _opencode_export_stamp(db_path, auth_path)
     now = time.monotonic()
-    if not mocked_cli and _OPENCODE_GO_CRED_CACHE is not None:
-        cached_stamp, cached_at, _from_db, cached_result = _OPENCODE_GO_CRED_CACHE
+    cached = _OPENCODE_GO_CRED_CACHE
+    if stamp is not None and cached is not None:
+        cached_stamp, cached_at, cached_result = cached
         if cached_stamp == stamp and now - cached_at < 120:
             return dict(cached_result)
     from_db = False
@@ -3616,8 +3610,8 @@ def _opencode_go_credentials() -> dict[str, Any]:
         file_key = _opencode_go_file_key()
         if file_key:
             result['go'] = {'type': 'key', 'key': file_key}
-    if not mocked_cli:
-        _OPENCODE_GO_CRED_CACHE = (stamp, now, from_db, dict(result))
+    if not from_db and stamp is not None and stamp == _opencode_export_stamp(db_path, auth_path):
+        _OPENCODE_GO_CRED_CACHE = (stamp, now, dict(result))
     return result
 
 

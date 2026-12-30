@@ -1,6 +1,10 @@
 """OpenCode Go usage comes from the Console meters (dollar limits) with the Zen usage API as the
 key fallback; credentials are read, never logged, and a foreign Console credential is refused."""
+import os
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import usage_core as usage
@@ -81,11 +85,41 @@ class OpenCodeGoUsageTests(unittest.TestCase):
         self.assertEqual(usage._opencode_go_credential('opencode-go', {'type': 'key', 'key': 'k'}),
                          {'type': 'key', 'key': 'k'})
 
+    def test_no_db_fallback_detects_same_stamp_auth_replacement(self):
+        import subscription_cli
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        auth = home / '.local' / 'share' / 'opencode' / 'auth.json'
+        auth.parent.mkdir(parents=True)
+        self.enterContext(patch.object(usage, 'HOME', home))
+        self.enterContext(patch.dict(os.environ, {'OPENCODE_DB_PATH': '', 'XDG_DATA_HOME': ''}))
+        self.enterContext(patch.object(subscription_cli, 'cli_prefix', side_effect=FileNotFoundError))
+        self.enterContext(patch.object(usage, '_OPENCODE_GO_CRED_CACHE', None))
+        auth.write_text('{"opencode-go":{"key":"A"}}', encoding='utf-8')
+        stamp = auth.stat()
+        self.assertEqual(usage._opencode_go_credentials()['go']['key'], 'A')
+        auth.write_text('{"opencode-go":{"key":"B"}}', encoding='utf-8')
+        os.utime(auth, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.assertEqual(usage._opencode_go_credentials()['go']['key'], 'B')
+
+    def test_locked_db_fallback_expires_as_soon_as_the_lock_clears(self):
+        import subscription_cli
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = home / 'opencode.db'
+        self.enterContext(patch.object(usage, 'HOME', home))
+        self.enterContext(patch.dict(os.environ, {'OPENCODE_DB_PATH': str(path), 'XDG_DATA_HOME': ''}))
+        self.enterContext(patch.object(subscription_cli, 'cli_prefix', side_effect=FileNotFoundError))
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE credential (integration_id TEXT, value TEXT, active INTEGER, time_updated INTEGER)')
+        db.execute('INSERT INTO credential VALUES (?, ?, 1, 1)', ('opencode-go', '{"type":"key","key":"fixture"}'))
+        db.commit()
+        db.execute('BEGIN EXCLUSIVE')
+        self.assertIsNone(usage._opencode_go_credentials()['go'])
+        db.rollback()
+        self.assertIsNotNone(usage._opencode_go_credentials()['go'])
+
     def test_sqlite_credential_read_matches_rules_and_invalidates_on_update(self):
         import json
-        import sqlite3
-        import tempfile
-        from pathlib import Path
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -117,6 +151,7 @@ class OpenCodeGoUsageTests(unittest.TestCase):
                 self.assertEqual(first['opencode'], {'type': 'console', 'access': 'good', 'expires': 9, 'orgID': 'wrk_1'})
                 self.assertIsNone(first['go'])
 
+                stat = db_path.stat()
                 conn = sqlite3.connect(db_path)
                 try:
                     conn.execute(
@@ -130,10 +165,9 @@ class OpenCodeGoUsageTests(unittest.TestCase):
                     conn.commit()
                 finally:
                     conn.close()
-                # Force a distinct file stamp even on coarse filesystems.
-                stat = db_path.stat()
-                import os
-                os.utime(db_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+                # A restore may preserve both size and mtime; SQLite still has the new selection.
+                self.assertEqual(db_path.stat().st_size, stat.st_size)
+                os.utime(db_path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
                 second = usage._opencode_go_credentials()
                 self.assertIsNone(second['opencode'])

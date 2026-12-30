@@ -623,6 +623,24 @@ class ProviderEnvTests(CliUpdateCase):
         row = self.row("codex", probe=False)
         self.assertEqual(Path(row["path"]), decoy / "codex.cmd")
 
+    def test_snapshot_rejects_an_external_manifest_change_during_describe(self):
+        directory = npm_package(self.prefix, "@openai/codex", "codex", "1.0.0")
+        target = cli_updates.find("codex", self.home, self.environ)
+        original = cli_updates.package_version
+
+        def replace_after_read(path):
+            version = original(path)
+            if version == "1.0.0":
+                npm_package(self.prefix, "@openai/codex", "codex", "10.0.0")
+            return version
+
+        cli_updates._clear_which_cache()
+        self.addCleanup(cli_updates._clear_which_cache)
+        with mock.patch.object(cli_updates, "targets", lambda *_: [target]), \
+                mock.patch.object(cli_updates, "package_version", replace_after_read):
+            cli_updates.snapshot(probe=False)
+            self.assertEqual(cli_updates.snapshot(probe=False)[0]["version"], original(directory))
+
     def test_default_snapshot_cache_tracks_path_and_rejects_midflight_busy_invalidation(self):
         bin1 = self.root / "bin1"
         bin2 = self.root / "bin2"

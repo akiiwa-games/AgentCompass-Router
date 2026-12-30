@@ -435,6 +435,20 @@ class DecisionBindingTests(unittest.TestCase):
                 mock.patch.object(router_window.Panel, 'run') as submit:
             yield router_window.Panel(root, 'scoring'), submit
 
+    def test_deselecting_cancels_the_initial_auto_replay_too(self):
+        with self.compass() as (panel, submit):
+            panel.ledger_loaded([dict(PLAN, objective='first'), dict(PLAN, objective='second')])
+            work, finish = submit.call_args.args
+            auto = work()
+            self.assertIsNotNone(auto)
+            panel.ledger_table.selection_set('1')
+            panel.replay_selected()
+            panel.ledger_table.selection_set(())
+            panel.replay_selected()
+            finish(auto)
+            self.assertFalse(panel.ledger_table.selection())
+            self.assertFalse(panel.plan_result)
+
     def test_only_the_latest_replay_lands_and_brings_its_own_row(self):
         with self.compass() as (panel, submit):
             rows = panel.ledger_rows = [{"objective": "a  long\nobjective"}, {"objective": "second"}]
@@ -1272,14 +1286,36 @@ class LanguageTests(unittest.TestCase):
             self.addCleanup(lambda: root.after_cancel(panel._poll_id))
             run.reset_mock()
             with mock.patch.object(panel, "cached_account_cards") as read, \
-                    mock.patch.object(panel, "schedule_prebuild"):
+                    mock.patch.object(panel, "schedule_prebuild"), mock.patch.object(router_data, "workers", return_value=[]):
                 panel.prebuild_next()
-            self.assertIn("quota", panel.built)
-            read.assert_not_called()
-            self.assertIn(read, [c.args[0] for c in run.call_args_list])
+                self.assertIn("quota", panel.built)
+                read.assert_not_called()
+                for job in run.call_args_list:
+                    job.args[0]()
+                read.assert_called_once()
             filled = []
             panel.prefill(lambda: "rows", filled.append)
             self.assertEqual(filled, ["rows"])
+
+    def test_late_prebuild_cannot_roll_back_the_first_quota_visit(self):
+        import router_window
+        import tk_test_support
+        root = tk_test_support.shared_tk_root(self)
+        root.withdraw()
+        with mock.patch.object(router_window.Panel, 'run') as run, mock.patch.object(router_window.Panel, 'prefill'), \
+                mock.patch.object(router_window.Panel, 'schedule_prebuild'), mock.patch.object(router_window.theme, 'set_window_icon'):
+            panel = router_window.Panel(root)
+            self.addCleanup(lambda: root.after_cancel(panel._poll_id))
+            panel.prebuild_next()
+            late = run.call_args.args[1]
+            panel.show('quota')
+            fresh = run.call_args.args[1]
+            card = {'account': 'a', 'label': 'A', 'badge': 'ready', 'kind': 'ok', 'plan': 'free', 'windows': []}
+            fresh(([card], [], 2000))
+            late(([], [], 1000))
+            self.assertEqual(panel._rendered_quota_cards, [card])
+            self.assertEqual(panel.cached_account_cards(), [card])
+            self.assertEqual(panel._rendered_workers_snapshot, (2000, []))
 
 
 @pytest.mark.slow

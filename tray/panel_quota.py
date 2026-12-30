@@ -413,7 +413,7 @@ class QuotaPage:
             widget.bind("<Configure>", self.sync_quota_geometry, add="+")
 
         if not self.prebuilding:
-            self.prefill(self.cached_account_cards, self.quota_cards_loaded)
+            self.prefill(self.cached_account_cards, self._quota_callback(self.quota_cards_loaded))
         self.load_quota()
 
     def show_quota_tip(self, event, widgets):
@@ -543,12 +543,21 @@ class QuotaPage:
             self._quota_last_bbox = bbox
             self.quota_canvas.configure(scrollregion=bbox)
 
+    def _quota_callback(self, apply):
+        # A visit or refresh supersedes every earlier read, including a covered page's prebuild.
+        self._quota_request = request = getattr(self, '_quota_request', 0) + 1
+
+        def accept(value):
+            if request == self._quota_request:
+                apply(value)
+        return accept
+
     def load_quota(self, force: bool = False):
         self._quota_refreshed = time.monotonic()
         data = self.data_module()
         self.run(
             lambda: (self.cached_account_cards(force), data.workers(), data.rotation_limit()),
-            self.quota_loaded,
+            self._quota_callback(self.quota_loaded),
             _tr("正在读取账号水位…"),
         )
 
@@ -618,6 +627,8 @@ class QuotaPage:
 
     def quota_cards_loaded(self, cards):
         self._quota_refreshed = time.monotonic()
+        # Only an accepted read may seed the next job's short-lived panel cache.
+        self._cards_cache = (self._quota_refreshed, cards)
         self._rendered_quota_cards = cards
         shape = tuple((card["account"], tuple(w["id"] for w in card["windows"])) for card in cards)
         cards_unchanged = (

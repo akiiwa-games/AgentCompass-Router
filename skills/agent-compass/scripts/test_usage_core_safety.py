@@ -2,6 +2,7 @@
 import concurrent.futures
 import json
 import multiprocessing
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -65,6 +66,20 @@ class UsageSafetyTests(unittest.TestCase):
             windows=[usage.UsageWindow('seven_day', '7d', 25)],
             fetched_at=(datetime.now(timezone.utc) - timedelta(seconds=age)).isoformat())
 
+
+    def test_json_readers_notice_same_size_edits_with_preserved_mtime(self):
+        path = usage.CACHE_PATH
+        with patch.dict(os.environ, {'PASEO_CONFIG': str(path)}):
+            def read():
+                return (usage.load_usage_cache()['mark'], usage._read_paseo_providers()['fixture']['mark'])
+
+            text = '{"mark":"A","agents":{"providers":{"fixture":{"mark":"A"}}}}'
+            path.write_text(text, encoding='utf-8')
+            stamp = path.stat()
+            self.assertEqual(read(), ('A', 'A'))
+            path.write_text(text.replace('A', 'B'), encoding='utf-8')
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.assertEqual(read(), ('B', 'B'))
 
     def test_reset_post_is_not_replayed_when_cli_changes_login(self):
         with patch.object(usage, 'read_claude_oauth', side_effect=[

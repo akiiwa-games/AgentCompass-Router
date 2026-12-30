@@ -167,16 +167,15 @@ def _user_scores_path() -> Path:
     return user_scores.local_scores_path()
 
 
-_ACCOUNTS_CACHE_LOCK = threading.Lock()
+_ACCOUNTS_CACHE_LOCK = threading.RLock()
 _ACCOUNTS_COMPUTE_LOCK = threading.Lock()
+_CACHE_GENERATION = 0  # also fences in-flight reads when an explicit invalidation changes no file
 _ACCOUNTS_CACHE: tuple[tuple, float, dict] | None = None
-_OVERLAID_ACCOUNTS_CACHE: tuple[tuple, dict] | None = None
+_OVERLAID_ACCOUNTS_CACHE: tuple[tuple, float, float | None, dict, dict] | None = None
 _ACCOUNT_CARDS_CACHE: tuple[tuple, float, list[dict]] | None = None
 _HARNESS_MODEL_ROWS_CACHE: tuple[tuple, float, list[dict]] | None = None
 _LEDGER_CACHE: dict[tuple, tuple[tuple, list[dict], int]] = {}
 _PUBLIC_MODELS_CACHE: tuple[tuple, dict, dict, dict] | None = None
-_SCORE_ROWS_CACHE: tuple[tuple, list[dict]] | None = None
-_SCORE_CATEGORIES_CACHE: tuple[tuple, list[dict]] | None = None
 _ECONOMY_CACHE: tuple[tuple, float, list[dict]] | None = None
 _LIVE_DISPATCH_CACHE: dict[str, tuple[tuple, list[dict]]] = {}
 
@@ -206,12 +205,11 @@ def _dispatch_db_stamp(path: Path) -> tuple | None:
 
 
 def _invalidate_score_caches() -> None:
-    global _OVERLAID_ACCOUNTS_CACHE, _PUBLIC_MODELS_CACHE, _SCORE_ROWS_CACHE, _SCORE_CATEGORIES_CACHE, _ECONOMY_CACHE
+    global _CACHE_GENERATION, _OVERLAID_ACCOUNTS_CACHE, _PUBLIC_MODELS_CACHE, _ECONOMY_CACHE
     with _ACCOUNTS_CACHE_LOCK:
+        _CACHE_GENERATION += 1
         _OVERLAID_ACCOUNTS_CACHE = None
         _PUBLIC_MODELS_CACHE = None
-        _SCORE_ROWS_CACHE = None
-        _SCORE_CATEGORIES_CACHE = None
         _ECONOMY_CACHE = None
 
 
@@ -221,7 +219,7 @@ def _invalidate_accounts_cache() -> None:
         _ACCOUNTS_CACHE = None
         _ACCOUNT_CARDS_CACHE = None
         _HARNESS_MODEL_ROWS_CACHE = None
-    _invalidate_score_caches()
+        _invalidate_score_caches()
 
 
 def _accounts_fingerprint() -> tuple | None:
@@ -313,11 +311,13 @@ def _cached_accounts() -> dict:
             cached = _ACCOUNTS_CACHE
             if cached is not None and cached[0] == fp and now - cached[1] < 60.0:
                 return cached[2]
+            generation = _CACHE_GENERATION
         public_data.retake()  # the tray's defined point: it moves to a newer reference set only here, as a whole
         accounts = public_data.with_fallback(account_fleet.load_accounts, read_only=True)
-        fp_after = _accounts_fingerprint() or fp
-        with _ACCOUNTS_CACHE_LOCK:
-            _ACCOUNTS_CACHE = (fp_after, time.monotonic(), accounts)
+        if fp == _accounts_fingerprint():
+            with _ACCOUNTS_CACHE_LOCK:
+                if generation == _CACHE_GENERATION:
+                    _ACCOUNTS_CACHE = (fp, time.monotonic(), accounts)
         return accounts
 
 
@@ -325,11 +325,12 @@ def _cached_overlaid_accounts() -> dict:
     global _OVERLAID_ACCOUNTS_CACHE
     modules()
     import axis_scores
+    generation = _CACHE_GENERATION
+    fp = _accounts_fingerprint()
     accounts = _cached_accounts()
     overlay_fn = getattr(axis_scores, "five_axis_overlay", None)
     if not callable(overlay_fn):
         return accounts
-    fp = _accounts_fingerprint()
     can_cache = (
         fp is not None
         and not hasattr(overlay_fn, "_mock_name")
@@ -341,14 +342,13 @@ def _cached_overlaid_accounts() -> dict:
             return overlaid if isinstance(overlaid, dict) else accounts
         except Exception:
             return accounts
-    oc_db = axis_scores.opencode_db_path()
-    key = (
-        id(accounts),
-        fp,
-        _path_stamp(_user_scores_path()),
-        _path_stamp(oc_db),
-        _path_stamp(Path(str(oc_db) + "-wal")),
-    )
+
+    def overlay_key(fingerprint):
+        oc_db = axis_scores.opencode_db_path()
+        return (id(accounts), fingerprint, _path_stamp(_user_scores_path()),
+                _path_stamp(oc_db), _path_stamp(Path(str(oc_db) + "-wal")))
+
+    key = overlay_key(fp)
     now_mono = time.monotonic()
     now_wall = time.time()
     with _ACCOUNTS_CACHE_LOCK:
@@ -379,8 +379,10 @@ def _cached_overlaid_accounts() -> dict:
             continue
         if next_reset_epoch is None or epoch < next_reset_epoch:
             next_reset_epoch = epoch
-    with _ACCOUNTS_CACHE_LOCK:
-        _OVERLAID_ACCOUNTS_CACHE = (key, time.monotonic(), next_reset_epoch, accounts, result)
+    if key == overlay_key(_accounts_fingerprint()):
+        with _ACCOUNTS_CACHE_LOCK:
+            if generation == _CACHE_GENERATION:
+                _OVERLAID_ACCOUNTS_CACHE = (key, time.monotonic(), next_reset_epoch, accounts, result)
     return result
 
 
@@ -477,12 +479,17 @@ def recent_ledger_with_skipped(limit: int = 30, path: Path | None = None) -> tup
             return list(cached[1]), cached[2]
 
     def parse(rows):
-        plans = [r for r in rows if isinstance(r, dict)
-                 and ((r.get("stage") == "plan" and r.get("choice")) or named_route(r))]
         valid = []
         skipped = 0
-        for r in plans:
-            if not named_route(r) and (state_upgrade.row_has_old_profile(r) or unreplayable(r)):
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            if named_route(r):
+                valid.append(r)
+                continue
+            if r.get("stage") != "plan" or not (r.get("choice") or snapshot_result(r) is not None):
+                continue
+            if state_upgrade.row_has_old_profile(r) or unreplayable(r):
                 skipped += 1
             else:
                 valid.append(r)
@@ -512,7 +519,8 @@ def ledger_summary(row: dict) -> dict:
     stale = unreplayable(row)
     return {"at": local, "objective": (f"{_tr(UNREPLAYABLE_NOTE)} · {objective}" if stale else objective)[:48],
             "kind": row.get("kind") or "—", "choice": row.get("choice") or "—",
-            "kind_label": display_names.kind_label(row.get("kind")), "choice_label": display_names.choice_label(row),
+            "kind_label": display_names.kind_label(row.get("kind")),
+            "choice_label": display_names.choice_label(row) if row.get("choice") else "—",
             "margin": row.get("margin"), "unreplayable": stale}
 
 
@@ -721,7 +729,7 @@ def _estimated_axes(candidate: dict) -> dict:
 
 def _public_overlaid_models() -> tuple[dict, dict]:
     """(overlaid_public_accounts, models_table), cached by reference set id and user-scores.json stamp."""
-    global _PUBLIC_MODELS_CACHE, _SCORE_ROWS_CACHE, _SCORE_CATEGORIES_CACHE
+    global _PUBLIC_MODELS_CACHE
     modules()
     import account_fleet
     import axis_scores
@@ -734,17 +742,22 @@ def _public_overlaid_models() -> tuple[dict, dict]:
         and not hasattr(overlay_fn, "_mock_name")
         and getattr(overlay_fn, "__module__", "") == "axis_scores"
     )
+
+    def models_key():
+        return str(STATE_DIR), public_data.set_id(account_fleet.REFERENCES), _path_stamp(_user_scores_path())
+
+    generation = _CACHE_GENERATION
     if can_cache:
-        key = (str(STATE_DIR), public_data.set_id(account_fleet.REFERENCES), _path_stamp(_user_scores_path()))
+        key = models_key()
         cached = _PUBLIC_MODELS_CACHE
         if cached is not None and cached[0] == key:
             return cached[1], cached[2]
     accounts = axis_scores.five_axis_overlay(account_fleet.load_accounts(document=_public_accounts()))
     models = account_fleet.models_table(accounts)
-    if can_cache:
-        _PUBLIC_MODELS_CACHE = (key, accounts, models, {})
-        _SCORE_ROWS_CACHE = None
-        _SCORE_CATEGORIES_CACHE = None
+    if can_cache and key == models_key():
+        with _ACCOUNTS_CACHE_LOCK:
+            if generation == _CACHE_GENERATION:
+                _PUBLIC_MODELS_CACHE = (key, accounts, models, {})
     return accounts, models
 
 
@@ -773,13 +786,19 @@ def live_economy_windows() -> list[dict]:
         import decision_ledger
         import dispatch_registry
         import usage_reading
-        fp = _accounts_fingerprint()
-        ledger_stamp = _file_stamp(decision_ledger.ledger_path())
-        db_stamp = _dispatch_db_stamp(STATE_DIR / "dispatch.sqlite3")
-        cache_key = (fp, ledger_stamp, db_stamp, _file_stamp(STATE_DIR / "paseo-notifications")) if fp is not None else None
-        now_mono = time.monotonic()
-        if cache_key is not None and _ECONOMY_CACHE is not None and _ECONOMY_CACHE[0] == cache_key and now_mono - _ECONOMY_CACHE[1] < 15.0:
-            return list(_ECONOMY_CACHE[2])
+
+        def economy_key():
+            fp = _accounts_fingerprint()
+            if fp is None:
+                return None
+            return (fp, _file_stamp(decision_ledger.ledger_path()), _dispatch_db_stamp(STATE_DIR / "dispatch.sqlite3"),
+                    _file_stamp(STATE_DIR / "paseo-notifications"))
+
+        generation = _CACHE_GENERATION
+        cache_key = economy_key()
+        cached = _ECONOMY_CACHE
+        if cache_key is not None and cached is not None and cached[0] == cache_key and time.monotonic() - cached[1] < 15.0:
+            return list(cached[2])
         now = now_utc()
         usage = usage_reading.usage_snapshot(None, None, now)
         records = decision_ledger.read_ledger()
@@ -814,8 +833,10 @@ def live_economy_windows() -> list[dict]:
         result = allocator.plan(probe, usage, now, records=records, accounts=accounts)
         windows = (((result.get("decision") or {}).get("system") or {}).get("quota_windows"))
         out = [w for w in windows if isinstance(w, dict)] if isinstance(windows, list) else []
-        if cache_key is not None:
-            _ECONOMY_CACHE = (cache_key, time.monotonic(), list(out))
+        if cache_key is not None and cache_key == economy_key():
+            with _ACCOUNTS_CACHE_LOCK:
+                if generation == _CACHE_GENERATION:
+                    _ECONOMY_CACHE = (cache_key, time.monotonic(), list(out))
         return out
     except Exception:
         return []
@@ -824,40 +845,33 @@ def live_economy_windows() -> list[dict]:
 def score_overview(*, include_reference: bool = True) -> dict:
     """The scoring page's data: the four categories (facets, boards, data dates, panel targets, coverage, continuity) and
     every model's category scores, read the way the router reads them (local manual scores included)."""
-    global _SCORE_ROWS_CACHE, _SCORE_CATEGORIES_CACHE
     modules()
-    import account_fleet
     import axis_scores
-    import public_data
     import score_overview as overview
     accounts, models = _public_overlaid_models()
     meta = accounts.get("_five_axis") or {}
     targets = meta.get("targets") or {}
-    load_fn = getattr(account_fleet, "load_accounts", None)
-    overlay_fn = getattr(axis_scores, "five_axis_overlay", None)
-    can_cache = (
-        not hasattr(load_fn, "_mock_name")
-        and getattr(load_fn, "__module__", "") == "account_fleet"
-        and not hasattr(overlay_fn, "_mock_name")
-        and getattr(overlay_fn, "__module__", "") == "axis_scores"
-    )
-    rows_key = (str(STATE_DIR), public_data.set_id(account_fleet.REFERENCES), _path_stamp(_user_scores_path()), i18n.get_language()) if can_cache else None
-    if rows_key is not None and _SCORE_ROWS_CACHE is not None and _SCORE_ROWS_CACHE[0] == rows_key:
-        rows = list(_SCORE_ROWS_CACHE[1])
+    # Derived views live on the exact models entry, never on a stamp taken after loading it.
+    # Replacing or clearing that entry also detaches any in-flight writers to its views.
+    cached = _PUBLIC_MODELS_CACHE
+    views = cached[3] if cached is not None and cached[1] is accounts and cached[2] is models else {}
+    language = i18n.get_language()
+    if (language, 'rows') in views:
+        rows = list(views[language, 'rows'])
     else:
         rows = overview.model_rows(models, targets, model_label)
-        if rows_key is not None:
-            _SCORE_ROWS_CACHE = (rows_key, list(rows))
+        if language == i18n.get_language():
+            views[language, 'rows'] = list(rows)
     if not include_reference:
         # Dragging and saving scores need no live quota or dispatch history.
         return {"models": rows}
-    if rows_key is not None and _SCORE_CATEGORIES_CACHE is not None and _SCORE_CATEGORIES_CACHE[0] == rows_key:
-        categories = copy.deepcopy(_SCORE_CATEGORIES_CACHE[1])
+    if (language, 'categories') in views:
+        categories = copy.deepcopy(views[language, 'categories'])
     else:
         data = axis_scores.load_five_axis(axis_scores.five_axis_config(accounts.get("scoring")).get("path"))
         categories = overview.category_overview(data, models)
-        if rows_key is not None:
-            _SCORE_CATEGORIES_CACHE = (rows_key, copy.deepcopy(categories))
+        if language == i18n.get_language():
+            views[language, 'categories'] = copy.deepcopy(categories)
     return {"generated_at": meta.get("generated_at"), "anchor": meta.get("anchor"), "panel_n": meta.get("panel_n"),
             "demand_grid_n": overview.demand_grid_n(), "economy_windows": live_economy_windows(),
             "targets": targets, "categories": categories,
@@ -1107,6 +1121,7 @@ def account_cards() -> list[dict]:
     import provider_inventory
     import usage_reading
 
+    generation = _CACHE_GENERATION
     try:
         policy = host_policy.load_policy()
     except Exception:
@@ -1122,24 +1137,20 @@ def account_cards() -> list[dict]:
         and not hasattr(pol_fn, "_mock_name") and getattr(pol_fn, "__module__", "") == "host_policy"
         and not hasattr(plug_fn, "_mock_name") and getattr(plug_fn, "__module__", "") == "plugins"
     )
-    cards_key = None
-    now_mono = time.monotonic()
-    if can_cache:
+
+    def card_inputs():
         fp = _accounts_fingerprint()
-        if fp is not None:
-            cards_key = (
-                fp,
-                _file_stamp(STATE_DIR / "capacity.json"),
-                _file_stamp(STATE_DIR / "venice-usage.json"),
-                _file_stamp(STATE_DIR / "rate-limits.json"),
-                _dispatch_db_stamp(STATE_DIR / "dispatch.sqlite3"),
-                repr(policy),
-                repr(config),
-                i18n.get_language(),
-            )
-            cached_cards = _ACCOUNT_CARDS_CACHE
-            if cached_cards is not None and cached_cards[0] == cards_key and now_mono - cached_cards[1] < 1.5:
-                return copy.deepcopy(cached_cards[2])
+        if fp is None:
+            return None
+        return (fp, _file_stamp(STATE_DIR / "capacity.json"), _file_stamp(STATE_DIR / "venice-usage.json"),
+                _file_stamp(STATE_DIR / "rate-limits.json"), _dispatch_db_stamp(STATE_DIR / "dispatch.sqlite3"),
+                repr(policy), repr(config), i18n.get_language())
+
+    cards_key = card_inputs() if can_cache else None
+    cached_cards = _ACCOUNT_CARDS_CACHE
+    if (cards_key is not None and cached_cards is not None and cached_cards[0] == cards_key
+            and time.monotonic() - cached_cards[1] < 1.5):
+        return copy.deepcopy(cached_cards[2])
 
     now = now_utc()
     accounts = _cached_overlaid_accounts()
@@ -1371,8 +1382,10 @@ def account_cards() -> list[dict]:
                       "verified": bool(spec.get("verified", True)),
                       "refreshable": name in ('omp', 'dsh') or bool(usage_providers([name], accounts)),
                       "priority_targets": [(t["account"], t["model"], t["label"]) for t in priority if t["account"] == name]})
-    if cards_key is not None:
-        _ACCOUNT_CARDS_CACHE = (cards_key, time.monotonic(), copy.deepcopy(cards))
+    if cards_key is not None and cards_key == card_inputs():
+        with _ACCOUNTS_CACHE_LOCK:
+            if generation == _CACHE_GENERATION:
+                _ACCOUNT_CARDS_CACHE = (cards_key, time.monotonic(), copy.deepcopy(cards))
     return cards
 
 
@@ -2154,8 +2167,9 @@ def harness_model_rows() -> list[dict]:
     import provider_inventory
     import provider_retry
 
-    accounts = _cached_accounts()
+    generation = _CACHE_GENERATION
     fp = _accounts_fingerprint()
+    accounts = _cached_accounts()
     can_cache = (
         fp is not None
         and not any(
@@ -2174,8 +2188,8 @@ def harness_model_rows() -> list[dict]:
             )
         )
     )
-    cache_key = None
-    if can_cache:
+
+    def model_inputs(fingerprint):
         latch_enabled = bool(model_latch.enabled())
         latch_file = (model_latch.store_path() if os.environ.get("ROUTER_MODEL_LATCH") else STATE_DIR / model_latch.FILE) if latch_enabled else None
         retry_enabled = bool(provider_retry.enabled())
@@ -2187,9 +2201,9 @@ def harness_model_rows() -> list[dict]:
             for p in live_models.candidate_providers(accounts)
         )
         if live_resolved:
-            cache_key = (
+            return (
                 id(accounts),
-                fp,
+                fingerprint,
                 os.environ.get("ROUTER_HOST_POLICY"),
                 _path_stamp(STATE_DIR / "model-catalog.json"),
                 _path_stamp(_accounts_override_path()),
@@ -2203,10 +2217,13 @@ def harness_model_rows() -> list[dict]:
                 _path_stamp(live_file),
                 i18n.get_language(),
             )
-            with _ACCOUNTS_CACHE_LOCK:
-                cached = _HARNESS_MODEL_ROWS_CACHE
-            if cached is not None and cached[0] == cache_key and (time.monotonic() - cached[1]) < 15.0:
-                return copy.deepcopy(cached[2])
+        return None
+
+    cache_key = model_inputs(fp) if can_cache else None
+    if cache_key is not None:
+        cached = _HARNESS_MODEL_ROWS_CACHE
+        if cached is not None and cached[0] == cache_key and (time.monotonic() - cached[1]) < 15.0:
+            return copy.deepcopy(cached[2])
 
     policy = host_policy.load_policy()
     preferences = accounts_override.load_override(_accounts_override_path()) or {}
@@ -2364,9 +2381,10 @@ def harness_model_rows() -> list[dict]:
     order = {name: index for index, name in enumerate(HARNESS_ORDER)}
     rows = sorted(rows, key=lambda row: (order.get(row["harness"], len(order)), row["account"]))
     decorated = decorate_model_rows(rows, accounts, catalog)
-    if cache_key is not None:
+    if cache_key is not None and cache_key == model_inputs(_accounts_fingerprint()):
         with _ACCOUNTS_CACHE_LOCK:
-            _HARNESS_MODEL_ROWS_CACHE = (cache_key, time.monotonic(), copy.deepcopy(decorated))
+            if generation == _CACHE_GENERATION:
+                _HARNESS_MODEL_ROWS_CACHE = (cache_key, time.monotonic(), copy.deepcopy(decorated))
     return decorated
 
 

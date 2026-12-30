@@ -346,6 +346,68 @@ def test_the_tray_moves_to_a_newer_reference_set_only_when_it_rebuilds_its_accou
     assert calls == ['retake', 'load', 'retake', 'load']
 
 
+def test_accounts_never_publish_a_load_across_a_file_change_or_invalidation(monkeypatch):
+    import public_data
+    fingerprint = ['a']
+    monkeypatch.setattr(router_data, '_ACCOUNTS_CACHE', None)
+    monkeypatch.setattr(router_data, '_accounts_fingerprint', lambda: tuple(fingerprint))
+    monkeypatch.setattr(public_data, 'retake', lambda: None)
+
+    def load(*, read_only):
+        if fingerprint[0] == 'a':
+            fingerprint[0] = 'b'
+            return {'version': 'before file change'}
+        if not invalidated:
+            router_data._invalidate_accounts_cache()  # no stamp change
+            invalidated.append(True)
+            return {'version': 'before invalidation'}
+        return {'version': 'current'}
+
+    invalidated = []
+    monkeypatch.setattr(account_fleet, 'load_accounts', load)
+    router_data._cached_accounts()
+    router_data._cached_accounts()
+    assert router_data._cached_accounts()['version'] == 'current'
+
+
+def test_overlay_cannot_repopulate_a_cleared_score_cache(monkeypatch):
+    import axis_scores
+    base = {'accounts': {}}
+    monkeypatch.setattr(router_data, '_cached_accounts', lambda: base)
+    monkeypatch.setattr(router_data, '_accounts_fingerprint', lambda: ('stable',))
+    monkeypatch.setattr(router_data, '_OVERLAID_ACCOUNTS_CACHE', None)
+    calls = []
+
+    def overlay(accounts):
+        calls.append(1)
+        if len(calls) == 1:
+            router_data._invalidate_score_caches()
+        return dict(accounts, version=len(calls))
+
+    overlay.__module__ = 'axis_scores'
+    monkeypatch.setattr(axis_scores, 'five_axis_overlay', overlay)
+    router_data._cached_overlaid_accounts()
+    assert router_data._cached_overlaid_accounts()['version'] == 2
+
+
+def test_score_rows_belong_to_the_models_that_produced_them(monkeypatch):
+    import public_data
+    import score_overview
+    current = ['old']
+    monkeypatch.setattr(public_data, 'set_id', lambda *_: current[0])
+    monkeypatch.setattr(router_data, '_PUBLIC_MODELS_CACHE', None)
+    monkeypatch.setattr(score_overview, 'model_rows', lambda models, *_: [models['version']])
+
+    def models():
+        version = current[0]
+        current[0] = 'new'
+        return {}, {'version': version}
+
+    monkeypatch.setattr(router_data, '_public_overlaid_models', models)
+    router_data.score_overview(include_reference=False)
+    assert router_data.score_overview(include_reference=False)['models'] == ['new']
+
+
 def test_pool_reservations_respects_post_reset_cycle_observation(tmp_path, monkeypatch):
     import sqlite3
     from datetime import datetime, timedelta, timezone

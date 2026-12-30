@@ -692,6 +692,7 @@ def snapshot(home=None, environ=None, probe: bool = True) -> list[dict]:
             return copy.deepcopy(cached[3])
 
     t_list = targets(resolved_home, resolved_env)
+    target_stamps = _target_file_stamps(t_list) if snap_key is not None else None
     if probe and owned_process.run is _STDLIB_OWNED_RUN and not hasattr(local_version, "_mock_name"):
         to_warm: dict[tuple[str, int, int], Install] = {}
         for target in t_list:
@@ -715,9 +716,10 @@ def snapshot(home=None, environ=None, probe: bool = True) -> list[dict]:
 
     rows = [describe(target, probe) for target in t_list]
     if snap_key is not None:
-        target_stamps = _target_file_stamps(t_list)
+        unchanged = _target_file_stamps(t_list) == target_stamps
         with _lock:
-            valid = (_SNAPSHOT_GEN == start_gen and _snapshot_key_locked(resolved_home, resolved_env) == snap_key)
+            valid = (unchanged and _SNAPSHOT_GEN == start_gen
+                     and _snapshot_key_locked(resolved_home, resolved_env) == snap_key)
             if valid:
                 _SNAPSHOT_CACHE[bool(probe)] = (time.monotonic(), snap_key, target_stamps, copy.deepcopy(rows))
         if not valid:

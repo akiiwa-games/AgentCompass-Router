@@ -724,7 +724,6 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
                     w.setdefault("reserved_pct", res.get("pct", 0.0))
                     w.setdefault("reserved_usd", res.get("usd", 0.0))
                     w.setdefault("reserved_workers", list(res.get("workers") or ()))
-        self._cards_cache = (now, cards)
         return cards
 
     def prefill(self, work, done):
