@@ -348,6 +348,26 @@ def test_multi_axis_save_validates_every_level_before_writing(tmp_path, monkeypa
     assert not local.exists()
 
 
+def test_switching_router_user_scores_between_same_size_files_does_not_collide_in_cache(tmp_path, monkeypatch):
+    import os
+    file_a = tmp_path / 'a.json'
+    file_b = tmp_path / 'b.json'
+    monkeypatch.setenv(user_scores.ENV_VAR, str(file_a))
+    router_data.set_manual_score('gpt-6.1-sol', 'creativity', 2.4)
+    raw_a = file_a.read_bytes()
+    raw_b = raw_a.replace(b'2.4', b'3.4')
+    assert len(raw_a) == len(raw_b)
+    file_b.write_bytes(raw_b)
+    ts = 1_760_000_000_000_000_000
+    os.utime(file_a, ns=(ts, ts))
+    os.utime(file_b, ns=(ts, ts))
+    row_a = {r['model']: r for r in router_data.score_overview()['models']}['gpt-6.1-sol']
+    assert so.prefill_level(row_a, 'creativity') == 2.4
+    monkeypatch.setenv(user_scores.ENV_VAR, str(file_b))
+    row_b = {r['model']: r for r in router_data.score_overview()['models']}['gpt-6.1-sol']
+    assert so.prefill_level(row_b, 'creativity') == 3.4
+
+
 def test_manual_score_goes_through_the_cli_writer_to_the_local_file_only(tmp_path, monkeypatch):
     local = tmp_path / 'user-scores.json'
     public = tmp_path / 'public.json'

@@ -220,5 +220,136 @@ class ResidentPanelTests(unittest.TestCase):
         self.assertLess((woken[0] - t_signal[0]) * 1000, 50.0)
 
 
+    def test_offscreen_parking_preserves_position_and_deploy_treats_it_as_hidden(self):
+        if os.name != "nt":
+            self.skipTest("Windows only")
+        import deploy
+
+        rw, root, panel = self.make_panel()
+        with mock.patch.object(root, "attributes") as attrs, \
+                mock.patch.object(root, "geometry") as geom, \
+                mock.patch.object(root, "deiconify") as deicon, \
+                mock.patch.object(root, "state", return_value="normal"), \
+                mock.patch.object(root, "lift"), \
+                mock.patch.object(root, "focus_force"), \
+                mock.patch.object(root, "winfo_screenwidth", return_value=1920), \
+                mock.patch.object(root, "winfo_screenheight", return_value=1080), \
+                mock.patch.object(rw, "_set_parked_exstyle") as set_ex, \
+                mock.patch.object(rw, "_top_hwnd", return_value=0x1234), \
+                mock.patch.object(panel, "refresh_page"):
+            with mock.patch.object(panel, "_use_offscreen_parking", return_value=True):
+                panel.enable_offscreen_parking(initially_hidden=True)
+                self.assertTrue(panel.hidden())
+                deicon.assert_called_once_with()
+                self.assertIn(f"+{rw.OFFSCREEN_PARK_POS[0]}+{rw.OFFSCREEN_PARK_POS[1]}", geom.call_args.args[0])
+                attrs.assert_any_call("-alpha", 0.0)
+                set_ex.assert_called_with(0x1234, True)
+
+                panel.reveal()
+                self.assertFalse(panel.hidden())
+                set_ex.assert_called_with(0x1234, False)
+                attrs.assert_any_call("-alpha", 1.0)
+                restored_pos = panel._parked_pos
+                self.assertEqual(geom.call_args.args[0], f"+{restored_pos[0]}+{restored_pos[1]}")
+
+                with mock.patch.object(root, "winfo_x", return_value=240), \
+                        mock.patch.object(root, "winfo_y", return_value=180):
+                    panel.hide()
+                self.assertTrue(panel.hidden())
+                self.assertEqual(panel._parked_pos, (240, 180))
+                self.assertEqual(geom.call_args.args[0], f"+{rw.OFFSCREEN_PARK_POS[0]}+{rw.OFFSCREEN_PARK_POS[1]}")
+
+                panel.reveal()
+                dlg = panel.cwd_dialog = panel.tk.Toplevel(root)
+                panel.cwd_pattern = panel.tk.StringVar(value="D:/draft")
+                dlg_state = {"value": "normal"}
+                with mock.patch.object(dlg, "state", side_effect=lambda: dlg_state["value"]), \
+                        mock.patch.object(dlg, "withdraw", side_effect=lambda: dlg_state.__setitem__("value", "withdrawn")), \
+                        mock.patch.object(dlg, "deiconify", side_effect=lambda: dlg_state.__setitem__("value", "normal")), \
+                        mock.patch.object(dlg, "lift") as dlg_lift:
+                    with mock.patch.object(root, "winfo_x", return_value=240), \
+                            mock.patch.object(root, "winfo_y", return_value=180):
+                        panel.hide()
+                    self.assertEqual(dlg_state["value"], "withdrawn")
+                    panel.reveal()
+                    self.assertEqual(dlg_state["value"], "normal")
+                    dlg_lift.assert_called_once_with()
+                    self.assertEqual(panel.cwd_pattern.get(), "D:/draft")
+                dlg.destroy()
+
+        def check_enum(exstyle, iconic, rect):
+            with mock.patch("win32gui.EnumWindows", side_effect=lambda cb, _p: cb(101, None)), \
+                    mock.patch("win32process.GetWindowThreadProcessId", return_value=(1, 9999)), \
+                    mock.patch("win32gui.IsWindowVisible", return_value=True), \
+                    mock.patch("win32gui.GetClassName", return_value="TkTopLevel"), \
+                    mock.patch("win32gui.GetWindowLong", return_value=exstyle), \
+                    mock.patch("win32gui.IsIconic", return_value=iconic), \
+                    mock.patch("win32gui.GetWindowRect", return_value=rect):
+                return deploy._process_has_visible_window(9999)
+
+        self.assertFalse(check_enum(0x00000080, False, (-32000, -32000, -30980, -31340)))
+        self.assertTrue(check_enum(0x00000080, False, (200, 200, 770, 510)))
+        self.assertTrue(check_enum(0, True, (-32000, -32000, -30980, -31340)))
+
+    def test_harness_rows_cache_honors_custom_live_models_env_and_models_tab_catalog_throttle(self):
+        import json, time
+        from pathlib import Path
+        import router_data, live_models
+
+        rw, root, panel = self.make_panel()
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            default_live = td_path / "paseo-live-models.json"
+            custom_live = td_path / "custom-live.json"
+            default_live.write_text(json.dumps({"providers": {}}), encoding="utf-8")
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            custom_live.write_text(json.dumps({"providers": {"codex": {"ok": False, "status": "unavailable", "error": "down", "fetched_at": now_iso, "models": []}}}), encoding="utf-8")
+            import copy
+            fake_accounts = copy.deepcopy(router_data._public_accounts())
+            fake_accounts["accounts"] = {"codex": {"enabled": True, "verified": True, "bundles": {"codex/gpt": {"model": "gpt-6.1-sol", "provider": "codex", "enabled": True}}}}
+            fake_accounts["_discovery"] = {"inventory": {"codex": {"status": "ready"}}, "launchers": {}}
+            with mock.patch.object(router_data, "STATE_DIR", td_path), \
+                    mock.patch.dict(os.environ, {"AGENTCOMPASS_LIVE_MODELS": str(custom_live)}, clear=False), \
+                    mock.patch.object(router_data, "_cached_accounts", return_value=fake_accounts), \
+                    mock.patch.object(router_data, "_accounts_fingerprint", return_value=("fp",)), \
+                    mock.patch.object(router_data, "_refresh_live_models_in_background"):
+                router_data._invalidate_accounts_cache()
+                live_models._MEM_CACHE.clear()
+                rows1 = router_data.harness_model_rows()
+                self.assertEqual(len(rows1), 1)
+                self.assertTrue(rows1[0].get("models_probe_failed"))
+                custom_live.write_text(json.dumps({"providers": {"codex": {"ok": True, "status": "ready", "fetched_at": now_iso, "models": [{"id": "gpt-6.1-sol"}]}}}), encoding="utf-8")
+                st = custom_live.stat()
+                os.utime(custom_live, ns=(st.st_mtime_ns + 1_000_000_000, st.st_mtime_ns + 1_000_000_000))
+                live_models._MEM_CACHE.clear()
+                rows2 = router_data.harness_model_rows()
+                self.assertFalse(rows2[0].get("models_probe_failed"))
+
+        panel.show("models")
+        self.addCleanup(panel._cancel_catalog_defer_timer)
+        panel._catalog_checked_at = time.monotonic()
+        panel._catalog_checked_fp = ("fp-1",)
+        panel._catalog_refreshing = False
+        panel._cancel_catalog_defer_timer()
+        with mock.patch.object(panel, "_catalog_input_fp", return_value=("fp-1",)), \
+                mock.patch.object(panel, "read_model_rows"), \
+                mock.patch.object(panel, "load_cli"), \
+                mock.patch.object(panel, "load_boost"), \
+                mock.patch.object(panel, "refresh_model_availability") as refresh, \
+                mock.patch.object(panel.cli_auto_check, "instate", return_value=False):
+            panel.load_models(initial=False)
+            refresh.assert_not_called()
+            self.assertIsNotNone(getattr(panel, "_catalog_defer_timer", None))
+        with mock.patch.object(panel, "_catalog_input_fp", return_value=("fp-2",)), \
+                mock.patch.object(panel, "read_model_rows"), \
+                mock.patch.object(panel, "load_cli"), \
+                mock.patch.object(panel, "load_boost"), \
+                mock.patch.object(panel, "refresh_model_availability") as refresh, \
+                mock.patch.object(panel.cli_auto_check, "instate", return_value=False):
+            panel.load_models(initial=False)
+            refresh.assert_called_once_with()
+
+
 if __name__ == "__main__":
     unittest.main()

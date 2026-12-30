@@ -97,8 +97,8 @@ class PageStack:
         self.prepare(page)  # a first show comes up complete
         page._page_hidden = False
         page.place_configure(relwidth=1, relheight=1, width=0, height=0)
-        _native_show(page, True)
         page.tkraise()
+        _native_show(page, True)
         self.current = page
         if previous is not None:
             _native_show(previous, False)

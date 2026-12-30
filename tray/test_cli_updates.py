@@ -623,6 +623,54 @@ class ProviderEnvTests(CliUpdateCase):
         row = self.row("codex", probe=False)
         self.assertEqual(Path(row["path"]), decoy / "codex.cmd")
 
+    def test_default_snapshot_cache_tracks_path_and_rejects_midflight_busy_invalidation(self):
+        bin1 = self.root / "bin1"
+        bin2 = self.root / "bin2"
+        npm_package(bin1, "@openai/codex", "codex", "1.0.0")
+        npm_package(bin2, "@openai/codex", "codex", "2.0.0")
+        self.paseo({"codex": {"enabled": True}})
+        base_env = {
+            "USERPROFILE": str(self.home),
+            "HOME": str(self.home),
+            "PASEO_HOME": str(self.home / ".paseo"),
+            "ROUTER_STATE_DIR": str(self.state),
+            "LOCALAPPDATA": str(self.root / "local"),
+            "PATH": str(bin1),
+        }
+        with mock.patch.dict(os.environ, base_env, clear=False):
+            cli_updates._clear_which_cache()
+            row1 = next(r for r in cli_updates.snapshot(probe=False) if r["id"] == "codex")
+            self.assertEqual(Path(row1["path"]), bin1 / "codex.cmd")
+            os.environ["PATH"] = str(bin2)
+            row2 = next(r for r in cli_updates.snapshot(probe=False) if r["id"] == "codex")
+            self.assertEqual(Path(row2["path"]), bin2 / "codex.cmd")
+
+            target = cli_updates.find("codex", self.home, os.environ)
+            real_providers = cli_updates.paseo_providers
+            real_pkg_ver = cli_updates.package_version
+            state = {"begun": False, "finished": False}
+
+            def hook_providers(home, env):
+                res = real_providers(home, env)
+                if not state["begun"]:
+                    state["begun"] = True
+                    cli_updates.begin(target)
+                return res
+
+            def hook_pkg_ver(directory):
+                if state["begun"] and not state["finished"]:
+                    state["finished"] = True
+                    cli_updates.finish(target)
+                return real_pkg_ver(directory)
+
+            cli_updates._clear_which_cache()
+            with mock.patch.object(cli_updates, "paseo_providers", hook_providers), \
+                    mock.patch.object(cli_updates, "package_version", hook_pkg_ver):
+                raced = next(r for r in cli_updates.snapshot(probe=False) if r["id"] == "codex")
+            self.assertEqual(raced["busy"], "")
+            warm = next(r for r in cli_updates.snapshot(probe=False) if r["id"] == "codex")
+            self.assertEqual(warm["busy"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

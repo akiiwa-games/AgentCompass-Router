@@ -66,6 +66,19 @@ class ModelsTab:
         self._catalog_refreshing = False
         self.load_models(initial=True)
 
+    def _catalog_input_fp(self):
+        fn = getattr(self.data_module(), "catalog_input_fingerprint", None)
+        return fn() if callable(fn) else None
+
+    def _cancel_catalog_defer_timer(self):
+        timer = getattr(self, "_catalog_defer_timer", None)
+        if timer is not None:
+            try:
+                self.root.after_cancel(timer)
+            except Exception:
+                pass
+            self._catalog_defer_timer = None
+
     def load_models(self, initial=False):
         if not initial and self.cli_auto_check.instate(["!disabled"]):
             import cli_updates
@@ -73,7 +86,19 @@ class ModelsTab:
         self.read_model_rows()
         self.load_cli(prefill=initial)
         self.load_boost()
-        self.refresh_model_availability()
+        fp = self._catalog_input_fp()
+        elapsed = time.monotonic() - getattr(self, "_catalog_checked_at", 0.0)
+        same_inputs = fp == getattr(self, "_catalog_checked_fp", object())
+        if initial or not same_inputs or elapsed >= 60.0:
+            self.refresh_model_availability()
+        elif getattr(self, "_catalog_defer_timer", None) is None and not getattr(self, "_catalog_refreshing", False):
+            delay_ms = max(1, int((60.0 - elapsed) * 1000))
+            generation = self._generation
+            def _deferred():
+                self._catalog_defer_timer = None
+                if not self.closing and generation == self._generation:
+                    self.refresh_model_availability()
+            self._catalog_defer_timer = self.root.after(delay_ms, _deferred)
 
     def next_model_read(self):
         self._model_request = request = getattr(self, "_model_request", 0) + 1
@@ -94,8 +119,10 @@ class ModelsTab:
         if timer is not None:
             self.root.after_cancel(timer)
             self._catalog_timer = None
+        self._cancel_catalog_defer_timer()
         self.model_refresh_button.state(["disabled"])
         generation = self._generation
+        start_fp = self._catalog_input_fp()
         apply = self.next_model_read()
         refresh_request = self._model_request
         def work():
@@ -106,6 +133,12 @@ class ModelsTab:
                 return self.data_module().harness_model_rows()
         def done(rows):
             self._catalog_refreshing = False
+            self._catalog_checked_at = time.monotonic()
+            self._catalog_checked_fp = (
+                self._catalog_input_fp()
+                if callable(getattr(self.data_module(), "catalog_input_fingerprint", None))
+                else start_fp
+            )
             self.model_refresh_button.state(["!disabled"])
             if self._model_request > refresh_request:
                 # A concurrent read can still return a pre-refresh snapshot.
@@ -470,6 +503,11 @@ class ModelsTab:
         self.run(lambda: (data.overrides(), data.menu_additions()), self.boost_loaded)
 
     def boost_loaded(self, value):
+        dialog = getattr(self, "boost_dialog", None)
+        dialog_open = dialog is not None and dialog.winfo_exists()
+        if value == getattr(self, "_rendered_boost", None) and not dialog_open:
+            return
+        self._rendered_boost = copy.deepcopy(value)
         rules, additions = value
         data = self.data_module()
         self.rule_rows = rules
@@ -644,14 +682,17 @@ class ModelsTab:
             nonlocal probed
             probed = True
             if generation == self._cli_generation:
-                self.cli_loaded(rows)
+                self.cli_loaded(rows, force=summary is not None or result is not None)
                 if summary is not None:
                     self.cli_status.set(summary)
                 if result is not None:
                     self.set_cli_result_pill(result)
         self.run(cli_updates.snapshot, done)
 
-    def cli_loaded(self, rows):
+    def cli_loaded(self, rows, *, force: bool = False):
+        if not force and not getattr(self, "cli_updating", False) and rows == getattr(self, "_rendered_cli_rows", None):
+            return
+        self._rendered_cli_rows = copy.deepcopy(rows)
         self.cli_inventory = rows
         installed = sum(bool(row.get("path")) and row.get("source") not in ("missing", "custom") for row in rows)
         available = sum(row.get("status") == "outdated" for row in rows)

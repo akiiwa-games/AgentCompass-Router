@@ -569,6 +569,12 @@ def _process_has_visible_window(pid: int) -> bool:
             if win32process.GetWindowThreadProcessId(hwnd)[1] == pid and win32gui.IsWindowVisible(hwnd):
                 cls_name = win32gui.GetClassName(hwnd)
                 if cls_name == "TkTopLevel" or win32gui.GetWindowText(hwnd):
+                    if (
+                        (win32gui.GetWindowLong(hwnd, -20) & 0x00000080)  # WS_EX_TOOLWINDOW (parked warm panel)
+                        and not win32gui.IsIconic(hwnd)
+                        and win32gui.GetWindowRect(hwnd)[0] <= -20000
+                    ):
+                        return True
                     visible = True
                     return False
         except Exception:

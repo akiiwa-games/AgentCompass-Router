@@ -36,6 +36,12 @@ import panel_widgets
 
 _process = None
 SHOW_EVENT = "Local\\AgentCompassWindowShow"  # created by the window process; open_window() sets it to show it
+OFFSCREEN_PARK_POS = (-32000, -32000)
+OFFSCREEN_THRESHOLD = -20000
+_GWL_EXSTYLE = -20
+_WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_APPWINDOW = 0x00040000
+_WS_EX_NOACTIVATE = 0x08000000
 PAGE_GROUPS = (
     ("运行概览", {"scoring": ("决策罗盘", "◎"), "quota": ("额度监控", "▤"), "plugins": ("托盘托管", "▦")}),
     ("设置", SETTINGS),
@@ -80,6 +86,49 @@ def _duplicate_handle(handle):
     return None
 
 
+def _top_hwnd(root) -> int:
+    try:
+        frame = int(root.wm_frame(), 16)
+        if frame:
+            return frame
+    except Exception:
+        pass
+    try:
+        return int(root.winfo_id())
+    except Exception:
+        return 0
+
+
+def _set_parked_exstyle(hwnd: int, parked: bool) -> None:
+    if not hwnd or os.name != "nt":
+        return
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+        set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+        get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        get_long.restype = ctypes.c_ssize_t
+        set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        set_long.restype = ctypes.c_ssize_t
+        ex = int(get_long(hwnd, _GWL_EXSTYLE))
+        if parked:
+            updated = (ex | _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE) & ~_WS_EX_APPWINDOW
+        else:
+            updated = (ex & ~(_WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE)) | _WS_EX_APPWINDOW
+        if updated != ex:
+            set_long(hwnd, _GWL_EXSTYLE, updated)
+    except Exception:
+        pass
+
+
+def _is_parked_hwnd(hwnd: int) -> bool:
+    return (
+        bool(win32gui.GetWindowLong(hwnd, _GWL_EXSTYLE) & _WS_EX_TOOLWINDOW)
+        and not win32gui.IsIconic(hwnd)
+        and win32gui.GetWindowRect(hwnd)[0] <= OFFSCREEN_THRESHOLD
+    )
+
+
 def warm_window_running() -> bool:
     kernel = _kernel32()
     handle = kernel.OpenEventW(0x00100000, False, SHOW_EVENT)  # SYNCHRONIZE
@@ -119,7 +168,7 @@ def open_window(page: str | None = None) -> None:
         return
     # A panel from before the warm window has no show event.
     window = win32gui.FindWindow("TkTopLevel", TITLE)
-    if window and win32gui.IsWindowVisible(window):
+    if window and win32gui.IsWindowVisible(window) and not _is_parked_hwnd(window):
         win32gui.ShowWindow(window, win32con.SW_RESTORE)
         try:
             win32gui.SetForegroundWindow(window)
@@ -162,6 +211,10 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         self._version_superseded = False
         self._superseded_notified = False
         self._show_signaled = False
+        self._offscreen_parking = False
+        self._parked_hidden = False
+        self._parked_pos = None
+        self._parked_dialogs = []
         root.bind("<<PanelResult>>", lambda e: self.drain_results())
         root.bind("<<PanelShow>>", lambda e: self._consume_show_signal())
         root.bind("<<PrevWindow>>", self.tab_back)
@@ -206,6 +259,8 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             return
         lang = self.data_module().save_ui_language(lang)
         self.close_model_menu()
+        if hasattr(self, "_cancel_catalog_defer_timer"):
+            self._cancel_catalog_defer_timer()
         cwd_dialog = getattr(self, "cwd_dialog", None)
         if cwd_dialog is not None and cwd_dialog.winfo_exists():
             cwd_dialog.destroy()
@@ -213,11 +268,14 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         dialog = getattr(self, "boost_dialog", None)
         if dialog is not None and dialog.winfo_exists():
             dialog.destroy()
+        self._parked_dialogs = []
         self._generation += 1
         with freeze_redraw(self.root):
             self.shell.destroy()
             # These caches refer to destroyed widgets, not the underlying account/model data.
-            for name in ("quota_shape", "account_shape", "_cards_cache", "_rendered_workers_snapshot", "model_shape", "model_widgets", "model_inventory"):
+            for name in ("quota_shape", "account_shape", "_cards_cache", "_rendered_workers_snapshot",
+                         "_rendered_quota_cards_snapshot", "_rendered_cli_rows", "_rendered_boost",
+                         "model_shape", "model_widgets", "model_inventory"):
                 self.__dict__.pop(name, None)
             self._dna_redraw_pending = False
             self.build_shell(page)
@@ -275,6 +333,11 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
                     self.status.set(_tr('界面更新失败：{0}').format(f'{exc}'))
         except queue.Empty:
             pass
+        if self.hidden() and self.busy_jobs == 0 and getattr(self, "_offscreen_parking", False):
+            try:
+                self.root.update_idletasks()
+            except Exception:
+                pass
 
     def _read_disk_version(self) -> str:
         try:
@@ -418,15 +481,76 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
     def parent_alive(self) -> bool:
         return not self.parent_handle or _kernel32().WaitForSingleObject(self.parent_handle, 0) != 0
 
+    def _use_offscreen_parking(self) -> bool:
+        return (
+            bool(getattr(self, "_offscreen_parking", False))
+            and os.name == "nt"
+            and not hasattr(self.root.deiconify, "_mock_name")
+            and not hasattr(self.root.withdraw, "_mock_name")
+        )
+
+    def enable_offscreen_parking(self, *, initially_hidden: bool) -> None:
+        """Keep the resident root mapped offscreen at full size so open/hide never pays deiconify child remapping."""
+        w = theme.px(1120 if i18n.is_en() else 1020)
+        h = theme.px(680 if i18n.is_en() else 660)
+        x = max(0, (self.root.winfo_screenwidth() - w) // 2)
+        y = max(24, (self.root.winfo_screenheight() - h) // 2 - 20)
+        self._offscreen_parking = True
+        self._parked_pos = (x, y)
+        if initially_hidden:
+            self._parked_hidden = True
+            self.root.attributes("-alpha", 0.0)
+            self.root.geometry(f"{w}x{h}+{OFFSCREEN_PARK_POS[0]}+{OFFSCREEN_PARK_POS[1]}")
+            self.root.deiconify()
+            self.root.update_idletasks()
+            _set_parked_exstyle(_top_hwnd(self.root), True)
+            page = self.pages[self.current]
+            page._page_hidden = True
+            page_stack.notify(page, False)
+        else:
+            self._parked_hidden = False
+            self.root.geometry(f"{w}x{h}+{x}+{y}")
+            self.root.attributes("-alpha", 1.0)
+            self.root.deiconify()
+
     def hidden(self) -> bool:
-        return self.root.state() == "withdrawn"
+        return bool(getattr(self, "_parked_hidden", False)) or self.root.state() == "withdrawn"
 
     def hide(self):
-        """Withdraw the window but keep its built pages; the next open is only a show."""
+        """Withdraw or park the window offscreen keeping its built pages; the next open is instant."""
         self.close_model_menu()
-        self.root.withdraw()
+        if hasattr(self, "hide_quota_tip"):
+            self.hide_quota_tip()
+        if self._use_offscreen_parking():
+            if not self._parked_hidden:
+                try:
+                    rx, ry = self.root.winfo_x(), self.root.winfo_y()
+                    if rx > OFFSCREEN_THRESHOLD and ry > OFFSCREEN_THRESHOLD:
+                        self._parked_pos = (rx, ry)
+                except Exception:
+                    pass
+                parked_dialogs = []
+                for attr in ("cwd_dialog", "boost_dialog"):
+                    dlg = getattr(self, attr, None)
+                    try:
+                        if dlg is not None and dlg.winfo_exists() and dlg.state() != "withdrawn":
+                            dlg.withdraw()
+                            parked_dialogs.append(attr)
+                    except Exception:
+                        pass
+                self._parked_dialogs = parked_dialogs
+            self._parked_hidden = True
+            self.root.attributes("-alpha", 0.0)
+            _set_parked_exstyle(_top_hwnd(self.root), True)
+            self.root.geometry(f"+{OFFSCREEN_PARK_POS[0]}+{OFFSCREEN_PARK_POS[1]}")
+            try:
+                self.root.update_idletasks()
+            except Exception:
+                pass
+        else:
+            self.root.withdraw()
         page = self.pages[self.current]
-        page._page_hidden = True  # Tk still counts a withdrawn window's widgets as mapped
+        page._page_hidden = True  # Tk still counts a withdrawn/parked window's widgets as mapped
         page_stack.notify(page, False)
         self.stale.update(self.built)
         self.trim_due = True
@@ -437,7 +561,23 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         self.stale.update(self.built)
         self.stale.discard(self.current)
         if was_hidden:
-            self.root.deiconify()
+            if self._use_offscreen_parking():
+                px_x, px_y = getattr(self, "_parked_pos", None) or (120, 80)
+                _set_parked_exstyle(_top_hwnd(self.root), False)
+                self.root.geometry(f"+{px_x}+{px_y}")
+                self.root.attributes("-alpha", 1.0)
+                self._parked_hidden = False
+                for attr in getattr(self, "_parked_dialogs", ()):
+                    dlg = getattr(self, attr, None)
+                    try:
+                        if dlg is not None and dlg.winfo_exists():
+                            dlg.deiconify()
+                            dlg.lift()
+                    except Exception:
+                        pass
+                self._parked_dialogs = []
+            else:
+                self.root.deiconify()
             page = self.pages[self.current]
             page._page_hidden = False
             page_stack.notify(page, True)
@@ -468,6 +608,8 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             self.hide()
             return
         self.closing = True
+        if hasattr(self, "_cancel_catalog_defer_timer"):
+            self._cancel_catalog_defer_timer()
         self._release_show_event()
         if getattr(self, "_poll_id", None) is not None:
             try:
@@ -660,16 +802,18 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             self.paint_nav(key, theme.ACCENT, "#FFFFFF", True)
         if not already_built:
             self.build_page(key)
-        elif (key in self.stale or key == "quota") and key != "plugins":
-            self.refresh_page(key)
-        elif key == "models":
-            if time.monotonic() - getattr(self, "_models_loaded_at", 0.0) >= 5.0:
-                self.read_model_rows()
-                self.load_boost()
+        was_stale = already_built and key in self.stale
         self.stale.discard(key)
         self.page_stack.show(self.pages[key])
-        if key == 'plugins' and already_built:
-            self.load_plugins()
+        if already_built:
+            if key == "plugins":
+                self.load_plugins()
+            elif was_stale or key == "quota":
+                self.refresh_page(key)
+            elif key == "models":
+                if time.monotonic() - getattr(self, "_models_loaded_at", 0.0) >= 5.0:
+                    self.read_model_rows()
+                    self.load_boost()
 
     PREBUILD_DELAY_MS = 120  # after the opening page has drawn and its first reads are in
     PREBUILD_GAP_MS = 35  # between pages, so clicks and redraws get through
@@ -800,7 +944,7 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
     def _open_update_window_if_interactive(self):
         import update_status
         try:
-            if hasattr(update_status.open_window, "_mock_name") or self.root.state() != "withdrawn":
+            if hasattr(update_status.open_window, "_mock_name") or not self.hidden():
                 update_status.open_window()
         except Exception as exc:
             panel_widgets.log_error(exc)
@@ -826,9 +970,12 @@ def main() -> None:
     try:
         panel = Panel(root, page)
         panel.stay_resident(event, parent)
-        root.update_idletasks()
-        if not hidden:
-            root.deiconify()
+        if os.name == "nt":
+            panel.enable_offscreen_parking(initially_hidden=hidden)
+        else:
+            root.update_idletasks()
+            if not hidden:
+                root.deiconify()
         panel.start_prebuild()
     except Exception as exc:
         panel_widgets.log_error(exc)

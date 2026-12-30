@@ -154,10 +154,24 @@ def _accounts_override_path() -> Path:
     return account_fleet.accounts_override_path()
 
 
+def _user_scores_path() -> Path:
+    """Single owner of `user-scores.json` (`user_scores.local_scores_path`), while keeping tests that
+    patch only `router_data.STATE_DIR` (without `ROUTER_USER_SCORES`) isolated."""
+    modules()
+    import user_scores
+    if os.environ.get(user_scores.ENV_VAR):
+        return user_scores.local_scores_path()
+    default_state = Path(os.environ.get("ROUTER_STATE_DIR") or Path.home() / ".agent-compass").expanduser()
+    if STATE_DIR != default_state:
+        return STATE_DIR / user_scores.FILE_NAME
+    return user_scores.local_scores_path()
+
+
 _ACCOUNTS_CACHE_LOCK = threading.Lock()
 _ACCOUNTS_CACHE: tuple[tuple, float, dict] | None = None
 _OVERLAID_ACCOUNTS_CACHE: tuple[tuple, dict] | None = None
 _ACCOUNT_CARDS_CACHE: tuple[tuple, float, list[dict]] | None = None
+_HARNESS_MODEL_ROWS_CACHE: tuple[tuple, float, list[dict]] | None = None
 _LEDGER_CACHE: dict[tuple, tuple[tuple, list[dict], int]] = {}
 _PUBLIC_MODELS_CACHE: tuple[tuple, dict, dict, dict] | None = None
 _SCORE_ROWS_CACHE: tuple[tuple, list[dict]] | None = None
@@ -174,6 +188,12 @@ def _file_stamp(path: Path) -> tuple[int, int] | None:
         return None
 
 
+def _path_stamp(path: Path | None) -> tuple[str, tuple[int, int] | None] | None:
+    if path is None:
+        return None
+    return (os.path.normcase(str(path.resolve(strict=False))), _file_stamp(path))
+
+
 def _dispatch_db_stamp(path: Path) -> tuple | None:
     try:
         st = path.stat()
@@ -184,18 +204,32 @@ def _dispatch_db_stamp(path: Path) -> tuple | None:
         return None
 
 
-def _invalidate_accounts_cache() -> None:
-    global _ACCOUNTS_CACHE, _OVERLAID_ACCOUNTS_CACHE, _ACCOUNT_CARDS_CACHE, _ECONOMY_CACHE
+def _invalidate_score_caches() -> None:
+    global _OVERLAID_ACCOUNTS_CACHE, _PUBLIC_MODELS_CACHE, _SCORE_ROWS_CACHE, _SCORE_CATEGORIES_CACHE, _ECONOMY_CACHE
     with _ACCOUNTS_CACHE_LOCK:
-        _ACCOUNTS_CACHE = None
         _OVERLAID_ACCOUNTS_CACHE = None
-        _ACCOUNT_CARDS_CACHE = None
+        _PUBLIC_MODELS_CACHE = None
+        _SCORE_ROWS_CACHE = None
+        _SCORE_CATEGORIES_CACHE = None
         _ECONOMY_CACHE = None
 
 
+def _invalidate_accounts_cache() -> None:
+    global _ACCOUNTS_CACHE, _ACCOUNT_CARDS_CACHE, _HARNESS_MODEL_ROWS_CACHE
+    with _ACCOUNTS_CACHE_LOCK:
+        _ACCOUNTS_CACHE = None
+        _ACCOUNT_CARDS_CACHE = None
+        _HARNESS_MODEL_ROWS_CACHE = None
+    _invalidate_score_caches()
+
+
 def _accounts_fingerprint() -> tuple | None:
+    modules()
     import account_fleet
     import host_policy
+    import live_models
+    import model_latch
+    import provider_retry
     if hasattr(getattr(account_fleet, "load_accounts", None), "_mock_name"):
         return None
     if getattr(account_fleet.load_accounts, "__module__", "") != "account_fleet":
@@ -215,6 +249,9 @@ def _accounts_fingerprint() -> tuple | None:
         return None
     home = Path.home()
     paseo_home = Path(os.environ.get("PASEO_HOME") or home / ".paseo")
+    retry_file = provider_retry.store_path() if os.environ.get("ROUTER_PROVIDER_RETRY") else STATE_DIR / provider_retry.FILE
+    live_file = live_models.store_path(base_dir=STATE_DIR)
+    latch_file = model_latch.store_path() if os.environ.get("ROUTER_MODEL_LATCH") else STATE_DIR / model_latch.FILE
     files = (
         refs / "accounts.json",
         _reference_state(),
@@ -229,9 +266,9 @@ def _accounts_fingerprint() -> tuple | None:
         STATE_DIR / "venice-usage.json",
         STATE_DIR / "antigravity-plan.json",
         STATE_DIR / "auto-bundles-seen.json",
-        STATE_DIR / "provider-retry.json",
-        STATE_DIR / "paseo-live-models.json",
-        STATE_DIR / "model-latch.json",
+        retry_file,
+        live_file,
+        latch_file,
         home / ".dot2api" / "connect.json",
         home / ".claude" / ".credentials.json",
         home / ".codex" / "auth.json",
@@ -242,10 +279,17 @@ def _accounts_fingerprint() -> tuple | None:
     for path in files:
         try:
             st = path.stat()
-            stamps.append((str(path), st.st_mtime_ns, st.st_size))
+            stamps.append((os.path.normcase(str(path.resolve(strict=False))), st.st_mtime_ns, st.st_size))
         except OSError:
-            stamps.append((str(path), None, None))
-    return (str(STATE_DIR), os.environ.get("ROUTER_HOST_POLICY"), *stamps)
+            stamps.append((os.path.normcase(str(path.resolve(strict=False))), None, None))
+    return (
+        str(STATE_DIR),
+        os.environ.get("ROUTER_HOST_POLICY"),
+        os.environ.get("AGENTCOMPASS_LIVE_MODELS"),
+        os.environ.get("ROUTER_MODEL_LATCH"),
+        os.environ.get("ROUTER_PROVIDER_RETRY"),
+        *stamps,
+    )
 
 
 def _cached_accounts() -> dict:
@@ -294,9 +338,9 @@ def _cached_overlaid_accounts() -> dict:
     key = (
         id(accounts),
         fp,
-        _file_stamp(STATE_DIR / "user-scores.json"),
-        _file_stamp(oc_db),
-        _file_stamp(Path(str(oc_db) + "-wal")),
+        _path_stamp(_user_scores_path()),
+        _path_stamp(oc_db),
+        _path_stamp(Path(str(oc_db) + "-wal")),
     )
     now_mono = time.monotonic()
     now_wall = time.time()
@@ -684,7 +728,7 @@ def _public_overlaid_models() -> tuple[dict, dict]:
         and getattr(overlay_fn, "__module__", "") == "axis_scores"
     )
     if can_cache:
-        key = (str(STATE_DIR), public_data.set_id(account_fleet.REFERENCES), _file_stamp(STATE_DIR / "user-scores.json"))
+        key = (str(STATE_DIR), public_data.set_id(account_fleet.REFERENCES), _path_stamp(_user_scores_path()))
         cached = _PUBLIC_MODELS_CACHE
         if cached is not None and cached[0] == key:
             return cached[1], cached[2]
@@ -790,7 +834,7 @@ def score_overview(*, include_reference: bool = True) -> dict:
         and not hasattr(overlay_fn, "_mock_name")
         and getattr(overlay_fn, "__module__", "") == "axis_scores"
     )
-    rows_key = (str(STATE_DIR), public_data.set_id(account_fleet.REFERENCES), _file_stamp(STATE_DIR / "user-scores.json"), i18n.get_language()) if can_cache else None
+    rows_key = (str(STATE_DIR), public_data.set_id(account_fleet.REFERENCES), _path_stamp(_user_scores_path()), i18n.get_language()) if can_cache else None
     if rows_key is not None and _SCORE_ROWS_CACHE is not None and _SCORE_ROWS_CACHE[0] == rows_key:
         rows = list(_SCORE_ROWS_CACHE[1])
     else:
@@ -832,6 +876,7 @@ def save_model_scores(model: str, levels: dict) -> str:
     key, accounts = _writable_score_row(model)
     import user_scores
     user_scores.set_local_scores(key, levels, accounts=accounts)
+    _invalidate_score_caches()
     return _tr("已为 {0} 保存 {1} 项本机评分").format(model_label(model), len(levels))
 
 
@@ -839,6 +884,7 @@ def set_manual_score(model: str, target: str, level: float) -> str:
     key, accounts = _writable_score_row(model)
     import user_scores
     result = user_scores.set_score(key, target, level, accounts=accounts)
+    _invalidate_score_caches()
     return _tr("已为 {0} 的 {1} 写入本机评分 {2}").format(result["model"], result["target"], result["entry"]["level"])
 
 
@@ -847,6 +893,7 @@ def clear_manual_score(model: str, target: str) -> str:
     model, accounts = _writable_score_row(model)
     import user_scores
     result = user_scores.clear_score(model, target, accounts=accounts)
+    _invalidate_score_caches()
     if "." not in target and result["removed"] == 0:
         local = user_scores.list_scores(model, scope="local").get("local") or {}
         remaining = sorted({k for entries in local.values() if isinstance(entries, dict)
@@ -2089,13 +2136,71 @@ def harness_model_rows() -> list[dict]:
     row's own model (`account_fleet.row_key`): unchecking one effort of a discovered family
     name must not remove the target model. See router-internals, "Model names, efforts and pins".
     """
+    global _HARNESS_MODEL_ROWS_CACHE
     modules()
     import account_fleet
     import accounts_override
     import host_policy
     import live_models
+    import model_catalog
+    import model_latch
     import provider_inventory
+    import provider_retry
+
     accounts = _cached_accounts()
+    fp = _accounts_fingerprint()
+    can_cache = (
+        fp is not None
+        and not any(
+            hasattr(fn, "_mock_name")
+            for fn in (
+                host_policy.load_policy,
+                accounts_override.load_override,
+                model_catalog.read,
+                provider_retry_holds,
+                live_model_state,
+                live_models.enabled,
+                live_models.read_cached,
+                model_latch.active,
+                provider_retry.active,
+                decorate_model_rows,
+            )
+        )
+    )
+    cache_key = None
+    if can_cache:
+        latch_enabled = bool(model_latch.enabled())
+        latch_file = (model_latch.store_path() if os.environ.get("ROUTER_MODEL_LATCH") else STATE_DIR / model_latch.FILE) if latch_enabled else None
+        retry_enabled = bool(provider_retry.enabled())
+        retry_file = (provider_retry.store_path() if os.environ.get("ROUTER_PROVIDER_RETRY") else STATE_DIR / provider_retry.FILE) if retry_enabled else None
+        live_enabled = bool(live_models.enabled())
+        live_file = live_models.store_path(base_dir=STATE_DIR) if live_enabled else None
+        live_resolved = (not live_enabled) or not any(
+            p not in (live_models.read_cached(base_dir=STATE_DIR).get("providers") or {})
+            for p in live_models.candidate_providers(accounts)
+        )
+        if live_resolved:
+            cache_key = (
+                id(accounts),
+                fp,
+                os.environ.get("ROUTER_HOST_POLICY"),
+                _path_stamp(STATE_DIR / "model-catalog.json"),
+                _path_stamp(_accounts_override_path()),
+                _path_stamp(STATE_DIR / "host-policy.json"),
+                latch_enabled,
+                _path_stamp(latch_file),
+                retry_enabled,
+                _path_stamp(retry_file),
+                live_enabled,
+                live_models.ttl_seconds(),
+                _path_stamp(live_file),
+                i18n.get_language(),
+            )
+            with _ACCOUNTS_CACHE_LOCK:
+                cached = _HARNESS_MODEL_ROWS_CACHE
+            if cached is not None and cached[0] == cache_key and (time.monotonic() - cached[1]) < 15.0:
+                return copy.deepcopy(cached[2])
+
     policy = host_policy.load_policy()
     preferences = accounts_override.load_override(_accounts_override_path()) or {}
     harnesses = accounts_override.HarnessPreferences(preferences, accounts)
@@ -2121,8 +2226,6 @@ def harness_model_rows() -> list[dict]:
             model = account_fleet.row_key(bundle.get("model") or bid, accounts)
             groups.setdefault((account, harness), {}).setdefault(model, []).append((owner, bid, bundle))
     rows = []
-    import model_catalog
-    import model_latch
     catalog = model_catalog.read(STATE_DIR / "model-catalog.json")
     retry_holds = provider_retry_holds()
     live_doc = live_model_state(accounts)
@@ -2253,7 +2356,11 @@ def harness_model_rows() -> list[dict]:
             'cwd_regex': '', 'cwd_pattern': ''})
     order = {name: index for index, name in enumerate(HARNESS_ORDER)}
     rows = sorted(rows, key=lambda row: (order.get(row["harness"], len(order)), row["account"]))
-    return decorate_model_rows(rows, accounts, catalog)
+    decorated = decorate_model_rows(rows, accounts, catalog)
+    if cache_key is not None:
+        with _ACCOUNTS_CACHE_LOCK:
+            _HARNESS_MODEL_ROWS_CACHE = (cache_key, time.monotonic(), copy.deepcopy(decorated))
+    return decorated
 
 
 def launch_unavailable_text(latches: dict, account: str, bundles: list) -> str | None:
@@ -2469,6 +2576,7 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
         # An endpoint's advertised name reads that endpoint's declaration, as auto_bundles.derive reads it.
         resolved = account_fleet.canonical(raw, accounts, served)
         return re.sub(r"-(low|medium|high|xhigh|max|minimal|default|standard|extended)$", "", resolved)
+    cat_labels = display_names.catalog_labels()
     for row in rows:
         row['models'] = [group for group in row['models'] if group.get('routed', True)]
         detected, launch_names, known_providers = {}, {}, set()
@@ -2497,7 +2605,7 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
                 key = raw if exact_catalog else canonical(raw, served)
                 label = (model.get("label") or model.get("model") or raw) if isinstance(model, dict) else raw
                 label = re.sub(r"\s*\((Low|Medium|High|XHigh|Max)\)$", "", label, flags=re.I)
-                detected[key] = display_names.catalog_labels().get(key, label)
+                detected[key] = cat_labels.get(key, label)
                 for spelling in live_models.offered_model_ids(provider, {"ok": True, "models": [model]}):
                     if ids.get((provider, spelling)) == raw:
                         launch_names[provider, spelling] = key
@@ -2537,6 +2645,18 @@ def decorate_model_rows(rows: list[dict], accounts: dict, catalog: dict) -> list
         if known_providers and row.get("kind") == "ok" and not any(group["routed"] for group in row["models"]):
             row["badge"], row["kind"] = _tr("当前目录没有已配置的模型"), "warn"
     return rows
+
+
+def catalog_input_fingerprint() -> tuple:
+    paseo_cfg = Path(os.environ.get("PASEO_HOME") or Path.home() / ".paseo") / "config.json"
+    return (
+        os.environ.get("ROUTER_HOST_POLICY"),
+        _path_stamp(_accounts_override_path()),
+        _path_stamp(STATE_DIR / "host-policy.json"),
+        _path_stamp(STATE_DIR / "plugins.json"),
+        _path_stamp(paseo_cfg),
+        (STATE_DIR / "model-catalog.json").is_file(),
+    )
 
 
 def refresh_model_catalog(force=False) -> list[dict]:

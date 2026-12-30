@@ -7,6 +7,7 @@ from __future__ import annotations
 from i18n import translate as _tr, tr
 
 from itertools import chain
+import copy
 import time
 
 import ui_theme as theme
@@ -567,6 +568,7 @@ class QuotaPage:
         data = self.data_module()
         started_at = time.time()
         self._quota_refresh_pending.update(targets)
+        self._rendered_quota_cards_snapshot = None
         self.hide_quota_tip()
         self.fill_quota_cards(cards)
 
@@ -617,28 +619,36 @@ class QuotaPage:
         self._quota_refreshed = time.monotonic()
         self._rendered_quota_cards = cards
         shape = tuple((card["account"], tuple(w["id"] for w in card["windows"])) for card in cards)
-        metered_cards = [card for card in cards if card["windows"]]
-        unmetered_cards = [card for card in cards if not card["windows"]]
-        if shape != getattr(self, "quota_shape", None):
-            # First load, or an account / window appeared or went away: build the account cards once.
-            self.hide_quota_tip()
-            with freeze_redraw(self.quota_body):
-                for child in self.quota_grid.winfo_children():
-                    child.destroy()
-                for child in self.quota_unmetered.winfo_children():
-                    child.destroy()
-                self.quota_cards = [
-                    self.build_quota_card(index, card, bool(card.get("refreshable")))
-                    for index, card in enumerate(metered_cards)
-                ]
-                self.quota_unmetered_cards = [
-                    self.build_unmetered_chip(index, card, bool(card.get("refreshable")))
-                    for index, card in enumerate(unmetered_cards)
-                ]
-                self.quota_shape = shape
-                self.quota_cols = None
-                self.layout_quota_cards()
-        self.fill_quota_cards(cards)
+        cards_unchanged = (
+            shape == getattr(self, "quota_shape", None)
+            and not self._quota_refresh_pending
+            and not self._quota_refresh_left
+            and cards == getattr(self, "_rendered_quota_cards_snapshot", None)
+        )
+        if not cards_unchanged:
+            self._rendered_quota_cards_snapshot = copy.deepcopy(cards)
+            metered_cards = [card for card in cards if card["windows"]]
+            unmetered_cards = [card for card in cards if not card["windows"]]
+            if shape != getattr(self, "quota_shape", None):
+                # First load, or an account / window appeared or went away: build the account cards once.
+                self.hide_quota_tip()
+                with freeze_redraw(self.quota_body):
+                    for child in self.quota_grid.winfo_children():
+                        child.destroy()
+                    for child in self.quota_unmetered.winfo_children():
+                        child.destroy()
+                    self.quota_cards = [
+                        self.build_quota_card(index, card, bool(card.get("refreshable")))
+                        for index, card in enumerate(metered_cards)
+                    ]
+                    self.quota_unmetered_cards = [
+                        self.build_unmetered_chip(index, card, bool(card.get("refreshable")))
+                        for index, card in enumerate(unmetered_cards)
+                    ]
+                    self.quota_shape = shape
+                    self.quota_cols = None
+                    self.layout_quota_cards()
+            self.fill_quota_cards(cards)
         if hasattr(self, "quota_updated"):
             read_stamp = quota_reading_stamp(cards)
             if read_stamp:
@@ -650,7 +660,8 @@ class QuotaPage:
                 text += f" · ⚠ {tr('用量无法计价', 'Usage unpriced')}"
             self.quota_updated._tooltip_text = price_error or ""
             self.quota_updated.configure(text=text)
-        self.sync_quota_geometry()
+        if not cards_unchanged:
+            self.sync_quota_geometry()
 
     def quota_loaded(self, value):
         if len(value) == 3:

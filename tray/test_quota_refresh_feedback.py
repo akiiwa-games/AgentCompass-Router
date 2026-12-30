@@ -232,3 +232,39 @@ class RefreshKeepsCardHeights(unittest.TestCase):
             self.assertEqual(heights(), before)
             self.assertEqual(placed(panel.quota_cards[0]), [])
             errors.assert_not_called()
+
+    def test_unchanged_cards_still_update_capacity_price_error_warning(self):
+        import router_window
+        import tk_test_support
+
+        stamp = datetime.now(timezone.utc).isoformat()
+        window = {'id': 'seven_day', 'hours': 168, 'remaining_pct': 55.0, 'reserved_pct': 0.0, 'reset_in': '4小时10分'}
+        cards = [{'account': 'plain', 'label': 'Claude', 'badge': '就绪', 'kind': 'ok', 'status': 'ready',
+                  'plan': 'pro', 'usage_status': 'fresh', 'fetched_at': stamp, 'refreshable': True, 'windows': [window]}]
+        root = tk_test_support.shared_tk_root(self)
+        root.geometry('+-3000+-3000')
+        root.deiconify()
+        err = {'msg': None}
+        with mock.patch.object(router_window.Panel, 'run'), \
+                mock.patch.object(router_window.Panel, 'cached_account_cards', return_value=cards), \
+                mock.patch.object(router_window.theme, 'set_window_icon'), \
+                mock.patch.object(panel_widgets, 'log_error'):
+            panel = router_window.Panel(root, 'quota')
+            self.addCleanup(lambda: root.after_cancel(panel._poll_id))
+            panel._quota_refresh_pending = set()
+            panel._quota_refresh_left = {}
+            with mock.patch.object(panel.data_module(), 'capacity_price_error', side_effect=lambda: err['msg']), \
+                    mock.patch.object(panel, 'fill_quota_cards', wraps=panel.fill_quota_cards) as fill:
+                panel.quota_cards_loaded(cards)
+                self.assertEqual(fill.call_count, 0)
+                self.assertNotIn('⚠', panel.quota_updated.cget('text'))
+                err['msg'] = 'missing rate'
+                panel.quota_cards_loaded(cards)
+                self.assertEqual(fill.call_count, 0)
+                self.assertIn('⚠', panel.quota_updated.cget('text'))
+                self.assertEqual(panel.quota_updated._tooltip_text, 'missing rate')
+                err['msg'] = None
+                panel.quota_cards_loaded(cards)
+                self.assertEqual(fill.call_count, 0)
+                self.assertNotIn('⚠', panel.quota_updated.cget('text'))
+                self.assertEqual(panel.quota_updated._tooltip_text, '')

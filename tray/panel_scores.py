@@ -166,13 +166,22 @@ class ScoreEditor:
                            if search in so.model_tip(row).casefold() and (not self.score_local_only.get()
                            or row.get('local') or row['model'] in self.score_drafts)]
         self.score_count.configure(text=_tr('模型 · {0}').format(len(self.score_rows)))
-        table.delete(*table.get_children())
+        rows_sig = tuple(
+            (row['model'], self.score_label(row), repr(row.get('local')),
+             *(so.cell_text(row['cells'][key]) for key, _ in so.CATEGORIES))
+            for row in self.score_rows
+        )
+        if rows_sig != getattr(table, '_rendered_sig', None):
+            table.delete(*table.get_children())
+            for index, row in enumerate(self.score_rows):
+                table.insert('', 'end', iid=str(index), values=[self.score_label(row)] +
+                             [so.cell_text(row['cells'][key]) for key, _ in so.CATEGORIES])
+            table._rendered_sig = rows_sig
         selected = '0'
         for index, row in enumerate(self.score_rows):
             if row['model'] == self.score_model:
                 selected = str(index)
-            table.insert('', 'end', iid=str(index), values=[self.score_label(row)] +
-                         [so.cell_text(row['cells'][key]) for key, _ in so.CATEGORIES])
+                break
         if self.score_rows:
             self.score_empty.place_forget()
             table.selection_set(selected)
@@ -282,6 +291,7 @@ class ScoreEditor:
                 self.filter_scores()
                 return
         self.scores_table.set(self.scores_table.selection()[0], 'model', self.score_label(row))
+        self.scores_table._rendered_sig = None
         self.preview_scores()
 
     def preview_scores(self):
@@ -309,6 +319,7 @@ class ScoreEditor:
 
     def discard_scores(self):
         self.score_drafts.pop(self.score_model, None)
+        self.scores_table._rendered_sig = None
         self.filter_scores()
 
     def save_manual_score(self):

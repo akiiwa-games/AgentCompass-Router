@@ -17,7 +17,9 @@ from __future__ import annotations
 
 from i18n import translate as _tr
 
+import copy
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import os
 import re
@@ -48,6 +50,58 @@ _STDLIB_WHICH = shutil.which
 _STDLIB_OWNED_RUN = owned_process.run
 _WHICH_CACHE: dict[tuple[str, str], tuple[float, str | None]] = {}
 _VERSION_CACHE: dict[tuple[str, int, int], str] = {}
+_SNAPSHOT_GEN = 0
+_SNAPSHOT_CACHE: dict[bool, tuple[float, tuple, tuple, list[dict]]] = {}
+
+
+def _bump_snapshot_gen_locked() -> None:
+    global _SNAPSHOT_GEN
+    _SNAPSHOT_GEN += 1
+    _SNAPSHOT_CACHE.clear()
+
+
+def _invalidate_snapshot_cache() -> None:
+    with _lock:
+        _bump_snapshot_gen_locked()
+
+
+def _snap_file_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _snapshot_key_locked(resolved_home: Path, resolved_env) -> tuple:
+    import i18n
+    resolved_state = state_dir()
+    paseo_home = Path(resolved_env.get("PASEO_HOME") or resolved_home / ".paseo")
+    return (
+        os.path.normcase(str(resolved_home.resolve(strict=False))),
+        str(resolved_env.get("PATH") or resolved_env.get("Path") or ""),
+        str(resolved_env.get("PATHEXT") or resolved_env.get("Pathext") or ""),
+        str(resolved_env.get("LOCALAPPDATA") or resolved_env.get("LocalAppData") or ""),
+        str(resolved_env.get("APPDATA") or resolved_env.get("AppData") or ""),
+        os.path.normcase(str(resolved_state.resolve(strict=False))),
+        os.path.normcase(str(paseo_home.resolve(strict=False))),
+        _snap_file_stamp(resolved_state / "cli-updates-state.json"),
+        _snap_file_stamp(paseo_home / "config.json"),
+        tuple(sorted(_busy.items())),
+        tuple(sorted(_latest.items())),
+        i18n.get_language(),
+    )
+
+
+def _target_file_stamps(t_list: list) -> tuple[tuple[str, tuple[int, int] | None], ...]:
+    paths: dict[str, Path] = {}
+    for target in t_list:
+        for inst in (target.install, *target.provider_installs.values()):
+            candidates = [inst.path, (inst.package_dir / "package.json") if inst.package_dir else None, *inst.node_scripts]
+            for path in candidates:
+                if path is not None:
+                    paths[os.path.normcase(str(path))] = path
+    return tuple((key, _snap_file_stamp(paths[key])) for key in sorted(paths))
 
 
 def _which(command: str, path_value: str | None) -> str | None:
@@ -68,6 +122,7 @@ def _which(command: str, path_value: str | None) -> str | None:
 def _clear_which_cache() -> None:
     with _lock:
         _WHICH_CACHE.clear()
+        _bump_snapshot_gen_locked()
 
 
 @dataclass(frozen=True)
@@ -612,9 +667,62 @@ def local_version(install: Install, run_executable: bool = True) -> str:
 
 def snapshot(home=None, environ=None, probe: bool = True) -> list[dict]:
     """Local install versions for the home summary and harness rows; never checks upstream."""
-    environ = os.environ if environ is None else environ
-    home = Path(home) if home is not None else Path.home()
-    return [describe(target, probe) for target in targets(home, environ)]
+    can_cache = (
+        home is None
+        and environ is None
+        and shutil.which is _STDLIB_WHICH
+        and owned_process.run is _STDLIB_OWNED_RUN
+        and not any(hasattr(fn, "_mock_name") for fn in (targets, describe, local_version, paseo_providers, _load_state))
+    )
+    resolved_env = os.environ if environ is None else environ
+    resolved_home = Path(home) if home is not None else Path.home()
+    snap_key = None
+    start_gen = 0
+    if can_cache:
+        with _lock:
+            start_gen = _SNAPSHOT_GEN
+            snap_key = _snapshot_key_locked(resolved_home, resolved_env)
+            cached = _SNAPSHOT_CACHE.get(bool(probe))
+        if (
+            cached is not None
+            and (time.monotonic() - cached[0]) < 15.0
+            and cached[1] == snap_key
+            and all(_snap_file_stamp(Path(p)) == st for p, st in cached[2])
+        ):
+            return copy.deepcopy(cached[3])
+
+    t_list = targets(resolved_home, resolved_env)
+    if probe and owned_process.run is _STDLIB_OWNED_RUN and not hasattr(local_version, "_mock_name"):
+        to_warm: dict[tuple[str, int, int], Install] = {}
+        for target in t_list:
+            inst = target.install
+            if inst.source not in ("native", "unknown") or not inst.path or inst.path.suffix.lower() not in (".exe", ""):
+                continue
+            if not inst.path.is_file():
+                continue
+            try:
+                st = inst.path.stat()
+                ck = (os.path.normcase(str(inst.path)), st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+            with _lock:
+                in_cache = ck in _VERSION_CACHE
+            if not in_cache and ck not in to_warm:
+                to_warm[ck] = inst
+        if len(to_warm) > 1:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(lambda inst: local_version(inst, True), to_warm.values()))
+
+    rows = [describe(target, probe) for target in t_list]
+    if snap_key is not None:
+        target_stamps = _target_file_stamps(t_list)
+        with _lock:
+            valid = (_SNAPSHOT_GEN == start_gen and _snapshot_key_locked(resolved_home, resolved_env) == snap_key)
+            if valid:
+                _SNAPSHOT_CACHE[bool(probe)] = (time.monotonic(), snap_key, target_stamps, copy.deepcopy(rows))
+        if not valid:
+            return [describe(target, probe) for target in targets(resolved_home, resolved_env)]
+    return rows
 
 
 def describe(target: Target, probe: bool = True) -> dict:
@@ -657,12 +765,14 @@ def begin(target: Target) -> str:
         if "update" in _busy.values():
             return _tr("另一个 CLI 正在更新，请等它结束后再更新")
         _busy[target.id] = "update"
+        _bump_snapshot_gen_locked()
         return ""
 
 
 def finish(target: Target, kind: str = "", message: str = "") -> None:
     with _lock:
         _busy.pop(target.id, None)
+        _bump_snapshot_gen_locked()
     if message:
         log(f"{target.id}: {message}")
         def persist(state):
@@ -771,6 +881,7 @@ def update_npm(target: Target) -> tuple[str, str]:
     latest = npm_latest(install)
     with _lock:
         _latest[target.id] = latest
+        _bump_snapshot_gen_locked()
     if not broken_before and before and version_key(before) >= version_key(latest):
         return "ok", _tr("{0} 已是最新（{1}）").format(name, before)
     cli_update_files.prepare_npm(install.package_dir, install.prefix, remember_retired)
@@ -799,6 +910,7 @@ def update_native(target: Target) -> tuple[str, str]:
         latest, available = native_latest(install)
         with _lock:
             _latest[target.id] = latest
+            _bump_snapshot_gen_locked()
         if not broken_before and not available:
             return "current", _tr("{0} 已是最新（{1}）").format(name, before or latest)
     result = run_tool([str(install.path), *install.spec.update], UPDATE_TIMEOUT, install)
@@ -813,6 +925,7 @@ def update_native(target: Target) -> tuple[str, str]:
         if not install.spec.check:
             with _lock:
                 _latest[target.id] = after
+                _bump_snapshot_gen_locked()
         return "updated", _tr("{0} 已更新：{1} → {2}；新版本在下次启动该 CLI 时生效，未重启任何会话").format(name, before, after)
     if install.spec.check and available:
         return "failed", _tr("{0} 更新失败：更新命令返回成功但版本未变（当前 {1}，目标 {2}）").format(
@@ -852,6 +965,7 @@ def _change_state(change) -> None:
         state = _load_state()
         change(state)
         store.write(path, state)
+        _invalidate_snapshot_cache()
 
 
 def get_auto_update() -> bool:
