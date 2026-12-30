@@ -12,6 +12,8 @@ from i18n import translate as _tr, LocalizedSequence
 # (identifier, label): the four categories in the router's order (axis_scores.FIVE_AXES).
 CATEGORIES = LocalizedSequence((("creativity", "创意"), ("coding", "编码能力"), ("aesthetics", "审美能力"),
                                 ("tool_operation", "工具操作")))
+# Identifiers don't need translation. Reading localized headings per cell stats the settings file each time.
+CATEGORY_KEYS = tuple(key for key, _ in CATEGORIES.rows)
 FACET_LABELS = {"creative_writing": "创意写作", "execution": "执行", "faithfulness": "忠实度", "design": "设计",
                 "responsiveness": "响应速度", "image_recognition": "图像识别"}
 STATUS_LABELS = {"measured": "实测", "measured_partial": "部分实测", "partial": "部分", "estimated": "估算",
@@ -283,7 +285,7 @@ def model_rows(models: dict, targets: dict, label=lambda name: name) -> list[dic
             continue
         cats = five.get("categories") or {}
         cells = {}
-        for key, _ in CATEGORIES:
+        for key in CATEGORY_KEYS:
             cat_cell = cats.get(key) if isinstance(cats.get(key), dict) else {}
             facets = {}
             for f in display_facets_of(key):

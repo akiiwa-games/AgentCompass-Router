@@ -1319,6 +1319,135 @@ class LanguageTests(unittest.TestCase):
 
 
 @pytest.mark.slow
+class SwitchTests(unittest.TestCase):
+    def setUp(self):
+        import router_window
+        import tk_test_support
+
+        self.root = tk_test_support.shared_tk_root(self)
+        self.run_job = self.enterContext(mock.patch.object(router_window.Panel, 'run'))
+        self.panel = router_window.Panel(self.root)
+        self.addCleanup(self.root.after_cancel, self.panel._poll_id)
+        self.run_job.reset_mock()
+
+    @desktop_test
+    @unittest.skipUnless(sys.platform == 'win32', 'Win32 child surfaces')
+    def test_switch_keeps_native_surfaces_and_falls_back_when_layering_fails(self):
+        import ctypes
+        user32 = ctypes.windll.user32
+        self.root.deiconify()
+        self.root.update()
+        self.panel.show('scores')
+        self.panel.show('scoring')
+        for key, opacity in [('scores', 0), ('scoring', 255)]:
+            hwnd = self.panel.pages[key].winfo_id()
+            value = ctypes.c_ubyte()
+            self.assertTrue(user32.GetLayeredWindowAttributes(hwnd, None, ctypes.byref(value), None))
+            self.assertEqual(value.value, opacity)
+            self.assertTrue(user32.IsWindowVisible(hwnd))
+        with mock.patch.object(user32, 'SetLayeredWindowAttributes', return_value=0):
+            self.panel.show('scores')
+            self.assertFalse(user32.IsWindowVisible(self.panel.pages['scoring'].winfo_id()))
+            self.assertTrue(user32.IsWindowVisible(self.panel.pages['scores'].winfo_id()))
+
+    def test_live_quota_switch_enqueues_one_read_instead_of_blocking_on_prefill(self):
+        with mock.patch.object(self.panel, 'prefill') as prefill:
+            self.panel.show('quota')
+        prefill.assert_not_called()
+        self.run_job.assert_called_once()
+
+    def test_prebuild_yields_to_a_visible_fill_but_not_a_parked_one(self):
+        p = self.panel
+        p.busy_jobs = 1
+        with mock.patch.object(self.root, 'after') as timer, mock.patch.object(p, 'prebuild_next') as build, \
+                mock.patch.object(p, 'hidden', side_effect=[False, True]):
+            p.schedule_prebuild()
+            timer.call_args.args[1]()
+            build.assert_not_called()
+            self.assertEqual(timer.call_count, 2)
+            timer.call_args.args[1]()
+            build.assert_called_once()
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Win32 message queue')
+    def test_prebuild_waits_for_queued_native_paint_after_tk_layout(self):
+        import ctypes
+        p = self.panel
+        p._prebuild_not_before = 0
+        with mock.patch.object(self.root, 'after') as timer, mock.patch.object(p, 'prebuild_next') as build, \
+                mock.patch.object(p, 'hidden', return_value=False), \
+                mock.patch.object(ctypes.windll.user32, 'GetQueueStatus', side_effect=[0x00200000, 0]):
+            p.schedule_prebuild()
+            timer.call_args.args[1]()
+            build.assert_not_called()
+            timer.call_args.args[1]()
+            build.assert_called_once()
+
+    def test_new_quota_cards_are_filled_before_the_first_layout_flush(self):
+        p = self.panel
+        p.show('quota')
+        card = {'account': 'a', 'label': 'A', 'badge': 'ready', 'kind': 'ok', 'plan': 'free', 'windows': []}
+
+        @contextlib.contextmanager
+        def freeze(body):
+            yield
+            if body is p.quota_body:
+                fill.assert_called_once_with([card])
+
+        with mock.patch('panel_quota.freeze_redraw', freeze), mock.patch.object(p, 'fill_quota_cards') as fill:
+            p.quota_cards_loaded([card])
+
+    def test_priority_strip_skips_editor_choices_and_cannot_clear_a_new_editor(self):
+        p = self.panel
+        with mock.patch.object(router_data, 'overrides', return_value=[]), \
+                mock.patch.object(router_data, 'menu_additions', return_value=[]) as choices, \
+                mock.patch.object(p, 'boost_loaded') as apply:
+            p.load_boost()
+            read, done = self.run_job.call_args.args
+            strip = read()
+            choices.assert_not_called()
+            p.boost_dialog = mock.Mock()
+            p.load_boost()
+            done(strip)
+            apply.assert_not_called()
+            read, done = self.run_job.call_args.args
+            done(read())
+            choices.assert_called_once_with()
+            apply.assert_called_once()
+
+    def test_score_rows_do_not_translate_the_same_headings_per_model(self):
+        import i18n
+        import score_overview as so
+        self.panel.show('scores')
+        with mock.patch.object(i18n, 'get_language', return_value='zh') as language:
+            def fill(count):
+                language.reset_mock()
+                rows = so.model_rows({str(i): {'five_axis': {}} for i in range(count)}, {})
+                self.panel.scores_loaded({'models': rows})
+                return language.call_count
+            self.assertEqual(fill(1), fill(10))
+
+    def test_covered_radar_waits_for_the_next_show_to_render(self):
+        chart = self.panel.radar
+        with mock.patch.object(chart.canvas, 'winfo_ismapped', return_value=True), \
+                mock.patch.object(chart, 'draw', wraps=chart.draw) as draw:
+            self.panel.pages['scoring']._page_hidden = True
+            chart.show((), [])
+            draw.assert_not_called()
+            self.panel.pages['scoring']._page_hidden = False
+            chart.page_shown()
+            draw.assert_called_once()
+
+    def test_finished_film_keeps_its_photo_on_return(self):
+        film = self.panel.theatre
+        film.play(PLAN, animate=False)
+        film.skip()
+        film.page_hidden()
+        with mock.patch.object(film, 'start') as start:
+            film.page_shown()
+            start.assert_not_called()
+
+
+@pytest.mark.slow
 class WindowHelperTests(unittest.TestCase):
     def test_settings_have_direct_page_keys(self):
         import router_window

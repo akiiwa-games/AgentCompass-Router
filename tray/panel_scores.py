@@ -162,20 +162,19 @@ class ScoreEditor:
     def filter_scores(self):
         table = self.scores_table
         search = self.score_filter.get().strip().casefold()
+        local_only = self.score_local_only.get()
         self.score_rows = [row for row in getattr(self, 'all_score_rows', ())
-                           if search in so.model_tip(row).casefold() and (not self.score_local_only.get()
+                           if search in so.model_tip(row).casefold() and (not local_only
                            or row.get('local') or row['model'] in self.score_drafts)]
         self.score_count.configure(text=_tr('模型 · {0}').format(len(self.score_rows)))
         rows_sig = tuple(
-            (row['model'], self.score_label(row), repr(row.get('local')),
-             *(so.cell_text(row['cells'][key]) for key, _ in so.CATEGORIES))
+            (row['model'], self.score_label(row), *(so.cell_text(row['cells'][key]) for key in so.CATEGORY_KEYS))
             for row in self.score_rows
         )
         if rows_sig != getattr(table, '_rendered_sig', None):
             table.delete(*table.get_children())
-            for index, row in enumerate(self.score_rows):
-                table.insert('', 'end', iid=str(index), values=[self.score_label(row)] +
-                             [so.cell_text(row['cells'][key]) for key, _ in so.CATEGORIES])
+            for index, values in enumerate(rows_sig):
+                table.insert('', 'end', iid=str(index), values=values[1:])
             table._rendered_sig = rows_sig
         selected = '0'
         for index, row in enumerate(self.score_rows):

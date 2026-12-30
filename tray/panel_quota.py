@@ -412,7 +412,9 @@ class QuotaPage:
         for widget in (page, self.quota_holder, self.quota_body, self.quota_grid):
             widget.bind("<Configure>", self.sync_quota_geometry, add="+")
 
-        if not self.prebuilding:
+        # Prefill the shell's opening page, even when rebuilding it after a language change.
+        # A live switch uses the same single background read as a prebuilt page's first visit.
+        if self.page_stack.current is None:
             self.prefill(self.cached_account_cards, self._quota_callback(self.quota_cards_loaded))
         self.load_quota()
 
@@ -660,7 +662,11 @@ class QuotaPage:
                     self.quota_shape = shape
                     self.quota_cols = None
                     self.layout_quota_cards()
-            self.fill_quota_cards(cards)
+                    # Let freeze_redraw flush the final label widths, not an empty grid that
+                    # would immediately need a second native layout and paint.
+                    self.fill_quota_cards(cards)
+            else:
+                self.fill_quota_cards(cards)
         if hasattr(self, "quota_updated"):
             read_stamp = quota_reading_stamp(cards)
             if read_stamp:

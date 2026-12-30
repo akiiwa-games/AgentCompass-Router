@@ -5,8 +5,9 @@ comes back. On Windows each of those calls goes through every global window hook
 (input methods, security and remote-access agents); where such hooks are present a single call takes about a
 millisecond, so a 150-widget page took 0.3-0.5 s to reappear.
 
-Here a covered page keeps its Tk geometry and stays mapped as far as Tk knows; only its native window is hidden,
-so Windows neither repaints it under the page on top nor re-places its children when it comes back.
+Keep the geometry and, on Windows, the painted surface as well. A transparent layered child is invisible to
+hit testing, but raising it again does not invalidate every native control. Without child layering, hide the
+page's HWND instead; in both cases Tk keeps the widgets mapped.
 
 Because covered pages stay mapped, `<Map>`/`<Unmap>` no longer mark a page switch: widgets that animate only while
 seen register with watch() and ask shown() instead of winfo_ismapped().
@@ -41,7 +42,20 @@ def _native_show(page, visible: bool) -> None:
         return
     import ctypes
 
-    ctypes.windll.user32.ShowWindow(int(page.winfo_id()), 8 if visible else 0)  # SW_SHOWNA / SW_HIDE
+    user32 = ctypes.windll.user32
+    hwnd = ctypes.c_void_p(page.winfo_id())
+    exstyle, layered, alpha = -20, 0x00080000, 2  # GWL_EXSTYLE, WS_EX_LAYERED, LWA_ALPHA
+    style = user32.GetWindowLongW(hwnd, exstyle)
+    # An unmapped child or one previously hidden by ShowWindow needs a real show, not just opacity.
+    if page.winfo_ismapped() and user32.GetWindowLongW(hwnd, -16) & 0x10000000:  # WS_VISIBLE
+        if not style & layered:
+            user32.SetWindowLongW(hwnd, exstyle, style | layered)
+        if user32.SetLayeredWindowAttributes(hwnd, 0, 255 if visible else 0, alpha):
+            return
+        # Some Windows hosts don't support layered child HWNDs.
+    if user32.GetWindowLongW(hwnd, exstyle) & layered:
+        user32.SetWindowLongW(hwnd, exstyle, style & ~layered)
+    user32.ShowWindow(hwnd, 8 if visible else 0)  # SW_SHOWNA / SW_HIDE
 
 
 def _hold_size(page) -> None:

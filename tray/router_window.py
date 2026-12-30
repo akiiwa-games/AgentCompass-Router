@@ -316,6 +316,7 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
         self.built = set()
         self.stale = set()
         self.prebuild_finished = False
+        self._prebuild_not_before = 0.0
         self.show(page if page in self.pages or page in SETTING_ALIASES else "scoring")
 
     def change_language(self, lang):
@@ -399,6 +400,8 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
                 except Exception as exc:
                     panel_widgets.log_error(exc)
                     self.status.set(_tr('界面更新失败：{0}').format(f'{exc}'))
+                if not self.prebuild_finished and not self.busy_jobs:
+                    self._prebuild_not_before = time.monotonic() + self.PREBUILD_DELAY_MS / 1000
         except queue.Empty:
             pass
         if self.hidden() and self.busy_jobs == 0 and getattr(self, "_offscreen_parking", False):
@@ -851,7 +854,7 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
             getattr(self, f"build_{key}")(page)
 
     def show(self, key):
-        """Raise one page over the others; a page is built unmapped on its first show, so it appears complete."""
+        """Raise one page over the others; only a first visit may have to build it."""
         key = SETTING_ALIASES.get(key, key)
         if key == self.current:
             return
@@ -881,6 +884,7 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
                 if time.monotonic() - getattr(self, "_models_loaded_at", 0.0) >= 5.0:
                     self.read_model_rows()
                     self.load_boost()
+        self._prebuild_not_before = time.monotonic() + self.PREBUILD_DELAY_MS / 1000
 
     PREBUILD_DELAY_MS = 120  # after the opening page has drawn and its first reads are in
     PREBUILD_GAP_MS = 35  # between pages, so clicks and redraws get through
@@ -892,7 +896,23 @@ class Panel(ScoringPage, QuotaPage, PolicyPage, ModelsTab, StrategyTab, SystemTa
 
     def schedule_prebuild(self, delay: int = PREBUILD_DELAY_MS):
         generation = self._generation
-        self.root.after(delay, lambda: self.prebuild_next() if generation == self._generation and not self.closing else None)
+
+        def ready():
+            if generation != self._generation or self.closing:
+                return
+            # A timer that came due during a switch runs *before* Tk's idle paint. Don't let
+            # the next page's layout and native window creation jump the visible page's fill.
+            if not self.hidden():
+                # Tk layout can itself outlast the grace period. The high word is what is
+                # still queued, not just what arrived since the previous GetQueueStatus.
+                paint = 0x0020  # QS_PAINT
+                pending = sys.platform == 'win32' and ctypes.windll.user32.GetQueueStatus(paint) & (paint << 16)
+                if pending or self.busy_jobs or time.monotonic() < self._prebuild_not_before:
+                    self.schedule_prebuild()
+                    return
+            self.prebuild_next()
+
+        self.root.after(delay, ready)
 
     def prebuild_next(self):
         """Build one page not opened yet under the current one, so its first visit is only a raise.
