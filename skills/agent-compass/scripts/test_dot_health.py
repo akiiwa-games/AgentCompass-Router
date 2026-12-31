@@ -208,6 +208,8 @@ class DotHealthTests(unittest.TestCase):
                 (1, 'task-a-dot', 'tenant-a', 'dot', 'queued', NOW - 1200, NOW + 3600, 0, 3, None, 'ka', NOW - 1200),
                 (2, 'task-a-otherq', 'tenant-a', 'other', 'completed', NOW - 10, NOW + 3600, 1, 3, None, 'ko', NOW - 10),
                 (3, 'task-b-dot', 'tenant-b', 'dot', 'running', NOW - 10, NOW + 3600, 1, 3, NOW + 600, 'kb', NOW - 10),
+                (4, 'task-b-dot-queued', 'tenant-b', 'dot', 'queued', NOW - 1200, NOW + 3600, 0, 3, None, 'kbq', NOW - 1200),
+                (5, 'task-a-otherq-queued', 'tenant-a', 'other', 'queued', NOW - 1200, NOW + 3600, 0, 3, None, 'koq', NOW - 1200),
             ],
         )
         # Audit events on unrelated queue or subscription.created must NOT mask tenant-a's stalled task.
@@ -239,3 +241,12 @@ class DotHealthTests(unittest.TestCase):
         act2 = dot_health.queue_activity(db, now=NOW)
         self.assertEqual(act2['last_dot_activity'], NOW - 30)
         self.assertIsNone(dot_health.wake_reason(act2, NOW))
+
+        # Without a queued task on tenant-a/dot, the foreign tenant-b/dot queued task must not leak into count or wake_reason.
+        conn = sqlite3.connect(db)
+        conn.execute('DELETE FROM tasks WHERE id=?', ('task-a-dot',))
+        conn.commit()
+        conn.close()
+        act3 = dot_health.queue_activity(db, now=NOW)
+        self.assertEqual(act3['queued_count'], 0)
+        self.assertIsNone(dot_health.wake_reason(act3, NOW))

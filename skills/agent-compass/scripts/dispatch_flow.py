@@ -1060,8 +1060,10 @@ def deliver_end_notices(now=None, path=None, host=None, *, timeout=10):
         if response.get('error') == 'parent_unavailable':
             registry.mark_end_notice_sent(dispatch_id, 'parent_unavailable', path=path)
         elif response.get('error') == 'notice_undelivered':
-            # the catch-up gave up itself, or read a receipt the watcher gave up
-            source = 'catchup_undelivered' if response.get('outcome') == 'undelivered' else 'watcher_undelivered'
+            # the catch-up gave up itself, or read a receipt that catch-up or watcher gave up
+            owner = response.get('delivery_owner')
+            source = ('catchup_undelivered' if response.get('outcome') == 'undelivered' or owner == 'catchup'
+                      else 'watcher_undelivered')
             registry.mark_end_notice_sent(dispatch_id, source, path=path, message_id=used)
         elif response.get('sent'):
             source = 'catchup_resent' if response.get('outcome') == 'resent' else 'catchup'
@@ -1069,9 +1071,15 @@ def deliver_end_notices(now=None, path=None, host=None, *, timeout=10):
             sent.append(dispatch_id)
         elif response.get('already') and response.get('evidence') == 'delivered':
             resolved = response.get('delivery_outcome')
-            source = ('catchup_native' if response.get('outcome') == 'native'
-                      else 'catchup_found' if response.get('outcome') == 'found'
-                      else 'watcher_' + resolved if resolved in ('found', 'resent', 'native') else 'watcher')
+            owner = 'catchup' if response.get('delivery_owner') == 'catchup' else 'watcher'
+            if response.get('outcome') == 'native':
+                source = 'catchup_native'
+            elif response.get('outcome') == 'found':
+                source = 'catchup_found'
+            elif resolved in ('found', 'resent', 'native'):
+                source = f'{owner}_{resolved}'
+            else:
+                source = owner
             registry.mark_end_notice_sent(dispatch_id, source, path=path, message_id=used)
         elif response.get('already') and response.get('evidence') == 'skipped':
             source = response.get('skipped')

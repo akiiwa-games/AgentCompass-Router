@@ -1151,9 +1151,9 @@ class SelectableScorerTests(unittest.TestCase):
         profile = scorer_client.parse_profile_answers(JEV_RESPONSE)
         self.assertEqual(profile, JEV_PROFILE)
         self.assertEqual(task_intake.validate_profile(profile), profile)
-        # Scores clamp into range; single-domain vs composite secondary_kind reconciles cleanly; gui_control implies needs_gui/visual
+        # Scores stay in range; single-domain vs composite secondary_kind reconciles cleanly; gui_control implies needs_gui/visual
         answers = {k: (dict(v) if isinstance(v, dict) else v) for k, v in JEV_RESPONSE['answers'].items()}
-        answers['primary_level']['score'] = 9
+        answers['primary_level']['score'] = 2.0
         answers['secondary_kind'] = {'choice': 'live_loop'}
         answers['secondary_level'] = {'score': 1.8}
         answers['needs_visual'] = {'type': 'noul', 'noul': 0.49}
@@ -1183,9 +1183,29 @@ class SelectableScorerTests(unittest.TestCase):
                        {'answers': {k: v for k, v in answers.items() if k != 'wants_fast'}},
                        {'answers': {k: v for k, v in answers.items() if k != 'access'}},
                        {'answers': {**answers, 'primary_level': {'score': float('nan')}}},
+                       {'answers': {**answers, 'primary_level': {'score': 9}}},
+                       {'answers': {**answers, 'primary_level': {'score': -1}}},
+                       {'answers': {**answers, 'primary_level': {'score': True}}},
+                       {'answers': {**answers, 'primary_level': {'score': '1.0'}}},
+                       {'answers': {**answers, 'secondary_level': {'score': 3.5}}},
+                       *[{'answers': {**answers, 'wants_fast': {'noul': bad_val}}}
+                         for bad_val in (True, False, 2.5, -1, float('nan'), float('inf'), '0.5')],
+                       *[{'answers': {**answers, 'local_only': {'noul': bad_val}}}
+                         for bad_val in (True, 2.5, -1, float('nan'))],
                        {'error': 'x'}):
             with self.assertRaises(ValueError):
                 scorer_client.parse_profile_answers(broken)
+        # Real scorer cascade rejects malformed legacy Jev values instead of yielding a profile.
+        for field_name, key, bad_val in (('wants_fast', 'noul', True), ('wants_fast', 'noul', 2.5),
+                                         ('wants_fast', 'noul', -1), ('wants_fast', 'noul', float('nan')),
+                                         ('primary_level', 'score', 9)):
+            bad_reply = {'model': JEV_RESPONSE['model'],
+                         'answers': {k: (dict(v) if isinstance(v, dict) else v) for k, v in JEV_RESPONSE['answers'].items()}}
+            bad_reply['answers'][field_name][key] = bad_val
+            prof, meta, calls = self.score({'scorer_type': 'jev', 'jev_api_key': SECRET, 'fallback_to_agy': False},
+                                           post=bad_reply)
+            self.assertIsNone(prof, (field_name, key, bad_val))
+            self.assertEqual((meta['source'], len(calls['post'])), ('scorer_unavailable', 1))
         for bad_prof in (
             {k: v for k, v in GUI_PROFILE.items() if k != 'wants_fast'},
             {k: v for k, v in GUI_PROFILE.items() if k != 'access'},
@@ -1354,12 +1374,36 @@ class SelectableScorerTests(unittest.TestCase):
         for bad in (
             mutate('predicate', 'probability', False),
             mutate('score', 'score', True),
+            mutate('score', 'score', 999),
+            mutate('score', 'score', -99),
             mutate('predicate', 'probability', '0.9'),
             mutate('predicate', 'probability', 2.5),
             mutate('score', 'probabilities', [{'value': 2, 'probability': 1.0}]),
+            mutate('score', 'probabilities', [{'value': 0, 'probability': True},
+                                              {'value': 1, 'probability': -3},
+                                              {'value': 2, 'probability': 999}]),
+            mutate('score', 'probabilities', [{'value': 0, 'probability': 0.5},
+                                              {'value': 1, 'probability': 0.2},
+                                              {'value': 2, 'probability': 0.2},
+                                              {'value': 2, 'probability': 0.1}]),
+            mutate('score', 'probabilities', [{'value': 0}, {'value': 1}, {'value': 2}]),
         ):
             with self.assertRaises(ValueError):
                 scorer_client.parse_openai_decisions_response(bad, names)
+        # Real scorer cascade rejects malformed openai_decision responses instead of yielding a profile.
+        config = {'scorer_type': 'openai_decision', 'openai_api_key': SECRET, 'fallback_to_agy': False}
+        for key, val in (('score', 999),
+                         ('score', -99),
+                         ('probabilities', [{'value': 0, 'probability': True},
+                                            {'value': 1, 'probability': -3},
+                                            {'value': 2, 'probability': 999}]),
+                         ('probabilities', [{'value': 0, 'probability': 0.5},
+                                            {'value': 1, 'probability': 0.2},
+                                            {'value': 2, 'probability': 0.2},
+                                            {'value': 2, 'probability': 0.1}])):
+            prof, meta, calls = self.score(config, post=mutate('score', key, val))
+            self.assertIsNone(prof, (key, val))
+            self.assertEqual((meta['source'], len(calls['post'])), ('scorer_unavailable', 1))
 
     def test_openai_decisions_isolated_explicit_dispatch(self):
         config = {'scorer_type': 'openai_decision', 'openai_api_key': SECRET, 'fallback_to_agy': False}
