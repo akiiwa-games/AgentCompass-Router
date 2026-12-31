@@ -7,9 +7,11 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -507,8 +509,138 @@ def submit_task_api(
     return status, None, raw
 
 
+AUTO_WAKE_CHECK_INTERVAL = 60.0
+
+
+def _tray_running() -> bool:
+    if os.name != "nt":
+        return False
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenMutexW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+    kernel.OpenMutexW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.OpenMutexW(0x00100000, False, "Local\\AgentCompassTray")
+    if handle:
+        kernel.CloseHandle(handle)
+        return True
+    return False
+
+
+def _dot2api_plugin_disabled() -> bool:
+    path = Path.home() / ".agent-compass" / "plugins.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    entry = (data.get("plugins") or {}).get("dot2api") if isinstance(data, dict) else None
+    return isinstance(entry, dict) and entry.get("enabled") is False
+
+
+def _auto_wake_command() -> list[str] | None:
+    if getattr(sys, "frozen", False):
+        tray_exe = Path(sys.executable).resolve().parents[1] / "AgentCompass.exe"
+        return [str(tray_exe), "--run-component", "dot_reconnect"] if tray_exe.is_file() else None
+    script = Path(__file__).resolve().parents[3] / "tray" / "dot_reconnect.py"
+    return [sys.executable, "-X", "utf8", str(script)] if script.is_file() else None
+
+
+def _url_port(url: str) -> int | None:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.port is not None:
+            return parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme == "https":
+        return 443
+    if parsed.scheme == "http":
+        return 80
+    return None
+
+
+def _is_local_dot2api_service(config: dict, home: Path, db: Path, dot_health) -> bool:
+    base_url = config.get("base_url")
+    if not dot_health.is_local_service(base_url):
+        return False
+    port = _url_port(str(base_url))
+    if port is None:
+        return False
+    allowed_ports: set[int] = set()
+    client_path = home / ".dot2api" / "client.json"
+    try:
+        client = json.loads(client_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        client = {}
+    client_base = client.get("base_url") if isinstance(client, dict) else None
+    if isinstance(client_base, str) and dot_health.is_local_service(client_base):
+        client_port = _url_port(client_base)
+        if client_port is not None:
+            allowed_ports.add(client_port)
+    try:
+        repo_root = str(Path(__file__).resolve().parents[3])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from agentcompass import ports as ac_ports
+
+        allowed_ports.add(ac_ports.get("dot2api", home=home))
+    except Exception:
+        allowed_ports.add(8788)
+    if port not in allowed_ports:
+        return False
+    api_key = config.get("api_key")
+    if isinstance(api_key, str) and api_key.strip() and db.is_file():
+        try:
+            row = dot_health.token_row(db, api_key.strip())
+        except Exception:
+            return False
+        if row is None or row[1]:
+            return False
+    return True
+
+
+def _maybe_trigger_local_auto_wake(config: dict, now: float | None = None) -> subprocess.Popen | None:
+    compass_scripts = str(Path(__file__).resolve().parents[2] / "agent-compass" / "scripts")
+    if compass_scripts not in sys.path:
+        sys.path.insert(0, compass_scripts)
+    try:
+        import dot_health
+    except ImportError:
+        return None
+    home = Path.home()
+    db = home / ".dot2api/data/dot2api.sqlite3"
+    if not _is_local_dot2api_service(config, home, db, dot_health):
+        return None
+    if _tray_running() or _dot2api_plugin_disabled():
+        return None
+    check_now = time.time() if now is None else now
+    activity = dot_health.queue_activity(db, now=check_now, home=home)
+    reason = dot_health.wake_reason(activity, check_now)
+    if not reason:
+        return None
+    cmd = _auto_wake_command()
+    if not cmd:
+        return None
+    popen_kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    else:
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    print(f"auto_wake triggered ({reason})", file=sys.stderr)
+    return proc
+
+
 def wait_task(config: dict, task_id: str, deadline: float) -> tuple[int, str]:
     limited = 0
+    last_wake_check = 0.0
+    wake_proc: subprocess.Popen | None = None
     while True:
         try:
             task = task_view(config, task_id)
@@ -535,6 +667,15 @@ def wait_task(config: dict, task_id: str, deadline: float) -> tuple[int, str]:
             print(f"task_id={task_id}", file=sys.stderr)
             print(f"OPEN {describe(task)}", file=sys.stderr)
             return EXIT_PENDING, "Dot has not finished; read this task id later (run --task-id, or status --task-id)."
+        if status == "queued" and (last_wake_check == 0.0 or time.monotonic() - last_wake_check >= AUTO_WAKE_CHECK_INTERVAL):
+            if wake_proc is not None and wake_proc.poll() is not None:
+                wake_proc = None
+            if wake_proc is None:
+                last_wake_check = time.monotonic()
+                try:
+                    wake_proc = _maybe_trigger_local_auto_wake(config)
+                except Exception:
+                    pass
         time.sleep(2)
 
 

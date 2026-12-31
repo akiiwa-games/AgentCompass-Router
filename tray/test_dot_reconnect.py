@@ -646,6 +646,193 @@ class ReconnectTests(unittest.TestCase):
         self.assertNotIn("已自动更新", note or "")
 
 
+class AutoWakeTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.state_path = self.root / "dot-plugin.json"
+        self.log_dir = self.root / "dot2api"
+        (self.log_dir / "data").mkdir(parents=True)
+        self.db_path = self.log_dir / "data" / "dot2api.sqlite3"
+        dr.clear_probe_cooldown()
+        self.addCleanup(dr.clear_probe_cooldown)
+        patches = [
+            mock.patch.object(dr, "STATE", self.state_path),
+            mock.patch.object(dr, "published", return_value=(BASE, MCP)),
+            mock.patch.object(dr.dot_browser, "running", return_value=True),
+            mock.patch.object(dr.dot_browser, "profile_initialized", return_value=True),
+            mock.patch.object(dr.dot_browser, "login_window_open", return_value=False),
+            mock.patch.object(dr.dot_browser, "ensure_running", return_value=("http://127.0.0.1:17852", None)),
+            mock.patch.object(dr.dot_browser, "close", return_value=True),
+            mock.patch.object(dr.services, "LOG_DIR", self.log_dir),
+            mock.patch.object(dr.services, "dot_ready", return_value=True),
+            mock.patch.object(dr.services, "tunnel_pids", return_value=[5]),
+            mock.patch.object(dr.services, "http_ok", return_value=True),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.calls = []
+
+    def _base_state(self, **extra):
+        return {
+            "host": dr.HOST,
+            "url": BASE,
+            "mcp_fp": dr.dot_health.mcp_fingerprint(MCP),
+            "name": dr.BASE_NAME + " cur",
+            "at": NOW - 600,
+            "old_names": [],
+            "wake_pending": False,
+            **extra,
+        }
+
+    def _seed_db(self, *, queued_at=None, sub_exp=NOW + 7200, dot_act=None):
+        import sqlite3
+        conn = sqlite3.connect(self.db_path)
+        conn.execute('DROP TABLE IF EXISTS tasks')
+        conn.execute('DROP TABLE IF EXISTS subscriptions')
+        conn.execute('DROP TABLE IF EXISTS audit')
+        conn.execute(
+            'CREATE TABLE tasks (queue TEXT, status TEXT, available_at REAL, expires REAL, '
+            'attempts INTEGER, max_attempts INTEGER, lease_until REAL, idempotency_key TEXT, created REAL)'
+        )
+        conn.execute('CREATE TABLE subscriptions (queue TEXT, name TEXT, active INTEGER, expires REAL)')
+        conn.execute('CREATE TABLE audit (principal TEXT, timestamp REAL)')
+        if sub_exp is not None:
+            conn.execute('INSERT INTO subscriptions VALUES (?,?,?,?)', ('dot', 'task.available', 1, sub_exp))
+        if queued_at is not None:
+            conn.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)',
+                         ('dot', 'queued', queued_at, NOW + 7200, 0, 3, None, 'k1', queued_at))
+        if dot_act is not None:
+            conn.execute('INSERT INTO audit VALUES (?,?)', ('dot', dot_act))
+        conn.commit()
+        conn.close()
+
+    def _node(self, results):
+        def run(endpoint, *arguments):
+            if arguments[0] == "probe":
+                return {"ok": True, "chatgpt": True, "signedIn": True}
+            self.calls.append(arguments)
+            return results[arguments[0]]
+        return mock.patch.object(dr, "run_node", side_effect=run)
+
+    def test_stalled_queue_wakes_only_preserves_extras_and_respects_grace_cooldown_and_max_tries(self):
+        self._seed_db(queued_at=NOW - 400)
+        dr.save_state(self._base_state(at=NOW - 60, transfer_repo="owner/repo"))
+        # Within RECONNECT_WAKE_GRACE_SECONDS -> blocked
+        with self._node({"wake": {"ok": True}}):
+            res = dr.reconnect_detailed(NOW, manual=False)
+        self.assertEqual(res["reason"], "auto_wake_backoff")
+        self.assertEqual(self.calls, [])
+
+        # Past grace period -> wake only (no register/remove), preserve transfer_repo
+        dr.save_state(self._base_state(transfer_repo="owner/repo"))
+        with self._node({"wake": {"ok": True}}):
+            res = dr.reconnect_detailed(NOW, manual=False)
+        self.assertEqual(res["status"], "woken")
+        self.assertEqual(res["wake_reason"], "queue_stalled")
+        self.assertEqual([c[0] for c in self.calls], ["wake"])
+        saved = dr.load_state()
+        self.assertEqual(saved["transfer_repo"], "owner/repo")
+        self.assertEqual(saved["auto_wake_tries"], 1)
+        self.assertEqual(saved["auto_wake_reason"], "queue_stalled")
+
+        # Cooldown after unrecovered first try
+        self.assertFalse(dr.auto_wake_due(saved, "queue_stalled", {"last_dot_activity": 0.0}, NOW + dr.AUTO_WAKE_COOLDOWN_SECONDS - 1))
+        self.assertTrue(dr.auto_wake_due(saved, "queue_stalled", {"last_dot_activity": 0.0}, NOW + dr.AUTO_WAKE_COOLDOWN_SECONDS))
+        # Recovered activity uses shorter AUTO_WAKE_MIN_GAP_SECONDS
+        self.assertFalse(dr.auto_wake_due(saved, "queue_stalled", {"last_dot_activity": NOW + 1}, NOW + dr.AUTO_WAKE_MIN_GAP_SECONDS - 1))
+        self.assertTrue(dr.auto_wake_due(saved, "queue_stalled", {"last_dot_activity": NOW + 1}, NOW + dr.AUTO_WAKE_MIN_GAP_SECONDS))
+        # After MAX_TRIES unrecovered -> SLOW_RETRY_SECONDS
+        exhausted = {**saved, "auto_wake_tries": dr.AUTO_WAKE_MAX_TRIES}
+        self.assertFalse(dr.auto_wake_due(exhausted, "queue_stalled", {"last_dot_activity": 0.0}, NOW + dr.RETRY_SECONDS))
+        self.assertTrue(dr.auto_wake_due(exhausted, "queue_stalled", {"last_dot_activity": 0.0}, NOW + dr.SLOW_RETRY_SECONDS))
+
+        # Recovery clears auto_wake_tries and error
+        self._seed_db(queued_at=None, sub_exp=NOW + 7200)
+        res = dr.reconnect_detailed(NOW + 10, manual=False)
+        self.assertEqual(res["status"], "up_to_date")
+        self.assertEqual(dr.load_state()["auto_wake_tries"], 0)
+        self.assertIsNone(dr.load_state()["auto_wake_error"])
+
+    def test_cleanup_backoff_does_not_block_urgent_stalled_auto_wake(self):
+        self._seed_db(queued_at=NOW - 400)
+        dr.save_state(self._base_state(old_names=[dr.BASE_NAME + " stale"], failed_at=NOW, tries=1))
+        with self._node({"wake": {"ok": True}}):
+            res = dr.reconnect_detailed(NOW, manual=False)
+        self.assertEqual(res["status"], "woken")
+        self.assertEqual([c[0] for c in self.calls], ["wake"])
+
+    def test_manual_wake_bypasses_backoff_and_healthy_or_missing_db_stays_up_to_date(self):
+        dr.save_state(self._base_state(auto_wake_at=NOW - 10, auto_wake_tries=2))
+        # Missing DB -> up_to_date
+        self.assertEqual(dr.reconnect_detailed(NOW, manual=True)["status"], "up_to_date")
+        # Stalled DB -> manual bypasses backoff
+        self._seed_db(queued_at=NOW - 400)
+        with self._node({"wake": {"ok": True}}):
+            res = dr.reconnect_detailed(NOW, manual=True)
+        self.assertEqual(res["status"], "woken")
+        self.assertEqual([c[0] for c in self.calls], ["wake"])
+
+    def test_auto_wake_paused_sets_dot_paused_uses_short_retry_and_clears_on_activity(self):
+        self._seed_db(queued_at=NOW - 400)
+        dr.save_state(self._base_state())
+        with self._node({"wake": {"ok": False, "step": "paused", "error": "paused"}}):
+            res = dr.reconnect_detailed(NOW, manual=False)
+        self.assertEqual(res["status"], "failed")
+        saved = dr.load_state()
+        self.assertEqual(saved["auto_wake_error"], "paused: paused")
+        (self.root / ".dot2api").mkdir(exist_ok=True)
+        (self.root / ".dot2api/connect.json").write_text(json.dumps({"public_base_url": BASE, "mcp_url": MCP}))
+        self.assertEqual(dr.dot_health.plugin_fault(self.root, self.state_path.parent), dr.dot_health.DOT_PAUSED)
+        # Paused retries on RETRY_SECONDS even at MAX_TRIES
+        exhausted = {**saved, "auto_wake_tries": dr.AUTO_WAKE_MAX_TRIES}
+        self.assertFalse(dr.auto_wake_due(exhausted, "queue_stalled", {"last_dot_activity": 0.0}, NOW + dr.RETRY_SECONDS - 1))
+        self.assertTrue(dr.auto_wake_due(exhausted, "queue_stalled", {"last_dot_activity": 0.0}, NOW + dr.RETRY_SECONDS))
+        # Activity newer than auto_wake_at clears stale paused state
+        self._seed_db(queued_at=None, sub_exp=NOW + 7200, dot_act=NOW + 50)
+        res = dr.reconnect_detailed(NOW + 60, manual=False)
+        self.assertEqual(res["status"], "up_to_date")
+        self.assertIsNone(dr.load_state()["auto_wake_error"])
+        self.assertEqual(dr.load_state()["auto_wake_tries"], 0)
+
+    def test_save_state_failure_blocks_duplicate_wake_and_never_reports_woken(self):
+        # Pre-send save failure: no wake sent, never reports woken, repeat 1s later also sends nothing.
+        self._seed_db(queued_at=NOW - 400)
+        dr.save_state(self._base_state(auto_wake_error="paused: paused"))
+        with mock.patch.object(dr, "save_state", side_effect=OSError("disk full")), \
+                self._node({"wake": {"ok": True}}):
+            first = dr.reconnect_detailed(NOW, manual=False)
+            second = dr.reconnect_detailed(NOW + 1, manual=False)
+        self.assertEqual(first["status"], "failed")
+        self.assertEqual(second["status"], "failed")
+        self.assertEqual(self.calls, [])
+        # Existing paused error was not silently wiped.
+        self.assertEqual(dr.load_state()["auto_wake_error"], "paused: paused")
+
+        # Post-send save failure: does not report woken, and pre-send timestamp enforces cooldown 1s later.
+        real_save = dr.save_state
+        save_calls = [0]
+
+        def fail_second_save(state):
+            save_calls[0] += 1
+            if save_calls[0] == 2:
+                raise OSError("disk full")
+            return real_save(state)
+
+        with mock.patch.object(dr, "save_state", side_effect=fail_second_save), \
+                self._node({"wake": {"ok": True}}):
+            sent = dr.reconnect_detailed(NOW, manual=False)
+            again = dr.reconnect_detailed(NOW + 1, manual=False)
+        self.assertEqual(sent["status"], "failed")
+        self.assertEqual(again["status"], "blocked")
+        self.assertEqual(again["reason"], "auto_wake_backoff")
+        self.assertEqual([c[0] for c in self.calls], ["wake"])
+        self.assertEqual(dr.load_state()["auto_wake_at"], NOW)
+        self.assertEqual(dr.load_state()["auto_wake_error"], "paused: paused")
+
+
 class CrossProcessDotTests(unittest.TestCase):
     """Real two-subprocess tests for tray (app.pyw) <-> panel (router_window.py) coordination."""
 
