@@ -797,6 +797,41 @@ class AutoWakeTests(unittest.TestCase):
         self.assertIsNone(dr.load_state()["auto_wake_error"])
         self.assertEqual(dr.load_state()["auto_wake_tries"], 0)
 
+    def test_save_state_failure_blocks_duplicate_wake_and_never_reports_woken(self):
+        # Pre-send save failure: no wake sent, never reports woken, repeat 1s later also sends nothing.
+        self._seed_db(queued_at=NOW - 400)
+        dr.save_state(self._base_state(auto_wake_error="paused: paused"))
+        with mock.patch.object(dr, "save_state", side_effect=OSError("disk full")), \
+                self._node({"wake": {"ok": True}}):
+            first = dr.reconnect_detailed(NOW, manual=False)
+            second = dr.reconnect_detailed(NOW + 1, manual=False)
+        self.assertEqual(first["status"], "failed")
+        self.assertEqual(second["status"], "failed")
+        self.assertEqual(self.calls, [])
+        # Existing paused error was not silently wiped.
+        self.assertEqual(dr.load_state()["auto_wake_error"], "paused: paused")
+
+        # Post-send save failure: does not report woken, and pre-send timestamp enforces cooldown 1s later.
+        real_save = dr.save_state
+        save_calls = [0]
+
+        def fail_second_save(state):
+            save_calls[0] += 1
+            if save_calls[0] == 2:
+                raise OSError("disk full")
+            return real_save(state)
+
+        with mock.patch.object(dr, "save_state", side_effect=fail_second_save), \
+                self._node({"wake": {"ok": True}}):
+            sent = dr.reconnect_detailed(NOW, manual=False)
+            again = dr.reconnect_detailed(NOW + 1, manual=False)
+        self.assertEqual(sent["status"], "failed")
+        self.assertEqual(again["status"], "blocked")
+        self.assertEqual(again["reason"], "auto_wake_backoff")
+        self.assertEqual([c[0] for c in self.calls], ["wake"])
+        self.assertEqual(dr.load_state()["auto_wake_at"], NOW)
+        self.assertEqual(dr.load_state()["auto_wake_error"], "paused: paused")
+
 
 class CrossProcessDotTests(unittest.TestCase):
     """Real two-subprocess tests for tray (app.pyw) <-> panel (router_window.py) coordination."""

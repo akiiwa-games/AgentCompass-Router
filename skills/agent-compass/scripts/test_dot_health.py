@@ -163,3 +163,79 @@ class DotHealthTests(unittest.TestCase):
             'auto_wake_error': 'paused: paused',
         }))
         self.assertEqual(dot_health.plugin_fault(self.home, self.state), dot_health.DOT_PAUSED)
+
+    def test_scope_isolates_tenant_principal_and_queue_for_subscriptions_and_audit(self):
+        db = self.home / '.dot2api/data/dot2api.sqlite3'
+        dot_token = 'dot-tenant-a-tok'
+        (self.home / '.dot2api/connect.json').write_text(json.dumps({'dot_token': dot_token}))
+        conn = sqlite3.connect(db)
+        conn.execute('CREATE TABLE principals (id TEXT PRIMARY KEY, tenant TEXT, queues TEXT, scopes TEXT, disabled INTEGER)')
+        conn.execute('CREATE TABLE tokens (hash TEXT PRIMARY KEY, principal TEXT, expires REAL, revoked INTEGER)')
+        conn.execute(
+            'CREATE TABLE tasks (seq INTEGER PRIMARY KEY, id TEXT, tenant TEXT, queue TEXT, status TEXT, '
+            'available_at REAL, expires REAL, attempts INTEGER, max_attempts INTEGER, lease_until REAL, '
+            'idempotency_key TEXT, created REAL)'
+        )
+        conn.execute(
+            'CREATE TABLE subscriptions (id TEXT PRIMARY KEY, principal TEXT, tenant TEXT, queue TEXT, '
+            'name TEXT, expires REAL, active INTEGER, verified_until REAL)'
+        )
+        conn.execute(
+            'CREATE TABLE audit (seq INTEGER PRIMARY KEY, tenant TEXT, principal TEXT, action TEXT, '
+            'resource TEXT, timestamp REAL)'
+        )
+        conn.executemany(
+            'INSERT INTO principals VALUES (?,?,?,?,?)',
+            [('dot-a', 'tenant-a', '["dot"]', '[]', 0), ('dot-b', 'tenant-b', '["dot"]', '[]', 0)],
+        )
+        conn.execute(
+            'INSERT INTO tokens VALUES (?,?,?,?)',
+            (hashlib.sha256(dot_token.encode()).hexdigest(), 'dot-a', NOW + 86400, 0),
+        )
+        # Tenant B has an active subscription on the same queue name; Tenant A's is expired.
+        conn.executemany(
+            'INSERT INTO subscriptions VALUES (?,?,?,?,?,?,?,?)',
+            [
+                ('sub-a', 'dot-a', 'tenant-a', 'dot', 'task.available', NOW - 60, 1, None),
+                ('sub-b', 'dot-b', 'tenant-b', 'dot', 'task.available', NOW + 3600, 1, None),
+                ('sub-same-p-other-t', 'dot-a', 'tenant-b', 'dot', 'task.available', NOW + 5400, 1, None),
+                ('sub-other-p', 'other', 'tenant-a', 'dot', 'task.available', NOW + 7200, 1, None),
+            ],
+        )
+        conn.executemany(
+            'INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            [
+                (1, 'task-a-dot', 'tenant-a', 'dot', 'queued', NOW - 1200, NOW + 3600, 0, 3, None, 'ka', NOW - 1200),
+                (2, 'task-a-otherq', 'tenant-a', 'other', 'completed', NOW - 10, NOW + 3600, 1, 3, None, 'ko', NOW - 10),
+                (3, 'task-b-dot', 'tenant-b', 'dot', 'running', NOW - 10, NOW + 3600, 1, 3, NOW + 600, 'kb', NOW - 10),
+            ],
+        )
+        # Audit events on unrelated queue or subscription.created must NOT mask tenant-a's stalled task.
+        conn.executemany(
+            'INSERT INTO audit VALUES (?,?,?,?,?,?)',
+            [
+                (1, 'tenant-a', 'dot-a', 'complete_task', 'task-a-otherq', NOW - 10),
+                (2, 'tenant-a', 'dot-a', 'subscription.created', 'sub-a', NOW - 5),
+                (3, 'tenant-b', 'dot-b', 'task.claimed', 'task-b-dot', NOW - 5),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        self.assertEqual(dot_health.subscription_expires(self.home), NOW - 60)
+        act = dot_health.queue_activity(db, now=NOW)
+        self.assertEqual((act['tenant'], act['principal']), ('tenant-a', 'dot-a'))
+        self.assertEqual((act['queued_count'], act['running_count']), (1, 0))
+        self.assertEqual(act['last_dot_activity'], 0.0)
+        self.assertEqual(act['last_subscription_activity'], NOW - 5)
+        self.assertEqual(dot_health.wake_reason(act, NOW), 'queue_stalled')
+
+        # Real task progress on tenant-a/dot resets last_dot_activity and clears queue_stalled.
+        conn = sqlite3.connect(db)
+        conn.execute('INSERT INTO audit VALUES (?,?,?,?,?,?)', (4, 'tenant-a', 'dot-a', 'task.claimed', 'task-a-dot', NOW - 30))
+        conn.execute('UPDATE subscriptions SET expires=? WHERE id=?', (NOW + 3600, 'sub-a'))
+        conn.commit()
+        conn.close()
+        act2 = dot_health.queue_activity(db, now=NOW)
+        self.assertEqual(act2['last_dot_activity'], NOW - 30)
+        self.assertIsNone(dot_health.wake_reason(act2, NOW))

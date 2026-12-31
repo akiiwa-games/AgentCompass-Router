@@ -175,17 +175,46 @@ def auto_wake_message(name: str, reason: str) -> str:
     )
 
 
+def auto_wake_eligible(now: float | None = None) -> bool:
+    """True when background auto-wake has every precondition needed to run (not blocked on setup, login, cooldown, or pause)."""
+    now = time.time() if now is None else now
+    if published() is None:
+        return False
+    state, readable = _read_state_strict()
+    if not readable or state is None:
+        return False
+    if (str(state.get("auto_wake_error") or "").startswith("paused:")
+            or (state.get("wake_pending") and str(state.get("last_error") or "").startswith("paused:"))):
+        return False
+    if _active_probe_cooldown(now) is not None:
+        return False
+    if not dot_browser.profile_initialized() and not dot_browser.running():
+        return False
+    return True
+
+
+def _activity_after_wake(activity: dict | None) -> float:
+    if activity is None:
+        return 0.0
+    return max(
+        float(activity.get("last_dot_activity") or 0.0),
+        float(activity.get("last_subscription_activity") or 0.0),
+    )
+
+
 def _auto_wake_recovered(state: dict, reason: str, activity: dict | None) -> bool:
     last_at = float(state.get("auto_wake_at") or 0.0)
     if last_at <= 0 or activity is None:
         return False
     dot_act = float(activity.get("last_dot_activity") or 0.0)
-    if reason in ("queue_stalled", "paused_retry"):
+    if reason == "queue_stalled":
         return dot_act > last_at
+    if reason == "paused_retry":
+        return _activity_after_wake(activity) > last_at
     if reason in ("subscription_expired", "renewal_stuck"):
         sub_exp = float(activity.get("subscription_expires") or 0.0)
         prev_sub = float(state.get("auto_wake_sub_expires") or 0.0)
-        return sub_exp > max(prev_sub, last_at) or dot_act > last_at
+        return sub_exp > max(prev_sub, last_at) or _activity_after_wake(activity) > last_at
     return False
 
 
@@ -305,16 +334,15 @@ def _reconnect_locked(now: float, *, manual: bool) -> dict:
         db = services.LOG_DIR / "data" / "dot2api.sqlite3"
         activity = dot_health.queue_activity(db, now=now)
         if (str(state.get("auto_wake_error") or "").startswith("paused:")
-                and activity is not None
-                and float(activity.get("last_dot_activity") or 0.0) > float(state.get("auto_wake_at") or 0.0)):
+                and _activity_after_wake(activity) > float(state.get("auto_wake_at") or 0.0)):
             cleared = {
                 **{k: v for k, v in state.items() if k in _RECONNECT_KEYS},
                 "auto_wake_error": None,
                 "auto_wake_tries": 0,
                 "auto_wake_reason": None,
             }
-            _save_reconnect_state(cleared)
-            state = {**state, "auto_wake_error": None, "auto_wake_tries": 0, "auto_wake_reason": None}
+            if _save_reconnect_state(cleared):
+                state = {**state, "auto_wake_error": None, "auto_wake_tries": 0, "auto_wake_reason": None}
         wake_need = dot_health.wake_reason(activity, now)
         if wake_need is None and str(state.get("auto_wake_error") or "").startswith("paused:"):
             wake_need = "paused_retry"
@@ -405,25 +433,41 @@ def _reconnect_locked(now: float, *, manual: bool) -> dict:
         clear_probe_cooldown()
         if auto_wake_ready:
             assert wake_need is not None
-            with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
-                message_file = Path(directory) / "message.txt"
-                message_file.write_text(auto_wake_message(state["name"], wake_need), encoding="utf-8")
-                woke = run_node(endpoint, "wake", str(message_file))
             reconnect_prev = {k: v for k, v in state.items() if k in _RECONNECT_KEYS}
             dot_act = float((activity or {}).get("last_dot_activity") or 0.0)
             sub_exp = float((activity or {}).get("subscription_expires") or 0.0)
             recovered = _auto_wake_recovered(state, wake_need, activity)
+            fail_tries = 1 if recovered else int(state.get("auto_wake_tries") or 0) + 1
+            ok_tries = 1 if (recovered or wake_need == "paused_retry") else int(state.get("auto_wake_tries") or 0) + 1
+            reserved = {
+                **reconnect_prev,
+                "auto_wake_at": now,
+                "auto_wake_reason": wake_need,
+                "auto_wake_tries": fail_tries,
+                "auto_wake_dot_activity": dot_act,
+                "auto_wake_sub_expires": sub_exp,
+            }
+            if not _save_reconnect_state(reserved):
+                return {
+                    "status": "failed",
+                    "wake_reason": wake_need,
+                    "message": _tr("Dot 自动唤醒状态保存失败，已取消发送"),
+                }
+            with tempfile.TemporaryDirectory(prefix="agentcompass-dot-", ignore_cleanup_errors=True) as directory:
+                message_file = Path(directory) / "message.txt"
+                message_file.write_text(auto_wake_message(state["name"], wake_need), encoding="utf-8")
+                woke = run_node(endpoint, "wake", str(message_file))
             if woke.get("ok"):
-                tries = 1 if (recovered or wake_need == "paused_retry") else int(state.get("auto_wake_tries") or 0) + 1
-                _save_reconnect_state({
-                    **reconnect_prev,
-                    "auto_wake_at": now,
-                    "auto_wake_reason": wake_need,
-                    "auto_wake_tries": tries,
-                    "auto_wake_dot_activity": dot_act,
-                    "auto_wake_sub_expires": sub_exp,
+                if not _save_reconnect_state({
+                    **reserved,
+                    "auto_wake_tries": ok_tries,
                     "auto_wake_error": None,
-                })
+                }):
+                    return {
+                        "status": "failed",
+                        "wake_reason": wake_need,
+                        "message": _tr("Dot 自动唤醒已发送，但状态保存失败（已记录冷却）"),
+                    }
                 reason_msgs = {
                     "queue_stalled": _tr("Dot 队列停滞，已自动发送唤醒消息"),
                     "subscription_expired": _tr("Dot 订阅已失效，已自动发送续订唤醒消息"),
@@ -431,23 +475,23 @@ def _reconnect_locked(now: float, *, manual: bool) -> dict:
                     "paused_retry": _tr("已重新检查并唤醒暂停中的 Dot"),
                 }
                 msg = reason_msgs.get(wake_need, _tr("已自动唤醒 Dot"))
-                return {"status": "woken", "wake_reason": wake_need, "message": msg if (manual or tries == 1) else None}
+                return {"status": "woken", "wake_reason": wake_need, "message": msg if (manual or ok_tries == 1) else None}
             paused = woke.get("step") == "paused"
-            tries = 1 if recovered else int(state.get("auto_wake_tries") or 0) + 1
-            _save_reconnect_state({
-                **reconnect_prev,
-                "auto_wake_at": now,
-                "auto_wake_reason": wake_need,
-                "auto_wake_tries": tries,
-                "auto_wake_dot_activity": dot_act,
-                "auto_wake_sub_expires": sub_exp,
+            if not _save_reconnect_state({
+                **reserved,
+                "auto_wake_tries": fail_tries,
                 "auto_wake_error": ("paused: " if paused else "wake: ") + str(woke.get("step")),
-            })
+            }):
+                return {
+                    "status": "failed",
+                    "wake_reason": wake_need,
+                    "message": _tr("Dot 自动唤醒失败且状态保存失败（已记录冷却）"),
+                }
             if paused:
                 msg = _tr("Dot 在 ChatGPT 中已暂停：请在 Dot 页面点“继续运行 你的 dot”，之后自动重试唤醒")
             else:
                 msg = _tr("Dot 自动唤醒发送失败（{0}），稍后重试").format(str(woke.get("step")))
-            return {"status": "failed", "wake_reason": wake_need, "message": msg if (manual or tries == 1) else None}
+            return {"status": "failed", "wake_reason": wake_need, "message": msg if (manual or fail_tries == 1) else None}
         if cleanup_ready:
             cleaned = run_node(endpoint, "remove", *pending_old)
             reconnect_prev = {k: v for k, v in state.items() if k in _RECONNECT_KEYS}

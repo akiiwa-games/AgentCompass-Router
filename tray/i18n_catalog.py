@@ -980,4 +980,7 @@ EN = {
     '已自动唤醒 Dot': 'Woke Dot automatically',
     'Dot 在 ChatGPT 中已暂停：请在 Dot 页面点“继续运行 你的 dot”，之后自动重试唤醒': 'Dot is paused in ChatGPT: press “继续运行 你的 dot” on the Dot page; auto-wake will retry afterwards',
     'Dot 自动唤醒发送失败（{0}），稍后重试': 'Dot auto-wake message failed ({0}); will retry later',
+    'Dot 自动唤醒状态保存失败，已取消发送': 'Failed to save Dot auto-wake state; wake canceled',
+    'Dot 自动唤醒已发送，但状态保存失败（已记录冷却）': 'Dot auto-wake sent, but saving state failed (cooldown recorded)',
+    'Dot 自动唤醒失败且状态保存失败（已记录冷却）': 'Dot auto-wake failed and saving state failed (cooldown recorded)',
 }

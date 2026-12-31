@@ -924,8 +924,8 @@ def _subscription_expires() -> float | None:
 
 
 def _dot_auto_wake_managed() -> bool:
-    import dot_browser
-    return (STATE_DIR / "dot-plugin.json").is_file() or dot_browser.profile_initialized()
+    import dot_reconnect
+    return dot_reconnect.auto_wake_eligible()
 
 
 def _renew_status(expires: float) -> str | None:

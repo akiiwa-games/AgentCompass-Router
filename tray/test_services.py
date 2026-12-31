@@ -133,6 +133,60 @@ class RenewalTests(unittest.TestCase):
                 self.assertIn("续订", services.maintain_subscription() or "")
                 submit.assert_called_once()
 
+    def test_expired_subscription_reminds_once_when_auto_wake_ineligible_and_resets_after_renewal(self):
+        import time
+        import dot_browser
+        import dot_reconnect as dr
+
+        now = time.time()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log_dir = root / "dot2api"
+            log_dir.mkdir()
+            state_dir = root / "state"
+            state_dir.mkdir()
+            state_path = state_dir / "dot-plugin.json"
+            renew_state = state_dir / "renewal.json"
+            dr.clear_probe_cooldown()
+            self.addCleanup(dr.clear_probe_cooldown)
+
+            with mock.patch.object(services, "LOG_DIR", log_dir), \
+                    mock.patch.object(services, "STATE_DIR", state_dir), \
+                    mock.patch.object(services, "RENEW_STATE", renew_state), \
+                    mock.patch.object(services, "_subscription_expires", return_value=now - 10), \
+                    mock.patch.object(services, "_renew_status", return_value=None), \
+                    mock.patch.object(dr, "STATE", state_path), \
+                    mock.patch.object(dot_browser, "running", return_value=False), \
+                    mock.patch.object(dot_browser, "profile_initialized", return_value=False):
+                # Missing connect.json and uninitialized browser -> reminder sent once, deduplicated
+                self.assertFalse(dr.auto_wake_eligible(now))
+                self.assertIn("ChatGPT", services.maintain_subscription() or "")
+                self.assertIsNone(services.maintain_subscription())
+
+                # Reset after subscription renewed beyond RENEW_WINDOW
+                with mock.patch.object(services, "_subscription_expires", return_value=now + services.RENEW_WINDOW + 60):
+                    self.assertIsNone(services.maintain_subscription())
+                self.assertEqual(json.loads(renew_state.read_text(encoding="utf-8")), {})
+
+                # Configured connect.json + initialized profile, but paused -> ineligible -> reminds once
+                (log_dir / "connect.json").write_text(
+                    json.dumps({"public_base_url": "https://t.example", "mcp_url": "https://t.example/mcp/tok"}),
+                    encoding="utf-8",
+                )
+                state_path.write_text(json.dumps({"auto_wake_error": "paused: paused"}), encoding="utf-8")
+                with mock.patch.object(dot_browser, "profile_initialized", return_value=True):
+                    self.assertFalse(dr.auto_wake_eligible(now))
+                    self.assertIn("ChatGPT", services.maintain_subscription() or "")
+                    self.assertIsNone(services.maintain_subscription())
+
+                    # Probe cooldown also marks auto-wake ineligible
+                    state_path.write_text(json.dumps({"auto_wake_error": None}), encoding="utf-8")
+                    self.assertTrue(dr.auto_wake_eligible(now))
+                    dr._set_probe_cooldown("not_signed_in", now)
+                    self.assertFalse(dr.auto_wake_eligible(now))
+                    dr.clear_probe_cooldown()
+                    self.assertTrue(dr.auto_wake_eligible(now))
+
 
 def process(pid, name, command, parent=None):
     return SimpleNamespace(pid=pid, info={"name": name, "cmdline": command}, parent=lambda: parent, name=lambda: name,
