@@ -788,7 +788,8 @@ async function deliverNotice(client, record, persist, now = Date.now()) {
 
 // Record how a terminal notice's send ended. `delivered` for a send, a find, a native dedup or a resend; `undelivered`
 // keeps the pending text off the receipt's next sends (nothing more is sent) and the next catch-up records it on the row.
-function settleTerminal(record, result) {
+function settleTerminal(record, result, owner = 'watcher') {
+  record.delivery_owner = owner;
   record.delivery_message_id = result.messageId;
   if (result.outcome !== 'sent') record.delivery_outcome = result.outcome;
   if (result.nativeCallId) record.native_call_id = result.nativeCallId;
@@ -805,10 +806,11 @@ function settleTerminal(record, result) {
 // watcher resolved an unknown outcome, how (`delivery_outcome`); `undelivered` is reported as such.
 function alreadyNotice(record, delivered) {
   const id = record.delivery_message_id ? {message_id: record.delivery_message_id} : {};
-  if (record.status === 'undelivered') return {ok: true, sent: false, error: 'notice_undelivered', ...id};
+  const owner = record.delivery_owner ? {delivery_owner: record.delivery_owner} : {};
+  if (record.status === 'undelivered') return {ok: true, sent: false, error: 'notice_undelivered', ...owner, ...id};
   if (record.status === 'delivered' || delivered.includes('terminal'))
     return {ok: true, sent: false, already: true, evidence: 'delivered',
-      ...(record.delivery_outcome ? {delivery_outcome: record.delivery_outcome} : {}), ...id};
+      ...owner, ...(record.delivery_outcome ? {delivery_outcome: record.delivery_outcome} : {}), ...id};
   return {ok: true, sent: false, already: true, evidence: 'skipped', skipped: record.status};
 }
 
@@ -1412,7 +1414,7 @@ export async function notificationStep(client, record, persist, now = Date.now()
     persist();
     return false;
   }
-  return finish(() => settleTerminal(record, result));
+  return finish(() => settleTerminal(record, result, 'watcher'));
 }
 
 // The one catch-up send. The message id is derived here (noticeMessageId), never taken from the caller, and matches the
@@ -1534,7 +1536,7 @@ async function catchUp(client, file, input, record, save, now) {
     save('release');
     return {ok: false, error: 'notice_resend_wait', message_id: result.messageId};
   }
-  settleTerminal(record, result);
+  settleTerminal(record, result, 'catchup');
   save('release');
   const id = {message_id: result.messageId};
   if (result.outcome === 'undelivered') return {ok: true, sent: false, error: 'notice_undelivered', outcome: 'undelivered', ...id};

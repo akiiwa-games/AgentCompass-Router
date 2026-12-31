@@ -2361,13 +2361,15 @@ test('an unknown send outcome whose notice Paseo accepted in the parent timeline
     assert.ok(reads.length >= 3 && reads.every(read => read.agentId === 'parent'));
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(saved.status, 'delivered');
+    assert.equal(saved.delivery_owner, 'catchup');
     assert.equal(saved.delivery_outcome, 'found');
     assert.equal(saved.delivery_message_id, idOf('child'));
     assert.equal(saved.pending, null);
     assert.equal(JSON.stringify(saved).includes('THE NOTICE'), false);
-    // a later catch-up reads how the receipt ended, and sends nothing
+    // a later catch-up reads how the receipt ended, preserves catch-up ownership, and sends nothing
     assert.deepEqual(await notifyEnd(client, {dispatch_id: 'child', parent_id: 'parent'}),
-      {ok: true, sent: false, already: true, evidence: 'delivered', delivery_outcome: 'found', message_id: idOf('child')});
+      {ok: true, sent: false, already: true, evidence: 'delivered', delivery_owner: 'catchup',
+        delivery_outcome: 'found', message_id: idOf('child')});
     assert.equal(sends.length, 1);
   });
 });
@@ -2469,11 +2471,12 @@ test('a next id waits its interval after the previous send, and the notice is un
     const undelivered = {ok: true, sent: false, error: 'notice_undelivered', message_id: idOf('child', 2)};
     assert.deepEqual(await read(76), {...undelivered, outcome: 'undelivered'});
     const before = sends.length;
-    assert.deepEqual(await read(500), undelivered, 'nothing more is sent');
+    assert.deepEqual(await read(500), {...undelivered, delivery_owner: 'catchup'}, 'nothing more is sent');
     assert.equal(sends.length, before);
     assert.deepEqual([...new Set(sends)], [idOf('child'), idOf('child', 1), idOf('child', 2)]);
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(saved.status, 'undelivered');
+    assert.equal(saved.delivery_owner, 'catchup');
     assert.equal(saved.pending, null);
   });
   // The watcher's step keeps polling while it waits, and its pending notice stays.
@@ -4139,8 +4142,27 @@ test('native agent_finished suppresses duplicate clean finished notice without l
     assert.equal(sends.length, 0);
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(saved.status, 'delivered');
+    assert.equal(saved.delivery_owner, 'catchup');
     assert.equal(saved.delivery_outcome, 'native');
     assert.equal(saved.native_call_id, 'paseo-agent-message:sub-1:idle:worker-1');
+    // A second catch-up after durable native settlement preserves catch-up ownership without sending.
+    const retry = await notifyEnd(queueClient({nonAgentMessageQueue: true}, [nativeFinished('worker-1', {timestamp: afterAt})], sends),
+      {dispatch_id: 'child', parent_id: 'parent'});
+    assert.deepEqual(retry, {ok: true, sent: false, already: true, evidence: 'delivered',
+      delivery_owner: 'catchup', delivery_outcome: 'native', message_id: idOf('child')});
+    assert.equal(sends.length, 0);
+  });
+
+  // Legacy receipts without delivery_owner omit the field so callers keep defaulting to watcher provenance.
+  await withNoticeState(async () => {
+    writeRecord('legacy', {dispatch_id: 'legacy', parent_id: 'parent', status: 'delivered',
+      delivered: ['terminal'], delivery_outcome: 'native', delivery_message_id: idOf('legacy'), pending: null});
+    const sends = [];
+    const retry = await notifyEnd(queueClient({nonAgentMessageQueue: true}, [], sends),
+      {dispatch_id: 'legacy', parent_id: 'parent'});
+    assert.deepEqual(retry, {ok: true, sent: false, already: true, evidence: 'delivered',
+      delivery_outcome: 'native', message_id: idOf('legacy')});
+    assert.equal(sends.length, 0);
   });
 
   // Rule: stale previous-turn native agent_finished, rejected native row, or another worker never suppress.

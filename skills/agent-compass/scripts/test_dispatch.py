@@ -1528,13 +1528,24 @@ except ValueError as e:
                 ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'outcome': 'native', 'message_id': used},
                  'catchup_native', False),
                 ({'ok': True, 'sent': True, 'message_id': used, 'outcome': 'resent'}, 'catchup_resent', True),
-                # a catch-up that reads a receipt the watcher resolved
+                # a catch-up retry reading a receipt settled by catch-up preserves catchup_* provenance
+                ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'delivery_owner': 'catchup',
+                  'delivery_outcome': 'native', 'message_id': used}, 'catchup_native', False),
+                ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'delivery_owner': 'catchup',
+                  'delivery_outcome': 'found', 'message_id': used}, 'catchup_found', False),
+                ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'delivery_owner': 'catchup',
+                  'delivery_outcome': 'resent', 'message_id': used}, 'catchup_resent', False),
+                ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'delivery_owner': 'catchup',
+                  'message_id': used}, 'catchup', False),
+                # a catch-up that reads a receipt the watcher resolved (or older receipt without delivery_owner)
                 ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'delivery_outcome': 'resent',
                   'message_id': used}, 'watcher_resent', False),
                 ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'delivery_outcome': 'native',
                   'message_id': used}, 'watcher_native', False),
                 ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered', 'delivery_outcome': 'found',
-                  'message_id': used}, 'watcher_found', False)):
+                  'message_id': used}, 'watcher_found', False),
+                ({'ok': True, 'sent': False, 'already': True, 'evidence': 'delivered',
+                  'message_id': used}, 'watcher', False)):
             stored, state, when = self._due_notice()
             with patch.dict(os.environ, {'ROUTER_STATE_DIR': str(state)}):
                 got = flow.deliver_end_notices(now=when, host=lambda _payload, answer=answer: answer)
@@ -1646,6 +1657,7 @@ except ValueError as e:
         # the row's end_notice is the record, and the parent's own router call is the first sign it takes turns again.
         used = hashlib.sha256(b'third id').hexdigest()
         answers = {'catchup': {'ok': True, 'sent': False, 'error': 'notice_undelivered', 'outcome': 'undelivered', 'message_id': used},
+                   'catchup_retry': {'ok': True, 'sent': False, 'error': 'notice_undelivered', 'delivery_owner': 'catchup', 'message_id': used},
                    'watcher': {'ok': True, 'sent': False, 'error': 'notice_undelivered', 'message_id': used}}
         parent = self.task['parent_agent_id']
         given_up = []
@@ -1657,7 +1669,8 @@ except ValueError as e:
                     patch.object(flow, 'host_call', return_value=answer):
                 self.assertEqual(flow.end_notices({}, now=when), {}, who)
             notice = registry.inspect(stored['dispatch_id'])['end_notice']
-            self.assertEqual((notice['state'], notice['source'], notice['message_id']), ('sent', who + '_undelivered', used))
+            expected_source = 'watcher_undelivered' if who == 'watcher' else 'catchup_undelivered'
+            self.assertEqual((notice['state'], notice['source'], notice['message_id']), ('sent', expected_source, used))
             given_up.append(stored['dispatch_id'])
 
         def answer_of(stage, action=None, actual=parent, table=False):

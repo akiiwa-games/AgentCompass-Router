@@ -736,6 +736,18 @@ def build_openai_decisions_request(task, capabilities, model=OPENAI_DECISION_DEF
             'input': json.dumps(profile_state(task), ensure_ascii=False), 'questions': questions}
 
 
+def _strict_number(value, label):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f'{label} is not numeric.')
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f'{label} is not numeric.') from None
+    if not math.isfinite(result):
+        raise ValueError(f'{label} is not finite.')
+    return result
+
+
 def parse_openai_decisions_response(response, question_names=None):
     answers = response.get('answers') if isinstance(response, dict) else None
     if not isinstance(answers, list):
@@ -746,15 +758,7 @@ def parse_openai_decisions_response(response, question_names=None):
     mapped = {}
 
     def number(value):
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError('OpenAI Decisions answer is not numeric.')
-        try:
-            result = float(value)
-        except (TypeError, ValueError, OverflowError):
-            raise ValueError('OpenAI Decisions answer is not numeric.') from None
-        if not math.isfinite(result):
-            raise ValueError('OpenAI Decisions answer is not finite.')
-        return result
+        return _strict_number(value, 'OpenAI Decisions answer')
 
     for idx, item in enumerate(answers):
         if not isinstance(item, dict) or item.get('type') == 'refusal':
@@ -792,7 +796,12 @@ def parse_openai_decisions_response(response, question_names=None):
                     val = number(p.get('value'))
                     if not val.is_integer():
                         raise ValueError('OpenAI Decisions score probabilities are invalid.')
+                    prob = number(p.get('probability'))
+                    if not 0.0 <= prob <= 1.0:
+                        raise ValueError('OpenAI Decisions score probabilities are invalid.')
                     vals.append(int(val))
+                if len(vals) != n:
+                    raise ValueError('OpenAI Decisions score probabilities are invalid.')
                 unique = sorted(set(vals))
                 if unique == list(range(n)):
                     offset = 0
@@ -801,7 +810,9 @@ def parse_openai_decisions_response(response, question_names=None):
                 else:
                     raise ValueError('OpenAI Decisions score probabilities are invalid.')
             score = number(item.get('score')) - offset
-            mapped[name] = {'score': number(score)}
+            if not 0.0 <= score <= n - 1:
+                raise ValueError('OpenAI Decisions score is out of range.')
+            mapped[name] = {'score': score}
     if set(mapped) != set(expected):
         raise ValueError('OpenAI Decisions response is missing answers.')
     return parse_profile_answers({'answers': mapped})
@@ -823,10 +834,16 @@ def parse_profile_answers(response):
         return value
 
     def level(name, low, high):
-        score = float(field(name, 'score'))
-        if not math.isfinite(score):
-            raise ValueError(f'Classifier API answer {name} is not finite.')
-        return max(low, min(high, int(round(score)) + low))
+        score = _strict_number(field(name, 'score'), f'Classifier API answer {name}')
+        if not 0.0 <= score <= high - low:
+            raise ValueError(f'Classifier API answer {name} score is out of range.')
+        return int(round(score)) + low
+
+    def yes_no(name):
+        prob = _strict_number(field(name, 'noul'), f'Classifier API answer {name}')
+        if not 0.0 <= prob <= 1.0:
+            raise ValueError(f'Classifier API answer {name} probability is out of range.')
+        return prob >= 0.5
 
     work_kind = field('work_kind', 'choice')
     primary_level = level('primary_level', 1, 3)
@@ -845,12 +862,12 @@ def parse_profile_answers(response):
         'secondary_level': secondary_level,
     }
     for name in PROFILE_NOUL_QUESTIONS:
-        profile[name] = float(field(name, 'noul')) >= 0.5
+        profile[name] = yes_no(name)
     band_ans = answers.get('effort_band')
     band_choice = band_ans.get('choice') if isinstance(band_ans, dict) else band_ans
     if band_choice in PROFILE_EFFORT_BANDS:
         profile['expected_hours'] = PROFILE_EFFORT_BANDS[band_choice][0]
-    profile['wants_fast'] = float(field('wants_fast', 'noul')) >= 0.5
+    profile['wants_fast'] = yes_no('wants_fast')
     profile['task_count'] = field('task_count', 'choice')
     profile['access'] = field('access', 'choice')
     return task_intake.validate_profile(profile)
