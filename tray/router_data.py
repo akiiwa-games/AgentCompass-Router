@@ -2843,13 +2843,17 @@ SCORER_TYPES = (
     ("opencode_go_flash", "OpenCode Go · DeepSeek V4.1 Flash", False, False, "本机 OpenCode Go 订阅，无需 Key"),
     ("gemini_decision", "Google · Gemini Decision 1 (Decisions API)", True, True,
      "Gemini API Key；也可设环境变量 GEMINI_API_KEY（按输入 token 计费）"),
-    ("openai_compatible", "自定义 OpenAI 兼容接口", True, True, "填写接口地址、模型名与 API Key（/v1/chat/completions）"),
+    ("openai_decision", "OpenAI · GPT-6 Luna (Decisions API)", True, True,
+     "OpenAI API Key；也可设环境变量 OPENAI_API_KEY（按输入 token 计费）"),
+    ("openai_compatible", "自定义 OpenAI 兼容接口", True, True, "填写接口地址、模型名与 API Key（/v1/chat/completions；推理模型可选 none 关闭推理）"),
 )
 SCORER_TYPES = LocalizedSequence(SCORER_TYPES)
+SCORER_REASONING_EFFORTS = LocalizedSequence((("", "不传（模型默认）"), ("none", "none（关闭推理）"),
+    ("minimal", "minimal（极简推理）"), ("low", "low（低）"), ("medium", "medium（中）"), ("high", "high（高）")))
 SCORER_LABELS = {row[0]: row[1] for row in SCORER_TYPES.rows}
 SCORER_SHORT = {"jev": "Jev", "claude_haiku_low": "Haiku", "codex_terra_low": "Terra",
                 "agy_flash_low": "Gemini Low", "opencode_go_flash": "DeepSeek Flash",
-                "gemini_decision": "Gemini Decision", "openai_compatible": "自定义接口"}
+                "gemini_decision": "Gemini Decision", "openai_decision": "OpenAI Decision", "openai_compatible": "自定义接口"}
 
 
 def _scorer_file_key(scorer_type: str, path: Path | None) -> str:
@@ -2879,6 +2883,7 @@ def read_scorer_config(path: Path | None = None) -> dict:
         fields[scorer_type] = {"api_key_masked": scorer_client.mask_secret(stored), "key_source": source, "key_hint": hint,
                                "env_key": bool(source and source.startswith("env:")),
                                "base_url": entry["base_url"], "model": entry["model"]}
+    fields["openai_compatible"]["reasoning_effort"] = view["openai_compatible"].get("reasoning_effort", "")
     return {"scorer_type": config["scorer_type"], "label": _tr(SCORER_LABELS.get(config["scorer_type"], config["scorer_type"])),
             "fallback_to_agy": config.get("fallback_to_agy", True), "path": view["config_path"],
             "type_from_env": view.get("type_from_env"), "config_error": view.get("config_error"), "fields": fields}
@@ -2897,10 +2902,10 @@ def _key_update(scorer_type: str, api_key: str | None, path: Path | None) -> str
 
 
 def save_scorer_config(scorer_type: str, api_key: str | None = None, base_url: str = "", model: str = "",
-                       path: Path | None = None) -> str:
+                       path: Path | None = None, reasoning_effort: str | None = None) -> str:
     """Validate and atomically write ~/.agent-compass/scorer-config.json. api_key: None or the masked placeholder keeps
-    the saved key, '' clears it. Empty base_url/model fall back to the scorer's defaults (Jev, Gemini Decision) or are
-    required (custom)."""
+    the saved key, '' clears it. Empty base_url/model fall back to the scorer's defaults (Jev, Gemini Decision, OpenAI
+    Decision) or are required (custom)."""
     modules()
     import scorer_client
     if scorer_type not in SCORER_LABELS:
@@ -2911,14 +2916,15 @@ def save_scorer_config(scorer_type: str, api_key: str | None = None, base_url: s
         if scorer_type == "openai_compatible" and not (url and name):
             raise ValueError(_tr("自定义接口需要填写接口地址和模型名"))
         scorer_client.save_scorer_config(scorer_type, _key_update(scorer_type, api_key, path),
-                                         "" if url == default_url else url, "" if name == default_model else name, path=path)
+                                         "" if url == default_url else url, "" if name == default_model else name, path=path,
+                                         reasoning_effort=reasoning_effort)
     else:
-        scorer_client.save_scorer_config(scorer_type, path=path)
+        scorer_client.save_scorer_config(scorer_type, path=path, reasoning_effort=reasoning_effort)
     return _tr('已保存路由分类小模型：{0}').format(_tr(SCORER_LABELS[scorer_type]))
 
 
 def test_scorer_config(scorer_type: str | None = None, api_key: str | None = None, base_url: str | None = None,
-                       model: str | None = None, objective: str | None = None) -> str:
+                       model: str | None = None, objective: str | None = None, reasoning_effort: str | None = None) -> str:
     """Score one sample task with the saved config, overlaid with any unsaved form values; no agy fallback, so a
     failure names the chosen scorer's own problem."""
     modules()
@@ -2938,6 +2944,10 @@ def test_scorer_config(scorer_type: str | None = None, api_key: str | None = Non
         for field, value in ((fields[1], base_url), (fields[2], model)):
             if value is not None and value.strip():
                 config[field] = value.strip()
+    if reasoning_effort is not None:
+        if reasoning_effort not in scorer_client.SCORER_REASONING_EFFORTS or (reasoning_effort and chosen != "openai_compatible"):
+            raise ValueError("invalid reasoning_effort for scorer")
+        config["reasoning_effort"] = reasoning_effort
     result = scorer_client.scorer_test(config, objective)
     label, meta, profile = _tr(SCORER_SHORT.get(chosen, chosen)), result["scorer"], result["task_profile"]
     if result["ok"]:

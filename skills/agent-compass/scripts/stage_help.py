@@ -28,7 +28,7 @@ STAGES = {
               'score (set <model> <category>[.<facet>] <level> [--public] | list [<model>] | suggest [<model>] [--threshold N] | clear (<model> [target] | --all) [--public])   |   score --input TASK.json',
               ('input',), ('dry_run', 'score_timeout')),
     'scorer': ('Show, set or test the System-One scorer.', 'scorer [--action show|set|test]', ('action',),
-               ('scorer_type', 'api_key', 'base_url', 'model', 'fallback_to_agy', 'objective', 'score_timeout')),
+               ('scorer_type', 'api_key', 'base_url', 'model', 'reasoning_effort', 'fallback_to_agy', 'objective', 'score_timeout')),
     'record': ('Record a route the user or a hard constraint forced, so the spawn gate accepts it.',
                'record --constraint user_override --provider P --account A --model M --effort E --basis "<user quote>"',
                ('constraint', 'provider', 'account', 'model', 'effort', 'basis'),
