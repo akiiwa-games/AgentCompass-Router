@@ -919,17 +919,13 @@ def renewal_decision(
 
 
 def _subscription_expires() -> float | None:
-    database = LOG_DIR / "data" / "dot2api.sqlite3"
-    if not database.is_file():
-        return None
-    connection = sqlite3.connect(f"file:{database.as_posix()}?mode=ro", uri=True)
-    try:
-        row = connection.execute(
-            "SELECT expires FROM subscriptions WHERE queue='dot' AND name='task.available' AND active=1"
-        ).fetchone()
-    finally:
-        connection.close()
-    return None if row is None else float(row[0])
+    import dot_health
+    return dot_health.subscription_expires(database=LOG_DIR / "data" / "dot2api.sqlite3")
+
+
+def _dot_auto_wake_managed() -> bool:
+    import dot_browser
+    return (STATE_DIR / "dot-plugin.json").is_file() or dot_browser.profile_initialized()
 
 
 def _renew_status(expires: float) -> str | None:
@@ -1068,10 +1064,14 @@ def maintain_subscription() -> str | None:
         state.get("told_stuck") == (int(expires) if expires is not None else None),
     )
     if action == "missing":
+        if _dot_auto_wake_managed():
+            return None
         state["told_missing"] = True
         _save_renew_state(state)
         return _tr("Dot 订阅已失效。打开 ChatGPT，让 Dot 再订阅一次队列 dot 的 task.available。")
     if action == "stuck":
+        if _dot_auto_wake_managed():
+            return None
         state["told_stuck"] = int(expires)
         _save_renew_state(state)
         return _tr("续期任务没有延长订阅。打开 ChatGPT，让 Dot 再订阅一次。")

@@ -972,4 +972,12 @@ EN = {
     '已清理 {0} 个旧 Dot 插件': 'Removed {0} stale Dot plugin(s)',
     '旧 Dot 插件清理失败（{0}），稍后重试': 'Failed to remove stale Dot plugin(s) ({0}); will retry later',
     'Dot 重连已完成': 'Dot reconnect completed',
+    'Dot 自动唤醒冷却中，稍后重试': 'Dot auto-wake is cooling down; will retry later',
+    'Dot 队列停滞，已自动发送唤醒消息': 'Dot queue stalled; sent auto-wake message',
+    'Dot 订阅已失效，已自动发送续订唤醒消息': 'Dot subscription expired; sent auto-wake message to resubscribe',
+    'Dot 续期卡住，已自动发送续订唤醒消息': 'Dot renewal stuck; sent auto-wake message to resubscribe',
+    '已重新检查并唤醒暂停中的 Dot': 'Rechecked and woke paused Dot',
+    '已自动唤醒 Dot': 'Woke Dot automatically',
+    'Dot 在 ChatGPT 中已暂停：请在 Dot 页面点“继续运行 你的 dot”，之后自动重试唤醒': 'Dot is paused in ChatGPT: press “继续运行 你的 dot” on the Dot page; auto-wake will retry afterwards',
+    'Dot 自动唤醒发送失败（{0}），稍后重试': 'Dot auto-wake message failed ({0}); will retry later',
 }

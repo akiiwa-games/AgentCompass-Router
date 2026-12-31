@@ -75,3 +75,91 @@ class DotHealthTests(unittest.TestCase):
         reason = provider_inventory.unavailable_reason(
             {'accounts': {'dot': {'status': 'paused', 'reason': dot_health.DOT_PAUSED}}}, 'dot')
         self.assertIn('resume the Dot in ChatGPT', reason)
+
+    def test_subscription_expires_returns_max_active_expiry_ignoring_old_rows(self):
+        db = self.home / '.dot2api/data/dot2api.sqlite3'
+        conn = sqlite3.connect(db)
+        conn.execute('CREATE TABLE subscriptions (queue TEXT, name TEXT, active INTEGER, expires REAL)')
+        conn.executemany(
+            'INSERT INTO subscriptions VALUES (?,?,?,?)',
+            [
+                ('dot', 'task.available', 1, NOW - 86400),
+                ('dot', 'task.available', 1, NOW + 7200),
+                ('dot', 'task.available', 0, NOW + 99999),
+            ],
+        )
+        conn.commit()
+        conn.close()
+        self.assertEqual(dot_health.subscription_expires(self.home), NOW + 7200)
+        self.assertIsNone(dot_health.subscription_expires(database=self.home / 'missing.sqlite3'))
+
+    def test_queue_activity_and_wake_reason_enforce_idle_and_subscription_rules(self):
+        db = self.home / '.dot2api/data/dot2api.sqlite3'
+        conn = sqlite3.connect(db)
+        conn.execute(
+            'CREATE TABLE tasks (queue TEXT, status TEXT, available_at REAL, expires REAL, '
+            'attempts INTEGER, max_attempts INTEGER, lease_until REAL, idempotency_key TEXT, created REAL)'
+        )
+        conn.execute('CREATE TABLE subscriptions (queue TEXT, name TEXT, active INTEGER, expires REAL)')
+        conn.execute('CREATE TABLE audit (principal TEXT, timestamp REAL)')
+        conn.execute('INSERT INTO subscriptions VALUES (?,?,?,?)', ('dot', 'task.available', 1, NOW + 3600))
+        # Ignored tasks: future available_at, expired, exhausted attempts
+        conn.executemany(
+            'INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)',
+            [
+                ('dot', 'queued', NOW + 60, NOW + 600, 0, 3, None, 'k-future', NOW),
+                ('dot', 'queued', NOW - 600, NOW - 1, 0, 3, None, 'k-expired', NOW),
+                ('dot', 'queued', NOW - 600, NOW + 600, 3, 3, None, 'k-exhausted', NOW),
+            ],
+        )
+        conn.commit()
+        conn.close()
+        self.assertIsNone(dot_health.wake_reason(dot_health.queue_activity(db, now=NOW), NOW))
+
+        conn = sqlite3.connect(db)
+        # Claimable task stalled long enough -> queue_stalled
+        conn.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)',
+                     ('dot', 'queued', NOW - 300, NOW + 600, 0, 3, None, 'k-live', NOW))
+        conn.commit()
+        conn.close()
+        self.assertEqual(dot_health.wake_reason(dot_health.queue_activity(db, now=NOW), NOW), 'queue_stalled')
+
+        # Active running task suppresses queue_stalled
+        conn = sqlite3.connect(db)
+        conn.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)',
+                     ('dot', 'running', NOW - 300, NOW + 600, 1, 3, NOW + 300, 'k-run', NOW))
+        conn.commit()
+        conn.close()
+        self.assertIsNone(dot_health.wake_reason(dot_health.queue_activity(db, now=NOW), NOW))
+
+        # Recent Dot audit activity resets idle_since
+        conn = sqlite3.connect(db)
+        conn.execute("DELETE FROM tasks WHERE status='running'")
+        conn.execute('INSERT INTO audit VALUES (?,?)', ('dot', NOW - 60))
+        conn.commit()
+        conn.close()
+        self.assertIsNone(dot_health.wake_reason(dot_health.queue_activity(db, now=NOW), NOW))
+
+        # Expired subscription triggers subscription_expired; stuck renewal triggers renewal_stuck
+        self.assertEqual(
+            dot_health.wake_reason({'queued_count': 0, 'running_count': 0, 'subscription_expires': NOW - 1}, NOW),
+            'subscription_expired',
+        )
+        self.assertEqual(
+            dot_health.wake_reason(
+                {'queued_count': 0, 'running_count': 0, 'subscription_expires': NOW + 600, 'renew_task_status': 'completed'},
+                NOW,
+            ),
+            'renewal_stuck',
+        )
+
+    def test_auto_wake_error_paused_reports_dot_paused_even_when_connected(self):
+        connect = {'public_base_url': 'https://a.example', 'mcp_url': 'https://a.example/mcp/t'}
+        (self.home / '.dot2api/connect.json').write_text(json.dumps(connect))
+        (self.state / 'dot-plugin.json').write_text(json.dumps({
+            'url': connect['public_base_url'],
+            'mcp_fp': dot_health.mcp_fingerprint(connect['mcp_url']),
+            'wake_pending': False,
+            'auto_wake_error': 'paused: paused',
+        }))
+        self.assertEqual(dot_health.plugin_fault(self.home, self.state), dot_health.DOT_PAUSED)

@@ -479,3 +479,72 @@ def test_foreground_transfer_cleanup_only_on_terminal_delivery():
                 collected.assert_called_once_with(manifest, completed=True)
             else:
                 collected.assert_called_once_with(manifest)
+
+
+def test_wait_task_triggers_local_auto_wake_only_when_tray_absent_and_plugin_enabled():
+    import sqlite3
+    import tempfile
+    from pathlib import Path
+
+    now = 1_800_000_000.0
+    with tempfile.TemporaryDirectory() as td:
+        home = Path(td)
+        (home / ".dot2api/data").mkdir(parents=True)
+        db = home / ".dot2api/data/dot2api.sqlite3"
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE tasks (queue TEXT, status TEXT, available_at REAL, expires REAL, "
+            "attempts INTEGER, max_attempts INTEGER, lease_until REAL, idempotency_key TEXT, created REAL)"
+        )
+        conn.execute("CREATE TABLE subscriptions (queue TEXT, name TEXT, active INTEGER, expires REAL)")
+        conn.execute("CREATE TABLE audit (principal TEXT, timestamp REAL)")
+        conn.execute("INSERT INTO subscriptions VALUES (?,?,?,?)", ("dot", "task.available", 1, now + 3600))
+        conn.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?,?)",
+                     ("dot", "queued", now - 300, now + 3600, 0, 3, None, "k1", now - 300))
+        conn.commit()
+        conn.close()
+
+        # Remote service -> never triggers
+        with mock.patch.object(Path, "home", return_value=home), \
+                mock.patch.object(runner, "_tray_running", return_value=False), \
+                mock.patch.object(runner.subprocess, "Popen") as popen:
+            assert runner._maybe_trigger_local_auto_wake({"base_url": "https://dot.example"}, now=now) is None
+            popen.assert_not_called()
+
+        # Tray running -> never triggers
+        with mock.patch.object(Path, "home", return_value=home), \
+                mock.patch.object(runner, "_tray_running", return_value=True), \
+                mock.patch.object(runner.subprocess, "Popen") as popen:
+            assert runner._maybe_trigger_local_auto_wake({"base_url": "http://127.0.0.1:8788"}, now=now) is None
+            popen.assert_not_called()
+
+        # Plugin explicitly disabled -> never triggers
+        (home / ".agent-compass").mkdir()
+        (home / ".agent-compass/plugins.json").write_text(
+            json.dumps({"plugins": {"dot2api": {"enabled": False}}}), encoding="utf-8"
+        )
+        with mock.patch.object(Path, "home", return_value=home), \
+                mock.patch.object(runner, "_tray_running", return_value=False), \
+                mock.patch.object(runner.subprocess, "Popen") as popen:
+            assert runner._maybe_trigger_local_auto_wake({"base_url": "http://127.0.0.1:8788"}, now=now) is None
+            popen.assert_not_called()
+
+        # Local + tray absent + plugin enabled + stalled -> spawns detached auto-wake via wait_task
+        (home / ".agent-compass/plugins.json").write_text(
+            json.dumps({"plugins": {"dot2api": {"enabled": True}}}), encoding="utf-8"
+        )
+        views = iter([{"status": "queued"}, {"status": "completed", "result": {"content": "ok"}}])
+        fake_proc = mock.Mock()
+        fake_proc.poll.return_value = None
+        err = io.StringIO()
+        with mock.patch.object(Path, "home", return_value=home), \
+                mock.patch.object(runner, "task_view", side_effect=lambda *_: next(views)), \
+                mock.patch.object(runner, "_tray_running", return_value=False), \
+                mock.patch.object(runner, "_auto_wake_command", return_value=["py", "dot_reconnect.py"]), \
+                mock.patch.object(runner.time, "time", return_value=now), \
+                mock.patch.object(runner.time, "sleep"), \
+                mock.patch.object(runner.subprocess, "Popen", return_value=fake_proc) as popen, \
+                contextlib.redirect_stderr(err):
+            assert runner.wait_task({"base_url": "http://127.0.0.1:8788"}, "task_1", 10**12) == (0, "ok")
+            popen.assert_called_once()
+            assert "auto_wake triggered (queue_stalled)" in err.getvalue()

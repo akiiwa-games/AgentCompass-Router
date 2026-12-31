@@ -18,6 +18,7 @@ FLAG = "--run-component"
 COMPONENTS = (
     "capacity_stats",
     "deploy",
+    "dot_reconnect",
     "easytier_setup",
     "network_status",
     "owned_command",

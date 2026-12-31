@@ -22,6 +22,8 @@ CREDENTIAL_REVOKED = 'dot_credential_revoked'
 CREDENTIAL_UNKNOWN = 'dot_credential_unknown'
 PLUGIN_NOT_CONNECTED = 'dot_plugin_not_connected'
 DOT_PAUSED = 'dot_paused_in_chatgpt'
+STALL_WAIT_SECONDS = 180.0
+RENEW_WINDOW_SECONDS = 2 * 60 * 60
 LOOPBACK = ('127.0.0.1', 'localhost', '::1')
 # What to do about each reason, said where a named route to the account is refused.
 NEXT = {
@@ -84,6 +86,114 @@ def credential_fault(home, environ=None, now=None):
     return CREDENTIAL_REVOKED if revoked else CREDENTIAL_EXPIRED if expires <= now else None
 
 
+def subscription_expires(home=None, *, database=None, queue='dot') -> float | None:
+    """Latest active ``task.available`` subscription expiry timestamp, or None when absent/unreadable."""
+    if database is not None:
+        db = Path(database)
+    elif home is not None:
+        db = Path(home) / '.dot2api/data/dot2api.sqlite3'
+    else:
+        return None
+    if not db.is_file():
+        return None
+    connection = None
+    try:
+        connection = sqlite3.connect(f'file:{db.as_posix()}?mode=ro', uri=True, timeout=2)
+        row = connection.execute(
+            "SELECT MAX(expires) FROM subscriptions WHERE queue=? AND name='task.available' AND active=1",
+            (queue,),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        if connection is not None:
+            connection.close()
+    return None if row is None or row[0] is None else float(row[0])
+
+
+def queue_activity(database, now=None, *, queue='dot') -> dict | None:
+    """Read-only queue, subscription, renewal, and Dot audit summary from ``dot2api.sqlite3``."""
+    db = Path(database)
+    if not db.is_file():
+        return None
+    now = time.time() if now is None else now
+    connection = None
+    try:
+        connection = sqlite3.connect(f'file:{db.as_posix()}?mode=ro', uri=True, timeout=2)
+        queued_row = connection.execute(
+            "SELECT COUNT(*), MIN(available_at) FROM tasks "
+            "WHERE queue=? AND status='queued' AND available_at <= ? AND expires > ? AND attempts < max_attempts",
+            (queue, now, now),
+        ).fetchone()
+        running_row = connection.execute(
+            "SELECT COUNT(*) FROM tasks "
+            "WHERE queue=? AND status='running' AND expires > ? AND (lease_until IS NULL OR lease_until > ?)",
+            (queue, now, now),
+        ).fetchone()
+        try:
+            audit_row = connection.execute(
+                "SELECT MAX(timestamp) FROM audit WHERE principal='dot'"
+            ).fetchone()
+            last_dot_activity = 0.0 if audit_row is None or audit_row[0] is None else float(audit_row[0])
+        except sqlite3.OperationalError:
+            last_dot_activity = 0.0
+        sub_row = connection.execute(
+            "SELECT MAX(expires) FROM subscriptions WHERE queue=? AND name='task.available' AND active=1",
+            (queue,),
+        ).fetchone()
+        sub_expires = None if sub_row is None or sub_row[0] is None else float(sub_row[0])
+        renew_task_status = None
+        if sub_expires is not None:
+            renew_row = connection.execute(
+                "SELECT status FROM tasks WHERE idempotency_key=? ORDER BY created DESC LIMIT 1",
+                (f'renew-{int(sub_expires)}',),
+            ).fetchone()
+            renew_task_status = None if renew_row is None or renew_row[0] is None else str(renew_row[0])
+    except sqlite3.Error:
+        return None
+    finally:
+        if connection is not None:
+            connection.close()
+    return {
+        'queued_count': int(queued_row[0] or 0) if queued_row else 0,
+        'oldest_available': None if not queued_row or queued_row[1] is None else float(queued_row[1]),
+        'running_count': int(running_row[0] or 0) if running_row else 0,
+        'last_dot_activity': last_dot_activity,
+        'subscription_expires': sub_expires,
+        'renew_task_status': renew_task_status,
+    }
+
+
+def wake_reason(
+    activity: dict | None,
+    now: float,
+    *,
+    stall_wait: float = STALL_WAIT_SECONDS,
+    renew_window: float = RENEW_WINDOW_SECONDS,
+) -> str | None:
+    """Return why the local Dot should be woken now, or None when healthy or unreadable."""
+    if activity is None:
+        return None
+    oldest = activity.get('oldest_available')
+    if (
+        int(activity.get('queued_count') or 0) > 0
+        and int(activity.get('running_count') or 0) == 0
+        and oldest is not None
+    ):
+        idle_since = max(float(oldest), float(activity.get('last_dot_activity') or 0.0))
+        if now - idle_since >= stall_wait:
+            return 'queue_stalled'
+    sub_exp = activity.get('subscription_expires')
+    if sub_exp is None or float(sub_exp) <= now:
+        return 'subscription_expired'
+    if (
+        float(sub_exp) - now <= renew_window
+        and activity.get('renew_task_status') in ('completed', 'failed', 'cancelled', 'expired')
+    ):
+        return 'renewal_stuck'
+    return None
+
+
 def plugin_fault(home, state_dir):
     """A reason when the address and MCP link connect.json publishes are not the ones the Dot was last given, else None.
 
@@ -96,7 +206,8 @@ def plugin_fault(home, state_dir):
     state = _json(Path(state_dir) / 'dot-plugin.json')
     if not state:
         return None   # no record: connected by hand, not managed by the tray
-    if state.get('wake_pending') and str(state.get('last_error') or '').startswith('paused:'):
+    if ((state.get('wake_pending') and str(state.get('last_error') or '').startswith('paused:'))
+            or str(state.get('auto_wake_error') or '').startswith('paused:')):
         return DOT_PAUSED   # the Dot is paused in ChatGPT; its account owner resumes it, and the next resent wake ends this
     if state.get('url') != base or state.get('wake_pending') or state.get('mcp_fp') != mcp_fingerprint(mcp):
         return PLUGIN_NOT_CONNECTED

@@ -82,6 +82,57 @@ class RenewalTests(unittest.TestCase):
         self.assertEqual(services.renewal_decision(3600, "completed", False, False), "stuck")
         self.assertIsNone(services.renewal_decision(3600, "completed", False, True))
 
+    def test_subscription_expires_returns_max_active_row(self):
+        import sqlite3
+        import time
+        now = time.time()
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory)
+            (log / "data").mkdir()
+            db = log / "data" / "dot2api.sqlite3"
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE subscriptions (queue TEXT, name TEXT, active INTEGER, expires REAL)")
+            conn.executemany(
+                "INSERT INTO subscriptions VALUES (?,?,?,?)",
+                [
+                    ("dot", "task.available", 1, now - 1000),
+                    ("dot", "task.available", 1, now + 5000),
+                ],
+            )
+            conn.commit()
+            conn.close()
+            with mock.patch.object(services, "LOG_DIR", log):
+                self.assertEqual(services._subscription_expires(), now + 5000)
+
+    def test_maintain_subscription_suppresses_manual_reminders_only_when_auto_wake_managed(self):
+        import time
+        now = time.time()
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory)
+            renew_state = state_dir / "renewal.json"
+            with mock.patch.object(services, "STATE_DIR", state_dir), \
+                    mock.patch.object(services, "RENEW_STATE", renew_state), \
+                    mock.patch.object(services, "_subscription_expires", return_value=now - 10), \
+                    mock.patch.object(services, "_renew_status", return_value=None), \
+                    mock.patch.object(services, "_dot_auto_wake_managed", return_value=True):
+                self.assertIsNone(services.maintain_subscription())
+            # Unmanaged keeps manual reminder
+            with mock.patch.object(services, "STATE_DIR", state_dir), \
+                    mock.patch.object(services, "RENEW_STATE", renew_state), \
+                    mock.patch.object(services, "_subscription_expires", return_value=now - 10), \
+                    mock.patch.object(services, "_renew_status", return_value=None), \
+                    mock.patch.object(services, "_dot_auto_wake_managed", return_value=False):
+                self.assertIn("ChatGPT", services.maintain_subscription() or "")
+            # Managed still submits lightweight renewal in the last 2 hours
+            with mock.patch.object(services, "STATE_DIR", state_dir), \
+                    mock.patch.object(services, "RENEW_STATE", renew_state), \
+                    mock.patch.object(services, "_subscription_expires", return_value=now + 3600), \
+                    mock.patch.object(services, "_renew_status", return_value=None), \
+                    mock.patch.object(services, "_dot_auto_wake_managed", return_value=True), \
+                    mock.patch.object(services, "_submit_renewal") as submit:
+                self.assertIn("续订", services.maintain_subscription() or "")
+                submit.assert_called_once()
+
 
 def process(pid, name, command, parent=None):
     return SimpleNamespace(pid=pid, info={"name": name, "cmdline": command}, parent=lambda: parent, name=lambda: name,
