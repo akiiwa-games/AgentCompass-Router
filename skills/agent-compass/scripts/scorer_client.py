@@ -649,7 +649,7 @@ def route_criteria(capabilities):
 
 
 def profile_questions(capabilities):
-    """The 11 concrete task-profile questions, keyed by the answer each fills; identical for Jev and Gemini Decision."""
+    """The 11 concrete task-profile questions, keyed by the answer each fills; identical for Jev, Gemini Decision and OpenAI Decision."""
     import task_intake
     rc = route_criteria(capabilities)
     questions = {
@@ -746,6 +746,8 @@ def parse_openai_decisions_response(response, question_names=None):
     mapped = {}
 
     def number(value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError('OpenAI Decisions answer is not numeric.')
         try:
             result = float(value)
         except (TypeError, ValueError, OverflowError):
@@ -766,7 +768,10 @@ def parse_openai_decisions_response(response, question_names=None):
         if kind != ('predicate' if expected[name]['type'] == 'noul' else expected[name]['type']):
             raise ValueError('OpenAI Decisions answer type does not match the question.')
         if kind == 'predicate':
-            mapped[name] = {'noul': number(item.get('probability'))}
+            prob = number(item.get('probability'))
+            if not 0.0 <= prob <= 1.0:
+                raise ValueError('OpenAI Decisions probability is out of range.')
+            mapped[name] = {'noul': prob}
         elif kind == 'choice':
             choice = item.get('choice')
             if not isinstance(choice, str):
@@ -774,8 +779,28 @@ def parse_openai_decisions_response(response, question_names=None):
             mapped[name] = {'choice': choice}
         elif kind == 'score':
             probabilities = item.get('probabilities')
-            vals = [p['value'] for p in probabilities if isinstance(p, dict) and type(p.get('value')) is int] if isinstance(probabilities, list) else []
-            score = number(item.get('score')) - (min(vals) if vals else 0)
+            n = len(expected[name]['criteria'])
+            if probabilities is None or (isinstance(probabilities, list) and not probabilities):
+                offset = 0
+            elif not isinstance(probabilities, list):
+                raise ValueError('OpenAI Decisions score probabilities are invalid.')
+            else:
+                vals = []
+                for p in probabilities:
+                    if not isinstance(p, dict):
+                        raise ValueError('OpenAI Decisions score probabilities are invalid.')
+                    val = number(p.get('value'))
+                    if not val.is_integer():
+                        raise ValueError('OpenAI Decisions score probabilities are invalid.')
+                    vals.append(int(val))
+                unique = sorted(set(vals))
+                if unique == list(range(n)):
+                    offset = 0
+                elif unique == list(range(1, n + 1)):
+                    offset = 1
+                else:
+                    raise ValueError('OpenAI Decisions score probabilities are invalid.')
+            score = number(item.get('score')) - offset
             mapped[name] = {'score': number(score)}
     if set(mapped) != set(expected):
         raise ValueError('OpenAI Decisions response is missing answers.')
@@ -1297,7 +1322,7 @@ def _unavailable(configured, reason, attempts, skipped):
 def run_structured(scorer_type, instructions, text, schema, timeout, config, account=None, *, model=_UNRESOLVED):
     """(answer object, provider, model) from one scorer backend reading `text` under `instructions`: the same backends
     and accounts as the task scorer, for a question other than a task profile. The question APIs (Jev, Gemini
-    Decision) answer task profiles only."""
+    Decision, OpenAI Decision) answer task profiles only."""
     spec = SCORER_TYPES[scorer_type]
     prompt = instructions + '\n\n' + text
     if os.environ.get('ROUTER_DISABLE_LIVE_SCORER') == '1':

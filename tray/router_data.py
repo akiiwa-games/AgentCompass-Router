@@ -2904,8 +2904,8 @@ def _key_update(scorer_type: str, api_key: str | None, path: Path | None) -> str
 def save_scorer_config(scorer_type: str, api_key: str | None = None, base_url: str = "", model: str = "",
                        path: Path | None = None, reasoning_effort: str | None = None) -> str:
     """Validate and atomically write ~/.agent-compass/scorer-config.json. api_key: None or the masked placeholder keeps
-    the saved key, '' clears it. Empty base_url/model fall back to the scorer's defaults (Jev, Gemini Decision) or are
-    required (custom)."""
+    the saved key, '' clears it. Empty base_url/model fall back to the scorer's defaults (Jev, Gemini Decision, OpenAI
+    Decision) or are required (custom)."""
     modules()
     import scorer_client
     if scorer_type not in SCORER_LABELS:

@@ -1336,6 +1336,31 @@ class SelectableScorerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             scorer_client.parse_openai_decisions_response(reply, names)
 
+    def test_openai_decisions_numeric_and_offset_guards(self):
+        base, names = self.openai_decision_fixture()
+        expected = scorer_client.parse_openai_decisions_response(base, names)
+        one_float, _ = self.openai_decision_fixture(1)
+        for item in one_float['answers']:
+            if item['type'] == 'score':
+                item['probabilities'] = [{**p, 'value': float(p['value'])} for p in item['probabilities']]
+        self.assertEqual(scorer_client.parse_openai_decisions_response(one_float, names), expected)
+
+        def mutate(target_type, key, value):
+            reply, _ = self.openai_decision_fixture()
+            target = next(item for item in reply['answers'] if item['type'] == target_type)
+            target[key] = value
+            return reply
+
+        for bad in (
+            mutate('predicate', 'probability', False),
+            mutate('score', 'score', True),
+            mutate('predicate', 'probability', '0.9'),
+            mutate('predicate', 'probability', 2.5),
+            mutate('score', 'probabilities', [{'value': 2, 'probability': 1.0}]),
+        ):
+            with self.assertRaises(ValueError):
+                scorer_client.parse_openai_decisions_response(bad, names)
+
     def test_openai_decisions_isolated_explicit_dispatch(self):
         config = {'scorer_type': 'openai_decision', 'openai_api_key': SECRET, 'fallback_to_agy': False}
         reply, _ = self.openai_decision_fixture()
