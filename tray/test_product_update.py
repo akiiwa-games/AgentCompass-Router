@@ -1951,6 +1951,119 @@ class DetachedInstallerLaunchTests(unittest.TestCase):
             expected_cmd = f'{updates.subprocess.list2cmdline([str(exe)])} {updates.subprocess.list2cmdline(args)}'
             self.assertIn(expected_cmd, str(ctx.exception))
 
+    def test_cli_update_agentcompass_with_state_dir_records_each_event_once(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            state_dir = base / "state"
+            home = base / "home"
+            home.mkdir()
+            release_file = base / "release.json"
+            release_file.write_text(json.dumps({"tag_name": "v0.7.31", "assets": []}), encoding="utf-8")
+            fake_installs = {"tray": {"shape": "git", "root": str(base)}, "wheel_installs": []}
+            argv = [
+                "updates.py",
+                "update-agentcompass",
+                "--release-file",
+                str(release_file),
+                "--state-dir",
+                str(state_dir),
+                "--home",
+                str(home),
+                "--which-path",
+                "",
+            ]
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(updates, "inspect_installs", return_value=fake_installs),
+                mock.patch.object(updates, "_update_git_checkout", return_value=("up to date", False)),
+            ):
+                rc = updates.main()
+            self.assertEqual(rc, 0)
+            log_lines = (state_dir / "updates.log").read_text(encoding="utf-8").splitlines()
+            status = json.loads((state_dir / "update-status.json").read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(log_lines), 4)
+            self.assertEqual(status["events"], log_lines)
+            self.assertEqual(len(log_lines), len(set(log_lines)))
+
+    @unittest.skipUnless(os.name == "nt", "Windows Toolhelp32 process enumeration")
+    def test_installer_process_running_and_wait_reconcile_forward_custom_name(self):
+        import ctypes
+        import update_status
+
+        def _fake_kernel(names: list[str]):
+            idx = {"i": 0}
+
+            def _first(_snap, entry_ptr):
+                if not names:
+                    return 0
+                entry_ptr._obj.szExeFile = names[0]
+                idx["i"] = 1
+                return 1
+
+            def _next(_snap, entry_ptr):
+                i = idx["i"]
+                if i >= len(names):
+                    return 0
+                entry_ptr._obj.szExeFile = names[i]
+                idx["i"] = i + 1
+                return 1
+
+            kernel = mock.Mock()
+            kernel.CreateToolhelp32Snapshot.return_value = 123
+            kernel.Process32FirstW.side_effect = _first
+            kernel.Process32NextW.side_effect = _next
+            kernel.CloseHandle.return_value = 1
+            return kernel
+
+        for proc_names, target_name, expected in (
+            (["Custom-setup.exe"], "Custom-setup.exe", True),
+            (["Custom-setup.tmp"], "Custom-setup.exe", True),
+            (["Unrelated-setup.exe"], "Custom-setup.exe", False),
+            (["Custom-setup-extra.exe"], "Custom-setup.exe", False),
+            (["AgentCompass-tray-setup.exe"], None, True),
+            (["Custom-setup.exe"], None, False),
+        ):
+            with mock.patch.object(ctypes, "WinDLL", return_value=_fake_kernel(proc_names)):
+                self.assertEqual(
+                    update_status._installer_process_running(installer_name=target_name),
+                    expected,
+                    f"names={proc_names} target={target_name}",
+                )
+
+        # _ScheduledInstallerHandle.wait() forwards installer_name
+        handle = updates._ScheduledInstallerHandle(0, installer_name="Custom-setup.exe")
+        with mock.patch.object(update_status, "_installer_process_running", side_effect=[True, False]) as probe:
+            self.assertEqual(handle.wait(), 0)
+        self.assertEqual(probe.call_args_list, [
+            mock.call(installer_name="Custom-setup.exe"),
+            mock.call(installer_name="Custom-setup.exe"),
+        ])
+
+        # reconcile_status() forwards pending_installer["installer_name"]
+        with TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / "update-status.json").write_text(
+                json.dumps({
+                    "running": True,
+                    "owner_pid": 9999999,
+                    "targets": ["AgentCompass"],
+                    "pending_installer": {
+                        "pid": 9999998,
+                        "target_version": "0.7.31",
+                        "tag_label": "v0.7.31",
+                        "installer_name": "Custom-setup.exe",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(update_status, "_pid_alive", return_value=False),
+                mock.patch.object(update_status, "_installer_process_running", return_value=True) as probe,
+            ):
+                still_running = update_status.reconcile_status(state_dir, current_version="0.7.30")
+            self.assertTrue(still_running["running"])
+            probe.assert_called_once_with(installer_name="Custom-setup.exe")
+
 
 if __name__ == "__main__":
     unittest.main()

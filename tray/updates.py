@@ -33,7 +33,6 @@ from pathlib import Path
 import component_launch
 import gateways
 import plugins
-import runtime_paths
 import owned_process
 import services
 
@@ -2096,11 +2095,19 @@ def _probe_breaks_out_of_all_jobs(*, use_breakaway: bool) -> bool:
 class _ScheduledInstallerHandle:
     """Process-like handle for an installer launched outside all Job Objects via Task Scheduler."""
 
-    def __init__(self, pid: int, *, inst_root: Path | None = None, target_ver: str = "") -> None:
+    def __init__(
+        self,
+        pid: int,
+        *,
+        inst_root: Path | None = None,
+        target_ver: str = "",
+        installer_name: str | None = None,
+    ) -> None:
         self.pid = int(pid or 0)
         self.returncode: int | None = None
         self._inst_root = inst_root
         self._target_ver = str(target_ver or "").strip().lstrip("vV")
+        self._installer_name = installer_name or None
 
     def wait(self) -> int:
         if self.pid > 0 and os.name == "nt":
@@ -2128,9 +2135,9 @@ class _ScheduledInstallerHandle:
         import update_status
 
         deadline = time.monotonic() + 5.0
-        while not update_status._installer_process_running() and time.monotonic() < deadline:
+        while not update_status._installer_process_running(installer_name=self._installer_name) and time.monotonic() < deadline:
             time.sleep(0.1)
-        while update_status._installer_process_running():
+        while update_status._installer_process_running(installer_name=self._installer_name):
             time.sleep(0.25)
         if self._inst_root is not None and self._target_ver:
             cur = local_version(self._inst_root).strip().lstrip("vV")
@@ -2146,6 +2153,7 @@ def _launch_installer_via_scheduler(
     *,
     inst_root: Path | None = None,
     target_ver: str = "",
+    installer_name: str | None = None,
 ) -> _ScheduledInstallerHandle:
     """Run the installer through Task Scheduler so it starts outside non-breakaway or nested Job Objects."""
     import pythoncom
@@ -2186,7 +2194,12 @@ def _launch_installer_via_scheduler(
             engine_pid = int(getattr(running, "EnginePID", 0) or 0)
         if engine_pid <= 0:
             time.sleep(0.3)
-        return _ScheduledInstallerHandle(engine_pid, inst_root=inst_root, target_ver=target_ver)
+        return _ScheduledInstallerHandle(
+            engine_pid,
+            inst_root=inst_root,
+            target_ver=target_ver,
+            installer_name=installer_name or installer_exe.name,
+        )
     finally:
         if folder is not None:
             try:
@@ -2203,6 +2216,7 @@ def _launch_detached_installer(
     *,
     inst_root: Path | None = None,
     target_ver: str = "",
+    installer_name: str | None = None,
 ):
     """Launch the silent installer outside any KILL_ON_JOB_CLOSE Job Object so PrepareToInstall's taskkill cannot abort it."""
     cmd = [str(installer_exe), *installer_args]
@@ -2234,6 +2248,7 @@ def _launch_detached_installer(
             installer_args,
             inst_root=inst_root,
             target_ver=target_ver,
+            installer_name=installer_name or installer_exe.name,
         )
     except Exception as exc:
         raise RuntimeError(
@@ -2451,6 +2466,7 @@ def update_agentcompass(
                             "started_at": started_at,
                             "tag_label": tag_label,
                             "install_root": str(inst_root),
+                            "installer_name": installer_exe.name,
                         },
                     )
                     installer_args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
@@ -2460,6 +2476,7 @@ def update_agentcompass(
                             installer_args,
                             inst_root=inst_root,
                             target_ver=target_ver,
+                            installer_name=installer_exe.name,
                         )
                     except Exception:
                         try:
@@ -2479,6 +2496,7 @@ def update_agentcompass(
                                 "started_at": started_at,
                                 "tag_label": tag_label,
                                 "install_root": str(inst_root),
+                                "installer_name": installer_exe.name,
                             },
                         )
                     wait_fn = getattr(proc, "wait", None)
@@ -2671,7 +2689,7 @@ def main() -> int:
         if args.release_file is not None:
             release_data = json.loads(args.release_file.read_text(encoding="utf-8-sig"))
         state_dir = args.state_dir
-        progress_cb = (lambda ev: record(ev, directory=Path(state_dir))) if state_dir is not None else record
+        progress_cb = None if state_dir is not None else record
         which_arg: str | Path | bool | None = False
         if args.which_path is not None:
             which_arg = None if args.which_path == "" else Path(args.which_path)
