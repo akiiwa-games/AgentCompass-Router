@@ -498,8 +498,6 @@ class ModelsTab:
                                                  ("until", _tr("预期重置 / 倒计时"), 240, "w"), ("reset", _tr("重置撤销"), 70, "w"),
                                                  ("intent", _tr("来源"), 160, "w")), 6)
         table.pack(fill="both", expand=True)
-        data = self.data_module()
-        self.prefill(lambda: (data.overrides(), data.menu_additions()), self.boost_loaded)
 
     def load_boost(self):
         self._boost_refreshed = time.monotonic()

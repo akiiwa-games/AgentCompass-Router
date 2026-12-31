@@ -2916,7 +2916,8 @@ def save_scorer_config(scorer_type: str, api_key: str | None = None, base_url: s
         if scorer_type == "openai_compatible" and not (url and name):
             raise ValueError(_tr("自定义接口需要填写接口地址和模型名"))
         scorer_client.save_scorer_config(scorer_type, _key_update(scorer_type, api_key, path),
-                                         "" if url == default_url else url, "" if name == default_model else name, path=path,
+                                         "" if url.rstrip("/") == default_url.rstrip("/") else url,
+                                         "" if name == default_model else name, path=path,
                                          reasoning_effort=reasoning_effort)
     else:
         scorer_client.save_scorer_config(scorer_type, path=path, reasoning_effort=reasoning_effort)

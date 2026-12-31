@@ -150,9 +150,17 @@ def _pid_alive(pid: object) -> bool:
         return False
 
 
-def _installer_process_running() -> bool:
+def _installer_process_running(installer_name: str | None = None) -> bool:
     if os.name != "nt":
         return False
+    expected_name = ""
+    expected_stem_prefix = ""
+    raw_name = str(installer_name or "").strip()
+    if raw_name:
+        expected_path = Path(raw_name)
+        expected_name = expected_path.name.lower()
+        if expected_path.stem:
+            expected_stem_prefix = f"{expected_path.stem.lower()}."
     try:
         import ctypes
         from ctypes import wintypes
@@ -190,7 +198,13 @@ def _installer_process_running() -> bool:
             ok = kernel.Process32FirstW(snap, ctypes.byref(entry))
             while ok:
                 name = str(entry.szExeFile or "").lower()
-                if name.startswith("agentcompass-tray-setup"):
+                if name.startswith("agentcompass-tray-setup") or (
+                    expected_name
+                    and (
+                        name == expected_name
+                        or (expected_stem_prefix and name.startswith(expected_stem_prefix))
+                    )
+                ):
                     return True
                 ok = kernel.Process32NextW(snap, ctypes.byref(entry))
         finally:
@@ -271,7 +285,11 @@ def reconcile_status(directory: Path | None = None, *, current_version: str | No
 
     if pending is not None:
         inst_pid = pending.get("pid")
-        if _pid_alive(owner_pid) or _pid_alive(inst_pid) or _installer_process_running():
+        if (
+            _pid_alive(owner_pid)
+            or _pid_alive(inst_pid)
+            or _installer_process_running(installer_name=pending.get("installer_name"))
+        ):
             return state
         target_ver = str(pending.get("target_version") or "").strip().lstrip("vV")
         tag_label = str(pending.get("tag_label") or (f"v{target_ver}" if target_ver else "AgentCompass-tray-setup.exe"))

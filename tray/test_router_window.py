@@ -2016,6 +2016,9 @@ class ScorerConfigTests(unittest.TestCase):
         self.assertEqual(raw["jev_api_key"], "test-jev-key")
         self.assertNotIn("openai_base_url", raw)
         self.assertNotIn("openai_model", raw)
+        router_data.save_scorer_config("openai_decision", None, "https://api.openai.com/", "gpt-6-luna")
+        raw_slash = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertNotIn("openai_base_url", raw_slash)
         router_data.save_scorer_config("openai_decision", "")
         with mock.patch.object(scorer_client, "post_json", side_effect=AssertionError("no call without a key")):
             self.assertIn("OPENAI_API_KEY", router_data.test_scorer_config())
@@ -2155,6 +2158,38 @@ class ResetEditorTests(unittest.TestCase):
             with mock.patch.object(router_data, 'change_priority_menu') as change:
                 panel.run.call_args.args[0]()
             change.assert_called_once_with(add=None, remove=('codex', 'gpt-6-astra'))
+
+    def test_open_boost_editor_loads_boost_async_once_without_prefill(self):
+        import router_window
+        import tk_test_support
+
+        root = tk_test_support.shared_tk_root(self)
+        with (
+            mock.patch.object(router_window.Panel, 'run') as run_job,
+            mock.patch.object(router_window.Panel, 'prefill') as prefill,
+            mock.patch.object(router_window.theme, 'set_window_icon'),
+            mock.patch.object(router_data, 'overrides', return_value=[]) as overrides,
+            mock.patch.object(router_data, 'menu_additions', return_value=[]) as additions,
+        ):
+            panel = router_window.Panel(root, 'policy')
+            run_job.reset_mock()
+            prefill.reset_mock()
+            overrides.reset_mock()
+            additions.reset_mock()
+
+            panel.open_boost_editor()
+
+            prefill.assert_not_called()
+            overrides.assert_not_called()
+            additions.assert_not_called()
+            boost_jobs = [
+                call.args[0] for call in run_job.call_args_list
+                if call.args[0].__qualname__.endswith('load_boost.<locals>.<lambda>')
+            ]
+            self.assertEqual(len(boost_jobs), 1)
+            self.assertEqual(boost_jobs[0](), ([], []))
+            overrides.assert_called_once_with()
+            additions.assert_called_once_with()
 
 
 @pytest.mark.slow
