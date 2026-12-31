@@ -178,6 +178,40 @@ class ModelResolutionTests(unittest.TestCase):
         doc['provider_names']['defaults']['svc']['model'] = 'two'
         self.assertEqual(resolve_in('svc', doc)['key'], 'two')
 
+    def test_prefix_fallback_respects_delimiters_longest_match_and_aliases(self):
+        from model_resolution import resolve_in
+        doc = {
+            'models': {
+                'gpt-6': {},
+                'gpt-6.1': {},
+                'gpt-6.1-pro': {},
+                'target-row': {},
+            },
+            'aliases': {
+                'gpt-6.1': 'target-row',
+            },
+            'families': {'rows': []},
+            'provider_names': {'defaults': {}, 'rows': {}},
+        }
+        # Longest known prefix wins, accepts '-' and ':', and routes through aliases when hit.
+        self.assertEqual(
+            resolve_in('gpt-6.1-custom', doc),
+            {'key': 'target-row', 'source': 'family', 'effort': None, 'bare': 'gpt-6.1-custom', 'provider': None},
+        )
+        self.assertEqual(
+            resolve_in('gpt-6.1:custom-tag', doc),
+            {'key': 'target-row', 'source': 'family', 'effort': None, 'bare': 'gpt-6.1:custom-tag', 'provider': None},
+        )
+        self.assertEqual(
+            resolve_in('gpt-6.1-pro-custom', doc),
+            {'key': 'gpt-6.1-pro', 'source': 'family', 'effort': None, 'bare': 'gpt-6.1-pro-custom', 'provider': None},
+        )
+        # Non-delimiter continuation does not match a shorter known prefix.
+        self.assertEqual(
+            resolve_in('gpt-6.10', doc),
+            {'key': None, 'source': 'unknown', 'effort': None, 'bare': 'gpt-6.10', 'provider': None},
+        )
+
 
 if __name__ == '__main__':
     unittest.main()
