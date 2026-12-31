@@ -311,6 +311,20 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(panel.scorer_model_var.get(), 'fourth')
         self.assertEqual(panel.scorer_url_var.get(), 'https://draft.example')
 
+    def test_reasoning_effort_control_and_draft(self):
+        panel = self.open()
+        panel.show('system')
+        config = {'scorer_type': 'openai_compatible', 'fields': {'openai_compatible': {'reasoning_effort': 'none'}}}
+        panel.scorer_loaded(config)
+        self.assertEqual(str(panel.scorer_effort_box.cget('state')), 'readonly')
+        panel.scorer_effort_var.set(panel.scorer_effort_label('low'))
+        panel.scorer_loaded({**config, 'fields': {'openai_compatible': {'reasoning_effort': 'minimal'}}})
+        self.assertEqual(panel.scorer_form()[4], 'low')
+        panel.scorer_type_box.set(next(row[1] for row in panel.scorer_types if row[0] == 'openai_decision'))
+        panel.scorer_type_changed()
+        self.assertEqual(str(panel.scorer_effort_box.cget('state')), 'disabled')
+        self.assertIsNone(panel.scorer_form()[4])
+
     def test_key_draft_stays_with_its_endpoint_on_refresh(self):
         panel = self.open()
         panel.show('system')

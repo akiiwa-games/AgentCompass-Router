@@ -49,6 +49,10 @@ JEV_KEY_ENVS = ('TYPESAFE_API_KEY', 'JEV_API_KEY')
 GEMINI_DECISION_DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com'
 GEMINI_DECISION_DEFAULT_MODEL = 'gemini-decision-1'
 GEMINI_DECISION_KEY_ENVS = ('GEMINI_API_KEY',)
+OPENAI_DECISION_DEFAULT_BASE_URL = 'https://api.openai.com'
+OPENAI_DECISION_DEFAULT_MODEL = 'gpt-6-luna'
+OPENAI_DECISION_KEY_ENVS = ('OPENAI_API_KEY',)
+SCORER_REASONING_EFFORTS = ('', 'none', 'minimal', 'low', 'medium', 'high')
 CUSTOM_KEY_ENV = 'ROUTER_SCORER_API_KEY'
 SCORER_TYPES = {
     'jev': {'provider': 'typesafe', 'model': JEV_DEFAULT_MODEL, 'label': 'TypeSafe · Jev (System One API)'},
@@ -59,6 +63,8 @@ SCORER_TYPES = {
                           'label': 'OpenCode Go · DeepSeek V4.1 Flash'},
     'gemini_decision': {'provider': 'google', 'model': GEMINI_DECISION_DEFAULT_MODEL,
                         'label': 'Google · Gemini Decision 1 (Decisions API)'},
+    'openai_decision': {'provider': 'openai', 'model': OPENAI_DECISION_DEFAULT_MODEL,
+                        'label': 'OpenAI · GPT-6 Luna (Decisions API)'},
     'openai_compatible': {'provider': 'openai_compatible', 'model': None, 'label': 'OpenAI-compatible API'},
 }
 CLASSIFIER_CASES_PATH = Path(__file__).resolve().parents[1] / 'references' / 'classifier-cases.json'
@@ -399,21 +405,26 @@ def scorer_accounts(scorer_type, inventory=None, policy=None, skipped=None, *, m
 
 
 SCORER_CONFIG_KEYS = ('scorer_type', 'jev_api_key', 'jev_base_url', 'jev_model', 'gemini_api_key', 'gemini_base_url',
-                      'gemini_model', 'api_key', 'base_url', 'model', 'fallback_to_agy')
+                      'gemini_model', 'openai_api_key', 'openai_base_url', 'openai_model',
+                      'api_key', 'base_url', 'model', 'fallback_to_agy', 'reasoning_effort')
 # (api key, base url, model) fields per API scorer, so one API's key is never sent to another API's endpoint.
 SCORER_API_FIELDS = {'jev': ('jev_api_key', 'jev_base_url', 'jev_model'),
                      'gemini_decision': ('gemini_api_key', 'gemini_base_url', 'gemini_model'),
+                     'openai_decision': ('openai_api_key', 'openai_base_url', 'openai_model'),
                      'openai_compatible': ('api_key', 'base_url', 'model')}
 # (default base url, default model, key environment names) per API scorer; the custom endpoint has no defaults.
 SCORER_API_DEFAULTS = {'jev': (JEV_DEFAULT_BASE_URL, JEV_DEFAULT_MODEL, JEV_KEY_ENVS),
                        'gemini_decision': (GEMINI_DECISION_DEFAULT_BASE_URL, GEMINI_DECISION_DEFAULT_MODEL,
                                            GEMINI_DECISION_KEY_ENVS),
+                       'openai_decision': (OPENAI_DECISION_DEFAULT_BASE_URL, OPENAI_DECISION_DEFAULT_MODEL,
+                                           OPENAI_DECISION_KEY_ENVS),
                        'openai_compatible': ('', '', (CUSTOM_KEY_ENV,))}
 # These APIs answer a fixed question set (choice / score / noul) about the task; they take no free-form schema.
-QUESTION_API_SCORERS = ('jev', 'gemini_decision')
+QUESTION_API_SCORERS = ('jev', 'gemini_decision', 'openai_decision')
 SCORER_KEY_MISSING = {
     'jev': 'TypeSafe API key not configured (jev_api_key, TYPESAFE_API_KEY, JEV_API_KEY or TYPESAFE_KEY_FILE).',
     'gemini_decision': 'Gemini API key not configured (scorer-config.json gemini_api_key or GEMINI_API_KEY).',
+    'openai_decision': 'OpenAI API key not configured (scorer-config.json openai_api_key or OPENAI_API_KEY).',
     'openai_compatible': 'Custom scorer API key not configured.',
 }
 
@@ -441,6 +452,10 @@ def load_scorer_config(path=None):
         config['config_error'] = f'unknown scorer_type {chosen!r}; using {DEFAULT_SCORER_TYPE}'
         chosen = DEFAULT_SCORER_TYPE
     config['scorer_type'] = chosen
+    if 'reasoning_effort' in raw and raw['reasoning_effort'] not in SCORER_REASONING_EFFORTS:
+        config.pop('reasoning_effort', None)
+        config['config_error'] = '; '.join(filter(None, (config.get('config_error'),
+                                                        'invalid reasoning_effort; using model default')))
     return config
 
 
@@ -453,13 +468,23 @@ def check_base_url(url):
     return url.rstrip('/')
 
 
-def save_scorer_config(scorer_type, api_key=None, base_url=None, model=None, fallback_to_agy=None, path=None):
+def save_scorer_config(scorer_type, api_key=None, base_url=None, model=None, fallback_to_agy=None, path=None, reasoning_effort=None):
     """Write the scorer choice atomically. None keeps a stored value, '' clears it. Returns the stored document."""
     if scorer_type not in SCORER_TYPES:
         raise ValueError('scorer_type must be one of ' + ', '.join(SCORER_TYPES))
+    if reasoning_effort is not None:
+        if reasoning_effort not in SCORER_REASONING_EFFORTS:
+            raise ValueError('invalid reasoning_effort')
+        if reasoning_effort and scorer_type != 'openai_compatible':
+            raise ValueError('reasoning_effort applies only to openai_compatible.')
     target = Path(path) if path else scorer_config_path()
     doc = {k: v for k, v in _read_scorer_file(target).items() if k in SCORER_CONFIG_KEYS}
     doc['scorer_type'] = scorer_type
+    if reasoning_effort is not None:
+        if reasoning_effort:
+            doc['reasoning_effort'] = reasoning_effort
+        else:
+            doc.pop('reasoning_effort', None)
     key_field, url_field, model_field = SCORER_API_FIELDS.get(scorer_type, (None, None, None))
     if key_field is None and any(v not in (None, '') for v in (api_key, base_url, model)):
         raise ValueError(f'{scorer_type} takes no API key, base_url or model.')
@@ -492,7 +517,8 @@ def mask_secret(value):
 
 def scorer_api_settings(scorer_type, config):
     """(api_key, key_source, base_url, model) for an API scorer: the scorer's own key field in the config, then its
-    environment names (Jev: TYPESAFE_API_KEY / JEV_API_KEY / TYPESAFE_KEY_FILE; Gemini Decision: GEMINI_API_KEY; custom:
+    environment names (Jev: TYPESAFE_API_KEY / JEV_API_KEY / TYPESAFE_KEY_FILE; Gemini Decision: GEMINI_API_KEY;
+    OpenAI Decision: OPENAI_API_KEY; custom:
     ROUTER_SCORER_API_KEY). Jev also takes a bare api_key that is not paired with a custom base_url."""
     key_field, url_field, model_field = SCORER_API_FIELDS[scorer_type]
     default_base, default_model, key_envs = SCORER_API_DEFAULTS[scorer_type]
@@ -685,6 +711,77 @@ def build_decisions_request(task, capabilities, model=GEMINI_DECISION_DEFAULT_MO
             'questions': profile_questions(capabilities)}
 
 
+def openai_decisions_url(base_url):
+    base = base_url.rstrip('/')
+    if base.endswith('/decisions'):
+        return base
+    return base + ('/decisions' if base.endswith('/v1') else '/v1/decisions')
+
+
+def build_openai_decisions_request(task, capabilities, model=OPENAI_DECISION_DEFAULT_MODEL):
+    questions = []
+    for name, q in profile_questions(capabilities).items():
+        kind = q['type']
+        item = {'type': 'predicate' if kind == 'noul' else kind,
+                'name': name, 'instructions': q['instructions']}
+        if kind == 'choice':
+            item['choices'] = [{'value': opt, 'description': desc} for opt, desc in q['criteria'].items()]
+        elif kind == 'score':
+            item['levels'] = []
+            for criterion in q['criteria']:
+                label, _, description = criterion.partition(': ')
+                item['levels'].append({'label': label, **({'description': description} if description else {})})
+        questions.append(item)
+    return {'model': model or OPENAI_DECISION_DEFAULT_MODEL,
+            'input': json.dumps(profile_state(task), ensure_ascii=False), 'questions': questions}
+
+
+def parse_openai_decisions_response(response, question_names=None):
+    answers = response.get('answers') if isinstance(response, dict) else None
+    if not isinstance(answers, list):
+        raise ValueError('OpenAI Decisions response has no answers.')
+    expected = profile_questions(None)
+    if question_names is not None and (len(question_names) != len(expected) or set(question_names) != set(expected)):
+        raise ValueError('OpenAI Decisions question names are invalid.')
+    mapped = {}
+
+    def number(value):
+        try:
+            result = float(value)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError('OpenAI Decisions answer is not numeric.') from None
+        if not math.isfinite(result):
+            raise ValueError('OpenAI Decisions answer is not finite.')
+        return result
+
+    for idx, item in enumerate(answers):
+        if not isinstance(item, dict) or item.get('type') == 'refusal':
+            raise ValueError('OpenAI Decisions refused or returned an invalid answer.')
+        name = item.get('name')
+        if name is None and question_names is not None and len(answers) == len(question_names):
+            name = question_names[idx]
+        if not isinstance(name, str) or name not in expected or name in mapped:
+            raise ValueError('OpenAI Decisions answer name is missing, unknown or duplicated.')
+        kind = item.get('type')
+        if kind != ('predicate' if expected[name]['type'] == 'noul' else expected[name]['type']):
+            raise ValueError('OpenAI Decisions answer type does not match the question.')
+        if kind == 'predicate':
+            mapped[name] = {'noul': number(item.get('probability'))}
+        elif kind == 'choice':
+            choice = item.get('choice')
+            if not isinstance(choice, str):
+                raise ValueError('OpenAI Decisions choice is not a string.')
+            mapped[name] = {'choice': choice}
+        elif kind == 'score':
+            probabilities = item.get('probabilities')
+            vals = [p['value'] for p in probabilities if isinstance(p, dict) and type(p.get('value')) is int] if isinstance(probabilities, list) else []
+            score = number(item.get('score')) - (min(vals) if vals else 0)
+            mapped[name] = {'score': number(score)}
+    if set(mapped) != set(expected):
+        raise ValueError('OpenAI Decisions response is missing answers.')
+    return parse_profile_answers({'answers': mapped})
+
+
 def parse_profile_answers(response):
     """A validated task profile from a question API's `answers`: choice names, score = probability-weighted level
     index 0..N-1 (rounded, then offset to the profile's range), noul = probability of yes."""
@@ -741,10 +838,11 @@ def openai_chat_url(base_url):
     return base + ('/chat/completions' if base.endswith('/v1') else '/v1/chat/completions')
 
 
-def build_openai_request(task, schema, model):
+def build_openai_request(task, schema, model, reasoning_effort=None):
     system = (SCORER_PROMPT + 'Return exactly one JSON object (no Markdown) that satisfies this JSON schema:\n'
               + json.dumps(schema, ensure_ascii=False))
-    return {'model': model, 'temperature': 0, 'response_format': {'type': 'json_object'},
+    return {'model': model, **({'reasoning_effort': reasoning_effort} if reasoning_effort else {}),
+            'response_format': {'type': 'json_object'},
             'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': scorer_evidence(task)}]}
 
 
@@ -936,7 +1034,13 @@ def run_scorer(scorer_type, task, capabilities, timeout, config, account=None, *
             response = post_json(base + '/v1beta/decisions', build_decisions_request(task, capabilities, model), key,
                                  timeout, key_header='x-goog-api-key')
             return parse_profile_answers(response), spec['provider'], model
-        request = build_openai_request(task, scorer_schema(capabilities), model)
+        if scorer_type == 'openai_decision':
+            request = build_openai_decisions_request(task, capabilities, model)
+            response = post_json(openai_decisions_url(base), request, key, timeout)
+            served = response.get('model') if isinstance(response, dict) else None
+            served = served if isinstance(served, str) and served.strip() else model
+            return parse_openai_decisions_response(response, [q['name'] for q in request['questions']]), spec['provider'], served
+        request = build_openai_request(task, scorer_schema(capabilities), model, config.get('reasoning_effort') or None)
         response = post_json(openai_chat_url(base), request, key, timeout)
         return task_intake.validate_profile(parse_openai_response(response)), spec['provider'], model
     answer, provider, model = _cli_answer(scorer_type, scorer_schema(capabilities), scorer_prompt(task), timeout,
@@ -975,6 +1079,8 @@ def score_cache_key(task, capabilities, order, config, *, models=None):
         if scorer_type in SCORER_API_FIELDS:
             key, _, base, model = scorer_api_settings(scorer_type, config)
             identity.update(base=base, model=model, key=hashlib.sha256((key or '').encode()).hexdigest()[:16])
+            if scorer_type == 'openai_compatible':
+                identity['reasoning_effort'] = config.get('reasoning_effort') or ''
         scorers.append(identity)
     material = json.dumps([SCORE_CACHE_VERSION, scorer_prompt(task), scorer_schema(capabilities), scorers], sort_keys=True,
                           ensure_ascii=False, default=str)
@@ -1029,7 +1135,7 @@ def _score_cache_put(key, profile, meta):
 def scorer_attempt_order(config):
     """Priority cascade of System-One scorers: lightest/fastest first (`jev` when keyed -> `claude_haiku_low` ->
     `codex_terra_low` -> `agy_flash_low` -> `opencode_go_flash`). When `fallback_to_agy` is enabled
-    (the default), remaining lightweight scorers in `DEFAULT_SCORER_ORDER` follow. `gemini_decision` and
+    (the default), remaining lightweight scorers in `DEFAULT_SCORER_ORDER` follow. `gemini_decision`, `openai_decision` and
     `openai_compatible` take part only when chosen: a key alone never enlists them (GEMINI_API_KEY is shared with
     other Gemini tools, and the Decisions API bills each call)."""
     explicit = config.get('scorer_type') if config.get('scorer_type') in SCORER_TYPES else None
@@ -1121,6 +1227,8 @@ def _cascade(configured, models, policy, config, ask, *, structured=False):
             if scorer_type in SCORER_API_FIELDS:
                 secret, _, base, model = scorer_api_settings(scorer_type, config)
                 identity.extend([base, model, secret])
+                if scorer_type == 'openai_compatible':
+                    identity.append(config.get('reasoning_effort') or '')
             key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
             target = {'scorer_type': scorer_type, **({'account': account} if account else {})}
             hold = _cooldowns(path).get(key) if path else None
@@ -1204,7 +1312,9 @@ def run_structured(scorer_type, instructions, text, schema, timeout, config, acc
             raise ScorerError('Custom scorer needs base_url and model.')
         system = (instructions + '\nReturn exactly one JSON object (no Markdown) that satisfies this JSON schema:\n'
                   + json.dumps(schema, ensure_ascii=False))
-        request = {'model': model, 'temperature': 0, 'response_format': {'type': 'json_object'},
+        reasoning_effort = config.get('reasoning_effort') or None
+        request = {'model': model, **({'reasoning_effort': reasoning_effort} if reasoning_effort else {}),
+                   'response_format': {'type': 'json_object'},
                    'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': text}]}
         response = post_json(openai_chat_url(check_base_url(base)), request, key, timeout)
         try:
@@ -1266,6 +1376,7 @@ def scorer_status(config, path=None):
         key, source, base, model = scorer_api_settings(scorer_type, config)
         view[scorer_type] = {'api_key': '••••' if source == 'env:TYPESAFE_KEY_FILE' else mask_secret(key),
                              'key_source': source, 'base_url': base, 'model': model}
+    view['openai_compatible']['reasoning_effort'] = config.get('reasoning_effort', '')
     if config.get('config_error'):
         view['config_error'] = config['config_error']
     if os.environ.get(SCORER_TYPE_ENV, '').strip():

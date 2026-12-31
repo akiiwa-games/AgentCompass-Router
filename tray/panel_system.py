@@ -229,35 +229,44 @@ class SystemTab:
         self.scorer_config = {}
         self.scorer_type_box = ttk.Combobox(box, state="readonly", width=38, values=[row[1] for row in self.scorer_types])
         self.scorer_key_var, self.scorer_url_var, self.scorer_model_var = tk.StringVar(), tk.StringVar(), tk.StringVar()
-        self.scorer_vars = (self.scorer_key_var, self.scorer_url_var, self.scorer_model_var)
+        self.scorer_effort_var = tk.StringVar(value=data.SCORER_REASONING_EFFORTS[0][1])
+        self.scorer_vars = (self.scorer_key_var, self.scorer_url_var, self.scorer_model_var, self.scorer_effort_var)
+        self.scorer_effort_box = ttk.Combobox(box, textvariable=self.scorer_effort_var, state="disabled",
+                                             values=[row[1] for row in data.SCORER_REASONING_EFFORTS])
         self.scorer_key_entry = ttk.Entry(box, textvariable=self.scorer_key_var, show="•", font=(self.mono, 9))
         self.scorer_key_toggle = ttk.Button(box, text=_tr("显示"), style="Small.TButton", width=5, command=self.toggle_scorer_key)
         self.scorer_url_entry = ttk.Entry(box, textvariable=self.scorer_url_var, font=(self.mono, 9))
         self.scorer_model_entry = ttk.Entry(box, textvariable=self.scorer_model_var, font=(self.mono, 9))
         fields = ((_tr("小模型类型"), self.scorer_type_box), (_tr("API Key"), self.scorer_key_entry),
-                  (_tr("接口地址（可选）"), self.scorer_url_entry), (_tr("模型名（可选）"), self.scorer_model_entry))
+                  (_tr("接口地址（可选）"), self.scorer_url_entry), (_tr("模型名（可选）"), self.scorer_model_entry),
+                  (_tr("推理强度（可选）"), self.scorer_effort_box))
         for row, (title, widget) in enumerate(fields, start=1):
             ttk.Label(box, text=title, style="Card.TLabel").grid(row=row, column=0, sticky="w", padx=(0, 12), pady=3)
             widget.grid(row=row, column=1, sticky="ew", pady=3)
         self.scorer_key_toggle.grid(row=2, column=2, sticky="e", padx=(6, 0))
         self.scorer_type_box.bind("<<ComboboxSelected>>", lambda e: self.scorer_type_changed())
         bottom = ttk.Frame(box, style="Card.TFrame")
-        bottom.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        bottom.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         self.scorer_hint = ttk.Label(bottom, text="", style="CardTiny.TLabel", wraplength=theme.px(320), justify="left")
         self.scorer_hint.pack(side="left", fill="x", expand=True)
         ttk.Button(bottom, text=_tr("保存小模型配置"), style="SmallAccent.TButton", command=self.save_scorer).pack(side="right")
         self.scorer_test_button = ttk.Button(bottom, text=_tr("测试打分"), style="Small.TButton", command=self.test_scorer)
         self.scorer_test_button.pack(side="right", padx=(0, 8))
         self.scorer_result = ttk.Label(box, text="", style="CardTiny.TLabel", wraplength=theme.px(560), justify="left")
-        self.scorer_result.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.scorer_result.grid(row=7, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
     def selected_scorer(self):
         label = self.scorer_type_box.get()
         return next((row for row in self.scorer_types if row[1] == label), self.scorer_types[0])
 
+    def scorer_effort_label(self, value):
+        rows = self.data_module().SCORER_REASONING_EFFORTS
+        return next((label for key, label in rows if key == value), rows[0][1])
+
     def saved_scorer_values(self, type_id):
         field = (self.scorer_config.get("fields") or {}).get(type_id) or {}
-        return field.get("api_key_masked") or "", field.get("base_url") or "", field.get("model") or ""
+        return (field.get("api_key_masked") or "", field.get("base_url") or "", field.get("model") or "",
+                self.scorer_effort_label(field.get("reasoning_effort", "")))
 
     def scorer_type_changed(self, keep=()):
         type_id, _, needs_key, takes_url, hint = self.selected_scorer()
@@ -269,6 +278,7 @@ class SystemTab:
         self.scorer_key_toggle.configure(state="normal" if needs_key else "disabled")
         for entry in (self.scorer_url_entry, self.scorer_model_entry):
             entry.configure(state="normal" if takes_url else "disabled")
+        self.scorer_effort_box.configure(state="readonly" if type_id == "openai_compatible" else "disabled")
         notes = [hint]
         if field.get("key_hint"):
             notes.append(field["key_hint"])
@@ -280,7 +290,8 @@ class SystemTab:
         # A draft belongs to its provider. Never move it to a newly selected external provider.
         selected = self.selected_scorer()[0]
         previous = submitted[0] if submitted else self.scorer_config.get("scorer_type")
-        saved = submitted[1:] if submitted and selected == previous else self.saved_scorer_values(selected)
+        saved = ((*submitted[1:4], self.scorer_effort_label(submitted[4]))
+                 if submitted and selected == previous else self.saved_scorer_values(selected))
         keep = [var for var, value in zip(self.scorer_vars, saved) if var.get() != (value or "")]
         # A typed key and its intended recipient are one edit, even within a provider.
         self.scorer_config = config or {}
@@ -303,17 +314,19 @@ class SystemTab:
     def scorer_form(self):
         type_id, _, needs_key, takes_url, _ = self.selected_scorer()
         return (type_id, self.scorer_key_var.get() if needs_key else None,
-                self.scorer_url_var.get() if takes_url else "", self.scorer_model_var.get() if takes_url else "")
+                self.scorer_url_var.get() if takes_url else "", self.scorer_model_var.get() if takes_url else "",
+                next((key for key, label in self.data_module().SCORER_REASONING_EFFORTS if label == self.scorer_effort_var.get()), "")
+                if type_id == "openai_compatible" else None)
 
     def save_scorer(self):
         submitted = self.scorer_form()
-        type_id, key, url, model = submitted
+        type_id, key, url, model, reasoning_effort = submitted
         if key == self.saved_scorer_values(type_id)[0]:
             key = None  # keep the stored key even if its masked placeholder changed on disk
         data = self.data_module()
 
         def work():
-            message = data.save_scorer_config(type_id, key, url, model)
+            message = data.save_scorer_config(type_id, key, url, model, reasoning_effort=reasoning_effort)
             return message, data.read_scorer_config()
 
         def done(value):
@@ -325,13 +338,13 @@ class SystemTab:
         self.run(work, done, _tr("正在保存小模型配置…"))
 
     def test_scorer(self):
-        type_id, key, url, model = self.scorer_form()
+        type_id, key, url, model, reasoning_effort = self.scorer_form()
         self.scorer_test_button.configure(state="disabled", text=_tr("测试中…"))
         self.scorer_result.configure(text=_tr("正在用示例任务测试打分…"))
 
         def work():
             try:
-                return self.data_module().test_scorer_config(type_id, key, url or None, model or None)
+                return self.data_module().test_scorer_config(type_id, key, url or None, model or None, reasoning_effort=reasoning_effort)
             except Exception as exc:
                 return _tr('测试失败：{0}').format(f'{exc}')
 

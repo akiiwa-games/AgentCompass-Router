@@ -1282,6 +1282,139 @@ class SelectableScorerTests(unittest.TestCase):
             else:
                 self.assertEqual((question['type'], criteria), ('noul', None), key)
 
+    def openai_decision_fixture(self, offset=0):
+        questions = scorer_client.build_openai_decisions_request(self.task, self.capabilities)['questions']
+        answers = []
+        for q in questions:
+            name = q['name']
+            source = JEV_RESPONSE['answers'].get(name, {'choice': next(iter(scorer_client.PROFILE_EFFORT_BANDS))})
+            item = {'name': name, 'type': q['type']}
+            if q['type'] == 'predicate':
+                item['probability'] = source['noul']
+            elif q['type'] == 'choice':
+                item['choice'] = source['choice']
+            else:
+                item['score'] = source['score'] + offset
+                item['probabilities'] = [{'label': 'level', 'value': i + offset, 'probability': 0.3}
+                                         for i in range(len(q['levels']))]
+            answers.append(item)
+        return {'model': 'served-decision', 'answers': answers}, [q['name'] for q in questions]
+
+    def test_openai_decisions_request_response_contract(self):
+        for base, expected in (('https://api.openai.com', 'https://api.openai.com/v1/decisions'),
+                               ('https://api.openai.com/v1/', 'https://api.openai.com/v1/decisions'),
+                               ('https://example.com/api/decisions', 'https://example.com/api/decisions')):
+            self.assertEqual(scorer_client.openai_decisions_url(base), expected)
+        req = scorer_client.build_openai_decisions_request(self.task, self.capabilities)
+        self.assertEqual(req['model'], 'gpt-6-luna')
+        self.assertEqual(json.loads(req['input']), scorer_client.profile_state(self.task))
+        self.assertEqual(len(req['questions']), 11)
+        self.assertEqual({q['type'] for q in req['questions']}, {'predicate', 'choice', 'score'})
+        for q in req['questions']:
+            if q['type'] == 'choice':
+                self.assertTrue(all(set(x) == {'value', 'description'} for x in q['choices']))
+            if q['type'] == 'score':
+                self.assertTrue(all('label' in x and 'description' in x for x in q['levels']))
+        zero, names = self.openai_decision_fixture()
+        one, _ = self.openai_decision_fixture(1)
+        expected = scorer_client.parse_openai_decisions_response(zero)
+        self.assertEqual(expected, scorer_client.parse_openai_decisions_response(one))
+        self.assertEqual(expected['primary_level'], 2)
+        for item in one['answers']:
+            item.pop('name')
+        self.assertEqual(expected, scorer_client.parse_openai_decisions_response(one, names))
+        with self.assertRaises(ValueError):
+            scorer_client.parse_openai_decisions_response(one)
+        for bad in ([*zero['answers'][:-1]], [*zero['answers'][:-1], zero['answers'][0]],
+                    [*zero['answers'][:-1], {**zero['answers'][-1], 'name': 'unknown'}]):
+            with self.assertRaises(ValueError):
+                scorer_client.parse_openai_decisions_response({'answers': bad})
+
+    def test_openai_decisions_refusal_never_yields_profile(self):
+        reply, names = self.openai_decision_fixture()
+        reply['answers'][0]['type'] = 'refusal'
+        with self.assertRaises(ValueError):
+            scorer_client.parse_openai_decisions_response(reply, names)
+
+    def test_openai_decisions_isolated_explicit_dispatch(self):
+        config = {'scorer_type': 'openai_decision', 'openai_api_key': SECRET, 'fallback_to_agy': False}
+        reply, _ = self.openai_decision_fixture()
+        profile, meta, calls = self.score(config, post=reply)
+        self.assertIsNotNone(profile)
+        self.assertEqual((meta['provider'], meta['model']), ('openai', 'served-decision'))
+        self.assertEqual((calls['post'][0]['url'], calls['post'][0]['key'], calls['post'][0]['key_header']),
+                         ('https://api.openai.com/v1/decisions', SECRET, None))
+        for other, key in (('jev', 'jev_api_key'), ('gemini_decision', 'gemini_api_key'), ('openai_compatible', 'api_key')):
+            self.assertIsNone(scorer_client.scorer_api_settings(other, {'openai_api_key': SECRET})[0])
+            self.assertIsNone(scorer_client.scorer_api_settings('openai_decision', {key: SECRET})[0])
+        with patch.object(env_vars, 'user_env', side_effect=lambda n: SECRET if n == 'OPENAI_API_KEY' else None):
+            self.assertEqual(scorer_client.scorer_api_settings('openai_decision', {})[:2], (SECRET, 'env:OPENAI_API_KEY'))
+            for other in ('jev', 'gemini_decision', 'openai_compatible'):
+                self.assertIsNone(scorer_client.scorer_api_settings(other, {})[0])
+            self.assertNotIn('openai_decision', scorer_client.scorer_attempt_order({'scorer_type': 'claude_haiku_low'})[1])
+        self.assertNotIn('openai_decision', scorer_client.scorer_attempt_order({'openai_api_key': SECRET})[1])
+        self.assertEqual(scorer_client.scorer_attempt_order(config), ('openai_decision', ['openai_decision']))
+        _, meta, calls = self.score({'scorer_type': 'openai_decision', 'fallback_to_agy': False})
+        self.assertFalse(calls['post'])
+        self.assertIn('OPENAI_API_KEY', meta['skipped'][0]['detail'])
+        with self.assertRaises(scorer_client.ScorerUnavailable):
+            scorer_client.run_structured('openai_decision', 'instruction', 'text', {}, 5, config)
+
+    def test_openai_compatible_optional_effort_no_temperature(self):
+        base = {'scorer_type': 'openai_compatible', 'api_key': SECRET, 'base_url': 'https://example.invalid',
+                'model': 'reasoner', 'fallback_to_agy': False}
+        reply = {'choices': [{'message': {'content': json.dumps(GUI_PROFILE)}}]}
+        for effort in ('none', ''):
+            cfg = {**base, 'reasoning_effort': effort}
+            profile, _, calls = self.score(cfg, post=reply)
+            self.assertIsNotNone(profile)
+            with patch.object(scorer_client, 'post_json', return_value=reply) as post:
+                scorer_client.run_structured('openai_compatible', 'instruction', 'text', {}, 5, cfg)
+            for body in (calls['post'][0]['body'], post.call_args.args[1]):
+                self.assertNotIn('temperature', body)
+                self.assertEqual(body.get('reasoning_effort'), effort or None)
+        keys = [scorer_client.score_cache_key(self.task, self.capabilities, ['openai_compatible'],
+                                              {**base, 'reasoning_effort': v}) for v in ('none', 'low')]
+        self.assertNotEqual(*keys)
+        held = []
+        with patch.object(scorer_client, 'score_cache_path', return_value=self.path), \
+                patch.object(scorer_client, '_cooldowns', return_value={}), \
+                patch.object(scorer_client, '_hold', side_effect=lambda p, key, category: held.append(key)), \
+                patch.object(scorer_client, 'scorer_accounts', return_value=[None]):
+            for v in ('none', 'low'):
+                scorer_client._cascade('openai_compatible', {'openai_compatible': 'reasoner'}, {}, {**base, 'reasoning_effort': v},
+                                       lambda *a: (_ for _ in ()).throw(scorer_client.ScorerError('failed')))
+        self.assertEqual(len(set(held)), 2)
+
+    def test_reasoning_effort_config_and_cli(self):
+        scorer_client.save_scorer_config('openai_compatible', api_key=SECRET, base_url='https://example.invalid',
+                                         model='reasoner', reasoning_effort='none')
+        self.assertEqual(scorer_client.load_scorer_config()['reasoning_effort'], 'none')
+        scorer_client.save_scorer_config('openai_decision', api_key=SECRET)
+        self.assertEqual(scorer_client.load_scorer_config()['reasoning_effort'], 'none')
+        with self.assertRaises(ValueError):
+            scorer_client.save_scorer_config('openai_decision', reasoning_effort='low')
+        with self.assertRaises(ValueError):
+            scorer_client.save_scorer_config('openai_compatible', reasoning_effort='bad')
+        scorer_client.save_scorer_config('openai_compatible', reasoning_effort='')
+        self.assertNotIn('reasoning_effort', scorer_client.load_scorer_config())
+        doc = json.loads(self.path.read_text(encoding='utf-8'))
+        self.path.write_text(json.dumps({**doc, 'reasoning_effort': 'bad'}), encoding='utf-8')
+        cfg = scorer_client.load_scorer_config()
+        self.assertIn('config_error', cfg)
+        self.assertNotIn('reasoning_effort', cfg)
+        def cli(*argv):
+            out = io.StringIO()
+            with patch.object(sys, 'argv', ['route_judge.py', 'scorer', *argv]), contextlib.redirect_stdout(out):
+                rc = router.main()
+            return rc, json.loads(out.getvalue())
+        rc, result = cli('--action', 'set', '--type', 'openai_compatible', '--reasoning-effort', 'none')
+        self.assertEqual((rc, result['openai_compatible']['reasoning_effort']), (0, 'none'))
+        self.assertEqual(cli('--action', 'show')[1]['openai_compatible']['reasoning_effort'], 'none')
+        with patch.object(scorer_client, 'scorer_test', side_effect=lambda c, *a: {'ok': True, 'effort': c.get('reasoning_effort')}):
+            self.assertEqual(cli('--action', 'test', '--type', 'openai_compatible', '--reasoning-effort', 'low')[1]['effort'], 'low')
+        self.assertEqual(cli('--action', 'set', '--type', 'openai_decision')[1]['scorer_type'], 'openai_decision')
+
     def test_gemini_decision_scorer_dispatch_key_isolation_and_order(self):
         config = {'scorer_type': 'gemini_decision', 'gemini_api_key': SECRET}
         profile, meta, calls = self.score(config, post=DECISIONS_RESPONSE)

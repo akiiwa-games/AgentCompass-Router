@@ -1232,13 +1232,18 @@ def scorer_cli(args):
             raise ValueError('scorer set requires --type.')
         api_key = caller_input.stdin_line(args).strip() if args.api_key == '-' else args.api_key
         scorer_client.save_scorer_config(args.scorer_type, api_key, args.base_url, args.model,
-                           None if args.fallback_to_agy is None else args.fallback_to_agy == 'on', path)
+                           None if args.fallback_to_agy is None else args.fallback_to_agy == 'on', path,
+                           reasoning_effort=args.reasoning_effort)
         return {'stage': 'scorer', 'action': 'set', 'saved': True, **scorer_client.scorer_status(scorer_client.load_scorer_config(path), path)}, 0
     config = scorer_client.load_scorer_config(path)
     if args.action == 'show':
         return {'stage': 'scorer', 'action': 'show', **scorer_client.scorer_status(config, path)}, 0
     if args.scorer_type:
         config = {**config, 'scorer_type': args.scorer_type}
+    if args.reasoning_effort is not None:
+        if args.reasoning_effort and config['scorer_type'] != 'openai_compatible':
+            raise ValueError('reasoning_effort applies only to openai_compatible.')
+        config['reasoning_effort'] = args.reasoning_effort
     result = scorer_client.scorer_test(config, args.objective, args.score_timeout)
     return result, 0 if result['ok'] else 1
 
@@ -1305,8 +1310,10 @@ def build_parser():
                         help='scorer: show the System-One scorer config (keys masked), set it, or test it live.')
     parser.add_argument('--type', dest='scorer_type', choices=tuple(scorer_client.SCORER_TYPES),
                         help='scorer set: which small model scores tasks; scorer test: test this type instead of the saved one.')
-    parser.add_argument('--api-key', help='scorer set: API key for jev/gemini_decision/openai_compatible ("-" reads it from stdin, "" clears it).')
-    parser.add_argument('--base-url', help='scorer set: API base URL for jev/gemini_decision/openai_compatible ("" clears it).')
+    parser.add_argument('--api-key', help='scorer set: API key for jev/gemini_decision/openai_decision/openai_compatible ("-" reads it from stdin, "" clears it).')
+    parser.add_argument('--base-url', help='scorer set: API base URL for jev/gemini_decision/openai_decision/openai_compatible ("" clears it).')
+    parser.add_argument('--reasoning-effort', choices=scorer_client.SCORER_REASONING_EFFORTS,
+                        help='scorer set/test: optional openai_compatible reasoning_effort (empty omits it).')
     parser.add_argument('--fallback-to-agy', choices=('on', 'off'), help='scorer set: fall back to agy when the chosen scorer fails.')
     parser.add_argument('--objective', help='scorer test: the sample task to classify.')
     parser.add_argument('--input', type=Path, help='plan/score/dispatch prepare: the input JSON document. '

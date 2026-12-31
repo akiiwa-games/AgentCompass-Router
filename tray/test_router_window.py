@@ -2006,6 +2006,29 @@ class ScorerConfigTests(unittest.TestCase):
             field = router_data.read_scorer_config()["fields"]["jev"]
         self.assertEqual((field["env_key"], field["key_hint"], field["api_key_masked"]), (True, "使用环境变量 TYPESAFE_API_KEY", ""))
 
+    def test_openai_decision_and_compatible_effort_config(self):
+        router_data.save_scorer_config("jev", "test-jev-key")
+        router_data.save_scorer_config("openai_decision", SECRET, "https://api.openai.com", "gpt-6-luna")
+        config = router_data.read_scorer_config()
+        self.assertEqual(config["fields"]["openai_decision"]["model"], "gpt-6-luna")
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(raw["openai_api_key"], SECRET)
+        self.assertEqual(raw["jev_api_key"], "test-jev-key")
+        self.assertNotIn("openai_base_url", raw)
+        self.assertNotIn("openai_model", raw)
+        router_data.save_scorer_config("openai_decision", "")
+        with mock.patch.object(scorer_client, "post_json", side_effect=AssertionError("no call without a key")):
+            self.assertIn("OPENAI_API_KEY", router_data.test_scorer_config())
+        router_data.save_scorer_config("openai_compatible", "test-custom-key", "https://example.invalid", "reasoner",
+                                       reasoning_effort="none")
+        self.assertEqual(router_data.read_scorer_config()["fields"]["openai_compatible"]["reasoning_effort"], "none")
+        with mock.patch.object(scorer_client, "scorer_test", return_value={"ok": False, "scorer": {}, "task_profile": None, "latency_ms": 0}) as score:
+            router_data.test_scorer_config("openai_compatible", reasoning_effort="minimal")
+            self.assertEqual(score.call_args.args[0]["reasoning_effort"], "minimal")
+            self.assertFalse(score.call_args.args[0]["fallback_to_agy"])
+        router_data.save_scorer_config("openai_compatible", None, "https://example.invalid", "reasoner", reasoning_effort="")
+        self.assertEqual(router_data.read_scorer_config()["fields"]["openai_compatible"]["reasoning_effort"], "")
+
     def test_gemini_decision_key_is_saved_apart_and_defaults_are_not_stored(self):
         url, model, _ = scorer_client.SCORER_API_DEFAULTS["gemini_decision"]
         router_data.save_scorer_config("jev", "ts-key-1111122222")
