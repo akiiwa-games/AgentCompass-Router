@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "project": "AgentCompass",
+  "domain": "multi-agent-routing",
+  "audit_cadence": "weekly",
+  "documents": {
+    "L1_rules": [
+      "AGENTS.md",
+      "CLAUDE.md",
+      "skills/*/SKILL.md",
+      "skills/*/references/*.md"
+    ],
+    "L2_specs": [
+      "README.md",
+      "docs/decisions.md",
+      "docs/technical-reference.md",
+      "llms.txt"
+    ],
+    "L3_evidence": []
+  },
+  "domain_anchors": {
+    "mechanism_patterns": [
+      "Quota-Aware Routing & Account-Level Isolation",
+      "Congestion / Dynamic Pricing Curve",
+      "Capability Capping & Over-provisioning Suppression",
+      "MECE Classifier Hygiene",
+      "Single-Coordinator Fan-Out & No Nested Delegation",
+      "Worktree Isolation & Ephemeral State Confinement",
+      "Context Reuse vs. Rotation Threshold"
+    ],
+    "required_dimensions": [
+      "路由规则与配额经济（账号隔离/动态拥塞定价/能力截断）",
+      "分类器与架构不变量（MECE 边界/单协调者/无兼容债）",
+      "工作区与资源生命周期（worktree 隔离/孤儿清理/零泄漏）",
+      "多宿主同步与降级（回执可靠性/配额耗尽冷静期/失败退避）",
+      "测试与发布合规（规则属性断言/变异证伪/公开仓隐私检查）"
+    ]
+  },
+  "review_exempt_patterns": []
+}
