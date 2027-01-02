@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -1495,6 +1496,88 @@ class FallbackTests(unittest.TestCase):
         fallback.resume_due(already['dispatch_id'], judge=self.judge, host=self.host)
         self.assertEqual(registry.inspect(already['dispatch_id'])['fallback']['state'], 'final')
         self.assertFalse(registry.claim_stopped(registry.inspect(already['dispatch_id']), registry.utcnow()))
+
+    def test_concurrent_handle_and_abandon_on_expired_root_return_same_receipt_and_notify_once(self):
+        root = self.failed_root(task=dict(self.task, task_id='expired-race'))
+        past = registry.parse(root['hard_until']) + timedelta(days=2)
+        creates_before = len(self.host.creates)
+        barrier = threading.Barrier(2)
+        real_close = fallback._close_expired_fallback
+        notice_calls = []
+        ledger_calls = []
+        results = {}
+        errors = []
+
+        def synced_close(*args, **kwargs):
+            barrier.wait(timeout=5)
+            return real_close(*args, **kwargs)
+
+        def record_ledger(entry):
+            if entry.get('stage') == 'fallback' and entry.get('action') == 'not_relaunched':
+                ledger_calls.append(entry)
+            return True
+
+        def run(name, fn):
+            try:
+                results[name] = fn(root['dispatch_id'], judge=self.judge, host=self.host)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append((name, exc))
+
+        with patch.object(registry, 'utcnow', return_value=past), \
+                patch.object(fallback, '_close_expired_fallback', side_effect=synced_close), \
+                patch.object(fallback, '_queue_final_fallback_notice', side_effect=lambda *a, **kw: notice_calls.append(a)), \
+                patch.object(decision_ledger, 'append_ledger', side_effect=record_ledger):
+            t1 = threading.Thread(target=run, args=('handle', fallback.handle))
+            t2 = threading.Thread(target=run, args=('abandon', fallback.abandon))
+            t1.start()
+            t2.start()
+            t1.join(timeout=10)
+            t2.join(timeout=10)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(set(results), {'handle', 'abandon'})
+        self.assertEqual(results['handle'], results['abandon'])
+        stored = registry.inspect(root['dispatch_id'])['fallback']['handled'][root['dispatch_id']]
+        self.assertEqual(stored, results['handle'])
+        self.assertEqual(stored, results['abandon'])
+        self.assertEqual(len(notice_calls), 1)
+        self.assertEqual(len(ledger_calls), 1)
+        self.assertEqual(len(self.host.creates), creates_before)
+
+    def test_after_refusal_omitted_access_preserves_independent_review_and_explicit_write_overrides(self):
+        audit_profile = profile(work_kind='code_audit', primary_level=2, read_only_review=True, access='read-only')
+        real_plan = allocator.plan
+
+        def run_case(task_id, *, access_arg, has_access_arg, needs_override=None):
+            task = dict(self.task, task_id=task_id, objective='Audit diff', profile=dict(audit_profile))
+            if needs_override is not None:
+                task['needs'] = {'read_only_review': needs_override}
+            planned = real_plan(dict(task), self.usage, self.now, accounts=self.accounts)
+            issued = registry.issue(planned, task, self.now, allocation_task=task)
+            dropped = planned['selected_bundle']
+
+            def drop_first(t, usage, now=None, unavailable=(), **kwargs):
+                return real_plan(t, usage, now, unavailable=[*unavailable, dropped['bundle_id']], **kwargs)
+
+            kwargs = {'judge': self.judge, 'host': self.host}
+            if has_access_arg:
+                kwargs['access'] = access_arg
+            with patch.object(allocator, 'plan', side_effect=drop_first):
+                out = fallback.after_refusal(issued['decision_id'], self.launch, 'Capacity/availability changed', **kwargs)
+            self.assertEqual(out['action'], 'relaunched')
+            return registry.inspect(out['dispatch_id'])
+
+        omitted_ro = run_case('ar-ro-omitted', access_arg=None, has_access_arg=False)
+        self.assertEqual(omitted_ro['access'], 'read_only')
+        self.assertTrue(omitted_ro['read_only_review'])
+
+        explicit_write = run_case('ar-ro-explicit-write', access_arg='write', has_access_arg=True)
+        self.assertEqual(explicit_write['access'], 'write')
+        self.assertFalse(explicit_write['read_only_review'])
+
+        stored_write = run_case('ar-stored-needs-false', access_arg=None, has_access_arg=False, needs_override=False)
+        self.assertEqual(stored_write['access'], 'write')
+        self.assertFalse(stored_write['read_only_review'])
 
     def test_of_processes_racing_for_a_released_claim_exactly_one_takes_it(self):
         """A step runs only once its claim is taken (`handle`): of four processes taking over the same released claim

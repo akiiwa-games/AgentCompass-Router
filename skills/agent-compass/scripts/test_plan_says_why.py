@@ -737,6 +737,26 @@ class ResumedWorkerDirectory(Base):
             task_intake.check_caller_task({'objective': 'x', 'cwd_unread': True})
         self.assertIn('cwd_unread', str(refused.exception))
 
+    def test_check_caller_task_rejects_read_only_review_unless_trusted_roll_write(self):
+        import task_intake
+        for bad in (
+            {'objective': 'x', 'needs': {'read_only_review': False}},
+            {'objective': 'x', 'needs': {'read_only_review': True}},
+            {'objective': 'x', 'read_only_review': False},
+            {'objective': 'x', 'read_only_review': True},
+        ):
+            with self.assertRaises(ValueError) as refused:
+                task_intake.check_caller_task(bad)
+            self.assertIn('read_only_review', str(refused.exception))
+        allowed = {'objective': 'x', 'needs': {'read_only_review': False}}
+        self.assertEqual(task_intake.check_caller_task(allowed, allow_access_override=True), allowed)
+        for still_bad in (
+            {'objective': 'x', 'needs': {'read_only_review': True}},
+            {'objective': 'x', 'read_only_review': False},
+        ):
+            with self.assertRaises(ValueError):
+                task_intake.check_caller_task(still_bad, allow_access_override=True)
+
     def test_an_automatic_resume_needs_the_worker_directory_inside_the_restriction(self):
         # An automatic resume is the router's choice: the plan matched the directory a new worker would get, and the
         # worker it resumes instead runs in its own, which its account's cwd_regex must match too.

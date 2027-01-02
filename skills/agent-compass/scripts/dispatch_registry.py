@@ -1227,9 +1227,20 @@ def _paseo_db_record(db_path, agent_id):
             connection.close()
 
 
+def _literal_agent_id(agent_id):
+    return (
+        isinstance(agent_id, str)
+        and bool(agent_id)
+        and agent_id == agent_id.strip()
+        and agent_id not in ('.', '..')
+        and not any(c in agent_id for c in '*?[]/\\\x00')
+        and Path(agent_id).name == agent_id
+    )
+
+
 def paseo_agent_record(agent_id, paseo_home=None):
     """Read local Paseo agent record from paseo.db or legacy agents/*/<id>.json; None when absent."""
-    if not isinstance(agent_id, str) or not agent_id.strip():
+    if not _literal_agent_id(agent_id):
         return None
     agents_dir = os.environ.get('ROUTER_PASEO_AGENTS_DIR')
     if agents_dir:
@@ -1245,7 +1256,7 @@ def paseo_agent_record(agent_id, paseo_home=None):
     for candidate in base.glob(f'*/{agent_id}.json'):
         try:
             doc = json.loads(candidate.read_text(encoding='utf-8', errors='replace'))
-            if isinstance(doc, dict):
+            if isinstance(doc, dict) and doc.get('id') == agent_id:
                 return doc
         except (OSError, ValueError):
             continue
@@ -2482,7 +2493,7 @@ def reusable_workers(parent_id, now=None, path=None, paseo_home=None, named=None
         if reason:
             continue
         latest = history[-1]
-        state = worker_sessions.session_state(agent_id, home=home_dir)
+        state = worker_sessions.session_state(agent_id, home=home_dir, paseo_home=p_home)
         carried = worker_sessions.worker_historical_tokens(state)
         worn = bool(isinstance(carried, (int, float)) and carried >= max_tokens)
         bundle = dict(latest.get('bundle') or {})
@@ -2654,6 +2665,13 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
     with transaction(path) as connection:
         expire(connection, now)
         decision = get(connection, 'decisions', decision_id)
+        previous = connection.execute('SELECT data FROM dispatches WHERE decision_id=?', (decision_id,)).fetchone()
+        if 'bound' not in decision or 'task_hash' not in decision:
+            if previous is not None:
+                row = json.loads(previous[0])
+                if row.get('state') != 'prepared' and row.get('task_hash') == digest(task):
+                    return row
+            raise Refused('Decision expired, deferred or requires a new route; run plan or record again')
         if not decision['bound'] or decision['task_hash'] != digest(task):
             raise Refused('Decision is unbound or belongs to another task/parent/input')
         detail = earlier_version(decision.get('allocation_task'))
@@ -2681,7 +2699,6 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
         if cwd is None and request.get('cwd'):
             cwd = request['cwd']
         request_hash = bound_hash(request)
-        previous = connection.execute('SELECT data FROM dispatches WHERE decision_id=?', (decision_id,)).fetchone()
         if previous:
             row = json.loads(previous[0])
             if row['state'] == 'prepared':
@@ -2694,7 +2711,8 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
                     row.update(cwd=cwd, **launch_git)
                 save(connection, row)
             return row
-        if parse(decision['valid_until']) <= now or not decision['dispatchable']:
+        valid_until = _stored_time(decision, 'valid_until')
+        if valid_until is None or valid_until <= now or not decision.get('dispatchable'):
             raise Refused('Decision expired, deferred or requires a new route; run plan or record again')
         if canon_ws and access != 'read_only':
             # Same transaction as the insert: of two concurrent rolls only the first becomes the writer.
@@ -4506,6 +4524,7 @@ def compact(path=None, *, now=None, decision_retention_days=30, vacuum=True, _if
     expired_external = 0
     freelist_count = 0
     vacuum_attempted = False
+    checkpoint_only = False
     lease_acquired = False
     skipped = False
     with transaction(target, upkeep=True) as connection:
@@ -4690,7 +4709,9 @@ def compact(path=None, *, now=None, decision_retention_days=30, vacuum=True, _if
             _meta_set(connection, 'last_compact_at', stamp(now))
             freelist_count = connection.execute('PRAGMA freelist_count').fetchone()[0]
             vacuum_pending = _meta_get(connection, 'vacuum_pending') == '1'
+            prev_checkpoint_only = _meta_get(connection, 'vacuum_checkpoint_only') == '1'
             changes_made = bool(expired_external or slimmed_dispatches or slimmed_decisions or pruned_decisions)
+            checkpoint_only = bool(prev_checkpoint_only and not changes_made and freelist_count == 0 and vacuum_pending)
             vacuum_attempted = bool(vacuum and (changes_made or freelist_count > 0 or vacuum_pending))
             if vacuum_attempted:
                 _meta_set(connection, 'vacuum_pending', '1')
@@ -4699,6 +4720,7 @@ def compact(path=None, *, now=None, decision_retention_days=30, vacuum=True, _if
         return None
     vacuumed = False
     checkpoint_busy = False
+    checkpoint_done = False
     vacuum_error = None
     try:
         if vacuum_attempted:
@@ -4706,13 +4728,17 @@ def compact(path=None, *, now=None, decision_retention_days=30, vacuum=True, _if
             try:
                 vac_conn.execute('PRAGMA busy_timeout = 30000')
                 cp = vac_conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
-                checkpoint_busy = bool(cp and cp[0])
-                vac_conn.execute('VACUUM')
-                cp2 = vac_conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
-                checkpoint_busy = checkpoint_busy or bool(cp2 and cp2[0])
-                vacuumed = True
+                if checkpoint_only:
+                    checkpoint_busy = bool(cp and cp[0])
+                    checkpoint_done = cp is not None and not cp[0]
+                else:
+                    vac_conn.execute('VACUUM')
+                    vacuumed = True
+                    cp2 = vac_conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+                    checkpoint_busy = bool(cp2 and cp2[0])
+                    checkpoint_done = cp2 is not None and not cp2[0]
             except sqlite3.OperationalError as exc:
-                vacuumed = False
+                checkpoint_done = False
                 vacuum_error = str(exc)
             finally:
                 vac_conn.close()
@@ -4724,12 +4750,17 @@ def compact(path=None, *, now=None, decision_retention_days=30, vacuum=True, _if
                 with transaction(target, upkeep=True) as connection:
                     _meta_delete(connection, 'compact_lease_until')
                     if vacuum_attempted:
-                        if vacuumed:
+                        if checkpoint_done and (vacuumed or checkpoint_only):
                             _meta_set(connection, 'vacuum_pending', '0')
                             _meta_delete(connection, 'vacuum_retry_after')
+                            _meta_delete(connection, 'vacuum_checkpoint_only')
                         else:
                             _meta_set(connection, 'vacuum_pending', '1')
                             _meta_set(connection, 'vacuum_retry_after', stamp(now + timedelta(seconds=VACUUM_RETRY_SECONDS)))
+                            if vacuumed or checkpoint_only:
+                                _meta_set(connection, 'vacuum_checkpoint_only', '1')
+                            else:
+                                _meta_delete(connection, 'vacuum_checkpoint_only')
             except sqlite3.Error:
                 pass
     bytes_after = target.stat().st_size if target.exists() else 0

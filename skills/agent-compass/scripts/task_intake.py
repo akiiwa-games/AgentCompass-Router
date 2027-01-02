@@ -504,12 +504,14 @@ def own_local_only_mark(task):
     return {**task, 'needs': {k: v for k, v in needs.items() if k not in ROLL_READ_NEEDS}}
 
 
-def check_caller_task(task):
+def check_caller_task(task, *, allow_access_override=False):
     """Refuse a caller's task that carries a field only AgentCompass sets (router_fields), by name; never drop it.
     Called where a caller's task enters (route_judge: plan --input, record), not on a task AgentCompass stored: a stored
-    decision in an earlier version's shape is dispatch_registry.earlier_version's."""
+    decision in an earlier version's shape is dispatch_registry.earlier_version's. `allow_access_override` is True only
+    for trusted `roll --access write` paths that set `needs.read_only_review=False`."""
     task = task if isinstance(task, dict) else {}
-    by = (task.get('needs') or {}).get('local_only_by') if isinstance(task.get('needs'), dict) else None
+    needs = task.get('needs') if isinstance(task.get('needs'), dict) else {}
+    by = needs.get('local_only_by')
     if by is not None and by not in LOCAL_ONLY_BY:
         raise ValueError(f"invalid_task_input: needs.local_only_by is {by!r}; it is one of {', '.join(LOCAL_ONLY_BY)}, "
                          'set by AgentCompass where it reads the flag (or the classifier); leave it out of a task you write.')
@@ -518,6 +520,15 @@ def check_caller_task(task):
         # (candidate_eval). The task AgentCompass stores keeps it, so it is not a router field (earlier_version).
         raise ValueError('invalid_task_input: cwd_unread is set only by roll for a worker it resumes; leave it out of a '
                          'task you write and give the directory the worker runs in as cwd.')
+    if 'read_only_review' in task:
+        # Kept out of NOT_CALLER_INPUT because stored decisions written by roll --access write carry needs.read_only_review.
+        raise ValueError('invalid_task_input: read_only_review is set by AgentCompass from the classifier or --access '
+                         'write, never by a caller task document. Remove read_only_review; pass --access write on roll '
+                         'if this task writes.')
+    if 'read_only_review' in needs and not (allow_access_override and needs['read_only_review'] is False):
+        raise ValueError('invalid_task_input: needs.read_only_review is set by AgentCompass from --access write, never '
+                         'by a caller task document. Remove needs.read_only_review; pass --access write on roll if '
+                         'this task writes.')
     found = router_fields(task)
     if found:
         raise ValueError(

@@ -1,6 +1,7 @@
 """Worker session reads: the Paseo agent record, its harness session log, and the context it has used."""
 
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -16,10 +17,24 @@ _SESSION_LOG_CACHE = {}
 _SESSION_STATE_CACHE = {}
 
 
-def _paseo_db_persistence(home, agent_id):
-    paseo_db = home / '.paseo' / 'paseo.db'
-    if not paseo_db.is_file() and (home / 'paseo.db').is_file():
-        paseo_db = home / 'paseo.db'
+def _literal_agent_id(agent_id):
+    return (
+        isinstance(agent_id, str)
+        and bool(agent_id)
+        and agent_id == agent_id.strip()
+        and agent_id not in ('.', '..')
+        and not any(c in agent_id for c in '*?[]/\\\x00')
+        and Path(agent_id).name == agent_id
+    )
+
+
+def _paseo_db_persistence(root, agent_id, *, exact=False):
+    if exact:
+        paseo_db = root / 'paseo.db'
+    else:
+        paseo_db = root / '.paseo' / 'paseo.db'
+        if not paseo_db.is_file() and (root / 'paseo.db').is_file():
+            paseo_db = root / 'paseo.db'
     if not paseo_db.is_file():
         return None
     connection = None
@@ -55,28 +70,60 @@ def _paseo_db_persistence(home, agent_id):
             connection.close()
 
 
-def session_log(agent_id, home=None):
+def session_log(agent_id, home=None, paseo_home=None):
     """(provider, log path) of a Paseo agent's harness session, or None. Paseo keeps the harness session id in
-    ~/.paseo/paseo.db (or legacy ~/.paseo/agents/<workspace>/<agent id>.json); Codex, Claude and Pi keep one log per session."""
+    `$PASEO_HOME/paseo.db` (default `~/.paseo/paseo.db`, or legacy `agents/<workspace>/<agent id>.json`); Codex, Claude
+    and Pi keep one log per session under the provider home."""
     explicit_home = Path(home) if home else None
     home = explicit_home or Path.home()
-    if not isinstance(agent_id, str) or any(c in agent_id for c in '*?[]/\\') or agent_id in ('.', '..'):
+    if not _literal_agent_id(agent_id):
         return None
-    persistence = _paseo_db_persistence(home, agent_id)
+    agents_dir = os.environ.get('ROUTER_PASEO_AGENTS_DIR')
+    persistence = None
+    if agents_dir:
+        agents_roots = [Path(agents_dir)]
+    elif paseo_home is not None:
+        paseo_root = Path(paseo_home)
+        persistence = _paseo_db_persistence(paseo_root, agent_id, exact=True)
+        agents_roots = [paseo_root / 'agents']
+    elif explicit_home is not None:
+        env_paseo = os.environ.get('PASEO_HOME')
+        agents_roots = []
+        if env_paseo:
+            env_root = Path(env_paseo)
+            persistence = _paseo_db_persistence(env_root, agent_id, exact=True)
+            agents_roots.append(env_root / 'agents')
+        if not persistence:
+            persistence = _paseo_db_persistence(home, agent_id)
+        agents_roots.append(home / '.paseo' / 'agents' if (home / '.paseo' / 'agents').is_dir() else home / 'agents')
+    else:
+        env_paseo = os.environ.get('PASEO_HOME')
+        paseo_root = Path(env_paseo) if env_paseo else home / '.paseo'
+        persistence = _paseo_db_persistence(paseo_root, agent_id, exact=bool(env_paseo))
+        agents_roots = [paseo_root / 'agents']
+        if not env_paseo and not (home / '.paseo' / 'agents').is_dir():
+            agents_roots = [home / 'agents']
     if not persistence:
-        agents_root = home / '.paseo' / 'agents' if (home / '.paseo' / 'agents').is_dir() else home / 'agents'
-        rec_key = (str(agents_root), agent_id)
-        record = _AGENT_RECORD_CACHE.get(rec_key)
-        if record is not None and not record.is_file():
-            record = None
-        try:
-            if record is None:
-                record = next(agents_root.glob(f'*/{agent_id}.json'), None)
-                if record is not None:
-                    _AGENT_RECORD_CACHE[rec_key] = record
-            persistence = json.loads(record.read_text(encoding='utf-8')).get('persistence') or {} if record else {}
-        except (OSError, ValueError):
-            return None
+        for agents_root in agents_roots:
+            rec_key = (str(agents_root), agent_id)
+            record = _AGENT_RECORD_CACHE.get(rec_key)
+            if record is not None and not record.is_file():
+                record = None
+            try:
+                if record is None:
+                    record = next(agents_root.glob(f'*/{agent_id}.json'), None)
+                    if record is not None:
+                        _AGENT_RECORD_CACHE[rec_key] = record
+                if record is None:
+                    continue
+                doc = json.loads(record.read_text(encoding='utf-8'))
+                if isinstance(doc, dict) and doc.get('id') in (None, agent_id):
+                    candidate = doc.get('persistence') or {}
+                    if candidate:
+                        persistence = candidate
+                        break
+            except (OSError, ValueError):
+                continue
     if not isinstance(persistence, dict):
         return None
     if persistence.get('provider') in ('antigravity', 'antigravity-resilient'):
@@ -108,12 +155,12 @@ def session_log(agent_id, home=None):
     return None
 
 
-def session_state(agent_id, home=None):
+def session_state(agent_id, home=None, paseo_home=None):
     """{'compactions', 'compacted_tokens', 'context_tokens', 'historical_context_tokens'} from the agent's session log.
     `compacted_tokens` sums the historical pre-compaction context each compaction replaced (Codex: the last positive reading
     before the event; Claude `preTokens` / `cumulativeDroppedTokens`; Pi `tokensBefore`); `context_tokens` is the latest
     active reading; `historical_context_tokens` is their uncompressed sum (`compacted_tokens + context_tokens`)."""
-    located = session_log(agent_id, home)
+    located = session_log(agent_id, home, paseo_home=paseo_home)
     if not located:
         return {'telemetry_status': 'unknown', 'telemetry_reason': 'session_log_unavailable'}
     provider, path = located

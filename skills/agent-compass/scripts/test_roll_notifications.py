@@ -276,6 +276,43 @@ class WorkerSessionsPaseoDbTests(unittest.TestCase):
             legacy_log.write_text('{}\n', encoding='utf-8')
             self.assertEqual(worker_sessions.session_log('leg-1', home=corrupt_home), ('claude', legacy_log))
 
+    def test_session_log_and_state_honor_separate_paseo_home_and_keep_provider_home_independent(self):
+        import json
+        import os
+        import sqlite3
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            provider_home = base / 'provider-home'
+            daemon_home = base / 'custom-paseo'
+            self._init_db(daemon_home / 'paseo.db')
+            claude_log = provider_home / '.claude' / 'projects' / 'proj' / 'sess-sep.jsonl'
+            claude_log.parent.mkdir(parents=True, exist_ok=True)
+            claude_log.write_text(
+                json.dumps({'type': 'assistant', 'message': {'usage': {'input_tokens': 456}}}) + '\n',
+                encoding='utf-8',
+            )
+            conn = sqlite3.connect(daemon_home / 'paseo.db')
+            try:
+                conn.execute(
+                    'INSERT INTO agents (id, record_json) VALUES (?, ?)',
+                    ('sep-1', json.dumps({'id': 'sep-1', 'persistence': {'provider': 'claude', 'sessionId': 'sess-sep'}})),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            with patch.dict(os.environ, {'PASEO_HOME': str(daemon_home), 'ROUTER_PASEO_AGENTS_DIR': ''}):
+                self.assertEqual(worker_sessions.session_log('sep-1', home=provider_home), ('claude', claude_log))
+                state = worker_sessions.session_state('sep-1', home=provider_home)
+                self.assertEqual(state['context_tokens'], 456)
+
+            with patch.dict(os.environ, {'PASEO_HOME': '', 'ROUTER_PASEO_AGENTS_DIR': ''}):
+                self.assertIsNone(worker_sessions.session_log('sep-1', home=provider_home))
+                self.assertEqual(
+                    worker_sessions.session_log('sep-1', home=provider_home, paseo_home=daemon_home),
+                    ('claude', claude_log),
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

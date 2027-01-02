@@ -1888,5 +1888,46 @@ def test_plan_task_keeps_chain_when_explicit_access_write_overrides_readonly_rev
         assert owner_ro['components']['continuity'] == 0.0, (ro_access, owner_ro)
 
 
+def test_untrusted_plan_and_record_input_reject_read_only_review_while_roll_write_allows_needs_false(tmp_path):
+    """Rule (`task_intake.check_caller_task`, `route_judge._plan_input_task`, `route_judge._record_task`):
+    untrusted `plan --input` and `record --input` documents cannot supply `needs.read_only_review` or top-level
+    `read_only_review`, while trusted `roll --access write` paths propagate `needs.read_only_review=False`."""
+    for stage, access in (('plan', None), ('plan', 'write'), ('roll', None)):
+        args = router.argparse.Namespace(stage=stage, access=access, hours=None, can_wait_hours=None)
+        for bad in (
+            {'objective': 'audit', 'needs': {'read_only_review': False}},
+            {'objective': 'audit', 'needs': {'read_only_review': True}},
+            {'objective': 'audit', 'read_only_review': False},
+        ):
+            with pytest.raises(ValueError, match='read_only_review'):
+                router._plan_input_task({'task': bad}, args)
+
+    for bad in (
+        {'objective': 'audit', 'needs': {'read_only_review': False}},
+        {'objective': 'audit', 'read_only_review': False},
+    ):
+        doc = tmp_path / 'record-task.json'
+        doc.write_text(json.dumps({'task': bad}), encoding='utf-8')
+        args = router.argparse.Namespace(stage='record', input=str(doc), access='write', parent_id='parent-a')
+        with pytest.raises(ValueError, match='read_only_review'):
+            router._record_task(args, None)
+
+    roll_args = router.argparse.Namespace(stage='roll', access='write', hours=None, can_wait_hours=None)
+    trusted = router._plan_input_task(
+        {'task': {'objective': 'fix', 'expected_hours': 1.0, 'needs': {'read_only_review': False}}},
+        roll_args,
+    )
+    assert trusted['needs']['read_only_review'] is False
+    with pytest.raises(ValueError, match='read_only_review'):
+        router._plan_input_task(
+            {'task': {'objective': 'fix', 'expected_hours': 1.0, 'read_only_review': False}},
+            roll_args,
+        )
+
+    rec_args = router.argparse.Namespace(stage='record', input=None, access='write', parent_id='parent-a')
+    internal = router._record_task(rec_args, {'objective': 'fix', 'needs': {'read_only_review': False}})
+    assert internal['needs']['read_only_review'] is False
+
+
 if __name__ == '__main__':
     unittest.main()
