@@ -16,7 +16,7 @@ import subprocess
 
 import provider_inventory
 
-_PASEO_MSG_ID_RE = re.compile(r'<paseo-system\b[^>]*?\bmessage-id="([^"]+)"')
+_PASEO_MSG_ID_RE = re.compile(r'<paseo-(?:system|message)\b[^>]*?\bmessage-id="([^"]+)"')
 _CODEX_ROLLOUT_ID_RE = re.compile(r'^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)$')
 _CODEX_ENV_INJECTION_PREFIXES = (
     '<environment_context>',
@@ -621,7 +621,7 @@ def _infer_session_id(harness: str, path: Path) -> str:
 
 
 def _extract_paseo_ids(text: str) -> tuple[str, ...]:
-    if '<paseo-system' not in text:
+    if '<paseo-system' not in text and '<paseo-message' not in text:
         return ()
     return tuple(dict.fromkeys(_PASEO_MSG_ID_RE.findall(text)))
 

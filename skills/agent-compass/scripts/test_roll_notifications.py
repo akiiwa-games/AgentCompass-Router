@@ -185,5 +185,97 @@ class RollNotificationTests(unittest.TestCase):
             self.assertIn('1234', result['next'])
 
 
+class WorkerSessionsPaseoDbTests(unittest.TestCase):
+    def _init_db(self, db_path):
+        import sqlite3
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute('CREATE TABLE agents (id TEXT PRIMARY KEY, record_json TEXT NOT NULL)')
+            conn.execute(
+                'CREATE TABLE agent_provider_sessions ('
+                'agent_id TEXT NOT NULL, provider TEXT NOT NULL, session_id TEXT NOT NULL, '
+                'is_current INTEGER NOT NULL, is_session_id INTEGER NOT NULL, '
+                'PRIMARY KEY (agent_id, provider, session_id, is_current))'
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_session_log_reads_claude_and_antigravity_from_paseo_db_without_negative_cache(self):
+        import json
+        import sqlite3
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            db_path = home / '.paseo' / 'paseo.db'
+            self._init_db(db_path)
+
+            # Negative lookup must not be cached across later inserts.
+            self.assertIsNone(worker_sessions.session_log('claude-late', home=home))
+            self.assertIsNone(worker_sessions.session_log('../escape', home=home))
+
+            claude_log = home / '.claude' / 'projects' / 'proj' / 'sess-c1.jsonl'
+            claude_log.parent.mkdir(parents=True, exist_ok=True)
+            claude_log.write_text('{}\n', encoding='utf-8')
+
+            ag_conv = 'conv-ag-123'
+            ag_log = home / '.gemini' / 'antigravity-cli' / 'brain' / ag_conv / '.system_generated' / 'logs' / 'transcript.jsonl'
+            ag_log.parent.mkdir(parents=True, exist_ok=True)
+            ag_log.write_text('{}\n', encoding='utf-8')
+            plugin_sid = 'plugin:' + json.dumps({'version': 1, 'data': {'sessionId': ag_conv, 'conversationId': ag_conv}})
+
+            conn = sqlite3.connect(db_path)
+            try:
+                # Claude agent gets sessionId from agent_provider_sessions fallback.
+                conn.execute(
+                    'INSERT INTO agents (id, record_json) VALUES (?, ?)',
+                    ('claude-late', json.dumps({'id': 'claude-late', 'persistence': {'provider': 'claude'}})),
+                )
+                conn.execute(
+                    'INSERT INTO agent_provider_sessions (agent_id, provider, session_id, is_current, is_session_id) '
+                    'VALUES (?, ?, ?, ?, ?)',
+                    ('claude-late', 'claude', 'sess-c1', 1, 1),
+                )
+                conn.execute(
+                    'INSERT INTO agents (id, record_json) VALUES (?, ?)',
+                    ('ag-1', json.dumps({'id': 'ag-1', 'persistence': {'provider': 'antigravity-resilient', 'sessionId': plugin_sid}})),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            self.assertEqual(worker_sessions.session_log('claude-late', home=home), ('claude', claude_log))
+            self.assertEqual(worker_sessions.session_log('ag-1', home=home), ('antigravity-resilient', ag_log))
+
+            # Fallback to <home>/paseo.db when .paseo/paseo.db is absent.
+            flat_home = home / 'flat'
+            self._init_db(flat_home / 'paseo.db')
+            flat_log = flat_home / '.claude' / 'projects' / 'p' / 'sess-flat.jsonl'
+            flat_log.parent.mkdir(parents=True, exist_ok=True)
+            flat_log.write_text('{}\n', encoding='utf-8')
+            conn = sqlite3.connect(flat_home / 'paseo.db')
+            try:
+                conn.execute(
+                    'INSERT INTO agents (id, record_json) VALUES (?, ?)',
+                    ('flat-1', json.dumps({'id': 'flat-1', 'persistence': {'provider': 'claude', 'sessionId': 'sess-flat'}})),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            self.assertEqual(worker_sessions.session_log('flat-1', home=flat_home), ('claude', flat_log))
+
+            # Corrupt DB falls back cleanly to legacy agents/*/*.json.
+            corrupt_home = home / 'corrupt'
+            (corrupt_home / '.paseo').mkdir(parents=True, exist_ok=True)
+            (corrupt_home / '.paseo' / 'paseo.db').write_bytes(b'corrupt')
+            legacy_rec = corrupt_home / '.paseo' / 'agents' / 'ws' / 'leg-1.json'
+            legacy_rec.parent.mkdir(parents=True, exist_ok=True)
+            legacy_rec.write_text(json.dumps({'persistence': {'provider': 'claude', 'sessionId': 'sess-leg'}}), encoding='utf-8')
+            legacy_log = corrupt_home / '.claude' / 'projects' / 'p' / 'sess-leg.jsonl'
+            legacy_log.parent.mkdir(parents=True, exist_ok=True)
+            legacy_log.write_text('{}\n', encoding='utf-8')
+            self.assertEqual(worker_sessions.session_log('leg-1', home=corrupt_home), ('claude', legacy_log))
+
+
 if __name__ == '__main__':
     unittest.main()

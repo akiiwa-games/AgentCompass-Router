@@ -1,6 +1,7 @@
 """Worker session reads: the Paseo agent record, its harness session log, and the context it has used."""
 
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -15,26 +16,67 @@ _SESSION_LOG_CACHE = {}
 _SESSION_STATE_CACHE = {}
 
 
+def _paseo_db_persistence(home, agent_id):
+    paseo_db = home / '.paseo' / 'paseo.db'
+    if not paseo_db.is_file() and (home / 'paseo.db').is_file():
+        paseo_db = home / 'paseo.db'
+    if not paseo_db.is_file():
+        return None
+    connection = None
+    try:
+        connection = sqlite3.connect(paseo_db.resolve().as_uri() + '?mode=ro', uri=True, timeout=0.5)
+        row = connection.execute('SELECT record_json FROM agents WHERE id = ?', (agent_id,)).fetchone()
+        if not row:
+            return None
+        doc = json.loads(row[0])
+        persistence = doc.get('persistence') if isinstance(doc, dict) else None
+        if not isinstance(persistence, dict) or not (
+            isinstance(persistence.get('sessionId'), str) and persistence['sessionId'].strip()
+        ):
+            try:
+                srow = connection.execute(
+                    'SELECT provider, session_id FROM agent_provider_sessions '
+                    'WHERE agent_id = ? AND is_current = 1 ORDER BY is_session_id DESC LIMIT 1',
+                    (agent_id,),
+                ).fetchone()
+            except sqlite3.Error:
+                srow = None
+            if srow and isinstance(srow[1], str) and srow[1].strip():
+                merged = dict(persistence) if isinstance(persistence, dict) else {}
+                if srow[0]:
+                    merged['provider'] = srow[0]
+                merged['sessionId'] = srow[1]
+                persistence = merged
+        return persistence if isinstance(persistence, dict) else None
+    except (sqlite3.Error, OSError, ValueError):
+        return None
+    finally:
+        if connection is not None:
+            connection.close()
+
+
 def session_log(agent_id, home=None):
     """(provider, log path) of a Paseo agent's harness session, or None. Paseo keeps the harness session id in
-    ~/.paseo/agents/<workspace>/<agent id>.json; Codex, Claude and Pi keep one log per session."""
+    ~/.paseo/paseo.db (or legacy ~/.paseo/agents/<workspace>/<agent id>.json); Codex, Claude and Pi keep one log per session."""
     explicit_home = Path(home) if home else None
     home = explicit_home or Path.home()
-    agents_root = home / '.paseo' / 'agents' if (home / '.paseo' / 'agents').is_dir() else home / 'agents'
     if not isinstance(agent_id, str) or any(c in agent_id for c in '*?[]/\\') or agent_id in ('.', '..'):
         return None
-    rec_key = (str(agents_root), agent_id)
-    record = _AGENT_RECORD_CACHE.get(rec_key)
-    if record is not None and not record.is_file():
-        record = None
-    try:
-        if record is None:
-            record = next(agents_root.glob(f'*/{agent_id}.json'), None)
-            if record is not None:
-                _AGENT_RECORD_CACHE[rec_key] = record
-        persistence = json.loads(record.read_text(encoding='utf-8')).get('persistence') or {} if record else {}
-    except (OSError, ValueError):
-        return None
+    persistence = _paseo_db_persistence(home, agent_id)
+    if not persistence:
+        agents_root = home / '.paseo' / 'agents' if (home / '.paseo' / 'agents').is_dir() else home / 'agents'
+        rec_key = (str(agents_root), agent_id)
+        record = _AGENT_RECORD_CACHE.get(rec_key)
+        if record is not None and not record.is_file():
+            record = None
+        try:
+            if record is None:
+                record = next(agents_root.glob(f'*/{agent_id}.json'), None)
+                if record is not None:
+                    _AGENT_RECORD_CACHE[rec_key] = record
+            persistence = json.loads(record.read_text(encoding='utf-8')).get('persistence') or {} if record else {}
+        except (OSError, ValueError):
+            return None
     if not isinstance(persistence, dict):
         return None
     if persistence.get('provider') in ('antigravity', 'antigravity-resilient'):

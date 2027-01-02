@@ -1105,12 +1105,75 @@ def launch_records(accounts, now=None, path=None):
     return launches(stored, accounts, now)
 
 
+def _paseo_db_record(db_path, agent_id):
+    if not db_path.is_file():
+        return None
+    connection = None
+    try:
+        connection = sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True, timeout=0.5)
+        row = connection.execute(
+            'SELECT record_json, last_status, updated_at, last_user_message_at, archived_at '
+            'FROM agents WHERE id = ?',
+            (agent_id,),
+        ).fetchone()
+        if not row:
+            return None
+        record_json, last_status, updated_at, last_user_message_at, archived_at = row
+        doc = json.loads(record_json)
+        if not isinstance(doc, dict):
+            return None
+        if 'status' not in doc:
+            status = doc.get('lastStatus')
+            if not (isinstance(status, str) and status):
+                status = last_status if isinstance(last_status, str) and last_status else None
+            if status is not None:
+                doc['status'] = status
+        for key, value in (
+            ('updatedAt', updated_at),
+            ('lastUserMessageAt', last_user_message_at),
+            ('archivedAt', archived_at),
+        ):
+            if (key not in doc or doc.get(key) is None) and value is not None:
+                doc[key] = value
+        persistence = doc.get('persistence')
+        if not isinstance(persistence, dict) or not (
+            isinstance(persistence.get('sessionId'), str) and persistence['sessionId'].strip()
+        ):
+            try:
+                srow = connection.execute(
+                    'SELECT provider, session_id FROM agent_provider_sessions '
+                    'WHERE agent_id = ? AND is_current = 1 ORDER BY is_session_id DESC LIMIT 1',
+                    (agent_id,),
+                ).fetchone()
+            except sqlite3.Error:
+                srow = None
+            if srow and isinstance(srow[1], str) and srow[1].strip():
+                merged = dict(persistence) if isinstance(persistence, dict) else {}
+                if srow[0]:
+                    merged['provider'] = srow[0]
+                merged['sessionId'] = srow[1]
+                doc['persistence'] = merged
+        return doc
+    except (sqlite3.Error, OSError, ValueError):
+        return None
+    finally:
+        if connection is not None:
+            connection.close()
+
+
 def paseo_agent_record(agent_id, paseo_home=None):
-    """Read local Paseo agent JSON for agent_id if present on disk; None when absent."""
+    """Read local Paseo agent record from paseo.db or legacy agents/*/<id>.json; None when absent."""
     if not isinstance(agent_id, str) or not agent_id.strip():
         return None
     agents_dir = os.environ.get('ROUTER_PASEO_AGENTS_DIR')
-    base = Path(agents_dir) if agents_dir else Path(paseo_home or os.environ.get('PASEO_HOME') or Path.home() / '.paseo') / 'agents'
+    if agents_dir:
+        base = Path(agents_dir)
+    else:
+        paseo_root = Path(paseo_home or os.environ.get('PASEO_HOME') or Path.home() / '.paseo')
+        doc = _paseo_db_record(paseo_root / 'paseo.db', agent_id)
+        if doc is not None:
+            return doc
+        base = paseo_root / 'agents'
     if not base.is_dir():
         return None
     for candidate in base.glob(f'*/{agent_id}.json'):
@@ -2500,10 +2563,12 @@ def writers_at(directory, caller=None, now=None, path=None):
 
 
 def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None, resume_agent_id=None, fallback_prompt=None,
-            access='write', new_worker=False, workspace=None, cwd=None, attempt=None, resume_bundle=None,
+            access=None, new_worker=False, workspace=None, cwd=None, attempt=None, resume_bundle=None,
             explicit_resume=False):
     """`attempt` ({attempt_of, attempt, previous_attempt}) prepares an automatic relaunch of a brief whose earlier
     attempt failed (dispatch_fallback): that chain's own rows do not block it, its own live rows still do."""
+    explicit_access = access is not None
+    access = 'write' if access is None else access
     require_parent_id(task.get('parent_agent_id'))
     if isinstance(launch, dict) and 'workspaceId' in launch:
         raise Refused('launch cannot carry a host workspaceId; pass canonical directory workspace instead')
@@ -2610,7 +2675,8 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
             else (task.get('profile') if isinstance(task.get('profile'), dict) else None)
         )
         read_only_review = (
-            bool(profile.get('read_only_review'))
+            False if (explicit_access and access == 'write')
+            else bool(profile.get('read_only_review'))
             if isinstance(profile, dict) and 'read_only_review' in profile
             else bool(isinstance(profile, dict) and profile.get('work_kind') == 'code_audit')
         )
