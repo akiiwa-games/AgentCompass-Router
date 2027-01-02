@@ -1,7 +1,7 @@
 {
   "schema_version": 13,
-  "version": "1330f884857a",
-  "published_at": "2026-12-25T05:32:41Z",
+  "version": "b6599be4ebfd",
+  "published_at": "2027-01-02T08:10:44Z",
   "files": {
     "accounts.json": {
       "sha256": "7a26c01bed360e71973eae145f3b9dd2cde9d3a8feb0e4335a21324c2f9f04ea",
@@ -12,8 +12,8 @@
       "bytes": 18143
     },
     "classifier-cases.json": {
-      "sha256": "93a2a8fa6781961d16615dda9fbc1b7b7f2bf9be51a11a255400c6552d3f9412",
-      "bytes": 31592
+      "sha256": "03ba69c6e47339831caad03385a01f6f68587e11942e44d60f8af1d57ab1194a",
+      "bytes": 31997
     },
     "five-axis-scores.json": {
       "sha256": "24b4cd6d072f09de54e04040abe6d1cdf9ad6818feb8a88d35bc094aaa8b54fa",

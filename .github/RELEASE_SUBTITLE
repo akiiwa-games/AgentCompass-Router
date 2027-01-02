@@ -1,1 +1,1 @@
-Job-safe installer updates, queued native notice dedup, OpenAI Decisions scorer, and automatic Dot wake
+WAL-safe dispatch state, rotated ledger reads, strict ground-truth slicing, and resilient quota discovery
