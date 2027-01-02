@@ -6964,3 +6964,135 @@ class DecisionRereadBindingTests(unittest.TestCase):
         self.assertTrue(read_now['done'], 'the forced read of the chosen route did not run')
         self.assertIn(result.get('status'), ('launched', 'pending'), result)
         self.assertTrue(any(r['decision_id'] == presented['decision_id'] for r in registry.read_dispatches()), result)
+
+
+class PaseoDbRecordTests(unittest.TestCase):
+    def setUp(self):
+        self.root = temporary_root(self.addCleanup)
+        self.paseo_home = self.root / '.paseo'
+        self.paseo_home.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.paseo_home / 'paseo.db'
+
+    def _create_paseo_db(self, *, include_sessions=True):
+        import sqlite3
+        self.db_path.unlink(missing_ok=True)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                'CREATE TABLE agents ('
+                'id TEXT PRIMARY KEY, provider TEXT NOT NULL, cwd TEXT NOT NULL, workspace_id TEXT, '
+                'title TEXT, last_status TEXT NOT NULL, internal INTEGER NOT NULL DEFAULT 0, '
+                'background INTEGER NOT NULL DEFAULT 0, owner_daemon_id TEXT, owner_execution_id TEXT, '
+                'created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_activity_at TEXT, '
+                'last_user_message_at TEXT, archived_at TEXT, record_json TEXT NOT NULL)'
+            )
+            if include_sessions:
+                conn.execute(
+                    'CREATE TABLE agent_provider_sessions ('
+                    'agent_id TEXT NOT NULL, provider TEXT NOT NULL, session_id TEXT NOT NULL, '
+                    'is_current INTEGER NOT NULL, is_session_id INTEGER NOT NULL, '
+                    'PRIMARY KEY (agent_id, provider, session_id, is_current))'
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_paseo_agent_record_reads_db_normalizes_status_and_backfills_session(self):
+        import sqlite3
+        self._create_paseo_db()
+        doc = {
+            'id': 'agent-db-1',
+            'lastStatus': 'closed',
+            'labels': {'router.parent_id': 'parent-a'},
+            'persistence': {'metadata': {'k': 'v'}},
+        }
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                'INSERT INTO agents (id, provider, cwd, last_status, created_at, updated_at, last_user_message_at, archived_at, record_json) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                ('agent-db-1', 'claude', 'D:/work', 'idle', '2027-01-01T00:00:00Z',
+                 '2027-01-01T01:00:00Z', '2027-01-01T00:30:00Z', '2027-01-01T01:00:00Z', json.dumps(doc)),
+            )
+            conn.execute(
+                'INSERT INTO agent_provider_sessions (agent_id, provider, session_id, is_current, is_session_id) '
+                'VALUES (?, ?, ?, ?, ?)',
+                ('agent-db-1', 'claude', 'native-only', 1, 0),
+            )
+            conn.execute(
+                'INSERT INTO agent_provider_sessions (agent_id, provider, session_id, is_current, is_session_id) '
+                'VALUES (?, ?, ?, ?, ?)',
+                ('agent-db-1', 'claude', 'sess-preferred', 1, 1),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with patch.dict(os.environ, {'ROUTER_PASEO_AGENTS_DIR': ''}):
+            got = registry.paseo_agent_record('agent-db-1', paseo_home=self.paseo_home)
+        self.assertIsNotNone(got)
+        self.assertEqual(got['status'], 'closed')
+        self.assertEqual(got['updatedAt'], '2027-01-01T01:00:00Z')
+        self.assertEqual(got['lastUserMessageAt'], '2027-01-01T00:30:00Z')
+        self.assertEqual(got['archivedAt'], '2027-01-01T01:00:00Z')
+        self.assertEqual(got['persistence'], {'metadata': {'k': 'v'}, 'provider': 'claude', 'sessionId': 'sess-preferred'})
+
+    def test_paseo_agent_record_falls_back_on_corrupt_db_and_honors_agents_dir_override(self):
+        legacy_dir = self.paseo_home / 'agents' / 'ws'
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / 'legacy-1.json').write_text(
+            json.dumps({'id': 'legacy-1', 'status': 'idle', 'source': 'legacy'}), encoding='utf-8')
+        # Corrupt paseo.db must not raise and must fall back to legacy JSON.
+        self.db_path.write_bytes(b'not a sqlite database')
+        with patch.dict(os.environ, {'ROUTER_PASEO_AGENTS_DIR': ''}):
+            self.assertEqual(registry.paseo_agent_record('legacy-1', paseo_home=self.paseo_home)['source'], 'legacy')
+            self.assertIsNone(registry.paseo_agent_record('missing-1', paseo_home=self.paseo_home))
+
+        # ROUTER_PASEO_AGENTS_DIR bypasses paseo.db completely.
+        self._create_paseo_db()
+        import sqlite3
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                'INSERT INTO agents (id, provider, cwd, last_status, created_at, updated_at, record_json) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                ('db-only', 'claude', 'D:/work', 'idle', '2027-01-01T00:00:00Z', '2027-01-01T00:00:00Z',
+                 json.dumps({'id': 'db-only', 'lastStatus': 'idle'})),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        override = self.root / 'override-agents'
+        (override / 'ws').mkdir(parents=True)
+        (override / 'ws' / 'override-1.json').write_text(
+            json.dumps({'id': 'override-1', 'status': 'idle'}), encoding='utf-8')
+        with patch.dict(os.environ, {'ROUTER_PASEO_AGENTS_DIR': str(override)}):
+            self.assertIsNone(registry.paseo_agent_record('db-only', paseo_home=self.paseo_home))
+            self.assertEqual(registry.paseo_agent_record('override-1', paseo_home=self.paseo_home)['id'], 'override-1')
+
+    def test_prepare_explicit_write_access_clears_read_only_review_and_keeps_chain(self):
+        harness = DispatchTests('tearDown')
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        task = dict(
+            harness.task,
+            task_id='t-fix-findings',
+            objective='Fix review findings',
+            chain={'id': 'chain-fix-1', 'worker': {'agent_id': 'agent-writer', 'bundle': 'lab_sonnet55_high', 'read_only_review': False}},
+            profile={
+                'work_kind': 'code_audit', 'primary_level': 2, 'secondary_kind': 'none', 'secondary_level': 0,
+                'needs_visual': False, 'needs_gui': False, 'needs_repo_files': False,
+                'local_only': True, 'wants_fast': False, 'read_only_review': True, 'access': 'read-only',
+                'multi_task': False, 'task_count': '1',
+                'axis_demand': {'creativity': 1, 'coding': 2, 'aesthetics': 0, 'tool_operation': 0},
+                'reason': 'misclassified as audit',
+            },
+        )
+        decision = harness.issue(task)
+        row = registry.prepare(
+            decision['decision_id'], task, harness.launch, harness.usage,
+            accounts=harness.accounts, now=harness.now, resume_agent_id='agent-writer', access='write',
+        )
+        self.assertFalse(row['read_only_review'])
+        self.assertEqual(row['access'], 'write')
+        self.assertEqual(row.get('chain_id'), 'chain-fix-1')

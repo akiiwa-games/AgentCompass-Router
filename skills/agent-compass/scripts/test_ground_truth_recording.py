@@ -1416,6 +1416,74 @@ class GroundTruthRecordingTests(unittest.TestCase):
         self.assertEqual(ro_row['cwd'], str(repo))
         self.assertEqual(ro_row['launch_commit'], expected_sha)
 
+    def test_claude_paseo_message_tag_matches_and_slices_followup(self):
+        import dispatch_ground_truth as gt
+        home = self.root / 'gt-paseo-msg-home'
+        did = 'aaaa1111-2222-3333-4444-555566667777'
+        other_did = 'bbbb1111-2222-3333-4444-555566667777'
+        transcript = home / '.claude' / 'projects' / 'p' / 'sess-msg.jsonl'
+        _write_jsonl(
+            transcript,
+            [
+                {
+                    'type': 'user',
+                    'timestamp': '2026-11-20T10:00:00Z',
+                    'message': {
+                        'role': 'user',
+                        'content': f'<paseo-message kind="agent-message" message-id="{did}" source-agent-id="parent">\nDo work\n</paseo-message>',
+                    },
+                },
+                {
+                    'type': 'assistant',
+                    'timestamp': '2026-11-20T10:01:00Z',
+                    'message': {
+                        'id': 'msg_a',
+                        'model': 'claude-sonnet-5-5',
+                        'content': [{'type': 'text', 'text': 'Done'}],
+                        'usage': {'input_tokens': 100, 'cache_creation_input_tokens': 200, 'cache_read_input_tokens': 300, 'output_tokens': 40},
+                    },
+                },
+                {
+                    'type': 'user',
+                    'timestamp': '2026-11-20T10:02:00Z',
+                    'message': {
+                        'role': 'user',
+                        'content': f'<paseo-message kind="agent-message" message-id="{other_did}" source-agent-id="parent">\nNext task\n</paseo-message>',
+                    },
+                },
+                {
+                    'type': 'assistant',
+                    'timestamp': '2026-11-20T10:03:00Z',
+                    'message': {
+                        'id': 'msg_b',
+                        'model': 'claude-sonnet-5-5',
+                        'content': [{'type': 'text', 'text': 'Other'}],
+                        'usage': {'input_tokens': 999, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0, 'output_tokens': 999},
+                    },
+                },
+            ],
+        )
+        row = {
+            'dispatch_id': did,
+            'launched_at': '2026-11-20T10:00:00+00:00',
+            'dispatch_mode': 'paseo',
+            'cwd': None,
+            'bundle': {'harness': 'claude', 'provider': 'claude', 'account': 'claude'},
+            'harness': 'claude',
+        }
+        tel = gt.collect_session_telemetry(
+            row,
+            idle_threshold=300,
+            agent_doc={'persistence': {'provider': 'claude', 'sessionId': 'sess-msg'}, 'provider': 'claude'},
+            other_dispatch_ids={other_did},
+            home=home,
+            paseo_home=self.root / 'gt-paseo',
+        )
+        self.assertEqual(tel['worker_session_id'], 'sess-msg')
+        self.assertEqual(tel['active_seconds'], 60.0)
+        self.assertEqual(tel['token_usage']['input_tokens'], 100)
+        self.assertEqual(tel['token_usage']['output_tokens'], 40)
+
 
 if __name__ == '__main__':
     unittest.main()
