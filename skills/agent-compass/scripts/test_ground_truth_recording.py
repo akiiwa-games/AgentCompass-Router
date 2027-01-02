@@ -1484,6 +1484,162 @@ class GroundTruthRecordingTests(unittest.TestCase):
         self.assertEqual(tel['token_usage']['input_tokens'], 100)
         self.assertEqual(tel['token_usage']['output_tokens'], 40)
 
+    def test_extract_paseo_ids_accepts_standalone_tags_and_rejects_quoted_fenced_or_suffixed_examples(self):
+        import dispatch_ground_truth as gt
+
+        # Positive controls: genuine standalone tags (self-closing, multiline wrapped, inline wrapped)
+        self.assertEqual(
+            gt._extract_paseo_ids('Task brief\n<paseo-message kind="agent-message" message-id="m-self" source-agent-id="p"/>'),
+            ('m-self',),
+        )
+        self.assertEqual(
+            gt._extract_paseo_ids('<paseo-message kind="agent-message" message-id="m-wrap" source-agent-id="p">\nWork\n</paseo-message>'),
+            ('m-wrap',),
+        )
+        self.assertEqual(
+            gt._extract_paseo_ids('<paseo-system version="1" kind="agent-message" message-id="s-wrap">\nWork\n</paseo-system>'),
+            ('s-wrap',),
+        )
+        self.assertEqual(
+            gt._extract_paseo_ids('<paseo-system message-id="s-inline">Brief</paseo-system>'),
+            ('s-inline',),
+        )
+        # Real tag after closed fenced block or 3-backtick inline code span, and ignoring sibling x-message-id
+        self.assertEqual(
+            gt._extract_paseo_ids(
+                '```xml\n<paseo-message message-id="fake-fence"/>\n```\n'
+                '```<paseo-message message-id="fake-3bt"/>```\n'
+                '<paseo-message x-message-id="fake-attr" message-id="m-real" source-agent-id="p"/>'
+            ),
+            ('m-real',),
+        )
+        # Tag nested inside a closed real wrapper is ignored
+        self.assertEqual(
+            gt._extract_paseo_ids(
+                '<paseo-system message-id="s-outer">\n'
+                '<paseo-message message-id="fake-inner"/>\n'
+                '</paseo-system>'
+            ),
+            ('s-outer',),
+        )
+
+        # Negative controls: prose, quotes, blockquote, inline backticks, fences, indentation, non-exact attrs, unclosed
+        for sample in (
+            'See "<paseo-message message-id="fake"/>" for format.',
+            '"<paseo-message message-id="fake"/>"',
+            '> <paseo-message message-id="fake"/>',
+            '`<paseo-message message-id="fake"/>`',
+            '```<paseo-message message-id="fake"/>```',
+            '```xml\n<paseo-message message-id="fake"/>\n```',
+            '~~~xml\n<paseo-system message-id="fake">\nbody\n</paseo-system>\n~~~',
+            '    <paseo-message message-id="fake"/>',
+            '<paseo-message x-message-id="fake"/>',
+            '<paseo-system data-message-id="fake">\nbody\n</paseo-system>',
+            '<paseo-message note=\'message-id="fake"\'/>',
+            '<paseo-message message-id="fake">',
+            '<paseo-message message-id="fake"/> is the tag format.',
+        ):
+            with self.subTest(sample=sample):
+                self.assertEqual(gt._extract_paseo_ids(sample), ())
+
+    def test_telemetry_ignores_quoted_example_and_validates_dispatch_time_before_real_turn(self):
+        import dispatch_ground_truth as gt
+
+        home = self.root / 'gt-p13-home'
+        did = 'cccc1111-2222-3333-4444-555566667777'
+        row = {
+            'dispatch_id': did,
+            'launched_at': '2026-11-20T10:04:55+00:00',
+            'dispatch_mode': 'paseo',
+            'cwd': None,
+            'bundle': {'harness': 'claude', 'provider': 'claude', 'account': 'claude'},
+            'harness': 'claude',
+        }
+
+        def _collect(session_id: str, events: list[dict]) -> dict:
+            transcript = home / '.claude' / 'projects' / 'p' / f'{session_id}.jsonl'
+            _write_jsonl(transcript, events)
+            return gt.collect_session_telemetry(
+                row,
+                idle_threshold=300,
+                agent_doc={'persistence': {'provider': 'claude', 'sessionId': session_id}, 'provider': 'claude'},
+                home=home,
+                paseo_home=self.root / 'gt-paseo',
+            )
+
+        def _reply(msg_id: str, ts: str, inp: int) -> dict:
+            return {
+                'type': 'assistant',
+                'timestamp': ts,
+                'message': {
+                    'id': msg_id,
+                    'model': 'claude-sonnet-5-5',
+                    'content': [{'type': 'text', 'text': 'Reply'}],
+                    'usage': {'input_tokens': inp, 'output_tokens': 10},
+                },
+            }
+
+        real_turn = [
+            {
+                'type': 'user',
+                'timestamp': '2026-11-20T10:05:00Z',
+                'message': {
+                    'role': 'user',
+                    'content': f'Do actual work\n<paseo-message kind="agent-message" message-id="{did}" source-agent-id="parent"/>',
+                },
+            },
+            _reply('msg_real', '2026-11-20T10:06:00Z', 100),
+        ]
+
+        # 1) Earlier unrelated 900-token turn with quoted prose example containing the real dispatch_id
+        tel_quoted = _collect(
+            'sess-quoted',
+            [
+                {
+                    'type': 'user',
+                    'timestamp': '2026-11-20T10:00:00Z',
+                    'message': {'role': 'user', 'content': f'Docs example: "<paseo-message message-id="{did}"/>"'},
+                },
+                _reply('msg_old', '2026-11-20T10:02:00Z', 900),
+                *real_turn,
+            ],
+        )
+        self.assertEqual(tel_quoted['active_seconds'], 60.0)
+        self.assertEqual(tel_quoted['token_usage']['input_tokens'], 100)
+
+        # 2) Pre-launch verbatim standalone tag (>120s before launched_at) is excluded by dispatch-time check
+        tel_prelaunch = _collect(
+            'sess-prelaunch',
+            [
+                {
+                    'type': 'user',
+                    'timestamp': '2026-11-20T10:00:00Z',
+                    'message': {'role': 'user', 'content': f'<paseo-message kind="agent-message" message-id="{did}"/>'},
+                },
+                _reply('msg_old', '2026-11-20T10:02:00Z', 900),
+                *real_turn,
+            ],
+        )
+        self.assertEqual(tel_prelaunch['active_seconds'], 60.0)
+        self.assertEqual(tel_prelaunch['token_usage']['input_tokens'], 100)
+
+        # 3) Two distinct verbatim standalone turns both within launch window -> uncertain (null), never merged
+        tel_ambig = _collect(
+            'sess-ambig',
+            [
+                {
+                    'type': 'user',
+                    'timestamp': '2026-11-20T10:04:00Z',
+                    'message': {'role': 'user', 'content': f'<paseo-message kind="agent-message" message-id="{did}"/>'},
+                },
+                _reply('msg_dup', '2026-11-20T10:04:30Z', 900),
+                *real_turn,
+            ],
+        )
+        self.assertIsNone(tel_ambig['active_seconds'])
+        self.assertIsNone(tel_ambig['token_usage'])
+        self.assertEqual(tel_ambig['active_seconds_reason'], 'dispatch_slice_not_found')
+
 
 if __name__ == '__main__':
     unittest.main()
