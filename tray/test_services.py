@@ -679,5 +679,29 @@ class TunnelRepairTests(unittest.TestCase):
         self.assertEqual(self.repair(100.0 + 2 * services.TUNNEL_STUCK_SECONDS, pids=())[1:], (0, 1))
 
 
+class UsageCollectLogRotationTests(unittest.TestCase):
+    def test_usage_collect_tick_rotates_log_over_limit_and_keeps_dispatch_notice_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            log_path = state / "usage-collect.log"
+            log_path.write_bytes(b"x" * (services.USAGE_COLLECT_LOG_MAX_BYTES + 1))
+            notice_log = state / "dispatch-notice.log"
+            notice_log.write_bytes(b"y" * (services.DISPATCH_NOTICE_LOG_MAX_BYTES + 1))
+            small_log = state / "small.log"
+            small_log.write_bytes(b"z" * services.USAGE_COLLECT_LOG_MAX_BYTES)
+            with mock.patch.object(services, "STATE_DIR", state), \
+                    mock.patch.dict(services._usage_collect, {"proc": None, "started": None}), \
+                    mock.patch.object(services.component_launch, "command", return_value=["python", "usage_collect.py"]), \
+                    mock.patch.object(services, "hidden_popen", return_value=mock.Mock(poll=lambda: 0)):
+                self.assertTrue(services.usage_collect_tick(force=True))
+            services._bound_dispatch_notice_log(notice_log)
+            services._bound_log_file(small_log, services.USAGE_COLLECT_LOG_MAX_BYTES)
+            self.assertFalse(log_path.exists())
+            self.assertEqual((state / "usage-collect.log.1").stat().st_size, services.USAGE_COLLECT_LOG_MAX_BYTES + 1)
+            self.assertFalse(notice_log.exists())
+            self.assertEqual((state / "dispatch-notice.log.1").stat().st_size, services.DISPATCH_NOTICE_LOG_MAX_BYTES + 1)
+            self.assertTrue(small_log.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

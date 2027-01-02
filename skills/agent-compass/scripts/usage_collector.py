@@ -29,18 +29,42 @@ STATE = usage_cache.state_dir()
 RECOLLECT_SECONDS = 30   # the longest a plan waits for the collection of rows of an earlier shape
 
 
-def discovered_subscriptions() -> list[str]:
-    """Every account the core can read on this machine: Claude and Codex homes, Pi, OpenCode Go, metered USD accounts,
-    Grok, agy, the Gemini app accounts of the gemini-web tool, and the subscription vendors each gateway's reading published."""
+def _discover_subscriptions(*, strict: bool = False) -> tuple[list[str], bool]:
+    """Return (provider IDs, complete); complete is False when a discovery source fails under strict mode."""
     usage = usage_core
+    complete = True
     items: list[str] = []
     extra_pi = ('pi',) if usage.read_pi_codex_auth()[0] is not None and usage.pi_linked_codex_provider() is None else ()
     extra_go = ('opencode-go',) if usage.discover_opencode_go() else ()
+    try:
+        metered = list(usage.discover_metered_usd_accounts(strict=strict).keys())
+    except Exception:
+        if strict:
+            complete = False
+        metered = []
+    try:
+        gemini = list(usage.discover_gemini_app_accounts(strict=strict))
+    except Exception:
+        if strict:
+            complete = False
+        gemini = []
+    try:
+        vendors = list(usage.discover_gateway_vendors())
+    except Exception:
+        if strict:
+            complete = False
+        vendors = []
     for pid in (*usage.discover_claude_homes().keys(), *usage.discover_codex_accounts().keys(), *extra_pi,
-                *extra_go, *usage.discover_metered_usd_accounts().keys(), 'grok', 'antigravity',
-                *usage.discover_gemini_app_accounts(), *usage.discover_gateway_vendors()):
+                *extra_go, *metered, 'grok', 'antigravity', *gemini, *vendors):
         if pid not in items:
             items.append(pid)
+    return items, complete
+
+
+def discovered_subscriptions() -> list[str]:
+    """Every account the core can read on this machine: Claude and Codex homes, Pi, OpenCode Go, metered USD accounts,
+    Grok, agy, the Gemini app accounts of the gemini-web tool, and the subscription vendors each gateway's reading published."""
+    items, _ = _discover_subscriptions(strict=False)
     return items
 
 
@@ -61,13 +85,14 @@ def _permitted_meters(policy, sources: dict[str, str], candidates: list[str]) ->
     return list(dict.fromkeys(sources.get(name, name) for name in allowed))
 
 
-def resolve_targets(providers=None) -> list[str]:
+def resolve_targets(providers=None, *, discovered=None) -> list[str]:
     """Resolve permitted quota-meter provider IDs via load_accounts, quota_sources and host policy."""
     # Refresh opted-in admission before filtering newly discovered subscriptions.
     accounts = account_fleet.load_accounts()
     # A permitted account that draws on another's quota needs that meter even when the source's execution is disabled.
     sources = provider_inventory.quota_sources(accounts)
-    permitted = _permitted_meters(host_policy.load_policy(), sources, discovered_subscriptions())
+    candidates = discovered_subscriptions() if discovered is None else discovered
+    permitted = _permitted_meters(host_policy.load_policy(), sources, candidates)
     if providers is None:
         return permitted
     allowed_set = set(permitted)
@@ -137,9 +162,12 @@ def recollect_earlier_shape(path) -> None:
 def collect(*, force: bool = False, allow_gemini_self_heal: bool = True):
     usage = usage_core
     venice_usage.refresh(STATE)
-    subscriptions = resolve_targets()
+    discovered, discovery_complete = _discover_subscriptions(strict=True)
+    subscriptions = resolve_targets(discovered=discovered)
     selected = usage.active_providers(subscriptions)
     observations = usage.fetch_all(selected, force=force, allow_gemini_self_heal=allow_gemini_self_heal)
+    if subscriptions and discovery_complete:
+        usage.prune_unmanaged_cache_providers(set(subscriptions) | set(discovered))
     try:
         import dispatch_registry
         import provider_retry

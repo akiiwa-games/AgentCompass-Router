@@ -451,9 +451,22 @@ def usage_snapshot(path=None, accounts=None, now=None, max_age_seconds=MAX_AGE_S
             or isinstance(row.get('summary'), str)
         )
         usable = any(w['remaining_pct_before_reset'] is not None for w in windows) or balance_known
+        details_out = (_metered_usd_details(row.get('usage_details'))
+                       or _codex_credits_details(row.get('usage_details')))
+        metered_no_permission = (
+            metered_usd
+            and isinstance(details_out, dict)
+            and details_out.get('kind') == 'metered_usd'
+            and details_out.get('query') == 'no_permission'
+            and row.get('available') is False
+            and row.get('stale') is False
+            and age is not None and 0 <= age <= allowed
+        )
         result[account] = {
             **({'quota_source': source_account} if source_account != account else {}),
-            'status': 'fresh' if current and usable else 'stale' if fetched else 'unknown',
+            'status': ('no_permission' if metered_no_permission
+                       else 'fresh' if current and usable
+                       else 'stale' if fetched else 'unknown'),
             'fetched_at': fetched.isoformat() if fetched else None,
             'observation_age_seconds': age,
             **({'max_age_seconds': allowed} if allowed != max_age_seconds else {}),
@@ -471,9 +484,7 @@ def usage_snapshot(path=None, accounts=None, now=None, max_age_seconds=MAX_AGE_S
             **({'billing': row['billing']} if isinstance(row.get('billing'), str) else {}),
             **({'backend_kind': row['backend_kind']} if isinstance(row.get('backend_kind'), str) else {}),
             **({'summary': row['summary']} if metered_usd and isinstance(row.get('summary'), str) else {}),
-            **({'usage_details': details_out}
-               if (details_out := (_metered_usd_details(row.get('usage_details'))
-                                   or _codex_credits_details(row.get('usage_details')))) else {}),
+            **({'usage_details': details_out} if details_out else {}),
             # A Magpie pool's per-account readings, for display only (hover detail); routing uses the windows.
             **({'pool_members': details['members']} if isinstance(details := row.get('usage_details'), dict)
                and details.get('kind') == 'magpie_pool' and isinstance(details.get('members'), list) else {}),

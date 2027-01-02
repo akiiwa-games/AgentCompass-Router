@@ -1116,6 +1116,7 @@ def stop_capacity() -> None:
 # Usage collection: the router's own quota collector (skill script usage_collector.py), independent of Usage Float.
 USAGE_COLLECT_SCRIPT = ROOT / "tray" / "usage_collect.py"
 USAGE_COLLECT_INTERVAL = 300
+USAGE_COLLECT_LOG_MAX_BYTES = 1_000_000
 _usage_collect: dict = {"proc": None, "started": None}
 
 
@@ -1129,11 +1130,13 @@ def usage_collect_tick(force: bool = False) -> bool:
         return False
     _usage_collect["started"] = time.monotonic()
     child_cwd = Path(sys.executable).resolve().parent if component_launch.frozen() else ROOT
+    log_path = STATE_DIR / "usage-collect.log"
+    _bound_log_file(log_path, USAGE_COLLECT_LOG_MAX_BYTES)
     _usage_collect["proc"] = hidden_popen(
         component_launch.command(USAGE_COLLECT_SCRIPT, windowed=False),
         os.environ.copy(),
         child_cwd,
-        STATE_DIR / "usage-collect.log",
+        log_path,
         BELOW_NORMAL_PRIORITY_CLASS,
     )
     return True
@@ -1523,12 +1526,16 @@ def dispatch_reconcile_command() -> list[str] | None:
     return [found, *tail] if found else None
 
 
-def _bound_dispatch_notice_log(log_path: Path) -> None:
+def _bound_log_file(log_path: Path, max_bytes: int) -> None:
     try:
-        if log_path.stat().st_size > DISPATCH_NOTICE_LOG_MAX_BYTES:
+        if log_path.stat().st_size > max_bytes:
             os.replace(log_path, log_path.with_name(log_path.name + ".1"))
     except OSError:
         pass
+
+
+def _bound_dispatch_notice_log(log_path: Path) -> None:
+    _bound_log_file(log_path, DISPATCH_NOTICE_LOG_MAX_BYTES)
 
 
 def dispatch_notice_tick(force: bool = False) -> bool:

@@ -556,6 +556,41 @@ def save_usage_cache(cache: dict[str, Any]) -> None:
         _invalidate_usage_cache_mem()
 
 
+def prune_unmanaged_cache_providers(keep_ids: Iterable[str]) -> list[str]:
+    """Remove unmanaged provider keys from cache tables.
+
+    Refuses an empty keep_ids set so a transient empty discovery never wipes the cache.
+    Active gateway vendor rows are retained from the locked cache snapshot.
+    Returns the sorted list of removed provider IDs from ``providers``.
+    """
+    keep = {str(item) for item in keep_ids if item}
+    if not keep:
+        return []
+    with file_lock(CACHE_PATH.with_suffix('.lock')):
+        try:
+            cache = load_usage_cache(strict=True)
+        except (OSError, ValueError):
+            return []
+        providers = cache.get('providers')
+        if not isinstance(providers, dict):
+            return []
+        effective_keep = keep | set(_gateway_vendors_from_cache(cache))
+        removed = sorted(pid for pid in providers if pid not in effective_keep)
+        orphan_changed = False
+        for table_name in ('display_snapshots', 'poll', 'attempts'):
+            table = cache.get(table_name)
+            if isinstance(table, dict):
+                for pid in [key for key in table if key not in effective_keep]:
+                    table.pop(pid, None)
+                    orphan_changed = True
+        if not removed and not orphan_changed:
+            return []
+        for pid in removed:
+            providers.pop(pid, None)
+        save_usage_cache(cache)
+    return removed
+
+
 def update_usage_cache(update: Callable[[dict[str, Any]], None]) -> None:
     with file_lock(CACHE_PATH.with_suffix('.lock')):
         # A transient read failure (a locked or unreadable file) must not turn a read/modify/write into an
@@ -1330,12 +1365,7 @@ def drop_vendor_readings(predicate) -> None:
     update_usage_cache(update)
 
 
-def discover_gateway_vendors() -> dict[str, dict]:
-    """{vendor account id: its cached reading} for the subscription vendors each gateway account's last reading published.
-
-    The gateway is the only authority on which vendors it serves (usage_magpie.vendor_accounts); an account leaves this
-    map as soon as a newer reading of its gateway no longer lists it."""
-    cache = load_usage_cache()
+def _gateway_vendors_from_cache(cache: dict[str, Any]) -> dict[str, dict]:
     rows = cache.get('providers') if isinstance(cache.get('providers'), dict) else {}
     found = {}
     for provider_id, raw in rows.items():
@@ -1352,6 +1382,14 @@ def discover_gateway_vendors() -> dict[str, dict]:
                               **({'user': details['user']} if isinstance(details.get('user'), str) else {}),
                               **({'credits': details['credits']} if isinstance(details.get('credits'), dict) else {})}
     return found
+
+
+def discover_gateway_vendors() -> dict[str, dict]:
+    """{vendor account id: its cached reading} for the subscription vendors each gateway account's last reading published.
+
+    The gateway is the only authority on which vendors it serves (usage_magpie.vendor_accounts); an account leaves this
+    map as soon as a newer reading of its gateway no longer lists it."""
+    return _gateway_vendors_from_cache(load_usage_cache())
 
 
 def vendor_credential_key(provider_id: str) -> str | None:
@@ -1992,6 +2030,18 @@ def _iso_epoch(ts: str | None, default: float) -> float:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.timestamp()
+
+
+def _aware_iso_epoch(ts: str | None) -> float | None:
+    if not isinstance(ts, str):
+        return None
+    dt = parse_iso(ts)
+    if dt is None or dt.tzinfo is None:
+        return None
+    try:
+        return dt.astimezone(timezone.utc).timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def extract_grok_token(auth: Any) -> str | None:
@@ -2694,31 +2744,45 @@ def _parse_antigravity_usage(payload: Any) -> list[UsageWindow]:
 def fetch_antigravity_usage() -> ProviderUsage:
     try:
         binary = find_antigravity_cli()
-        if binary is None:
-            raise ValueError("Antigravity CLI is not installed")
-        version = _run_antigravity_cli(binary, ["--version"], timeout=5)
-        match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", version)
-        # Earlier CLIs can treat /usage as a model prompt instead of a command.
-        if match is None or tuple(map(int, match.groups())) < (1, 1, 11):
-            raise ValueError("Antigravity CLI 1.1.11 or later is required")
     except Exception:
-        return stale_provider_usage("antigravity", "更新失败")
+        return stale_provider_usage("antigravity", "更新失败", code="cli_error")
+    if binary is None:
+        return stale_provider_usage("antigravity", "更新失败", code="cli_missing")
+    try:
+        version = _run_antigravity_cli(binary, ["--version"], timeout=5)
+    except Exception:
+        return stale_provider_usage("antigravity", "更新失败", code="cli_version_error")
+    match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", version)
+    # Earlier CLIs can treat /usage as a model prompt instead of a command.
+    if match is None or tuple(map(int, match.groups())) < (1, 1, 11):
+        return stale_provider_usage("antigravity", "更新失败", code="cli_version_unsupported")
 
     usage_args = ["-p", "/usage", "--output-format", "json"]
     for attempt in range(2):
         try:
             raw = _run_antigravity_cli(binary, usage_args, timeout=60)
-            windows = _parse_antigravity_usage(json.loads(raw))
-            break
         except subprocess.TimeoutExpired:
             # The retry is for the token gap, which answers at once. A run that used its whole time is waiting for
             # a sign-in or a network that a second run would wait for again.
-            return stale_provider_usage("antigravity", "更新失败")
+            return stale_provider_usage("antigravity", "更新失败", code="cli_timeout")
         except Exception:
             if attempt == 0:
                 time.sleep(ANTIGRAVITY_USAGE_RETRY_SECONDS)
                 continue
-            return stale_provider_usage("antigravity", "更新失败")
+            return stale_provider_usage("antigravity", "更新失败", code="cli_error")
+        try:
+            windows = _parse_antigravity_usage(json.loads(raw))
+            break
+        except (json.JSONDecodeError, ValueError):
+            if attempt == 0:
+                time.sleep(ANTIGRAVITY_USAGE_RETRY_SECONDS)
+                continue
+            return stale_provider_usage("antigravity", "更新失败", code="usage_parse_error")
+        except Exception:
+            if attempt == 0:
+                time.sleep(ANTIGRAVITY_USAGE_RETRY_SECONDS)
+                continue
+            return stale_provider_usage("antigravity", "更新失败", code="cli_error")
     result = ProviderUsage(
         "antigravity", "agy", windows=windows,
         fetched_at=datetime.now(timezone.utc).isoformat(),
@@ -2899,7 +2963,7 @@ def fetch_gemini_app_usage(provider_id: str, *, allow_self_heal: bool = False) -
     return result
 
 
-def discover_gemini_app_accounts() -> list[str]:
+def discover_gemini_app_accounts(*, strict: bool = False) -> list[str]:
     """The router accounts of the gemini-web tool's bridge accounts, when the tool is on this machine."""
     task = _gemini_task()
     if task.missing() is not None:
@@ -2907,6 +2971,8 @@ def discover_gemini_app_accounts() -> list[str]:
     try:
         return task.list_accounts()
     except Exception:
+        if strict:
+            raise
         return []
 
 
@@ -2964,7 +3030,7 @@ def _harness_scan_home() -> Path:
     return HOME
 
 
-def discover_metered_usd_accounts() -> dict[str, MeteredUsdAccount]:
+def discover_metered_usd_accounts(*, strict: bool = False) -> dict[str, MeteredUsdAccount]:
     """Handwritten dollar accounts, then self-built API-key harnesses not already covered.
 
     An override entry counts when billing is metered and both endpoint and api_key are
@@ -2981,7 +3047,9 @@ def discover_metered_usd_accounts() -> dict[str, MeteredUsdAccount]:
     import accounts_override
     try:
         doc = accounts_override.load_override(path) if path.is_file() else None
-    except ValueError:
+    except (OSError, ValueError):
+        if strict:
+            raise
         doc = None   # a file of a shape nothing can carry is named by `agentcompass doctor`; no account is polled from it
     accounts = doc.get("accounts") if isinstance(doc, dict) else None
     if isinstance(accounts, dict):
@@ -4088,15 +4156,37 @@ def collect_local_usage(
         polled[pid] = poll = provider_poll_seconds(pid)
         cached = item = None
         try:
-            with file_lock(CACHE_PATH.with_name(f'{CACHE_PATH.name}.{pid}.fetch.lock'), timeout=1):
+            lock_wait_started = time.time()
+            with file_lock(CACHE_PATH.with_name(f'{CACHE_PATH.name}.{pid}.fetch.lock'), timeout=12 if force else 1):
+                lock_acquired_at = time.time()
                 key = provider_credential_key(pid)
-                cached = cache_get_provider(pid) or display_snapshot(pid)
                 cache = load_usage_cache()
                 raw = (cache.get('providers') or {}).get(pid) or {}
+                live_cached = cache_get_provider(pid, cache=cache)
+                cached = live_cached or display_snapshot(pid, cache=cache)
                 attempt = (cache.get('attempts') or {}).get(pid) or {}
                 same_attempt = attempt.get('credential_key') == key
                 last_attempt = attempt.get('at', 0) if same_attempt else 0
                 observed = _iso_epoch(cached.fetched_at, 0) if cached and (not raw or raw.get('credential_key') == key) else 0
+                reusable_observed = (
+                    _aware_iso_epoch(live_cached.fetched_at)
+                    if live_cached is not None and (not raw or raw.get('credential_key') == key)
+                    else None
+                )
+                if (
+                    force
+                    and live_cached is not None
+                    and live_cached.available
+                    and not live_cached.error
+                    and not raw.get('error')
+                    and not raw.get('stale', False)
+                    and not usage_cache.earlier_shape(raw)
+                    and reusable_observed is not None
+                    and lock_wait_started <= reusable_observed <= lock_acquired_at
+                ):
+                    live_cached.stale = False
+                    out.append(live_cached)
+                    continue
                 stored_failures = attempt.get('failures') if same_attempt else None
                 if (
                     isinstance(stored_failures, int)
