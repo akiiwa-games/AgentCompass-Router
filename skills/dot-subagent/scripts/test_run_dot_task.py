@@ -208,7 +208,13 @@ class WaitTests(unittest.TestCase):
             strict_cases = [
                 ("prose_mention_only", False, "archive", tree, "Review summary:\nThis doc mentions BLOCKED / needs_input.\n"),
                 ("import_wrong_tree", False, "import", tree, f"BLOCKED / needs_input\nTRANSFER TREE {'a' * 40}\n"),
+                ("import_upper_wrong_tree", False, "import", tree, f"BLOCKED / needs_input\nTRANSFER TREE {'A' * 40}\n"),
                 ("write_import_wrong_tree", True, "import", tree, f"BLOCKED / needs_input\nTRANSFER TREE {'a' * 40}\n"),
+                ("write_import_upper_wrong_tree", True, "import", tree, f"BLOCKED / needs_input\nTRANSFER TREE {'A' * 40}\n"),
+                ("archive_write_wrong_tree_line2", True, "archive", tree, f"BLOCKED / needs_input\ntree {'a' * 40}\n"),
+                ("archive_write_expected_and_wrong_tree", True, "archive", tree, f"BLOCKED / needs_input\ntree {tree}\ntree {'a' * 40}\n"),
+                ("archive_ro_upper_wrong_tree_line2", False, "archive", tree, f"BLOCKED / needs_input\ntree {'A' * 40}\n"),
+                ("import_wrong_archive_tree_line2", False, "import", tree, f"BLOCKED / needs_input\ntree {'a' * 40}\n"),
                 ("invalid_manifest_tree", False, "archive", "not-a-tree", blocked_reply),
             ]
             for label, apply_flag, form, m_tree, reply_body in strict_cases:
@@ -306,9 +312,15 @@ class WaitTests(unittest.TestCase):
                     (None, None, False),
                     (runner.return_change.NotFetched("not yet fetched"), None, True),
                     (runner.return_change.Refused("invalid change"), None, False),
+                    (runner.subprocess.TimeoutExpired(["git"], 120), None, True),
+                    (runner.subprocess.SubprocessError("git failed"), None, False),
+                    (OSError(runner.errno.EBUSY, "device busy"), None, True),
+                    (_win_perm("access denied", 5), None, False),
+                    (OSError(runner.errno.EACCES, "non-transient"), None, False),
                     (None, Busy(), True),
                     (None, sqlite3.OperationalError("database is locked"), True),
                     (None, sqlite3.OperationalError("database table is locked"), True),
+                    (None, sqlite3.OperationalError("database table is locked: dispatches"), True),
                     (None, sqlite3.OperationalError("attempt to write a readonly database"), False),
                     (None, _win_perm("sharing violation", 32), True),
                     (None, _win_perm("lock violation", 33), True),
@@ -333,6 +345,7 @@ class WaitTests(unittest.TestCase):
                     self.assertEqual(collect.call_count, 0 if hold_error else 1)
                     self.assertEqual(rc, runner.EXIT_FAILED if exc or hold_error else runner.EXIT_OK)
                     saved = json.loads(result_file.read_text(encoding="utf-8"))
+                    self.assertEqual(saved["delivery_status"], "apply_failed" if exc or hold_error else "completed")
                     self.assertIs(saved["recoverable"], expected)
                     self.assertEqual("continuation_argv" in notices[0], expected)
                     self.assertIs(saved["writes"], True)
@@ -365,6 +378,8 @@ class WaitTests(unittest.TestCase):
         tree = "c" * 40
         cases = [
             ("archive", f"# BLOCKED / needs_input classification review\n\nNo defects found.\ntree {tree}\n", "completed"),
+            ("archive", f"Done.\ntree {tree}\n\ngit cat-file -p HEAD:\ntree {'a' * 40}\n", "completed"),
+            ("import", f"TRANSFER TREE {tree}\n\ngit cat-file -p HEAD:\ntree {'a' * 40}\n", "completed"),
             ("import", f"## BLOCKED / needs_input 分类审查报告\n\nTRANSFER TREE {tree}\nFindings: none.\n", "completed"),
             ("archive", f"tree {tree}\n\nBLOCKED / needs_input\nNeed the design doc.\n", "blocked_needs_input"),
             ("import", f"TRANSFER TREE {tree}\n\nBLOCKED / needs_input: need the design doc.\n", "blocked_needs_input"),

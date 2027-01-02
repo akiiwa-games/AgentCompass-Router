@@ -309,7 +309,7 @@ def handle_completed_reply(
 
 
 # The line an import runner reports the tree it computed on (agent-compass workspace_transfer.import_lines).
-TRANSFER_TREE = re.compile(r"TRANSFER TREE ([0-9a-f]{40})")
+TRANSFER_TREE = re.compile(r"TRANSFER TREE ([0-9a-f]{40})", re.IGNORECASE)
 
 # An explicit remote worker refusal to proceed due to missing prerequisites (worker-communication.md).
 # Anchored to the first non-empty line (after any leading standalone tree line) and closed by end of line or
@@ -324,18 +324,32 @@ _BLOCKED_NEEDS_INPUT_LINE = re.compile(
 _LEADING_TREE_LINE = re.compile(r"(?:TRANSFER\s+TREE|tree)\s*:?\s*([0-9a-f]{40})", re.IGNORECASE)
 
 
+def _standalone_tree_ids(message: str) -> list[str]:
+    return [m.group(1).lower() for m in (
+        _LEADING_TREE_LINE.fullmatch(line.strip().strip("`").strip())
+        for line in (message or "").lstrip("\ufeff").splitlines()
+    ) if m]
+
+
+def _is_transient_io_error(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and (
+        exc.errno in (errno.EAGAIN, errno.EBUSY, errno.EINTR, errno.ETIMEDOUT, errno.EIO)
+        or getattr(exc, "winerror", None) in (32, 33)
+    )
+
+
 def is_blocked_needs_input_reply(message: str, tree: str | None = None) -> bool:
     """True only when the reply's first non-empty line, skipping leading standalone tree lines, is an explicit
-    `BLOCKED / needs_input` declaration. A leading tree line naming another tree than `tree` (the pushed one) is
-    work on other files, never a refusal."""
+    `BLOCKED / needs_input` declaration. Any standalone tree line naming another tree than `tree` (the pushed one,
+    compared case-insensitively) is work on other files, never a refusal."""
+    expected = tree.lower() if isinstance(tree, str) else None
+    if expected and any(t != expected for t in _standalone_tree_ids(message)):
+        return False
     for raw in (message or "").lstrip("\ufeff").splitlines():
         line = raw.strip()
         if not line:
             continue
-        said = _LEADING_TREE_LINE.fullmatch(line.strip("`").strip())
-        if said:
-            if tree and said.group(1).lower() != tree.lower():
-                return False
+        if _LEADING_TREE_LINE.fullmatch(line.strip("`").strip()):
             continue
         return bool(_BLOCKED_NEEDS_INPUT_LINE.match(line))
     return False
@@ -347,9 +361,9 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     manifest, write each returned file the manifest admits (unpack_files.apply) and say what became of every one, and
     say where the work was verified. A reply to a transfer that does not report the manifest's git tree is not taken
     (exit 1, nothing written). When a remote worker explicitly declares
-    `BLOCKED / needs_input` on its first non-empty line (after any leading tree line, and without reporting a
-    mismatched leading tree line or, for `form: import`, any mismatched `TRANSFER TREE` line), it is recorded as
-    `blocked_needs_input` in `outcome` instead of `apply_failed`
+    `BLOCKED / needs_input` on its first non-empty line (after any leading tree line, and without reporting any
+    mismatched standalone `TRANSFER TREE` or `tree` line anywhere in the reply, compared case-insensitively), it is
+    recorded as `blocked_needs_input` in `outcome` instead of `apply_failed`
     while still exiting 1 and publishing nothing to `--output` or the workspace. Files are written only while the
     task holds the workspace in the dispatch registry, or
     after taking it again by the writer rule (dispatch_registry.hold_external_workspace): with another writer there,
@@ -387,7 +401,9 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
               file=sys.stderr)
         _set_outcome("apply_failed")
         return EXIT_FAILED
-    blocked_reply = is_blocked_needs_input_reply(message, tree if isinstance(tree, str) else None)
+    expected_tree = tree.lower() if isinstance(tree, str) else None
+    blocked_header = is_blocked_needs_input_reply(message)
+    blocked_reply = blocked_header and is_blocked_needs_input_reply(message, tree if isinstance(tree, str) else None)
 
     def _blocked_outcome(before: str = "") -> int:
         if writes:
@@ -400,14 +416,25 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
         _set_outcome("blocked_needs_input")
         return EXIT_FAILED
 
+    if tree and blocked_header and not blocked_reply:
+        mismatched_trees = [t for t in _standalone_tree_ids(message) if t != expected_tree]
+        print(f"ERROR: the reply reports mismatched git tree line(s) ({', '.join(s[:12] for s in mismatched_trees)}) "
+              f"where the pushed tree {tree} is expected, so it is not shown to be work on the files of commit "
+              f"{manifest.get('commit')} that left this machine and it is not taken"
+              + ("; nothing was written" if manifest.get("apply") else "")
+              + f". The reply is kept at {saved}", file=sys.stderr)
+        _set_outcome("apply_failed")
+        return EXIT_FAILED
     if tree and (manifest.get("transfer") or {}).get("form") == "import":
         # The import runner is never told the tree: it computes it from the files it received and reports it on one
         # line. Exactly one such line, equal to the pushed tree, is a hash it computed of the files it held, equal to
         # what left this machine (not a proof of what it ran); none, several, or the id elsewhere in the text is not
         # taken.
-        said = [m.group(1) for m in (TRANSFER_TREE.fullmatch(line.strip().strip("`").strip())
-                                     for line in message.splitlines()) if m]
-        if said != [tree]:
+        said = [m.group(1).lower() for m in (
+            TRANSFER_TREE.fullmatch(line.strip().strip("`").strip())
+            for line in (message or "").lstrip("\ufeff").splitlines()
+        ) if m]
+        if said != [expected_tree]:
             if blocked_reply and not said:
                 return _blocked_outcome(f" before unpacking commit {manifest.get('commit')}")
             print(f"ERROR: the reply reports {len(said)} `TRANSFER TREE` line(s)"
@@ -418,7 +445,7 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
                   file=sys.stderr)
             _set_outcome("apply_failed")
             return EXIT_FAILED
-    elif tree and tree not in message:
+    elif tree and expected_tree not in message.lower():
         # The runner was told to unpack the transfer and report its git tree: a reply without it is not shown to be
         # work on the files that left this machine (a part fetched wrong, or another commit).
         if blocked_reply:
@@ -447,14 +474,14 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
             # A busy registry or workspace may become available without changing the reply. A malformed registry,
             # missing code or permission refusal is not a reason to keep collecting the same reply.
             sqlite_code = getattr(exc, "sqlite_errorcode", None)
+            sqlite_msg = str(exc).lower() if sqlite_code is None else ""
             sqlite_busy = isinstance(exc, sqlite3.OperationalError) and (
                 (sqlite_code is not None and sqlite_code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
                                                                    sqlite3.SQLITE_IOERR))
-                or (sqlite_code is None and str(exc).lower() in (
-                    "database is locked", "database is busy", "database table is locked")))
-            transient_io = isinstance(exc, OSError) and (
-                exc.errno in (errno.EAGAIN, errno.EBUSY, errno.EINTR, errno.ETIMEDOUT, errno.EIO)
-                or getattr(exc, "winerror", None) in (32, 33))
+                or (sqlite_code is None and (
+                    sqlite_msg in ("database is locked", "database is busy", "database table is locked")
+                    or sqlite_msg.startswith("database table is locked:"))))
+            transient_io = _is_transient_io_error(exc)
             _set_outcome("apply_failed", recoverable=bool(holders) or sqlite_busy or transient_io)
             return EXIT_FAILED
     returned = bool((manifest.get("transfer") or {}).get("returns")) and manifest.get("apply")
@@ -473,11 +500,15 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
                  else ""), file=sys.stderr)
         _set_outcome("apply_failed", recoverable=isinstance(exc, return_change.NotFetched))
         return EXIT_FAILED
+    except subprocess.SubprocessError as exc:
+        print(f"ERROR: nothing was written: {type(exc).__name__}: {exc}. The reply is kept at {saved}", file=sys.stderr)
+        _set_outcome("apply_failed", recoverable=isinstance(exc, subprocess.TimeoutExpired))
+        return EXIT_FAILED
     except OSError as exc:
         # Each file is written by itself and says its own failure (return_change.write); this is a failure before
         # any file was written (the reply's change could not be saved or checked here).
         print(f"ERROR: nothing was written: {type(exc).__name__}: {exc}. The reply is kept at {saved}", file=sys.stderr)
-        _set_outcome("apply_failed")
+        _set_outcome("apply_failed", recoverable=_is_transient_io_error(exc))
         return EXIT_FAILED
     finally:
         if claim:
