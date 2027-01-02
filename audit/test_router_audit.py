@@ -507,6 +507,70 @@ class FindingTests(unittest.TestCase):
             self.assertEqual(skipped, [0])
             self.assertEqual(audit.from_ledger(Path(directory) / "missing.jsonl"), [])
 
+    def test_from_ledger_flags_unreadable_archive_and_retries_concurrent_rotation(self):
+        import json
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        dl = audit.load_decision_ledger()
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "router-ledger.jsonl"
+            rotated = Path(directory) / "router-ledger.1.jsonl"
+            rotated.write_text(json.dumps({"at": T0.isoformat(), "stage": "plan", "choice": "A"}) + "\n", encoding="utf-8")
+            ledger.write_text(
+                json.dumps({"at": (T0 + dt.timedelta(minutes=1)).isoformat(), "stage": "plan", "choice": "B"}) + "\n",
+                encoding="utf-8",
+            )
+            real_open = Path.open
+
+            def lock_rotated(self_path, *args, **kwargs):
+                if self_path == rotated:
+                    raise PermissionError(13, "sharing violation")
+                return real_open(self_path, *args, **kwargs)
+
+            skipped: list[int] = []
+            meta: dict = {}
+            with mock.patch.object(Path, "open", lock_rotated), mock.patch.object(dl.time, "sleep"):
+                rows = audit.from_ledger(ledger, skipped=skipped, meta=meta)
+            self.assertEqual([r["choice"] for r in rows], ["B"])
+            self.assertEqual(skipped, [None])
+            self.assertFalse(meta["complete"])
+            self.assertEqual(meta["incomplete_reason"], "unreadable_segment")
+            self.assertEqual(meta["unreadable_segments"], [{"role": "rotated", "error": "PermissionError"}])
+            ctx = context(rows, now=T0 + dt.timedelta(minutes=5), ledger_rows=rows, ledger_skipped=None,
+                          ledger_meta=meta, codex_days={}, claude_days={})
+            findings = audit.build_findings(ctx)
+            self.assertIn("ledger-incomplete", {f["key"] for f in findings})
+            ctx["findings"] = findings
+            rendered = audit.render(ctx, days=7, detail_days=2, commentary="")
+            self.assertIn("快照不完整: unreadable_segment", rendered)
+            self.assertIn("router-ledger.1.jsonl + router-ledger.jsonl", rendered)
+
+            state = {"rotated_read": False, "fired": False}
+
+            def rotate_mid_read(self_path, *args, **kwargs):
+                if self_path == rotated:
+                    state["rotated_read"] = True
+                elif self_path == ledger and state["rotated_read"] and not state["fired"]:
+                    state["fired"] = True
+                    os.replace(ledger, rotated)
+                    ledger.write_text(
+                        json.dumps({"at": (T0 + dt.timedelta(minutes=2)).isoformat(), "stage": "plan", "choice": "C"}) + "\n",
+                        encoding="utf-8",
+                    )
+                return real_open(self_path, *args, **kwargs)
+
+            ok_skipped: list[int] = []
+            ok_meta: dict = {}
+            with mock.patch.object(Path, "open", rotate_mid_read), mock.patch.object(dl.time, "sleep"):
+                ok_rows = audit.from_ledger(ledger, skipped=ok_skipped, meta=ok_meta)
+            self.assertTrue(state["fired"])
+            self.assertEqual([r["choice"] for r in ok_rows], ["B", "C"])
+            self.assertEqual(ok_skipped, [0])
+            self.assertTrue(ok_meta["complete"])
+
 
 if __name__ == "__main__":
     unittest.main()

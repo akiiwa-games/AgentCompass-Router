@@ -194,6 +194,82 @@ class DecisionLedgerTests(unittest.TestCase):
         self.assertIn('4 rows', findings[0]['detail'])
         self.assertEqual(plan_state_residue.ledger_findings(self.ledger.with_name('missing.jsonl'), {'codex'}), [])
 
+    def test_two_segment_snapshot_flags_unreadable_archive_and_retries_concurrent_rotation(self):
+        import plan_state_residue
+
+        rotated = decision_ledger.rotated_ledger_path(self.ledger)
+        pad = 'x' * 220
+        pooled = {'codex': {'windows': [{'id': 'usage', 'accounts': 2, 'used_pct': 10}]}}
+        row_for = lambda label: {
+            'v': 1, 'at': '2026-12-01T00:00:00+00:00', 'stage': 'plan',
+            'choice': label, 'pad': pad, 'usage': pooled,
+        }
+        with patch.object(decision_ledger, 'LEDGER_MAX_BYTES', 200):
+            self.assertTrue(decision_ledger.append_ledger(row_for('A')))
+            self.assertTrue(decision_ledger.append_ledger(row_for('B')))
+        self.assertTrue(rotated.exists())
+        self.assertTrue(self.ledger.exists())
+
+        real_open = Path.open
+
+        def lock_rotated(self_path, *args, **kwargs):
+            if self_path == rotated:
+                raise PermissionError(13, 'sharing violation')
+            return real_open(self_path, *args, **kwargs)
+
+        with patch.object(Path, 'open', lock_rotated), patch.object(decision_ledger.time, 'sleep'):
+            snap = decision_ledger.read_two_segment_snapshot(self.ledger)
+            residue_meta = {}
+            findings = plan_state_residue.ledger_findings(self.ledger, {'codex'}, meta=residue_meta)
+        self.assertTrue(snap['present'])
+        self.assertFalse(snap['complete'])
+        self.assertEqual(snap['retention_window'], 'two_segment')
+        self.assertEqual(snap['incomplete_reason'], 'unreadable_segment')
+        self.assertEqual([(s['role'], s['error']) for s in snap['unreadable_segments']], [('rotated', 'PermissionError')])
+        self.assertEqual([json.loads(line)['choice'] for seg in snap['segments']
+                          for line in decision_ledger.decode_segment_text(seg).splitlines() if line.strip()], ['B'])
+        self.assertFalse(residue_meta['complete'])
+        self.assertIn('ledger_incomplete', {f['kind'] for f in findings})
+
+        # Deterministic rotation right after `rotated` is read and before `active` is opened must retry
+        # and return the coherent post-rotation pair ['B', 'C'], never torn ['A', 'C'] missing 'B'.
+        state = {'rotated_read': False, 'fired': False}
+
+        def rotate_mid_read(self_path, *args, **kwargs):
+            if self_path == rotated:
+                state['rotated_read'] = True
+            elif self_path == self.ledger and state['rotated_read'] and not state['fired']:
+                state['fired'] = True
+                with patch.object(Path, 'open', real_open), patch.object(decision_ledger, 'LEDGER_MAX_BYTES', 200):
+                    self.assertTrue(decision_ledger.append_ledger(row_for('C')))
+            return real_open(self_path, *args, **kwargs)
+
+        with patch.object(Path, 'open', rotate_mid_read), patch.object(decision_ledger.time, 'sleep'):
+            coherent = decision_ledger.read_two_segment_snapshot(self.ledger)
+        self.assertTrue(state['fired'])
+        self.assertTrue(coherent['complete'])
+        self.assertGreaterEqual(coherent['attempts'], 2)
+        choices = [json.loads(line)['choice'] for seg in coherent['segments']
+                   for line in decision_ledger.decode_segment_text(seg).splitlines() if line.strip()]
+        self.assertEqual(choices, ['B', 'C'])
+
+        # Persistent instability across every attempt returns no torn rows and flags `unstable_generation`.
+        counter = {'n': 0}
+
+        def rotate_every_time(self_path, *args, **kwargs):
+            if self_path == self.ledger:
+                counter['n'] += 1
+                with patch.object(Path, 'open', real_open), patch.object(decision_ledger, 'LEDGER_MAX_BYTES', 200):
+                    self.assertTrue(decision_ledger.append_ledger(row_for(f'U{counter["n"]}')))
+            return real_open(self_path, *args, **kwargs)
+
+        with patch.object(Path, 'open', rotate_every_time), patch.object(decision_ledger.time, 'sleep'):
+            unstable = decision_ledger.read_two_segment_snapshot(self.ledger, attempts=3)
+        self.assertTrue(unstable['present'])
+        self.assertFalse(unstable['complete'])
+        self.assertEqual(unstable['incomplete_reason'], 'unstable_generation')
+        self.assertEqual(unstable['segments'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

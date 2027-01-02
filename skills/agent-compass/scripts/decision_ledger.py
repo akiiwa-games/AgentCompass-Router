@@ -135,55 +135,232 @@ def append_ledger(entry):
 
 
 LEDGER_TAIL_BYTES = 8 * 1024 * 1024    # plan lines carry a decision snapshot; only the newest part of a big file is read
+SEGMENT_READ_ATTEMPTS = 5
+SEGMENT_RETRY_DELAY_S = 0.02
 
 
-def _read_tail_lines(file_path, limit, byte_budget):
-    if byte_budget <= 0:
-        return [], 0
+def _file_identity(stat_result):
+    if stat_result is None:
+        return None
+    return (
+        getattr(stat_result, 'st_dev', None),
+        getattr(stat_result, 'st_ino', None),
+        getattr(stat_result, 'st_size', None),
+        getattr(stat_result, 'st_mtime_ns', None),
+    )
+
+
+def _stat_or_none(path):
+    """Return `(stat_result, None)` when present, `(None, None)` when missing, or `(None, exc)` on read error."""
     try:
-        size = file_path.stat().st_size
-        if size <= 0:
-            return [], 0
-        bounded = isinstance(limit, int) and not isinstance(limit, bool) and limit > 0
-        if size > byte_budget or (bounded and size > 256 * 1024):
-            max_window = min(size, byte_budget)
-            window = max_window if not bounded else min(max_window, max(256 * 1024, limit * 8192))
-            prev = b'\n'
-            with file_path.open('rb') as stream:
-                while True:
-                    offset = size - window
-                    if offset > 0:
-                        stream.seek(offset - 1)
-                        prev = stream.read(1)
-                    else:
-                        stream.seek(0)
-                        prev = b'\n'
-                    chunk = stream.read(window)
-                    if offset == 0 or window >= max_window or (bounded and chunk.count(b'\n') >= limit + (0 if prev == b'\n' else 1)):
-                        break
-                    window = min(max_window, window * 2)
-            text = chunk.decode('utf-8-sig' if offset == 0 else 'utf-8', errors='replace')
-            if offset > 0 and prev != b'\n':
-                text = text.partition('\n')[2]       # the first line is cut mid-record
+        return path.stat(), None
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, exc
+
+
+def _read_segment_bytes(path, max_bytes=None):
+    """Read `(raw, fd_before_id, fd_after_id, offset, prev_byte, err)` from one segment file."""
+    try:
+        with path.open('rb') as stream:
+            before_id = _file_identity(os.fstat(stream.fileno()))
+            size = before_id[2] if before_id is not None and isinstance(before_id[2], int) else None
+            if max_bytes is not None and size is not None and size > max_bytes:
+                if max_bytes <= 0:
+                    after_id = _file_identity(os.fstat(stream.fileno()))
+                    return b'', before_id, after_id, size, b'\n', None
+                offset = size - max_bytes
+                stream.seek(offset - 1)
+                prev_byte = stream.read(1)
+                raw = stream.read(max_bytes)
+            else:
+                offset = 0
+                prev_byte = b'\n'
+                raw = stream.read()
+            after_id = _file_identity(os.fstat(stream.fileno()))
+    except FileNotFoundError:
+        return None, None, None, 0, b'\n', None
+    except OSError as exc:
+        return None, None, None, 0, b'\n', exc
+    return raw, before_id, after_id, offset, prev_byte, None
+
+
+def decode_segment_text(segment):
+    """Decode one segment dict from `read_two_segment_snapshot`, dropping a partial leading line when sliced."""
+    raw = segment.get('raw') or b''
+    offset = segment.get('offset') or 0
+    prev_byte = segment.get('prev_byte', b'\n')
+    text = raw.decode('utf-8-sig' if offset == 0 else 'utf-8', errors='replace')
+    if offset > 0 and prev_byte != b'\n':
+        text = text.partition('\n')[2]       # the first line is cut mid-record
+    return text
+
+
+def read_two_segment_snapshot(path=None, *, rotated_path=None, max_bytes=None,
+                              attempts=SEGMENT_READ_ATTEMPTS, retry_delay=SEGMENT_RETRY_DELAY_S,
+                              sleep=None):
+    """Read `(rotated, active)` as one generation-checked snapshot in chronological order.
+
+    Compares pre-open path stat, in-handle `fstat` before/after reading, and post-read path stat
+    (`st_dev`, `st_ino`, `st_size`, `st_mtime_ns`) across the segment pair and retries up to
+    `attempts` times on live rotation or transient `OSError`. Returns explicit metadata naming
+    `retention_window='two_segment'` (rotations beyond the single archive overwrite older rows),
+    `complete`, `unreadable_segments`, and `incomplete_reason` (`None`, `'missing_all'`,
+    `'unreadable_segment'`, or `'unstable_generation'`). On exhausted generation instability,
+    returns `segments=[]` so callers never receive a torn cross-generation mix.
+    """
+    active = Path(path or ledger_path())
+    rotated = Path(rotated_path) if rotated_path is not None else rotated_ledger_path(active)
+    wait = sleep if sleep is not None else time.sleep
+    tries = max(1, int(attempts))
+    budget = None if max_bytes is None else max(0, int(max_bytes))
+
+    for attempt_index in range(tries):
+        before_act, act_stat_err = _stat_or_none(active)
+        before_act_id = _file_identity(before_act)
+        act_size = before_act.st_size if before_act is not None else 0
+        need_rotated = budget is None or (budget - act_size > 0)
+        if need_rotated:
+            before_rot, rot_stat_err = _stat_or_none(rotated)
+            before_rot_id = _file_identity(before_rot)
         else:
-            text = file_path.read_text(encoding='utf-8-sig')
-        lines = text.splitlines()
-        return (lines[-limit:] if bounded else lines), size
-    except (OSError, UnicodeError):
-        return [], 0
+            before_rot, rot_stat_err, before_rot_id = None, None, None
+
+        if (before_act is None and act_stat_err is None
+                and before_rot is None and rot_stat_err is None):
+            after_act, after_act_err = _stat_or_none(active)
+            after_rot, after_rot_err = _stat_or_none(rotated)
+            if (after_act is None and after_act_err is None
+                    and after_rot is None and after_rot_err is None):
+                return {
+                    'present': False,
+                    'complete': False,
+                    'retention_window': 'two_segment',
+                    'segments': [],
+                    'existing_roles': (),
+                    'unreadable_segments': [],
+                    'incomplete_reason': 'missing_all',
+                    'attempts': attempt_index + 1,
+                    'truncated_by_budget': False,
+                }
+            if attempt_index + 1 < tries and retry_delay > 0:
+                wait(retry_delay)
+            continue
+
+        unreadable = []
+        had_mismatch = False
+        active_seg = None
+        rotated_seg = None
+        truncated = False
+
+        if need_rotated:
+            remaining = None if budget is None else max(0, budget - act_size)
+            if rot_stat_err is not None:
+                unreadable.append({'role': 'rotated', 'path': str(rotated), 'error': type(rot_stat_err).__name__})
+            elif before_rot is not None:
+                raw, fd_before, fd_after, offset, prev_byte, read_err = _read_segment_bytes(rotated, remaining)
+                if read_err is not None:
+                    unreadable.append({'role': 'rotated', 'path': str(rotated), 'error': type(read_err).__name__})
+                elif fd_before is None:
+                    had_mismatch = True
+                else:
+                    if fd_before != fd_after or fd_before != before_rot_id:
+                        had_mismatch = True
+                    if offset > 0:
+                        truncated = True
+                    rotated_seg = {
+                        'role': 'rotated',
+                        'path': rotated,
+                        'raw': raw,
+                        'offset': offset,
+                        'prev_byte': prev_byte,
+                        'size': fd_after[2] if fd_after is not None else len(raw),
+                    }
+
+        if act_stat_err is not None:
+            unreadable.append({'role': 'active', 'path': str(active), 'error': type(act_stat_err).__name__})
+        elif before_act is not None:
+            raw, fd_before, fd_after, offset, prev_byte, read_err = _read_segment_bytes(active, budget)
+            if read_err is not None:
+                unreadable.append({'role': 'active', 'path': str(active), 'error': type(read_err).__name__})
+            elif fd_before is None:
+                had_mismatch = True
+            else:
+                if fd_before != fd_after or fd_before != before_act_id:
+                    had_mismatch = True
+                if offset > 0:
+                    truncated = True
+                active_seg = {
+                    'role': 'active',
+                    'path': active,
+                    'raw': raw,
+                    'offset': offset,
+                    'prev_byte': prev_byte,
+                    'size': fd_after[2] if fd_after is not None else len(raw),
+                }
+
+        after_act, after_act_err = _stat_or_none(active)
+        if after_act_err is not None:
+            if not any(item['role'] == 'active' for item in unreadable):
+                unreadable.append({'role': 'active', 'path': str(active), 'error': type(after_act_err).__name__})
+        elif _file_identity(after_act) != before_act_id:
+            had_mismatch = True
+
+        if need_rotated:
+            after_rot, after_rot_err = _stat_or_none(rotated)
+            if after_rot_err is not None:
+                if not any(item['role'] == 'rotated' for item in unreadable):
+                    unreadable.append({'role': 'rotated', 'path': str(rotated), 'error': type(after_rot_err).__name__})
+            elif _file_identity(after_rot) != before_rot_id:
+                had_mismatch = True
+
+        segments = [seg for seg in (rotated_seg, active_seg) if seg is not None]
+        existing_roles = tuple(
+            role for role, st, err in (
+                ('rotated', before_rot, rot_stat_err),
+                ('active', before_act, act_stat_err),
+            )
+            if st is not None or err is not None
+        )
+        if not had_mismatch and not unreadable:
+            return {
+                'present': True,
+                'complete': True,
+                'retention_window': 'two_segment',
+                'segments': segments,
+                'existing_roles': existing_roles,
+                'unreadable_segments': [],
+                'incomplete_reason': None,
+                'attempts': attempt_index + 1,
+                'truncated_by_budget': truncated,
+            }
+        if attempt_index + 1 < tries:
+            if retry_delay > 0:
+                wait(retry_delay)
+            continue
+        reason = 'unstable_generation' if had_mismatch else 'unreadable_segment'
+        return {
+            'present': True,
+            'complete': False,
+            'retention_window': 'two_segment',
+            'segments': [] if had_mismatch else segments,
+            'existing_roles': existing_roles,
+            'unreadable_segments': unreadable,
+            'incomplete_reason': reason,
+            'attempts': attempt_index + 1,
+            'truncated_by_budget': truncated,
+        }
 
 
 def read_ledger(path=None, limit=500):
-    path = Path(path or ledger_path())
+    snap = read_two_segment_snapshot(path, max_bytes=LEDGER_TAIL_BYTES)
+    if not snap['present'] or not snap['segments']:
+        return []
     bounded = isinstance(limit, int) and not isinstance(limit, bool) and limit > 0
-    lines, active_size = _read_tail_lines(path, limit, LEDGER_TAIL_BYTES)
-    remaining_bytes = LEDGER_TAIL_BYTES - active_size
-    if remaining_bytes > 0 and (not bounded or len(lines) < limit):
-        rotated = rotated_ledger_path(path)
-        if rotated.exists():
-            needed = (limit - len(lines)) if bounded else limit
-            older_lines, _ = _read_tail_lines(rotated, needed, remaining_bytes)
-            lines = older_lines + lines
+    lines = []
+    for seg in snap['segments']:
+        lines.extend(decode_segment_text(seg).splitlines())
     if bounded:
         lines = lines[-limit:]
     records = []

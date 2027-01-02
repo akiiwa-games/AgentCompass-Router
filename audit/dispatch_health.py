@@ -220,35 +220,39 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
     }
 
 
+def _sanitize_unreadable_segments(items) -> list[dict]:
+    return [{"role": s["role"], "error": s["error"]} for s in (items or ())]
+
+
+def _format_incomplete_detail(block: dict) -> str:
+    reason = block.get("incomplete_reason") or "incomplete"
+    parts = ", ".join(f"{s['role']} ({s['error']})" for s in block.get("unreadable_segments") or ())
+    return f"{reason}: {parts}" if parts else reason
+
+
 def analyze_ledger(ledger_path: Path, since: dt.datetime) -> dict:
-    segments = router_audit.load_decision_ledger().ledger_segments(ledger_path)
-    if not segments:
+    dl = router_audit.load_decision_ledger()
+    snap = dl.read_two_segment_snapshot(ledger_path)
+    if not snap["present"]:
         return {"present": False, "total_in_window": 0}
+    unreadable = _sanitize_unreadable_segments(snap["unreadable_segments"])
     rows: list[dict] = []
     skipped = 0
-    readable = 0
-    for seg in segments:
-        try:
-            with seg.open(encoding="utf-8", errors="replace") as stream:
-                readable += 1
-                for line in stream:
-                    if not line.strip():
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except ValueError:
-                        skipped += 1
-                        continue
-                    if not isinstance(obj, dict):
-                        skipped += 1
-                        continue
-                    ts = parse_ts(obj.get("at"))
-                    if ts and ts >= since:
-                        rows.append(obj)
-        except OSError:
-            continue
-    if not readable:
-        return {"present": False, "total_in_window": 0}
+    for seg in snap["segments"]:
+        for line in dl.decode_segment_text(seg).splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                skipped += 1
+                continue
+            if not isinstance(obj, dict):
+                skipped += 1
+                continue
+            ts = parse_ts(obj.get("at"))
+            if ts and ts >= since:
+                rows.append(obj)
 
     stages = collections.Counter(r.get("stage") or "unknown" for r in rows)
     constraints = collections.Counter(r.get("constraint") for r in rows if r.get("constraint"))
@@ -285,8 +289,12 @@ def analyze_ledger(ledger_path: Path, since: dt.datetime) -> dict:
 
     return {
         "present": True,
+        "complete": snap["complete"],
+        "retention_window": snap["retention_window"],
+        "incomplete_reason": snap["incomplete_reason"],
+        "unreadable_segments": unreadable,
         "total_in_window": len(rows),
-        "skipped_lines": skipped,
+        "skipped_lines": skipped if snap["complete"] else None,
         "by_stage": dict(stages),
         "by_constraint": dict(constraints),
         "planned_count": len(planned),
@@ -315,36 +323,41 @@ def analyze_ledger(ledger_path: Path, since: dt.datetime) -> dict:
 
 def analyze_usage_collection(state: Path, since: dt.datetime, gap_minutes: int) -> dict:
     log_path = state / "usage-collect.log"
+    rotated_log = log_path.with_name(log_path.name + ".1")
+    dl = router_audit.load_decision_ledger()
+    snap = dl.read_two_segment_snapshot(log_path, rotated_path=rotated_log)
     gaps: list[dict] = []
     collections_count = 0
-    if log_path.is_file():
+    unreadable_segments = _sanitize_unreadable_segments(snap["unreadable_segments"])
+    if snap["present"] and snap["segments"]:
         prev_ts: dt.datetime | None = None
-        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            if not line.startswith("{"):
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            ts = parse_ts(obj.get("observed_at"))
-            if not ts or ts < since:
-                continue
-            collections_count += 1
-            if prev_ts is not None:
-                gap_min = (ts - prev_ts).total_seconds() / 60.0
-                if gap_min > gap_minutes:
-                    gaps.append({"from": prev_ts.isoformat(), "to": ts.isoformat(), "minutes": round(gap_min, 1)})
-            prev_ts = ts
+        for seg in snap["segments"]:
+            for line in dl.decode_segment_text(seg).splitlines():
+                if not line.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                ts = parse_ts(obj.get("observed_at"))
+                if not ts or ts < since:
+                    continue
+                collections_count += 1
+                if prev_ts is not None:
+                    gap_min = (ts - prev_ts).total_seconds() / 60.0
+                    if gap_min > gap_minutes:
+                        gaps.append({"from": prev_ts.isoformat(), "to": ts.isoformat(), "minutes": round(gap_min, 1)})
+                prev_ts = ts
 
     cache_path = state / "usage-cache.json"
     cache_issues: list[dict] = []
     if cache_path.is_file():
         try:
             usage_reading = router_audit.load_usage_reading()
-            snap = usage_reading.usage_snapshot(cache_path)
-            if snap.get("read_ok") is False:
+            snap_cache = usage_reading.usage_snapshot(cache_path)
+            if snap_cache.get("read_ok") is False:
                 cache_issues.append({"account": "_cache", "issue": "unreadable", "reason": "cache_unreadable"})
-            for name, row in sorted((snap.get("accounts") or {}).items()):
+            for name, row in sorted((snap_cache.get("accounts") or {}).items()):
                 if not isinstance(row, dict):
                     continue
                 if row.get("flag_conflict"):
@@ -358,6 +371,11 @@ def analyze_usage_collection(state: Path, since: dt.datetime, gap_minutes: int) 
             cache_issues.append({"account": "_cache", "issue": "unreadable", "reason": type(exc).__name__})
 
     return {
+        "present": snap["present"],
+        "complete": snap["complete"],
+        "retention_window": snap["retention_window"],
+        "incomplete_reason": snap["incomplete_reason"],
+        "unreadable_segments": unreadable_segments,
         "collections_in_window": collections_count,
         "gap_threshold_minutes": gap_minutes,
         "gaps": gaps[-10:],
@@ -429,6 +447,10 @@ def analyze_calibration(state: Path, since: dt.datetime, until: dt.datetime) -> 
         "completed": cov.get("completed", 0),
         "missing_active_time": cov.get("completed_without_active_time", 0),
         "ledger_without_dispatch": cov.get("ledger_decisions_without_dispatch", 0),
+        "ledger_retention_window": cov.get("ledger_retention_window"),
+        "ledger_complete": cov.get("ledger_complete", True),
+        "ledger_incomplete_reason": cov.get("ledger_incomplete_reason"),
+        "ledger_unreadable_segments": cov.get("ledger_unreadable_segments") or [],
         "hours_deviations": hours_deviations,
     }
 
@@ -447,7 +469,8 @@ def analyze_unrouted_spawns(state: Path, since: dt.datetime) -> dict:
                 if os.path.getmtime(f) >= since_ts]
     paseo_files = [f for f in glob.glob(str(router_audit.HOME / ".paseo/creations/*.json"), recursive=True)
                    if os.path.getmtime(f) >= since_ts]
-    rows = [r for r in router_audit.from_ledger(ledger) if r["at"] >= since]
+    ledger_meta: dict = {}
+    rows = [r for r in router_audit.from_ledger(ledger, meta=ledger_meta) if r["at"] >= since]
     sessions, _ = router_audit.scan_codex(codex_files)
     spawns = router_audit.scan_subagent_spawns(paseo_files, claude_subagent_files, sessions, since, pi_files=pi_files)
     dispatches, roll_ids = router_audit.load_audit_registry(db)
@@ -455,6 +478,8 @@ def analyze_unrouted_spawns(state: Path, since: dt.datetime) -> dict:
     by_label = collections.Counter(u.get("label") or "unknown" for u in unrouted)
     return {
         "checked": True,
+        "ledger_complete": ledger_meta.get("complete", True) if ledger_meta.get("present") else True,
+        "ledger_incomplete_reason": ledger_meta.get("incomplete_reason"),
         "total_spawns": len(spawns),
         "unrouted_count": len(unrouted),
         "by_label": dict(by_label.most_common(10)),
@@ -522,6 +547,16 @@ def build_findings(data: dict) -> list[dict]:
         add("warn", "reliability", "scorer_unavailable",
             f"分类器不可用 {led['scorer_unavailable']} 次",
             f"统计期内共 {led.get('total_in_window', 0)} 条账本记录。")
+
+    if led.get("present") and led.get("complete") is False:
+        add("warn", "reliability", "ledger_incomplete",
+            "账本双分片快照不完整",
+            f"{_format_incomplete_detail(led)}；仅覆盖保留的 2 个分片（router-ledger.1.jsonl + router-ledger.jsonl），更早轮转已覆盖。")
+
+    if usage.get("present") and usage.get("complete") is False:
+        add("warn", "reliability", "usage_log_incomplete",
+            "额度采集日志双分片快照不完整",
+            f"{_format_incomplete_detail(usage)}；仅覆盖保留的 2 个分片（usage-collect.log.1 + usage-collect.log），更早轮转已覆盖。")
 
     if usage.get("gap_count", 0) > 0:
         worst = max(usage["gaps"], key=lambda g: g["minutes"])
@@ -629,13 +664,21 @@ def render_markdown(data: dict) -> str:
             )
 
     plan_share_text = f"{led['plan_share']:.1%}" if led.get("plan_share") is not None else "—"
+    ledger_note = (
+        f"（快照不完整：{_format_incomplete_detail(led)}）"
+        if led.get("present") and led.get("complete") is False else ""
+    )
+    usage_note = (
+        f"（快照不完整：{_format_incomplete_detail(usage)}）"
+        if usage.get("present") and usage.get("complete") is False else ""
+    )
     lines += [
         "",
         "## 二、维度 1：设计目的还原度",
         "",
         "| 指标 | 实测值 |",
         "|---|---|",
-        f"| 账本决策（plan / 人工钉死） | {led.get('planned_count', 0)} / {led.get('override_count', 0)}（plan 占比 {plan_share_text}，分歧 {led.get('override_disagreements', 0)}） |",
+        f"| 账本决策（plan / 人工钉死） | {led.get('planned_count', 0)} / {led.get('override_count', 0)}（plan 占比 {plan_share_text}，分歧 {led.get('override_disagreements', 0)}）{ledger_note} |",
         f"| 拆分 / 整派（split / keep_whole） | {led.get('split_count', 0)} / {led.get('keep_whole_count', 0)} |",
         f"| 续用与轮换（start / resume / explicit / switch / rotate） | {led.get('continuation', {}).get('start', 0)} / {led.get('continuation', {}).get('resume', 0)} / {led.get('continuation', {}).get('explicit_resume', 0)} / {led.get('continuation', {}).get('switch', 0)} / {led.get('continuation', {}).get('rotate', 0)} |",
         f"| 未过 router 裸派子 agent | {spawns.get('unrouted_count', 0)} / {spawns.get('total_spawns', 0)}（{'已查' if spawns.get('checked') else '已跳过'}） |",
@@ -651,7 +694,7 @@ def render_markdown(data: dict) -> str:
         f"| 滞留未终态（≥{STUCK_OPEN_HOURS:.0f}h） | {disp.get('stuck_open_count', 0)} |",
         f"| roll 耗时 p50 / p90 / max（分类器 p50） | {lat.get('p50') or '—'}ms / {lat.get('p90') or '—'}ms / {lat.get('max') or '—'}ms（{slat.get('p50') or '—'}ms） |",
         f"| dispatch.sqlite3 大小 | {disp.get('db_size_mb', 0):.2f} MB（总行数 {disp.get('total_rows', 0)}） |",
-        f"| 额度采集空窗（>{usage['gap_threshold_minutes']}m） | {usage['gap_count']} 次（窗口内共采集 {usage['collections_in_window']} 次） |",
+        f"| 额度采集空窗（>{usage['gap_threshold_minutes']}m） | {usage['gap_count']} 次（窗口内共采集 {usage['collections_in_window']} 次）{usage_note} |",
         f"| 托盘日志异常栈 | {tray['total_blocks']} 条 |",
         "",
     ]
