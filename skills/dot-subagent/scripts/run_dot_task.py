@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -309,7 +311,7 @@ def handle_completed_reply(
 # The line an import runner reports the tree it computed on (agent-compass workspace_transfer.import_lines).
 TRANSFER_TREE = re.compile(r"TRANSFER TREE ([0-9a-f]{40})")
 
-# An explicit read-only remote worker refusal to proceed due to missing prerequisites (worker-communication.md).
+# An explicit remote worker refusal to proceed due to missing prerequisites (worker-communication.md).
 # Anchored to the first non-empty line (after any leading standalone tree line) and closed by end of line or
 # punctuation, so ordinary reports whose heading or prose merely mention `BLOCKED / needs_input` never count as a
 # refusal and never bypass transfer tree verification.
@@ -344,19 +346,23 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     """The return of work on a copy of a workspace (roll --workspace on a remote route): keep the reply beside the
     manifest, write each returned file the manifest admits (unpack_files.apply) and say what became of every one, and
     say where the work was verified. A reply to a transfer that does not report the manifest's git tree is not taken
-    (exit 1, nothing written). When a read-only (`apply: false`) remote worker explicitly declares
+    (exit 1, nothing written). When a remote worker explicitly declares
     `BLOCKED / needs_input` on its first non-empty line (after any leading tree line, and without reporting a
-    mismatched `TRANSFER TREE`), it is
-    recorded as `blocked_needs_input` in `outcome` instead of `apply_failed` while still exiting 1 and publishing
-    nothing to `--output`. Files are written only while the task holds the workspace in the dispatch registry, or
+    mismatched leading tree line or, for `form: import`, any mismatched `TRANSFER TREE` line), it is recorded as
+    `blocked_needs_input` in `outcome` instead of `apply_failed`
+    while still exiting 1 and publishing nothing to `--output` or the workspace. Files are written only while the
+    task holds the workspace in the dispatch registry, or
     after taking it again by the writer rule (dispatch_registry.hold_external_workspace): with another writer there,
     or a registry that cannot say, nothing is written and the reply is kept. Exit 1 when a returned file was not
     written. `dispatch_mode` is the remote route the task ran on (agent-compass's gemini_task passes its own)."""
     saved = manifest_path.with_name("reply.md")
 
-    def _set_outcome(status: str) -> None:
+    writes = False
+
+    def _set_outcome(status: str, *, recoverable: bool = False) -> None:
         if isinstance(outcome, dict):
-            outcome.update(delivery_status=status, reply_path=str(saved))
+            outcome.update(delivery_status=status, reply_path=str(saved),
+                           writes=writes, recoverable=recoverable)
 
     try:
         raw = manifest_path.read_text(encoding="utf-8")
@@ -364,6 +370,7 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
         manifest = json.loads(raw)
         if not isinstance(manifest, dict) or not manifest.get("root"):
             raise ValueError("missing workspace root")
+        writes = bool(manifest.get("apply"))
         if "transfer" in manifest and not isinstance(manifest["transfer"], dict):
             raise ValueError("invalid transfer record")
     except (OSError, ValueError) as exc:
@@ -380,8 +387,19 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
               file=sys.stderr)
         _set_outcome("apply_failed")
         return EXIT_FAILED
-    readonly_blocked = (not manifest.get("apply")) and is_blocked_needs_input_reply(
-        message, tree if isinstance(tree, str) else None)
+    blocked_reply = is_blocked_needs_input_reply(message, tree if isinstance(tree, str) else None)
+
+    def _blocked_outcome(before: str = "") -> int:
+        if writes:
+            print(f"BLOCKED / needs_input: remote worker refused or reported missing prerequisites{before}; "
+                  f"nothing was written to workspace {manifest['root']}. The reply is kept at {saved}",
+                  file=sys.stderr)
+        else:
+            print(f"BLOCKED / needs_input: read-only remote worker reported missing prerequisites{before}. "
+                  f"No --output was written; the reply is kept at {saved}", file=sys.stderr)
+        _set_outcome("blocked_needs_input")
+        return EXIT_FAILED
+
     if tree and (manifest.get("transfer") or {}).get("form") == "import":
         # The import runner is never told the tree: it computes it from the files it received and reports it on one
         # line. Exactly one such line, equal to the pushed tree, is a hash it computed of the files it held, equal to
@@ -390,12 +408,8 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
         said = [m.group(1) for m in (TRANSFER_TREE.fullmatch(line.strip().strip("`").strip())
                                      for line in message.splitlines()) if m]
         if said != [tree]:
-            if readonly_blocked and not said:
-                print(f"BLOCKED / needs_input: read-only remote worker reported missing prerequisites before "
-                      f"unpacking commit {manifest.get('commit')}. No --output was written; "
-                      f"the reply is kept at {saved}", file=sys.stderr)
-                _set_outcome("blocked_needs_input")
-                return EXIT_FAILED
+            if blocked_reply and not said:
+                return _blocked_outcome(f" before unpacking commit {manifest.get('commit')}")
             print(f"ERROR: the reply reports {len(said)} `TRANSFER TREE` line(s)"
                   + (f" ({', '.join(s[:12] for s in said)})" if said else "")
                   + f" where exactly one equal to the pushed tree {tree} is taken, so it is not shown to be work on "
@@ -407,23 +421,16 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     elif tree and tree not in message:
         # The runner was told to unpack the transfer and report its git tree: a reply without it is not shown to be
         # work on the files that left this machine (a part fetched wrong, or another commit).
-        if readonly_blocked:
-            print(f"BLOCKED / needs_input: read-only remote worker reported missing prerequisites before "
-                  f"unpacking commit {manifest.get('commit')}. No --output was written; "
-                  f"the reply is kept at {saved}", file=sys.stderr)
-            _set_outcome("blocked_needs_input")
-            return EXIT_FAILED
+        if blocked_reply:
+            return _blocked_outcome(f" before unpacking commit {manifest.get('commit')}")
         print(f"ERROR: the reply does not report git tree {tree}, so it is not shown to be work on the files of commit "
               f"{manifest.get('commit')} that left this machine and it is not taken"
               + ("; nothing was written" if manifest.get("apply") else "")
               + f". The reply is kept at {saved}", file=sys.stderr)
         _set_outcome("apply_failed")
         return EXIT_FAILED
-    if readonly_blocked:
-        print(f"BLOCKED / needs_input: read-only remote worker reported missing prerequisites. "
-              f"No --output was written; the reply is kept at {saved}", file=sys.stderr)
-        _set_outcome("blocked_needs_input")
-        return EXIT_FAILED
+    if blocked_reply:
+        return _blocked_outcome()
     registry = claim = db = None
     if manifest.get("apply"):
         try:
@@ -437,7 +444,18 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
             print(f"returned files NOT written: this task no longer holds workspace {manifest['root']}, and it could "
                   f"not be taken again: {why}. Nothing was written; the reply, with every returned file, is kept at "
                   f"{saved}", file=sys.stderr)
-            _set_outcome("apply_failed")
+            # A busy registry or workspace may become available without changing the reply. A malformed registry,
+            # missing code or permission refusal is not a reason to keep collecting the same reply.
+            sqlite_code = getattr(exc, "sqlite_errorcode", None)
+            sqlite_busy = isinstance(exc, sqlite3.OperationalError) and (
+                (sqlite_code is not None and sqlite_code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
+                                                                   sqlite3.SQLITE_IOERR))
+                or (sqlite_code is None and str(exc).lower() in (
+                    "database is locked", "database is busy", "database table is locked")))
+            transient_io = isinstance(exc, OSError) and (
+                exc.errno in (errno.EAGAIN, errno.EBUSY, errno.EINTR, errno.ETIMEDOUT, errno.EIO)
+                or getattr(exc, "winerror", None) in (32, 33))
+            _set_outcome("apply_failed", recoverable=bool(holders) or sqlite_busy or transient_io)
             return EXIT_FAILED
     returned = bool((manifest.get("transfer") or {}).get("returns")) and manifest.get("apply")
     try:
@@ -453,7 +471,7 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
         print(f"ERROR: nothing was written: {exc}. The reply is kept at {saved}"
               + ("; the next run of this command reads the returned change again" if isinstance(exc, return_change.NotFetched)
                  else ""), file=sys.stderr)
-        _set_outcome("apply_failed")
+        _set_outcome("apply_failed", recoverable=isinstance(exc, return_change.NotFetched))
         return EXIT_FAILED
     except OSError as exc:
         # Each file is written by itself and says its own failure (return_change.write); this is a failure before
@@ -810,8 +828,12 @@ def _deliver_dot_notice(
     if status == "blocked_needs_input":
         if meta.get("reply_path"):
             lines.append(f"Blocked reply file: {meta['reply_path']}")
-        lines.append("Next: read-only remote worker reported BLOCKED / needs_input; no --output was written. "
-                     "Supply the missing prerequisites or adjust the brief before rolling again.")
+        if meta.get("writes"):
+            lines.append("Next: remote worker reported BLOCKED / needs_input; nothing was written to the workspace. "
+                         "Re-roll locally (--local-only) or supply missing prerequisites/authorization before retrying.")
+        else:
+            lines.append("Next: read-only remote worker reported BLOCKED / needs_input; no --output was written. "
+                         "Supply the missing prerequisites or adjust the brief before rolling again.")
         if message:
             snippet = message[:NOTICE_SUMMARY]
             suffix = "\n..." if len(message) > NOTICE_SUMMARY else ""
@@ -840,8 +862,8 @@ def _deliver_dot_notice(
                 "status": status,
                 **({"remote_status": remote_status} if remote_status else {}),
                 **({"delivery_status": delivery_status} if delivery_status else {}),
-                **({"recoverable": True} if recoverable else {}),
                 **meta,
+                "recoverable": recoverable,
                 "notice": notice,
             }
             p = Path(result_file)
@@ -905,7 +927,7 @@ def _settle_completed_delivery(
             result_file=notify_result,
             remote_status="completed",
             delivery_status=delivery_status,
-            recoverable=(rc != EXIT_OK and delivery_status != "blocked_needs_input"),
+            recoverable=(rc != EXIT_OK and bool(meta.get("recoverable"))),
             send=send,
         )
     return rc

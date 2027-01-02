@@ -179,19 +179,22 @@ class ASentPromptIsNeverSentAgain(Base):
         self.assertEqual(output.read_text(encoding='utf-8'), good)
         self.assertIn('status=completed', notices[1].splitlines()[0])
 
-    def test_readonly_blocked_needs_input_reply_reports_blocked_status_and_cleans_transfer(self):
-        # Rule (gemini_task.run, _notice_text): a read-only (`apply: False`) remote worker that explicitly replies
+    def test_blocked_needs_input_reply_reports_blocked_status_and_cleans_transfer(self):
+        # Rule (gemini_task.run, _notice_text): a remote worker (read-only or writing) that explicitly replies
         # `BLOCKED / needs_input` before unpacking reports `blocked_needs_input` (with reason summary in the notice,
-        # no `--output` written, and transfer cleaned), while write tasks (`apply: True`) remain `apply_failed`.
+        # no `--output` or workspace written, and transfer cleaned); writing replies never say "Read-only remote
+        # worker"; a writing reply with a mismatched `TRANSFER TREE` stays `apply_failed`.
         done = {'status': 'completed', 'submitted': True, 'send_started': True, 'final': True,
                 'conversation_url': 'https://gemini.google.com/app/0123456789abcdef'}
         blocked_reply = 'BLOCKED / needs_input\n\nMissing out-of-repo baseline diff.\n'
-        for apply_flag, expected_status, expected_note in (
-            (False, 'blocked_needs_input', 'gemini_task_blocked_needs_input'),
-            (True, 'apply_failed', 'gemini_task_apply_failed'),
+        wrong_tree_reply = f"BLOCKED / needs_input\nTRANSFER TREE {'b' * 40}\n"
+        for label, apply_flag, reply, expected_status, expected_note in (
+            ('readonly', False, blocked_reply, 'blocked_needs_input', 'gemini_task_blocked_needs_input'),
+            ('write', True, blocked_reply, 'blocked_needs_input', 'gemini_task_blocked_needs_input'),
+            ('write_wrong_tree', True, wrong_tree_reply, 'apply_failed', 'gemini_task_apply_failed'),
         ):
-            with self.subTest(apply=apply_flag):
-                case_dir = self.root / f'case-{apply_flag}'
+            with self.subTest(case=label):
+                case_dir = self.root / f'case-{label}'
                 case_dir.mkdir()
                 manifest = case_dir / 'manifest.json'
                 manifest.write_text(json.dumps({
@@ -206,7 +209,7 @@ class ASentPromptIsNeverSentAgain(Base):
                 )
                 dispatch_registry.record_external_launch(gemini_task.SURFACE, run_id, run_id, {})
                 notices = []
-                with patch.object(gemini_task, '_tool', side_effect=self.fake_tool(done, [], blocked_reply)), \
+                with patch.object(gemini_task, '_tool', side_effect=self.fake_tool(done, [], reply)), \
                         patch.object(gemini_task, '_settle_transfer') as settled, \
                         patch.object(host_placement, 'atomic_write_output', wraps=host_placement.atomic_write_output) as write:
                     answer, code = gemini_task.run(
@@ -220,8 +223,16 @@ class ASentPromptIsNeverSentAgain(Base):
                 self.assertEqual(answer['status'], expected_status)
                 self.assertEqual(answer['delivery_status'], expected_status)
                 self.assertIn(f'status={expected_status}', notices[0].splitlines()[0])
-                if not apply_flag:
+                if expected_status == 'blocked_needs_input':
                     self.assertIn('Missing out-of-repo baseline diff.', notices[0])
+                if apply_flag and expected_status == 'blocked_needs_input':
+                    self.assertNotIn('Read-only remote worker', answer['files'])
+                    self.assertNotIn('Read-only remote worker', answer['next'])
+                    self.assertNotIn('Read-only remote worker', notices[0])
+                    self.assertIn('nothing was written to the workspace', answer['files'])
+                    self.assertIn('--local-only', answer['next'])
+                elif not apply_flag:
+                    self.assertIn('Read-only remote worker', answer['files'])
                 row = next(r for r in dispatch_registry.read_dispatches() if r['external_task_id'] == run_id)
                 self.assertEqual(row['state'], 'failed')
                 self.assertEqual(row['events'][-1]['reason'], expected_note)
