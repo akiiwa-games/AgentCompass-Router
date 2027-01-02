@@ -600,7 +600,10 @@ def _record_task(args, task):
     if document:
         loaded = json.loads(caller_input.read_text(args, args.input))
         task = loaded.get('task') if isinstance(loaded, dict) and isinstance(loaded.get('task'), dict) else {}
-    task_intake.check_caller_task(task)
+    task_intake.check_caller_task(
+        task,
+        allow_access_override=(not document and getattr(args, 'access', None) == 'write'),
+    )
     if document:        # as plan --input: a document's local-only mark is the caller's, whatever flag it names
         task = task_intake.own_local_only_mark(task)
     if not task.get('parent_agent_id'):
@@ -1185,7 +1188,10 @@ def _plan_input_task(document, args):
     if not isinstance(task, dict) or not task:
         raise ValueError('Input requires task.')
     import task_intake
-    task_intake.check_caller_task(task)
+    task_intake.check_caller_task(
+        task,
+        allow_access_override=(getattr(args, 'stage', None) == 'roll' and getattr(args, 'access', None) == 'write'),
+    )
     if getattr(args, 'stage', None) != 'roll':      # roll.build_task wrote its own token from the flag it read
         task = task_intake.own_local_only_mark(task)
     if getattr(args, 'hours', None) is not None and task.get('expected_hours') is None:

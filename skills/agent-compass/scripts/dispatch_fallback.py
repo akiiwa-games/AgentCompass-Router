@@ -242,10 +242,32 @@ class Unclosable(Exception):
         self.why, self.state = why, state
 
 
+def _effective_access(decision):
+    """Resolve effective launch access from a stored decision's effective needs/profile (raw profile stays intact)."""
+    decision = decision if isinstance(decision, dict) else {}
+    alloc_task = decision.get('allocation_task') if isinstance(decision.get('allocation_task'), dict) else {}
+    raw_task = decision.get('task') if isinstance(decision.get('task'), dict) else {}
+    for src in (alloc_task, raw_task):
+        src_needs = src.get('needs') if isinstance(src.get('needs'), dict) else {}
+        if isinstance(src_needs.get('read_only_review'), bool):
+            return 'read_only' if src_needs['read_only_review'] else 'write'
+    profile = (
+        alloc_task.get('profile')
+        if isinstance(alloc_task.get('profile'), dict)
+        else (raw_task.get('profile') if isinstance(raw_task.get('profile'), dict) else None)
+    )
+    if isinstance(profile, dict):
+        if profile.get('read_only_review') is True or profile.get('work_kind') == 'code_audit':
+            return 'read_only'
+        if profile.get('access') in ('read-only', 'read_only'):
+            return 'read_only'
+    return 'write'
+
+
 class Chain:
     """The attempts of one brief, from its first dispatch (`root`) or, before any row exists, from its decision."""
 
-    def __init__(self, decision, launch, *, root=None, access='write', workspace=None, cwd=None,
+    def __init__(self, decision, launch, *, root=None, access=None, workspace=None, cwd=None,
                  judge=None, host=None):
         if judge is None:
             import route_judge as judge
@@ -261,7 +283,8 @@ class Chain:
         self.task = task
         self.parent = decision['parent_id']
         self.launch = launch
-        self.access, self.workspace, self.cwd = access, workspace, cwd
+        self.access = _effective_access(decision) if access is None else access
+        self.workspace, self.cwd = workspace, cwd
         self.root = root
         self.reads = None    # roll.DecisionReads of this chain's relaunches, made when the first is planned
         fallback = (root or {}).get('fallback') or {}
@@ -420,7 +443,8 @@ class Chain:
                     fallback['until'] = max(fallback['until'], lease, key=registry.parse)
         self.root = registry.update_fallback(self.root['dispatch_id'], change, attempt=failed_id if closing else None)
         if claimed.get('expired_lifetime'):
-            raise AlreadyHandled(_close_expired_fallback(self.root, registry.utcnow(), failed_id=failed_id))
+            raise AlreadyHandled(_close_expired_fallback(
+                self.root, registry.utcnow(), failed_id=failed_id, check_pending=True, check_scheduled=True))
         if claimed.get('unclosable'):
             raise Unclosable(*claimed['unclosable'])
         before = claimed['before']
@@ -1015,8 +1039,10 @@ def _expired_fallback_action(root, dispatch_id, now, *, closing=False):
                 'meaning': UNCLOSED_MEANING.format(why=why)}
     if closing:
         return _close_expired_fallback(updated, now, failed_id=dispatch_id, label='step_stopped',
-                                       detail=STEP_STOPPED_DETAIL, error_kind='internal')
-    return _close_expired_fallback(updated, now, failed_id=dispatch_id)
+                                       detail=STEP_STOPPED_DETAIL, error_kind='internal',
+                                       closing=True, check_pending=True, check_scheduled=True)
+    return _close_expired_fallback(updated, now, failed_id=dispatch_id,
+                                   check_pending=True, check_scheduled=True)
 
 
 def handle(dispatch_id, *, judge=None, host=None):
@@ -1070,83 +1096,136 @@ STEP_EXPIRED_DETAIL = "the step stopped and was not taken over in time (the disp
 
 
 def _close_expired_fallback(root, now, *, failed_id=None, label='step_expired', detail=STEP_EXPIRED_DETAIL,
-                            error_kind='refused'):
+                            error_kind='refused', closing=False, check_pending=False, check_scheduled=False):
     """Close an unclosed fallback chain once as `final` (`not_relaunched` in `NOTHING_RUNS`) without launching anything
-    or requiring a `decisions` row, release any unsent `prepared` replacement, and queue the parent's one end notice."""
-    fb = (root or {}).get('fallback') or {}
-    current_id = fb.get('current')
-    if fb.get('state') == 'relaunching' and current_id and current_id != root['dispatch_id'] \
-            and not registry.relaunch_held(fb, now):
-        try:
-            cur_row = registry.inspect(current_id)
-            if cur_row.get('state') == 'prepared':
-                registry.release(current_id, root['parent_id'], 'relaunch_not_started', failed=True)
-        except Exception:   # noqa: BLE001
-            pass
-    attempts = [dict(a) for a in (fb.get('attempts') or ())
-                if not (fb.get('state') == 'relaunching' and a.get('dispatch_id') == current_id
-                        and current_id != root['dispatch_id'])]
-    if not attempts:
-        attempts = [{'attempt': 1, **bundle_view(root.get('bundle')),
-                     'dispatch_id': root['dispatch_id'], 'decision_id': root.get('decision_id')}]
-    handled_in = fb.get('handled') or {}
-    open_ids = [fid for fid, item in handled_in.items()
-                if isinstance(item, dict) and item.get('action') in ('pending', 'scheduled')]
-    target_id = failed_id or (open_ids[0] if open_ids else fb.get('retry_of')) or next(
-        (a.get('dispatch_id') for a in reversed(attempts) if a.get('dispatch_id') and a.get('failure')),
-        root['dispatch_id'],
-    )
-    try:
-        target_row = root if target_id == root['dispatch_id'] else registry.inspect(target_id)
-    except Exception:   # noqa: BLE001
-        target_row = root
-    target_attempt = next((a for a in attempts if a.get('dispatch_id') == target_id), None)
-    if target_attempt is None and isinstance(target_row, dict):
-        target_attempt = {'attempt': len(attempts) + 1, **bundle_view(target_row.get('bundle')),
-                          'dispatch_id': target_row['dispatch_id'], 'decision_id': target_row.get('decision_id')}
-        attempts.append(target_attempt)
-    if target_attempt is not None and not target_attempt.get('failure') and isinstance(target_row, dict):
-        info = failure_of(target_row)
-        target_attempt.update(failure=info['label'], kind=info['kind'], covered=info['covered'],
-                              state=target_row.get('state'),
-                              **({'agent_id': target_row['agent_id']} if target_row.get('agent_id') else {}))
+    or requiring a `decisions` row, release any unsent `prepared` replacement, and queue the parent's one end notice.
+    Terminal selection is decided atomically in one registry transaction so only the first winner writes, logs, and
+    queues the notice while concurrent or later observers return the exact stored outcome."""
+    root_id = root['dispatch_id']
+    won = False
+    target_id = None
+    target_attempt = None
+    outcome = None
     step = {'failure': label, 'detail': detail, 'error_kind': error_kind}
-    text = final_text('not_relaunched', attempts, {}, step=step, internal=(error_kind == 'internal'))
-    outcome = {'action': 'final', 'result': 'not_relaunched', 'covered': True,
-               'root_dispatch_id': root['dispatch_id'], 'attempts': attempts, 'lines': lines(attempts),
-               'text': text, 'at': registry.stamp(now)}
-
-    def change(fallback):
-        handled = dict(fallback.get('handled') or {})
+    with registry.transaction() as connection:
+        latest_root = registry.get(connection, 'dispatches', root_id)
+        fb = dict(latest_root.get('fallback') or {})
+        handled_in = fb.get('handled') or {}
+        if failed_id is not None:
+            entry = handled_in.get(failed_id)
+            action = entry.get('action') if isinstance(entry, dict) else None
+            if isinstance(entry, dict) and action not in (None, 'pending', 'scheduled'):
+                if fb.get('state') == 'relaunching' and not registry.relaunch_held(fb, now):
+                    _heal_stale_relaunching(fb, entry, now)
+                    fb['updated_at'] = registry.stamp(now)
+                    latest_root['fallback'] = fb
+                    registry.save(connection, latest_root)
+                return dict(entry)
+            if check_scheduled and action == 'scheduled' and fb.get('retry_of') == failed_id \
+                    and not registry.later(fb.get('until'), now):
+                registry.retire_scheduled(fb, now, 'retry_expired', RETRY_EXPIRED_NEXT, root_id)
+                fb['updated_at'] = registry.stamp(now)
+                latest_root['fallback'] = fb
+                registry.save(connection, latest_root)
+                return dict(fb['handled'][failed_id])
+            if check_pending and action == 'pending' and registry.claim_held(
+                {**entry, 'until': entry.get('until') or lease_end(entry.get('at'))}, now
+            ):
+                return {'action': 'pending', 'root_dispatch_id': root_id,
+                        'detail': 'another observer is relaunching this attempt'}
+            if closing:
+                attempt_row = latest_root if failed_id == root_id else registry.get(connection, 'dispatches', failed_id)
+                why = registry.unclosable(attempt_row)
+                if why:
+                    return {'action': 'unchanged', 'dispatch_id': failed_id, 'state': attempt_row.get('state'),
+                            'meaning': UNCLOSED_MEANING.format(why=why)}
+        current_id = fb.get('current')
+        attempts = [dict(a) for a in (fb.get('attempts') or ())
+                    if not (fb.get('state') == 'relaunching' and a.get('dispatch_id') == current_id
+                            and current_id != root_id)]
+        if not attempts:
+            attempts = [{'attempt': 1, **bundle_view(latest_root.get('bundle')),
+                         'dispatch_id': root_id, 'decision_id': latest_root.get('decision_id')}]
+        open_ids = [fid for fid, item in handled_in.items()
+                    if isinstance(item, dict) and item.get('action') in ('pending', 'scheduled')]
+        target_id = failed_id or (open_ids[0] if open_ids else fb.get('retry_of')) or next(
+            (a.get('dispatch_id') for a in reversed(attempts) if a.get('dispatch_id') and a.get('failure')),
+            root_id,
+        )
+        if fb.get('state') == 'final' and isinstance(fb.get('outcome'), dict):
+            existing = handled_in.get(target_id)
+            if isinstance(existing, dict) and existing.get('action') not in (None, 'pending', 'scheduled'):
+                return dict(existing)
+            stored = fb['outcome']
+            return {
+                'action': 'final',
+                'result': stored.get('result') or 'not_relaunched',
+                'covered': True,
+                'root_dispatch_id': root_id,
+                'attempts': fb.get('attempts') or [],
+                'lines': fb.get('lines') or [],
+                'text': stored.get('next_action') or '',
+            }
+        if fb.get('state') == 'relaunching' and current_id and current_id != root_id \
+                and not registry.relaunch_held(fb, now):
+            try:
+                cur_row = registry.get(connection, 'dispatches', current_id)
+                if cur_row.get('state') == 'prepared' and cur_row.get('parent_id') == latest_root.get('parent_id'):
+                    registry.event(cur_row, 'failed', now, 'relaunch_not_started')
+                    registry.save(connection, cur_row)
+            except (KeyError, ValueError):
+                pass
+        try:
+            target_row = latest_root if target_id == root_id else registry.get(connection, 'dispatches', target_id)
+        except (KeyError, ValueError):
+            target_row = latest_root
+        target_attempt = next((a for a in attempts if a.get('dispatch_id') == target_id), None)
+        if target_attempt is None and isinstance(target_row, dict):
+            target_attempt = {'attempt': len(attempts) + 1, **bundle_view(target_row.get('bundle')),
+                              'dispatch_id': target_row['dispatch_id'], 'decision_id': target_row.get('decision_id')}
+            attempts.append(target_attempt)
+        if target_attempt is not None and not target_attempt.get('failure') and isinstance(target_row, dict):
+            info = failure_of(target_row)
+            target_attempt.update(failure=info['label'], kind=info['kind'], covered=info['covered'],
+                                  state=target_row.get('state'),
+                                  **({'agent_id': target_row['agent_id']} if target_row.get('agent_id') else {}))
+        text = final_text('not_relaunched', attempts, {}, step=step, internal=(error_kind == 'internal'))
+        outcome = {'action': 'final', 'result': 'not_relaunched', 'covered': True,
+                   'root_dispatch_id': root_id, 'attempts': attempts, 'lines': lines(attempts),
+                   'text': text, 'at': registry.stamp(now)}
+        handled = dict(handled_in)
         for fid in list(dict.fromkeys([*open_ids, target_id])):
             if fid:
                 handled[fid] = outcome
-        fallback.update(
+        fb.update(
             state='final',
             attempts=attempts,
             lines=lines(attempts),
             handled=handled,
             outcome={'result': 'not_relaunched', 'next_action': text},
-            current=(attempts[-1].get('dispatch_id') if attempts else None) or root['dispatch_id'],
+            current=(attempts[-1].get('dispatch_id') if attempts else None) or root_id,
+            updated_at=registry.stamp(now),
         )
         for key in ('until', 'holder', 'released_at', 'retry_at', 'retry_of'):
-            fallback.pop(key, None)
-
-    registry.update_fallback(root['dispatch_id'], change, now=now)
-    try:
-        import decision_ledger
-        decision_ledger.append_ledger({
-            'v': 1, 'at': registry.stamp(now), 'stage': 'fallback', 'action': 'not_relaunched',
-            'parent_id': root.get('parent_id'), 'task_id': root.get('task_id'),
-            'root_dispatch_id': root['dispatch_id'],
-            'attempt': target_attempt.get('attempt') if target_attempt else 1,
-            'failed': {k: (target_attempt or {}).get(k) for k in (
-                'dispatch_id', 'bundle_id', 'provider', 'account', 'model', 'effort', 'failure') if (target_attempt or {}).get(k)},
-            'next_step': step, 'error_kind': error_kind, 'error': detail,
-        })
-    except Exception:   # noqa: BLE001
-        pass
-    _queue_final_fallback_notice(target_id, outcome, now)
+            fb.pop(key, None)
+        latest_root['fallback'] = fb
+        registry.save(connection, latest_root)
+        won = True
+    if won:
+        try:
+            import decision_ledger
+            decision_ledger.append_ledger({
+                'v': 1, 'at': registry.stamp(now), 'stage': 'fallback', 'action': 'not_relaunched',
+                'parent_id': latest_root.get('parent_id'), 'task_id': latest_root.get('task_id'),
+                'root_dispatch_id': root_id,
+                'attempt': target_attempt.get('attempt') if target_attempt else 1,
+                'failed': {k: (target_attempt or {}).get(k) for k in (
+                    'dispatch_id', 'bundle_id', 'provider', 'account', 'model', 'effort', 'failure') if (target_attempt or {}).get(k)},
+                'next_step': step, 'error_kind': error_kind, 'error': detail,
+            })
+        except Exception:   # noqa: BLE001
+            pass
+        _queue_final_fallback_notice(target_id, outcome, now)
     return outcome
 
 
@@ -1384,7 +1463,7 @@ def resume_due(dispatch_id=None, *, judge=None, host=None, now=None):
         _ACTIVE_RESUME_DUE.discard(root['dispatch_id'])
 
 
-def after_refusal(decision_id, launch, reason, *, access='write', workspace=None, cwd=None, judge=None, host=None):
+def after_refusal(decision_id, launch, reason, *, access=None, workspace=None, cwd=None, judge=None, host=None):
     """roll's first prepare was refused (registry.CapacityChanged) before any row existed: go on to the next candidate."""
     decision = registry.decision_record(decision_id)
     chain = Chain(decision, launch, access=access, workspace=workspace, cwd=cwd, judge=judge, host=host)

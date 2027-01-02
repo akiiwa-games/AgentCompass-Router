@@ -7082,6 +7082,21 @@ class PaseoDbRecordTests(unittest.TestCase):
             self.assertIsNone(registry.paseo_agent_record('db-only', paseo_home=self.paseo_home))
             self.assertEqual(registry.paseo_agent_record('override-1', paseo_home=self.paseo_home)['id'], 'override-1')
 
+    def test_paseo_agent_record_rejects_invalid_identifiers_before_glob_and_checks_id(self):
+        legacy_dir = self.paseo_home / 'agents' / 'ws'
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / 'valid-1.json').write_text(
+            json.dumps({'id': 'valid-1', 'status': 'idle'}), encoding='utf-8')
+        (legacy_dir / 'mismatch.json').write_text(
+            json.dumps({'id': 'other-agent', 'status': 'idle'}), encoding='utf-8')
+        bad_ids = ('', '  ', 'valid-1 ', '.', '..', '*', 'a*b', 'a?b', 'a[1]', '../x', 'sub/id', 'sub\\id', 'bad\x00id', 'C:foo')
+        with patch.dict(os.environ, {'ROUTER_PASEO_AGENTS_DIR': str(self.paseo_home / 'agents')}):
+            with patch.object(Path, 'glob', side_effect=AssertionError('glob must not run for invalid agent_id')):
+                for bad in bad_ids:
+                    self.assertIsNone(registry.paseo_agent_record(bad, paseo_home=self.paseo_home), repr(bad))
+            self.assertIsNone(registry.paseo_agent_record('mismatch', paseo_home=self.paseo_home))
+            self.assertEqual(registry.paseo_agent_record('valid-1', paseo_home=self.paseo_home)['id'], 'valid-1')
+
     def test_prepare_explicit_write_access_clears_read_only_review_and_keeps_chain(self):
         harness = DispatchTests('tearDown')
         harness.setUp()
@@ -7634,3 +7649,116 @@ class SqliteWalCompactAndSlimTests(unittest.TestCase):
         self.assertEqual(meta_after['vacuum_pending'], '0')
         self.assertNotIn('vacuum_retry_after', meta_after)
         self.assertNotIn('compact_lease_until', meta_after)
+
+    def test_prepare_refuses_slimmed_and_tombstoned_expired_decisions_and_keeps_settled_idempotent_read(self):
+        expected = 'Decision expired, deferred or requires a new route; run plan or record again'
+        t_slim = dict(self.task, task_id='t-slim-exp')
+        t_tomb = dict(self.task, task_id='t-tomb-exp')
+        t_done = dict(self.task, task_id='t-slim-done')
+        t_other = dict(self.task, task_id='t-slim-other')
+        plan_result = {'stage': 'plan', 'choice': 'lab_sonnet55_high', 'selected_bundle': self.bundle,
+                       'decision': {'action': 'start'}}
+        dec_slim = registry.issue(plan_result, t_slim, now=self.now - timedelta(days=2), from_roll=True)
+        dec_tomb = registry.issue(plan_result, t_tomb, now=self.now - timedelta(days=40), from_roll=True)
+        dec_done = registry.issue(plan_result, t_done, now=self.now - timedelta(days=2), from_roll=True)
+        settled = registry.prepare(dec_done['decision_id'], t_done, self.launch, self.usage,
+                                   accounts=self.accounts, now=self.now - timedelta(days=2))
+        with registry.transaction() as conn:
+            row = registry.get(conn, 'dispatches', settled['dispatch_id'])
+            registry.event(row, 'completed', self.now - timedelta(days=2) + timedelta(minutes=5))
+            row['hard_until'] = registry.stamp(self.now - timedelta(days=1))
+            registry.save(conn, row)
+        registry.compact(now=self.now, decision_retention_days=30, vacuum=False)
+        self.assertNotIn('task_hash', registry.decision_record(dec_slim['decision_id']))
+        tomb_doc = registry.decision_record(dec_tomb['decision_id'])
+        self.assertNotIn('bound', tomb_doc)
+        self.assertNotIn('task_hash', tomb_doc)
+        for did, task in ((dec_slim['decision_id'], t_slim), (dec_tomb['decision_id'], t_tomb)):
+            with self.assertRaises(registry.Refused) as ctx:
+                registry.prepare(did, task, self.launch, self.usage, accounts=self.accounts, now=self.now)
+            self.assertEqual(str(ctx.exception), expected)
+        replayed = registry.prepare(dec_done['decision_id'], t_done, self.launch, self.usage,
+                                    accounts=self.accounts, now=self.now)
+        self.assertEqual(replayed['dispatch_id'], settled['dispatch_id'])
+        with self.assertRaises(registry.Refused) as ctx:
+            registry.prepare(dec_done['decision_id'], t_other, self.launch, self.usage,
+                             accounts=self.accounts, now=self.now)
+        self.assertEqual(str(ctx.exception), expected)
+
+    def test_compact_keeps_pending_when_checkpoint_busy_and_retries_checkpoint_only(self):
+        import sqlite3
+        with registry.transaction() as conn:
+            registry.save(conn, {
+                'dispatch_id': 'd-cp-busy', 'decision_id': 'dec-cp-busy', 'state': 'completed',
+                'created_at': registry.stamp(self.now - timedelta(days=5)),
+                'hard_until': registry.stamp(self.now - timedelta(days=4)),
+                'bundle': self.bundle, 'usage': {'big': 'v' * 32768}, 'events': [],
+            })
+        reader = sqlite3.connect(registry.db_path(), isolation_level=None)
+        reader.execute('BEGIN')
+        reader.execute('SELECT COUNT(*) FROM dispatches').fetchone()
+        real_connect = sqlite3.connect
+
+        class ShortBusyVacConn:
+            def __init__(self, inner, forbid_vacuum=False):
+                self._inner = inner
+                self._forbid_vacuum = forbid_vacuum
+
+            def execute(self, sql, *args):
+                upper = sql.strip().upper()
+                if upper.startswith('PRAGMA BUSY_TIMEOUT'):
+                    return self._inner.execute('PRAGMA busy_timeout = 100')
+                if self._forbid_vacuum and upper == 'VACUUM':
+                    raise AssertionError('checkpoint-only retry must not run VACUUM')
+                return self._inner.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        try:
+            with patch.object(
+                registry.sqlite3, 'connect',
+                side_effect=lambda *a, **kw: ShortBusyVacConn(real_connect(*a, **kw))
+                if kw.get('isolation_level') is None else real_connect(*a, **kw),
+            ):
+                res = registry.compact(now=self.now, vacuum=True)
+        finally:
+            reader.execute('ROLLBACK')
+            reader.close()
+
+        self.assertEqual(res['slimmed_dispatches'], 1)
+        self.assertTrue(res['vacuumed'])
+        self.assertTrue(res['checkpoint_busy'])
+        ro = registry._read_only(registry.db_path())
+        try:
+            meta = dict(ro.execute('SELECT key, value FROM meta').fetchall())
+        finally:
+            ro.close()
+        self.assertEqual(meta['vacuum_pending'], '1')
+        self.assertEqual(meta['vacuum_checkpoint_only'], '1')
+        self.assertEqual(meta['vacuum_retry_after'], registry.stamp(self.now + timedelta(seconds=registry.VACUUM_RETRY_SECONDS)))
+        self.assertIsNone(registry.maybe_compact(now=self.now + timedelta(seconds=60), min_bytes=1, interval_seconds=86400))
+
+        with patch.object(
+            registry.sqlite3, 'connect',
+            side_effect=lambda *a, **kw: ShortBusyVacConn(real_connect(*a, **kw), forbid_vacuum=True)
+            if kw.get('isolation_level') is None else real_connect(*a, **kw),
+        ):
+            retried = registry.maybe_compact(
+                now=self.now + timedelta(seconds=registry.VACUUM_RETRY_SECONDS + 1),
+                min_bytes=1, interval_seconds=86400,
+            )
+        self.assertIsNotNone(retried)
+        self.assertFalse(retried['vacuumed'])
+        self.assertFalse(retried['checkpoint_busy'])
+        ro = registry._read_only(registry.db_path())
+        try:
+            meta_after = dict(ro.execute('SELECT key, value FROM meta').fetchall())
+        finally:
+            ro.close()
+        self.assertEqual(meta_after['vacuum_pending'], '0')
+        self.assertNotIn('vacuum_retry_after', meta_after)
+        self.assertNotIn('vacuum_checkpoint_only', meta_after)
+        wal_path = registry.db_path().with_name(registry.db_path().name + '-wal')
+        if wal_path.exists():
+            self.assertEqual(wal_path.stat().st_size, 0)
