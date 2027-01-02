@@ -859,6 +859,94 @@ process.stdout.write(JSON.stringify(out));
                     mock.patch.object(gate.time, "sleep"):
                 self.assertEqual(gate.recent_routes(ledger, now=T0), [])
 
+    def test_recent_routes_survives_live_rotation_and_fails_closed_when_unstable_or_archive_unreadable(self):
+        """Gate-design-reflection contract:
+        - failure: valid same-session evidence missed during live rotation across `(active, rotated)`.
+        - action: only the gated launch (or turn check consulting recent routes).
+        - decision: existing same-session eligible receipt inside the bounded `LEDGER_TAIL_BYTES` tail.
+        - degrade: unreadable archive (while active < tail cap) or persistently unstable generation returns `[]`.
+        - recovery: bounded generation-rechecked re-read of `(rotated, active)` once rotation settles.
+        """
+        import decision_ledger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "router-ledger.jsonl"
+            rotated = Path(tmp) / "router-ledger.1.jsonl"
+            workflow = {
+                "at": (T0 - dt.timedelta(seconds=20)).isoformat(),
+                "stage": "record",
+                "constraint": "user_override",
+                "trigger": "workflow",
+                "session_ids": ["sess-wf-rot"],
+                "parent_id": "sess-wf-rot",
+            }
+            note = {"at": T0.isoformat(), "stage": "note", "pad": "n" * 64}
+            ledger.write_text(json.dumps(workflow) + "\n", encoding="utf-8")
+
+            # (a) Live writer rotates workflow row into `.1` between stat and open -> re-read accepts it.
+            real_open = Path.open
+            state = {"fired": False}
+
+            def rotate_on_open(self_path, *args, **kwargs):
+                if self_path == ledger and not state["fired"]:
+                    state["fired"] = True
+                    os.replace(ledger, rotated)
+                    ledger.write_text(json.dumps(note) + "\n", encoding="utf-8")
+                return real_open(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", rotate_on_open), mock.patch.object(gate.time, "sleep"):
+                routes = gate.recent_routes(ledger, now=T0)
+            self.assertTrue(state["fired"])
+            self.assertEqual([r.get("trigger") for r in routes], ["workflow"])
+            self.assertIsNone(gate.check_workflow_record(routes, {"sess-wf-rot"}))
+
+            # (b1) Unreadable `.1` while active < LEDGER_TAIL_BYTES fails closed (`[]`) even if active holds a valid record.
+            active_rec = self.route(
+                "codex", "gpt-6.1-sol", "high", choice="sol_active", bundle_id="sol_high",
+                stage="record", constraint="user_override", session_ids=["sess-wf-rot"], parent_id="sess-wf-rot",
+                at=(T0 - dt.timedelta(seconds=5)).isoformat(),
+            )
+            ledger.write_text(json.dumps(active_rec) + "\n", encoding="utf-8")
+
+            def lock_rotated(self_path, *args, **kwargs):
+                if self_path == rotated:
+                    raise PermissionError(13, "sharing violation")
+                return real_open(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", lock_rotated), mock.patch.object(gate.time, "sleep"):
+                self.assertEqual(gate.recent_routes(ledger, now=T0), [])
+
+            # (b2) Persistently unstable generation across every retry fails closed (`[]`).
+            seq = {"n": 0}
+
+            def churn_active(self_path, *args, **kwargs):
+                if self_path == ledger:
+                    seq["n"] += 1
+                    with mock.patch.object(Path, "open", real_open), \
+                            mock.patch.object(decision_ledger, "ledger_path", return_value=ledger), \
+                            mock.patch.object(decision_ledger, "LEDGER_MAX_BYTES", 1):
+                        decision_ledger.append_ledger(dict(note, n=seq["n"]))
+                return real_open(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", churn_active), mock.patch.object(gate.time, "sleep"):
+                self.assertEqual(gate.recent_routes(ledger, now=T0), [])
+
+            # (c) Exact tail boundary on active filling LEDGER_TAIL_BYTES keeps the complete record without reading `.1`.
+            rec = self.route(
+                "codex", "gpt-6.1-sol", "high", choice="sol_boundary", bundle_id="sol_high",
+                stage="record", constraint="user_override", session_ids=["sess-wf-rot"], parent_id="sess-wf-rot",
+                at=(T0 - dt.timedelta(seconds=10)).isoformat(),
+            )
+            rec_line = (json.dumps(rec) + "\n").encode("utf-8")
+            ledger.write_bytes(rec_line)
+            with mock.patch.object(gate, "LEDGER_TAIL_BYTES", len(rec_line)), \
+                    mock.patch.object(Path, "open", lock_rotated), \
+                    mock.patch.object(gate.time, "sleep"):
+                self.assertEqual([r.get("choice") for r in gate.recent_routes(ledger, now=T0)], ["sol_boundary"])
+            with mock.patch.object(gate, "LEDGER_TAIL_BYTES", len(rec_line) - 1), \
+                    mock.patch.object(gate.time, "sleep"):
+                self.assertEqual(gate.recent_routes(ledger, now=T0), [])
+
     def test_native_launch_requires_native_handover_or_standalone_record_never_plan(self):
         """Contract: a `plan` row never authorizes a native launch; only an unconsumed `roll` native hand-over or a
         recent standalone `record` row of this session does."""

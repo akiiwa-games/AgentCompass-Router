@@ -50,36 +50,59 @@ def inventory_findings(rows):
     return found
 
 
-def ledger_findings(path, own_rows):
-    """Ledger rows where an account with no pool of its own carries a pooled reading: another account's numbers."""
+def ledger_findings(path, own_rows, *, meta=None):
+    """Ledger rows where an account with no pool of its own carries a pooled reading: another account's numbers.
+
+    Reads only the retained two-segment snapshot (`<stem>.1<suffix>` + active); rotations beyond `.1` are outside this
+    window, and any unreadable segment or unstable generation emits an explicit `ledger_incomplete` finding.
+    """
     import decision_ledger
     counts = {}
-    segments = decision_ledger.ledger_segments(path)
-    if not segments:
+    snap = decision_ledger.read_two_segment_snapshot(path)
+    if isinstance(meta, dict):
+        meta.update({
+            'present': snap['present'],
+            'complete': snap['complete'],
+            'retention_window': snap['retention_window'],
+            'existing_roles': list(snap['existing_roles']),
+            'unreadable_segments': [
+                {'role': s['role'], 'error': s['error']} for s in snap['unreadable_segments']
+            ],
+            'incomplete_reason': snap['incomplete_reason'],
+            'attempts': snap['attempts'],
+        })
+    if not snap['present']:
         return []
-    for seg in segments:
-        try:
-            with seg.open(encoding='utf-8', errors='replace') as lines:
-                for line in lines:
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    usage = record.get('usage') if isinstance(record, dict) else None
-                    if not isinstance(usage, dict):
-                        continue
-                    for name, row in usage.items():
-                        windows = row.get('windows') if isinstance(row, dict) else None
-                        if name in own_rows and isinstance(windows, list) and any(
-                                isinstance(w, dict) and (w.get('accounts') or 0) > 1 for w in windows):
-                            held = counts.setdefault(name, {'rows': 0, 'first': record.get('at'), 'last': None})
-                            held.update(rows=held['rows'] + 1, last=record.get('at'))
-        except OSError:
-            continue
-    return [_finding('ledger_readings_from_another_account', name,
-                     f"{held['rows']} rows, {held['first']} to {held['last']}",
-                     'history: leave it, and read routing evaluations of that period with this in mind')
-            for name, held in counts.items()]
+    for seg in snap['segments']:
+        for line in decision_ledger.decode_segment_text(seg).splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            usage = record.get('usage') if isinstance(record, dict) else None
+            if not isinstance(usage, dict):
+                continue
+            for name, row in usage.items():
+                windows = row.get('windows') if isinstance(row, dict) else None
+                if name in own_rows and isinstance(windows, list) and any(
+                        isinstance(w, dict) and (w.get('accounts') or 0) > 1 for w in windows):
+                    held = counts.setdefault(name, {'rows': 0, 'first': record.get('at'), 'last': None})
+                    held.update(rows=held['rows'] + 1, last=record.get('at'))
+    findings = [_finding('ledger_readings_from_another_account', name,
+                         f"{held['rows']} rows, {held['first']} to {held['last']}",
+                         'history: leave it, and read routing evaluations of that period with this in mind')
+                for name, held in counts.items()]
+    if not snap['complete']:
+        detail_parts = ', '.join(
+            f"{s['role']} ({s['error']})" for s in snap['unreadable_segments']
+        ) or snap['incomplete_reason']
+        findings.append(_finding(
+            'ledger_incomplete', 'ledger',
+            f"two-segment snapshot incomplete ({snap['incomplete_reason']}: {detail_parts}); "
+            "older rotations beyond .1 are outside this window",
+            'check file permissions or re-run after rotation settles',
+        ))
+    return findings
 
 
 def scan(home, state_dir):

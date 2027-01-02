@@ -128,6 +128,43 @@ class UsageAwareSimulationTests(unittest.TestCase):
         self.assertIsNotNone(out[0]['choice'])
         self.assertTrue(any('skipped 2 older-shape ledger row(s)' in w for w in warnings), warnings)
 
+    def test_unreadable_rotated_segment_is_not_silently_omitted(self):
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+        import decision_ledger
+        from router_test_support import profile
+
+        current_profile = profile(local_only=True, expected_hours=0.5)
+        row = {
+            'stage': 'plan', 'at': NOW.isoformat(), 'choice': 'sol_high',
+            'kind': 'code_implementation', 'difficulty': 'hard', 'hours': 1.0,
+            'usage': {},
+            'decision_snapshot': {'task': {'objective': 'current', 'expected_hours': 1.0, 'profile': current_profile}},
+        }
+        with tempfile.TemporaryDirectory() as d:
+            active = Path(d) / 'router-ledger.jsonl'
+            rotated = Path(d) / 'router-ledger.1.jsonl'
+            rotated.write_text(json.dumps(dict(row, choice='older')) + '\n', encoding='utf-8')
+            active.write_text(json.dumps(row) + '\n', encoding='utf-8')
+            real_open = Path.open
+
+            def lock_rotated(self_path, *args, **kwargs):
+                if self_path == rotated:
+                    raise PermissionError(13, 'sharing violation')
+                return real_open(self_path, *args, **kwargs)
+
+            with patch.object(Path, 'open', lock_rotated), patch.object(decision_ledger.time, 'sleep'):
+                with self.assertRaisesRegex(OSError, 'unreadable_segment'):
+                    sim.ledger_records(active)
+                with self.assertRaisesRegex(OSError, 'unreadable_segment'):
+                    sim.replay(path=active, accounts=self.accounts, warnings=None)
+                warnings = []
+                out = sim.replay(path=active, accounts=self.accounts, warnings=warnings)
+            self.assertEqual(len(out), 1)
+            self.assertTrue(any('incomplete two-segment ledger snapshot' in w and 'unreadable_segment' in w
+                                for w in warnings), warnings)
+
 
 if __name__ == '__main__':
     unittest.main()

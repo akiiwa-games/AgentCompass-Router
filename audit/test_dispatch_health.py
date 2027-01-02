@@ -294,6 +294,97 @@ class DispatchHealthTests(unittest.TestCase):
             self.assertEqual(health.analyze_ledger(state / "missing.jsonl", NOW - dt.timedelta(days=1)),
                              {"present": False, "total_in_window": 0})
 
+    def test_analyze_ledger_flags_unreadable_archive_and_retries_rotation(self):
+        import os
+
+        dl = router_audit.load_decision_ledger()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            rotated = state / "router-ledger.1.jsonl"
+            active = state / "router-ledger.jsonl"
+            t = (NOW - dt.timedelta(hours=1)).isoformat()
+            rotated.write_text(json.dumps({"at": t, "stage": "plan", "source": "deterministic_allocator", "choice": "A"}) + "\n", encoding="utf-8")
+            active.write_text(json.dumps({"at": t, "stage": "plan", "source": "deterministic_allocator", "choice": "B"}) + "\n", encoding="utf-8")
+            real_open = Path.open
+
+            def lock_rotated(self_path, *args, **kwargs):
+                if self_path == rotated:
+                    raise PermissionError(13, "sharing violation")
+                return real_open(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", lock_rotated), mock.patch.object(dl.time, "sleep"):
+                partial = health.analyze_ledger(active, NOW - dt.timedelta(days=1))
+            self.assertTrue(partial["present"])
+            self.assertFalse(partial["complete"])
+            self.assertEqual(partial["incomplete_reason"], "unreadable_segment")
+            self.assertEqual(partial["unreadable_segments"], [{"role": "rotated", "error": "PermissionError"}])
+            self.assertIsNone(partial["skipped_lines"])
+            self.assertEqual(partial["total_in_window"], 1)
+            data = {
+                "reliability": {"dispatches": {}, "usage_collection": {"gap_count": 0}, "tray_errors": {"total_blocks": 0}},
+                "design_fidelity": {"ledger": partial, "calibration": {}, "unrouted_spawns": {}},
+            }
+            self.assertIn("ledger_incomplete", {f["key"] for f in health.build_findings(data)})
+
+            flag = {"rotated_read": False, "fired": False}
+
+            def rotate_mid_read(self_path, *args, **kwargs):
+                if self_path == rotated:
+                    flag["rotated_read"] = True
+                elif self_path == active and flag["rotated_read"] and not flag["fired"]:
+                    flag["fired"] = True
+                    os.replace(active, rotated)
+                    active.write_text(json.dumps({"at": t, "stage": "plan", "source": "deterministic_allocator", "choice": "C"}) + "\n", encoding="utf-8")
+                return real_open(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", rotate_mid_read), mock.patch.object(dl.time, "sleep"):
+                coherent = health.analyze_ledger(active, NOW - dt.timedelta(days=1))
+            self.assertTrue(flag["fired"])
+            self.assertTrue(coherent["complete"])
+            self.assertEqual((coherent["total_in_window"], coherent["skipped_lines"]), (2, 0))
+
+    def test_analyze_usage_collection_reads_rotated_log_in_order_and_discloses_unreadable_archive(self):
+        dl = router_audit.load_decision_ledger()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            rotated = state / "usage-collect.log.1"
+            active = state / "usage-collect.log"
+            since = NOW - dt.timedelta(days=1)
+            # 5 fresh entries in .1, ending 45 min before the newer active entry -> 5+1=6 collections, 1 cross-boundary gap.
+            old_ts = [NOW - dt.timedelta(minutes=m) for m in (120, 115, 110, 105, 60)]
+            rotated.write_text("".join(json.dumps({"observed_at": t.isoformat()}) + "\n" for t in old_ts), encoding="utf-8")
+            got_missing_active = health.analyze_usage_collection(state, since, gap_minutes=20)
+            self.assertTrue(got_missing_active["present"])
+            self.assertTrue(got_missing_active["complete"])
+            self.assertEqual(got_missing_active["collections_in_window"], 5)
+            self.assertEqual(got_missing_active["gap_count"], 1)
+
+            active.write_text(json.dumps({"observed_at": (NOW - dt.timedelta(minutes=15)).isoformat()}) + "\n", encoding="utf-8")
+            got_both = health.analyze_usage_collection(state, since, gap_minutes=20)
+            self.assertTrue(got_both["complete"])
+            self.assertEqual(got_both["collections_in_window"], 6)
+            self.assertEqual(got_both["gap_count"], 2)
+
+            real_open = Path.open
+
+            def lock_rotated(self_path, *args, **kwargs):
+                if self_path == rotated:
+                    raise PermissionError(13, "sharing violation")
+                return real_open(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", lock_rotated), mock.patch.object(dl.time, "sleep"):
+                partial = health.analyze_usage_collection(state, since, gap_minutes=20)
+            self.assertTrue(partial["present"])
+            self.assertFalse(partial["complete"])
+            self.assertEqual(partial["incomplete_reason"], "unreadable_segment")
+            self.assertEqual(partial["unreadable_segments"], [{"role": "rotated", "error": "PermissionError"}])
+            self.assertEqual(partial["collections_in_window"], 1)
+            data = {
+                "reliability": {"dispatches": {}, "usage_collection": partial, "tray_errors": {"total_blocks": 0}},
+                "design_fidelity": {"ledger": {}, "calibration": {}, "unrouted_spawns": {}},
+            }
+            self.assertIn("usage_log_incomplete", {f["key"] for f in health.build_findings(data)})
+
 
 if __name__ == "__main__":
     unittest.main()

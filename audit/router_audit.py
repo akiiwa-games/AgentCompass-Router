@@ -121,47 +121,59 @@ def usage_points(usage: dict) -> dict:
     return points
 
 
-def from_ledger(path: Path, skipped: list[int] | None = None):
+def from_ledger(path: Path, skipped: list[int] | None = None, *, meta: dict | None = None):
     rows = []
-    segments = load_decision_ledger().ledger_segments(path)
-    if not segments:
+    dl = load_decision_ledger()
+    snap = dl.read_two_segment_snapshot(path)
+    snap_meta = {
+        "present": snap["present"],
+        "complete": snap["complete"],
+        "retention_window": snap["retention_window"],
+        "existing_roles": list(snap["existing_roles"]),
+        "unreadable_segments": [
+            {"role": s["role"], "error": s["error"]} for s in snap["unreadable_segments"]
+        ],
+        "incomplete_reason": snap["incomplete_reason"],
+        "attempts": snap["attempts"],
+        "skipped_old_shape": 0,
+    }
+    if isinstance(meta, dict):
+        meta.update(snap_meta)
+    if not snap["present"]:
         return rows
     if str(SKILL_SCRIPTS) not in sys.path:
         sys.path.insert(0, str(SKILL_SCRIPTS))
     import state_upgrade
     skipped_count = 0
-    readable = 0
-    for seg in segments:
-        try:
-            with seg.open(encoding="utf-8-sig", errors="replace") as stream:
-                readable += 1
-                for line in stream:
-                    try:
-                        r = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(r, dict) or r.get("stage") not in LEDGER_STAGES:
-                        continue
-                    if state_upgrade.row_has_old_profile(r):
-                        skipped_count += 1
-                        continue
-                    at = parse_ts(r.get("at"))
-                    if at:
-                        rows.append({"at": at, "stage": r.get("stage"), "choice": r.get("choice"), "specialty": r.get("specialty"),
-                                     "decision_id": r.get("decision_id"), "trigger": r.get("trigger"),
-                                     "host_policy_violation": r.get("host_policy_violation"),
-                                     "source": r.get("source"), "constraint": r.get("constraint"), "bundle": r.get("bundle"), "reason": r.get("reason") or "",
-                                     "usage": r.get("usage") or {}, "alerts": r.get("alerts") or [], "origin": "ledger",
-                                     "duration_ms": r.get("duration_ms"),
-                                     "chain": r.get("chain"), "action": r.get("action"), "margin": r.get("margin"),
-                                     "hours": r.get("hours"), "agrees": r.get("agrees"), "router_choice": r.get("router_choice"),
-                                     "reason_category": r.get("reason_category"),
-                                     "objective": r.get("objective") or "", "task_count": r.get("task_count"),
-                                     "keep_whole": r.get("keep_whole")})
-        except OSError:
-            continue
-    if readable and isinstance(skipped, list):
-        skipped.append(skipped_count)
+    for seg in snap["segments"]:
+        for line in dl.decode_segment_text(seg).splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(r, dict) or r.get("stage") not in LEDGER_STAGES:
+                continue
+            if state_upgrade.row_has_old_profile(r):
+                skipped_count += 1
+                continue
+            at = parse_ts(r.get("at"))
+            if at:
+                rows.append({"at": at, "stage": r.get("stage"), "choice": r.get("choice"), "specialty": r.get("specialty"),
+                             "decision_id": r.get("decision_id"), "trigger": r.get("trigger"),
+                             "host_policy_violation": r.get("host_policy_violation"),
+                             "source": r.get("source"), "constraint": r.get("constraint"), "bundle": r.get("bundle"), "reason": r.get("reason") or "",
+                             "usage": r.get("usage") or {}, "alerts": r.get("alerts") or [], "origin": "ledger",
+                             "duration_ms": r.get("duration_ms"),
+                             "chain": r.get("chain"), "action": r.get("action"), "margin": r.get("margin"),
+                             "hours": r.get("hours"), "agrees": r.get("agrees"), "router_choice": r.get("router_choice"),
+                             "reason_category": r.get("reason_category"),
+                             "objective": r.get("objective") or "", "task_count": r.get("task_count"),
+                             "keep_whole": r.get("keep_whole")})
+    snap_meta["skipped_old_shape"] = skipped_count
+    if isinstance(meta, dict):
+        meta["skipped_old_shape"] = skipped_count
+    if isinstance(skipped, list):
+        skipped.append(skipped_count if snap["complete"] else None)
     return rows
 
 
@@ -859,6 +871,14 @@ def build_findings(ctx: dict) -> list[dict]:
             ", ".join(f"{action} {counts[action]}" for action in REMOTE_TRIGGER_LAUNCHES if counts[action])
             + f";最近一次 {local(max(r['at'] for r in remote)):%m-%d %H:%M}。",
             "云端 routine 不占本机额度窗口、router 也无法选路,按用户决定不纳入门禁;仅在此计数,数量异常时与用户核对。")
+    ledger_meta = ctx.get("ledger_meta") or {}
+    if ledger_meta.get("present") and ledger_meta.get("complete") is False:
+        parts = ", ".join(f"{s['role']} ({s['error']})" for s in ledger_meta.get("unreadable_segments") or ())
+        reason = ledger_meta.get("incomplete_reason") or "incomplete"
+        detail = f"{reason}: {parts}" if parts else reason
+        add("warn", "ledger-incomplete", "账本双分片快照不完整",
+            f"读取 router-ledger.1.jsonl 与 router-ledger.jsonl 时出现 {detail}；仅覆盖保留的 2 个分片，更早轮转已覆盖。",
+            "排查分片权限或等待写入轮转完成后重新巡检；不完整快照不代表零遗漏。")
     if not ctx["ledger_rows"]:
         add("info", "ledger", "账本里没有记录", "统计期内账本没有任何决策行,分配汇总为空。", "之后每次路由自动写账本。")
     order = {"crit": 0, "warn": 1, "info": 2}
@@ -952,8 +972,16 @@ def render(ctx: dict, days: int, detail_days: int, commentary: str) -> str:
     lines += ["", "## 7. Dot / 数据来源与局限", ""]
     if dot:
         lines.append(f"- dot2api:任务 {dot['tasks']} 条(非续期 {dot['non_renewal']}),状态 {dict(dot['statuses'])},审计动作 {dict(dot['audit_actions'])}。")
-    skipped_note = f"(已跳过旧格式 {ctx['ledger_skipped']} 条)" if ctx.get("ledger_skipped") else ""
-    lines += [f"- 决策来源:账本 {len(ctx['ledger_rows'])} 条{skipped_note},统计期内 {len(rows)} 条。",
+    skipped_val = ctx.get("ledger_skipped")
+    skipped_note = f"(已跳过旧格式 {skipped_val} 条)" if isinstance(skipped_val, int) and skipped_val > 0 else ""
+    ledger_meta = ctx.get("ledger_meta") or {}
+    if ledger_meta.get("present") and ledger_meta.get("complete") is False:
+        parts = ", ".join(f"{s['role']} ({s['error']})" for s in ledger_meta.get("unreadable_segments") or ())
+        reason = ledger_meta.get("incomplete_reason") or "incomplete"
+        incomplete_note = f"(快照不完整: {reason}" + (f", 不可读分片: {parts}" if parts else "") + ")"
+    else:
+        incomplete_note = ""
+    lines += [f"- 决策来源:账本 {len(ctx['ledger_rows'])} 条{skipped_note}{incomplete_note}(仅覆盖保留的 2 个分片 router-ledger.1.jsonl + router-ledger.jsonl,更早轮转已覆盖),统计期内 {len(rows)} 条。",
               "- token 数含缓存读取,不等于额度消耗;额度只能看用量快照的百分比。Pro 网页用量与 Dot 的 ChatGPT 轮次不在任何快照里。",
               "- 本报告判定“规则是否触发”,不判定研究成果好坏;价值是否合理需结合上面的证据由人判断。", ""]
     return "\n".join(lines)
@@ -1011,7 +1039,8 @@ def main() -> int:
     pi_files = pick(".pi/agent/sessions/**/*.jsonl")
     paseo_files = pick(".paseo/creations/*.json")
     skipped_ledger: list[int] = []
-    ledger_rows = from_ledger(LEDGER, skipped=skipped_ledger)
+    ledger_meta: dict = {}
+    ledger_rows = from_ledger(LEDGER, skipped=skipped_ledger, meta=ledger_meta)
     rows = sorted((r for r in ledger_rows if r["at"] >= since_dt), key=lambda r: r["at"])
     sessions, codex_days = scan_codex(codex_files)
     spawns = scan_subagent_spawns(paseo_files, claude_subagent_files, sessions, since_dt, pi_files=pi_files)
@@ -1025,7 +1054,9 @@ def main() -> int:
     usage_now = usage_reading.usage_snapshot()
     now_row = {"usage": usage_points(usage_now)}
     dispatches, roll_ids = load_audit_registry()
-    ctx = {"now": now, "rows": rows, "ledger_rows": ledger_rows, "ledger_skipped": skipped_ledger[0] if skipped_ledger else 0,
+    ctx = {"now": now, "rows": rows, "ledger_rows": ledger_rows,
+           "ledger_skipped": skipped_ledger[0] if skipped_ledger else 0,
+           "ledger_meta": ledger_meta,
            "dispatches": dispatches, "roll_ids": roll_ids,
            "usage_reading": usage_reading,
            "usage_now": usage_now, "now_row": now_row, "sessions": sessions, "spawns": spawns,

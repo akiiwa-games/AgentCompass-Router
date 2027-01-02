@@ -140,42 +140,58 @@ def read_dispatches(db: Path):
     return rows, decisions, skipped
 
 
-def _ledger_segments(path: Path) -> list[Path]:
+def _ledger_snapshot(path: Path) -> dict:
     if str(SCRIPTS) not in sys.path:
         sys.path.insert(0, str(SCRIPTS))
     import decision_ledger
-    return decision_ledger.ledger_segments(path)
+    return decision_ledger.read_two_segment_snapshot(path)
+
+
+def read_ledger_snapshot(path: Path):
+    """(decision lines by id, all lines, skipped count or None, snapshot metadata) over the retained two-segment window.
+
+    `skipped` is None when the snapshot is missing, has an unreadable segment, or stayed unstable across retries so a
+    partial read is never mistaken for a clean `skipped=0` denominator. `meta` stores segment roles and error types
+    only (never filesystem paths).
+    """
+    snap = _ledger_snapshot(path)
+    unreadable = [{"role": s["role"], "error": s["error"]} for s in snap["unreadable_segments"]]
+    meta = {
+        "present": snap["present"],
+        "complete": snap["complete"],
+        "retention_window": snap["retention_window"],
+        "existing_roles": list(snap["existing_roles"]),
+        "unreadable_segments": unreadable,
+        "incomplete_reason": snap["incomplete_reason"],
+        "attempts": snap["attempts"],
+        "unreadable_lines": 0,
+    }
+    if not snap["present"]:
+        return {}, [], None, meta
+    lines, skipped = [], 0
+    for seg in snap["segments"]:
+        for raw in (seg.get("raw") or b"").split(b"\n"):
+            if not raw.strip():
+                continue
+            try:
+                row = json.loads(raw.decode("utf-8-sig"))
+            except (ValueError, UnicodeDecodeError):
+                skipped += 1
+                continue
+            if isinstance(row, dict):
+                lines.append(row)
+            else:
+                skipped += 1
+    meta["unreadable_lines"] = skipped
+    by_decision = {row["decision_id"]: row for row in lines
+                   if row.get("decision_id") and row.get("stage") in DECISION_STAGES}
+    return by_decision, lines, (skipped if snap["complete"] else None), meta
 
 
 def read_ledger(path: Path):
     """(decision lines by id, all lines, skipped count). A line that is not valid UTF-8 JSON is skipped and counted;
-    the skipped count is None when the ledger file cannot be read at all."""
-    segments = _ledger_segments(path)
-    if not segments:
-        return {}, [], None
-    lines, skipped, readable = [], 0, 0
-    for seg in segments:
-        try:
-            with seg.open("rb") as stream:
-                readable += 1
-                for raw in stream:
-                    if not raw.strip():
-                        continue
-                    try:
-                        row = json.loads(raw.decode("utf-8-sig"))
-                    except (ValueError, UnicodeDecodeError):
-                        skipped += 1
-                        continue
-                    if isinstance(row, dict):
-                        lines.append(row)
-                    else:
-                        skipped += 1
-        except OSError:
-            continue
-    if not readable:
-        return {}, [], None
-    by_decision = {row["decision_id"]: row for row in lines
-                   if row.get("decision_id") and row.get("stage") in DECISION_STAGES}
+    the skipped count is None when the retained two-segment snapshot is missing, unreadable, or unstable."""
+    by_decision, lines, skipped, _ = read_ledger_snapshot(path)
     return by_decision, lines, skipped
 
 
@@ -401,7 +417,8 @@ def section(records, key, builder):
     return {name: builder(rows) for name, rows in cell(records, key).items()}
 
 
-def coverage(records, ledger_lines, counted_rows, all_rows, since, until, skipped, ledger_skipped, unlinked_rotations):
+def coverage(records, ledger_lines, counted_rows, all_rows, since, until, skipped, ledger_skipped, unlinked_rotations,
+             ledger_meta=None):
     """Where a dispatch left no measurement, by dispatch path, and which inputs could not be read."""
     done = [r for r in records if r["ending"] == "completed"]
     by_path = collections.Counter(f"{r['mode']}/{r['harness'] or 'no telemetry harness'}" for r in done)
@@ -415,10 +432,29 @@ def coverage(records, ledger_lines, counted_rows, all_rows, since, until, skippe
                 planned[line["decision_id"]] = line
     deliberate = {d for d, line in planned.items() if line.get("choice") in NON_DISPATCH_CHOICES}
     unreadable = dict(skipped)
-    if ledger_skipped:
-        unreadable["ledger_lines_unreadable"] = ledger_skipped
-    if ledger_skipped is None:
-        unreadable["ledger_missing"] = 1
+    if ledger_meta is not None:
+        line_skipped = ledger_meta.get("unreadable_lines") or 0
+        if line_skipped:
+            unreadable["ledger_lines_unreadable"] = line_skipped
+        unreadable_segments = list(ledger_meta.get("unreadable_segments") or ())
+        reason = ledger_meta.get("incomplete_reason")
+        if reason == "missing_all":
+            unreadable["ledger_missing"] = 1
+        elif reason == "unstable_generation":
+            unreadable["ledger_unstable_generation"] = 1
+        if unreadable_segments:
+            unreadable["ledger_segments_unreadable"] = len(unreadable_segments)
+        ledger_complete = bool(ledger_meta.get("complete"))
+        ledger_retention_window = ledger_meta.get("retention_window") or "two_segment"
+    else:
+        if ledger_skipped:
+            unreadable["ledger_lines_unreadable"] = ledger_skipped
+        if ledger_skipped is None:
+            unreadable["ledger_missing"] = 1
+        unreadable_segments = []
+        reason = "missing_all" if ledger_skipped is None else None
+        ledger_complete = ledger_skipped is not None
+        ledger_retention_window = "two_segment"
     return {
         "dispatches": len(records),
         "completed": len(done),
@@ -437,6 +473,10 @@ def coverage(records, ledger_lines, counted_rows, all_rows, since, until, skippe
         "ledger_decisions": len(planned) - len(deliberate),
         "ledger_decisions_without_dispatch": len(set(planned) - deliberate - launched),
         "ledger_deliberate_non_dispatches": len(deliberate),
+        "ledger_retention_window": ledger_retention_window,
+        "ledger_complete": ledger_complete,
+        "ledger_incomplete_reason": reason,
+        "ledger_unreadable_segments": unreadable_segments,
         "rotations_without_predecessor": unlinked_rotations,
         "skipped": unreadable,
         "rows_without_date": sum(1 for r in all_rows if day_of(r.get("created_at")) is None),
@@ -446,14 +486,15 @@ def coverage(records, ledger_lines, counted_rows, all_rows, since, until, skippe
 def build(db, ledger_path, since, until, pricing):
     all_rows, decisions, skipped = read_dispatches(db)
     counted_rows = [r for r in all_rows if _counted_dispatch(r)]
-    ledger, lines, ledger_skipped = read_ledger(ledger_path)
+    ledger, lines, ledger_skipped, ledger_meta = read_ledger_snapshot(ledger_path)
     away, unlinked = rotated_away(counted_rows, decisions, ledger)
     records = normalize(counted_rows, decisions, ledger, pricing, since, until, away)
     routed = [r for r in records if r["group"] == ROUTED]
     return {
         "range": {"since": since.isoformat(), "until": until.isoformat()},
         "min_cell": MIN_CELL,
-        "coverage": coverage(records, lines, counted_rows, all_rows, since, until, skipped, ledger_skipped, unlinked),
+        "coverage": coverage(records, lines, counted_rows, all_rows, since, until, skipped, ledger_skipped, unlinked,
+                             ledger_meta=ledger_meta),
         "groups": {g: sum(1 for r in records if r["group"] == g) for g in GROUPS}
                   | {"pinned_and_kept_whole": sum(1 for r in records if r["pinned_and_kept"])},
         "hours": {"by_work_kind": section(routed, lambda r: r["work_kind"], hours_cell),
@@ -562,6 +603,12 @@ def spend_rows(block):
 def render(report):
     cov, rng = report["coverage"], report["range"]
     skipped = ", ".join(f"{k} {v}" for k, v in cov["skipped"].items()) or "none"
+    if cov.get("ledger_complete", True):
+        ledger_state = "complete within retained pair"
+    else:
+        segs = ", ".join(f"{s['role']} ({s['error']})" for s in cov.get("ledger_unreadable_segments") or ())
+        reason = cov.get("ledger_incomplete_reason") or "incomplete"
+        ledger_state = f"incomplete ({reason}" + (f"; unreadable: {segs}" if segs else "") + ")"
     out = [f"# Calibration report {rng['since']} to {rng['until']}", "",
            f"Cells under {report['min_cell']} samples are marked too small to read. Ratios are actual / expected, each cell "
            "the median of the per-dispatch ratios (not the ratio of the two medians). A retried task's later attempts are left "
@@ -579,6 +626,8 @@ def render(report):
            f"- ledger decisions in range that start a worker: {cov['ledger_decisions']}, without a dispatch row: "
            f"{cov['ledger_decisions_without_dispatch']}; deliberate non-dispatches (self, none, split): "
            f"{cov['ledger_deliberate_non_dispatches']}",
+           f"- ledger window: retained two-segment pair ({cov.get('ledger_retention_window') or 'two_segment'}; "
+           f"older rotations beyond .1 are outside this window); status: {ledger_state}",
            f"- rotations whose replaced worker could not be found: {cov['rotations_without_predecessor']}",
            f"- unreadable inputs skipped: {skipped}; rows without a creation date: {cov['rows_without_date']}",
            "- completed by path: " + (", ".join(f"{k} {v}" for k, v in cov["completed_by_path"].items()) or "none"),

@@ -389,32 +389,48 @@ def explain(mode, state, task, bundle_ids=(), top=5, now=None, account_set=None)
 
 
 # --- replay ---------------------------------------------------------------------------------------
-def ledger_records(path=None, last=None):
+def _incomplete_ledger_detail(snap_meta):
+    parts = ', '.join(f"{s['role']} ({s['error']})" for s in snap_meta.get('unreadable_segments') or ())
+    reason = snap_meta.get('incomplete_reason') or 'incomplete'
+    return f"{reason}: {parts}" if parts else reason
+
+
+def ledger_records(path=None, last=None, *, meta=None):
     from collections import deque
     target = Path(path) if path else decision_ledger.ledger_path()
-    segments = decision_ledger.ledger_segments(target)
-    if not segments:
+    snap = decision_ledger.read_two_segment_snapshot(target)
+    snap_meta = {
+        'present': snap['present'],
+        'complete': snap['complete'],
+        'retention_window': snap['retention_window'],
+        'existing_roles': list(snap['existing_roles']),
+        'unreadable_segments': [
+            {'role': s['role'], 'error': s['error']} for s in snap['unreadable_segments']
+        ],
+        'incomplete_reason': snap['incomplete_reason'],
+        'attempts': snap['attempts'],
+    }
+    if isinstance(meta, dict):
+        meta.update(snap_meta)
+    if not snap['present']:
         raise FileNotFoundError(str(target))
+    if not snap['complete'] and meta is None:
+        raise OSError(
+            f"incomplete two-segment ledger snapshot for {target} ({_incomplete_ledger_detail(snap_meta)}); "
+            "rotations beyond .1 are outside this window"
+        )
     rows = deque(maxlen=last) if last else []
-    readable = 0
-    for seg in segments:
-        try:
-            with seg.open(encoding='utf-8', errors='replace') as stream:
-                readable += 1
-                for line in stream:
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    snap = row.get('decision_snapshot') if isinstance(row, dict) else None
-                    if (isinstance(row, dict) and row.get('stage') == 'plan'
-                            and isinstance(snap, dict) and isinstance(snap.get('task'), dict)
-                            and isinstance(row.get('usage'), dict) and not row.get('constraint')):
-                        rows.append(row)
-        except OSError:
-            continue
-    if not readable:
-        raise FileNotFoundError(str(target))
+    for seg in snap['segments']:
+        for line in decision_ledger.decode_segment_text(seg).splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            snap_row = row.get('decision_snapshot') if isinstance(row, dict) else None
+            if (isinstance(row, dict) and row.get('stage') == 'plan'
+                    and isinstance(snap_row, dict) and isinstance(snap_row.get('task'), dict)
+                    and isinstance(row.get('usage'), dict) and not row.get('constraint')):
+                rows.append(row)
     return list(rows)
 
 
@@ -426,15 +442,17 @@ def replay_task(row):
 
 
 def replay(last=None, path=None, accounts=None, warnings=None):
-    """Re-plan each ledger decision with the usage it saw, read through the roll pipeline at its own time.
+    """Re-plan each ledger decision in the retained two-segment window with the usage it saw.
 
     Rows recorded in an older profile shape are skipped (never mapped), with their count reported in `warnings`.
+    An incomplete two-segment snapshot raises `OSError` when `warnings` is not supplied, or appends a warning.
     """
     accounts = accounts or machine_accounts()
     pools = pool_counts(live_document())
     out = []
     skipped = 0
-    for row in ledger_records(path, last):
+    snap_meta = {} if isinstance(warnings, list) else None
+    for row in ledger_records(path, last, meta=snap_meta):
         task = replay_task(row)
         try:
             task_intake.validate_profile(task.get('profile') if isinstance(task.get('profile'), dict) else {})
@@ -447,6 +465,11 @@ def replay(last=None, path=None, accounts=None, warnings=None):
         selected = decision.get('selected_bundle') or {}
         out.append({'at': row['at'], 'kind': row.get('kind'), 'difficulty': row.get('difficulty'),
                     'ledger_choice': row.get('choice'), 'choice': decision.get('choice'), 'model': selected.get('model')})
+    if snap_meta is not None and not snap_meta.get('complete'):
+        warnings.append(
+            f"incomplete two-segment ledger snapshot ({_incomplete_ledger_detail(snap_meta)}); "
+            "rotations beyond .1 are outside this window"
+        )
     if skipped and isinstance(warnings, list):
         warnings.append(f'skipped {skipped} older-shape ledger row(s)')
     return out

@@ -380,6 +380,64 @@ class CalibrationReportTests(unittest.TestCase):
         away, unlinked = report.rotated_away([prev, cur], {}, {"dec-pruned": {"action": "rotate"}})
         self.assertEqual((away, unlinked), ({"prev"}, 0))
 
+    def test_unreadable_archive_and_concurrent_rotation_report_incompleteness_not_zero_skipped(self):
+        import os
+        import sys
+        from unittest import mock
+
+        if str(report.SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(report.SCRIPTS))
+        import decision_ledger
+
+        write_state(self.root, [dispatch(1)])
+        rotated = self.root / "router-ledger.1.jsonl"
+        active = self.root / "router-ledger.jsonl"
+        row_a = {"stage": "plan", "decision_id": "d-a", "choice": "A", "at": STAMP, "pad": "x" * 200}
+        row_b = {"stage": "plan", "decision_id": "d-b", "choice": "B", "at": STAMP, "pad": "x" * 200}
+        row_c = {"stage": "plan", "decision_id": "d-c", "choice": "C", "at": STAMP, "pad": "x" * 200}
+        rotated.write_text(json.dumps(row_a) + "\n", encoding="utf-8")
+        active.write_text(json.dumps(row_b) + "\n", encoding="utf-8")
+
+        real_open = Path.open
+
+        def lock_rotated(self_path, *args, **kwargs):
+            if self_path == rotated:
+                raise PermissionError(13, "sharing violation")
+            return real_open(self_path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", lock_rotated), mock.patch.object(decision_ledger.time, "sleep"):
+            _, partial_lines, skipped = report.read_ledger(active)
+            built = build(self.root)
+        self.assertEqual([r["choice"] for r in partial_lines], ["B"])
+        self.assertIsNone(skipped)
+        cov = built["coverage"]
+        self.assertFalse(cov["ledger_complete"])
+        self.assertEqual(cov["ledger_retention_window"], "two_segment")
+        self.assertEqual(cov["ledger_incomplete_reason"], "unreadable_segment")
+        self.assertEqual(cov["ledger_unreadable_segments"], [{"role": "rotated", "error": "PermissionError"}])
+        self.assertEqual(cov["skipped"]["ledger_segments_unreadable"], 1)
+        rendered = report.render(built)
+        self.assertIn("retained two-segment pair", rendered)
+        self.assertIn("incomplete (unreadable_segment", rendered)
+        self.assertNotIn(str(rotated), rendered)
+
+        state = {"rotated_read": False, "fired": False}
+
+        def rotate_mid_read(self_path, *args, **kwargs):
+            if self_path == rotated:
+                state["rotated_read"] = True
+            elif self_path == active and state["rotated_read"] and not state["fired"]:
+                state["fired"] = True
+                os.replace(active, rotated)
+                active.write_text(json.dumps(row_c) + "\n", encoding="utf-8")
+            return real_open(self_path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", rotate_mid_read), mock.patch.object(decision_ledger.time, "sleep"):
+            _, coherent_lines, coherent_skipped = report.read_ledger(active)
+        self.assertTrue(state["fired"])
+        self.assertEqual([r["choice"] for r in coherent_lines], ["B", "C"])
+        self.assertEqual(coherent_skipped, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
