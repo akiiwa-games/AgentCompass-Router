@@ -140,6 +140,8 @@ def collect(*, force: bool = False, allow_gemini_self_heal: bool = True):
     subscriptions = resolve_targets()
     selected = usage.active_providers(subscriptions)
     observations = usage.fetch_all(selected, force=force, allow_gemini_self_heal=allow_gemini_self_heal)
+    if subscriptions:
+        usage.prune_unmanaged_cache_providers(set(subscriptions) | set(discovered_subscriptions()))
     try:
         import dispatch_registry
         import provider_retry

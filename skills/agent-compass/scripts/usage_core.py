@@ -556,6 +556,32 @@ def save_usage_cache(cache: dict[str, Any]) -> None:
         _invalidate_usage_cache_mem()
 
 
+def prune_unmanaged_cache_providers(keep_ids: Iterable[str]) -> list[str]:
+    """Remove cache['providers'] entries whose keys are not in keep_ids.
+
+    Refuses an empty keep_ids set so a transient empty discovery never wipes the cache.
+    Returns the sorted list of removed provider IDs.
+    """
+    keep = {str(item) for item in keep_ids if item}
+    if not keep:
+        return []
+    with file_lock(CACHE_PATH.with_suffix('.lock')):
+        try:
+            cache = load_usage_cache(strict=True)
+        except (OSError, ValueError):
+            return []
+        providers = cache.get('providers')
+        if not isinstance(providers, dict):
+            return []
+        removed = sorted(pid for pid in providers if pid not in keep)
+        if not removed:
+            return []
+        for pid in removed:
+            providers.pop(pid, None)
+        save_usage_cache(cache)
+    return removed
+
+
 def update_usage_cache(update: Callable[[dict[str, Any]], None]) -> None:
     with file_lock(CACHE_PATH.with_suffix('.lock')):
         # A transient read failure (a locked or unreadable file) must not turn a read/modify/write into an
@@ -2694,31 +2720,45 @@ def _parse_antigravity_usage(payload: Any) -> list[UsageWindow]:
 def fetch_antigravity_usage() -> ProviderUsage:
     try:
         binary = find_antigravity_cli()
-        if binary is None:
-            raise ValueError("Antigravity CLI is not installed")
-        version = _run_antigravity_cli(binary, ["--version"], timeout=5)
-        match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", version)
-        # Earlier CLIs can treat /usage as a model prompt instead of a command.
-        if match is None or tuple(map(int, match.groups())) < (1, 1, 11):
-            raise ValueError("Antigravity CLI 1.1.11 or later is required")
     except Exception:
-        return stale_provider_usage("antigravity", "更新失败")
+        return stale_provider_usage("antigravity", "更新失败", code="cli_error")
+    if binary is None:
+        return stale_provider_usage("antigravity", "更新失败", code="cli_missing")
+    try:
+        version = _run_antigravity_cli(binary, ["--version"], timeout=5)
+    except Exception:
+        return stale_provider_usage("antigravity", "更新失败", code="cli_version_error")
+    match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", version)
+    # Earlier CLIs can treat /usage as a model prompt instead of a command.
+    if match is None or tuple(map(int, match.groups())) < (1, 1, 11):
+        return stale_provider_usage("antigravity", "更新失败", code="cli_version_unsupported")
 
     usage_args = ["-p", "/usage", "--output-format", "json"]
     for attempt in range(2):
         try:
             raw = _run_antigravity_cli(binary, usage_args, timeout=60)
-            windows = _parse_antigravity_usage(json.loads(raw))
-            break
         except subprocess.TimeoutExpired:
             # The retry is for the token gap, which answers at once. A run that used its whole time is waiting for
             # a sign-in or a network that a second run would wait for again.
-            return stale_provider_usage("antigravity", "更新失败")
+            return stale_provider_usage("antigravity", "更新失败", code="cli_timeout")
         except Exception:
             if attempt == 0:
                 time.sleep(ANTIGRAVITY_USAGE_RETRY_SECONDS)
                 continue
-            return stale_provider_usage("antigravity", "更新失败")
+            return stale_provider_usage("antigravity", "更新失败", code="cli_error")
+        try:
+            windows = _parse_antigravity_usage(json.loads(raw))
+            break
+        except (json.JSONDecodeError, ValueError):
+            if attempt == 0:
+                time.sleep(ANTIGRAVITY_USAGE_RETRY_SECONDS)
+                continue
+            return stale_provider_usage("antigravity", "更新失败", code="usage_parse_error")
+        except Exception:
+            if attempt == 0:
+                time.sleep(ANTIGRAVITY_USAGE_RETRY_SECONDS)
+                continue
+            return stale_provider_usage("antigravity", "更新失败", code="cli_error")
     result = ProviderUsage(
         "antigravity", "agy", windows=windows,
         fetched_at=datetime.now(timezone.utc).isoformat(),
@@ -4088,15 +4128,29 @@ def collect_local_usage(
         polled[pid] = poll = provider_poll_seconds(pid)
         cached = item = None
         try:
-            with file_lock(CACHE_PATH.with_name(f'{CACHE_PATH.name}.{pid}.fetch.lock'), timeout=1):
+            lock_wait_started = time.time()
+            with file_lock(CACHE_PATH.with_name(f'{CACHE_PATH.name}.{pid}.fetch.lock'), timeout=12 if force else 1):
                 key = provider_credential_key(pid)
-                cached = cache_get_provider(pid) or display_snapshot(pid)
                 cache = load_usage_cache()
                 raw = (cache.get('providers') or {}).get(pid) or {}
+                live_cached = cache_get_provider(pid, cache=cache)
+                cached = live_cached or display_snapshot(pid, cache=cache)
                 attempt = (cache.get('attempts') or {}).get(pid) or {}
                 same_attempt = attempt.get('credential_key') == key
                 last_attempt = attempt.get('at', 0) if same_attempt else 0
                 observed = _iso_epoch(cached.fetched_at, 0) if cached and (not raw or raw.get('credential_key') == key) else 0
+                if (
+                    force
+                    and live_cached is not None
+                    and live_cached.available
+                    and not live_cached.error
+                    and not raw.get('error')
+                    and not raw.get('stale', False)
+                    and observed >= lock_wait_started
+                ):
+                    live_cached.stale = False
+                    out.append(live_cached)
+                    continue
                 stored_failures = attempt.get('failures') if same_attempt else None
                 if (
                     isinstance(stored_failures, int)

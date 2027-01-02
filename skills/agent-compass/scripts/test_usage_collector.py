@@ -231,6 +231,28 @@ class CollectorTests(CollectorBase):
             self.assertEqual(collector.main(['--once']), 1)
         self.assertNotIn('secret remote text', (self.state / 'usage-collector.log').read_text())
 
+    def test_collect_prunes_unmanaged_legacy_keys_and_skips_when_targets_empty(self):
+        self.sign_in('codex', 'claude')
+        self.state.mkdir(parents=True, exist_ok=True)
+        old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        self.cache.write_text(json.dumps({
+            'providers': {
+                'x': {'provider_id': 'x', 'available': True, 'stale': False, 'fetched_at': old, 'windows': []},
+                'pi': {'provider_id': 'pi', 'available': True, 'stale': False, 'fetched_at': old, 'windows': []},
+            },
+            'attempts': {},
+        }), encoding='utf-8')
+        collector.collect()
+        providers = json.loads(self.cache.read_text(encoding='utf-8'))['providers']
+        self.assertEqual(sorted(providers), ['claude', 'codex'])
+
+        providers['x'] = {'provider_id': 'x', 'available': True, 'stale': False, 'fetched_at': old, 'windows': []}
+        self.cache.write_text(json.dumps({'providers': providers, 'attempts': {}}), encoding='utf-8')
+        with patch.object(collector, 'resolve_targets', return_value=[]):
+            collector.collect()
+        providers_after = json.loads(self.cache.read_text(encoding='utf-8'))['providers']
+        self.assertIn('x', providers_after)
+
 
 class CacheIsolationTests(CollectorBase):
     """The collector writes only the canonical cache and ignores ~/.usage-float/usage-cache.json."""

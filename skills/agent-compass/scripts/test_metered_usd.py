@@ -411,12 +411,29 @@ class Snapshot(unittest.TestCase):
         snap = usage_reading.usage_snapshot(path, accounts=['usd'], now=NOW)
         row = snap['accounts']['usd']
         self.assertFalse(row['available'])
-        self.assertEqual(row['status'], 'stale')
+        self.assertEqual(row['status'], 'no_permission')
+        self.assertFalse(row['flag_conflict'])
         self.assertEqual(row['windows'], [])
         self.assertEqual(row['usage_details'], {'kind': 'metered_usd', 'query': 'no_permission'})
         self.assertNotIn('spent_usd', row['usage_details'])
         self.assertNotIn('summary', row)
         self.assertNotIn('无查询权限', json.dumps(row, ensure_ascii=False))
+
+    def test_an_aged_permission_miss_still_reports_stale_and_flag_conflict(self):
+        path = Path(os.environ['ROUTER_USAGE_CACHE'])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'providers': {'usd': {
+            'provider_id': 'usd', 'backend_kind': 'metered_usd', 'billing': 'metered',
+            'available': False, 'stale': False, 'fetched_at': (NOW - timedelta(hours=25)).isoformat(),
+            'windows': [],
+            'usage_details': {'kind': 'metered_usd', 'query': 'no_permission'},
+        }}}), encoding='utf-8', newline='\n')
+        snap = usage_reading.usage_snapshot(path, accounts=['usd'], now=NOW)
+        row = snap['accounts']['usd']
+        self.assertFalse(row['available'])
+        self.assertEqual(row['status'], 'stale')
+        self.assertTrue(row['flag_conflict'])
+        self.assertEqual(row['windows'], [])
 
 
 class LegacyMeterFleet(unittest.TestCase):

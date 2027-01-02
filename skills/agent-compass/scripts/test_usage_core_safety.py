@@ -528,6 +528,111 @@ class UsageSafetyTests(unittest.TestCase):
             self.assertEqual(usage.load_usage_cache()['attempts']['claude'].get('failures'), 1)
             self.assertEqual(usage.load_usage_cache()['attempts']['claude'].get('retry_seconds'), 120)
 
+    def test_fetch_antigravity_usage_emits_distinct_error_codes(self):
+        import subprocess
+        with patch.object(usage, 'ANTIGRAVITY_USAGE_RETRY_SECONDS', 0):
+            with patch.object(usage, 'find_antigravity_cli', return_value=None):
+                res = usage.fetch_antigravity_usage()
+                self.assertEqual((res.error, res.stale, res.error_code), ('更新失败', True, 'cli_missing'))
+            with patch.object(usage, 'find_antigravity_cli', side_effect=OSError('boom')):
+                res = usage.fetch_antigravity_usage()
+                self.assertEqual((res.error, res.stale, res.error_code), ('更新失败', True, 'cli_error'))
+            with patch.object(usage, 'find_antigravity_cli', return_value=Path('agy')), \
+                 patch.object(usage, '_run_antigravity_cli', side_effect=RuntimeError('ver')):
+                res = usage.fetch_antigravity_usage()
+                self.assertEqual((res.error, res.stale, res.error_code), ('更新失败', True, 'cli_version_error'))
+            for bad_ver in ('unknown', '1.1.10'):
+                with patch.object(usage, 'find_antigravity_cli', return_value=Path('agy')), \
+                     patch.object(usage, '_run_antigravity_cli', return_value=bad_ver):
+                    res = usage.fetch_antigravity_usage()
+                    self.assertEqual((res.error, res.stale, res.error_code), ('更新失败', True, 'cli_version_unsupported'))
+
+            def run_timeout(binary, args, timeout=0):
+                if args == ['--version']:
+                    return '1.1.11'
+                raise subprocess.TimeoutExpired(args, timeout)
+
+            with patch.object(usage, 'find_antigravity_cli', return_value=Path('agy')), \
+                 patch.object(usage, '_run_antigravity_cli', side_effect=run_timeout):
+                res = usage.fetch_antigravity_usage()
+                self.assertEqual((res.error, res.stale, res.error_code), ('更新失败', True, 'cli_timeout'))
+
+            def run_bad_json(binary, args, timeout=0):
+                return '1.1.11' if args == ['--version'] else '{bad'
+
+            with patch.object(usage, 'find_antigravity_cli', return_value=Path('agy')), \
+                 patch.object(usage, '_run_antigravity_cli', side_effect=run_bad_json):
+                res = usage.fetch_antigravity_usage()
+                self.assertEqual((res.error, res.stale, res.error_code), ('更新失败', True, 'usage_parse_error'))
+
+            def run_generic_err(binary, args, timeout=0):
+                if args == ['--version']:
+                    return '1.1.11'
+                raise RuntimeError('exit 1')
+
+            with patch.object(usage, 'find_antigravity_cli', return_value=Path('agy')), \
+                 patch.object(usage, '_run_antigravity_cli', side_effect=run_generic_err):
+                res = usage.fetch_antigravity_usage()
+                self.assertEqual((res.error, res.stale, res.error_code), ('更新失败', True, 'cli_error'))
+
+    def test_force_collect_waits_on_held_lock_and_reuses_fresh_reading(self):
+        lock_path = usage.CACHE_PATH.with_name('cache.json.claude.fetch.lock')
+        holder_ready = multiprocessing.Event()
+        written = []
+
+        def hold_and_write(delay, make_item):
+            with file_lock(lock_path, timeout=5):
+                holder_ready.set()
+                time.sleep(delay)
+                item = make_item()
+                usage.cache_put_provider(item)
+                written.append(item)
+
+        with patch.object(usage, 'fetch_claude_usage', side_effect=AssertionError('should reuse fresh reading')) as direct:
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                fut = pool.submit(hold_and_write, 1.2, self.good)
+                self.assertTrue(holder_ready.wait(2))
+                [reused] = usage.collect_local_usage(['claude'], force=True)
+                fut.result(timeout=5)
+            self.assertEqual(direct.call_count, 0)
+            self.assertTrue(reused.available)
+            self.assertFalse(reused.waiting)
+            self.assertFalse(reused.stale)
+            self.assertEqual(reused.fetched_at, written[0].fetched_at)
+
+        # A stale reading written by the previous holder does not suppress a forced refetch.
+        holder_ready.clear()
+        stale_item = self.good()
+        stale_item.stale = True
+        with patch.object(usage, 'fetch_claude_usage', return_value=self.good()) as direct:
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                fut = pool.submit(hold_and_write, 0.15, lambda: stale_item)
+                self.assertTrue(holder_ready.wait(2))
+                [refetched] = usage.collect_local_usage(['claude'], force=True)
+                fut.result(timeout=5)
+            self.assertEqual(direct.call_count, 1)
+            self.assertTrue(refetched.available)
+
+    def test_prune_unmanaged_cache_providers_guards_empty_and_drops_dead_keys(self):
+        self.assertEqual(usage.prune_unmanaged_cache_providers(['claude']), [])
+        usage.CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        usage.CACHE_PATH.write_text('{corrupt', encoding='utf-8')
+        self.assertEqual(usage.prune_unmanaged_cache_providers(['claude']), [])
+
+        usage.save_usage_cache({
+            'providers': {
+                'claude': {'provider_id': 'claude', 'available': True, 'stale': False},
+                'codex': {'provider_id': 'codex', 'available': True, 'stale': False},
+                'x': {'provider_id': 'x', 'available': True, 'stale': False},
+                'pi': {'provider_id': 'pi', 'available': True, 'stale': False},
+            },
+            'attempts': {},
+        })
+        self.assertEqual(usage.prune_unmanaged_cache_providers([]), [])
+        self.assertEqual(set(usage.load_usage_cache()['providers']), {'claude', 'codex', 'x', 'pi'})
+        self.assertEqual(usage.prune_unmanaged_cache_providers(['claude', 'codex']), ['pi', 'x'])
+        self.assertEqual(set(usage.load_usage_cache()['providers']), {'claude', 'codex'})
+
 
 
 if __name__ == '__main__':

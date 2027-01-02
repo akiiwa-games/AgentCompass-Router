@@ -245,3 +245,12 @@ def test_a_relaunch_is_decided_on_a_reading_taken_for_it(monkeypatch):
     monkeypatch.setattr(roll, 'can_launch_via_paseo', lambda provider: True)
     assert chain.replan()['decision_id'] == 'd2'
     assert seen == ['d1']
+
+
+def test_failed_reading_surfaces_provider_error_code(monkeypatch):
+    # Rule: decision_reading reports the provider's machine-readable error_code rather than opaque 'provider error'.
+    item = SimpleNamespace(provider_id='antigravity', available=False, error='更新失败',
+                           waiting=False, error_code='cli_timeout', error_status=None)
+    monkeypatch.setattr(decision_reading.usage_core, 'collect_local_usage', lambda providers, force: [item])
+    record = decision_reading.read('antigravity')
+    assert record['ok'] is False and record['reason'] == 'cli_timeout'
