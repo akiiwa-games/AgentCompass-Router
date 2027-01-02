@@ -305,7 +305,7 @@ def _json_stamp(path: Path, text: str) -> tuple[str, bytes]:
 _PASEO_PROVIDERS_CACHE: tuple[tuple[str, bytes], dict[str, dict[str, Any]]] | None = None
 
 
-def _read_paseo_providers() -> dict[str, dict[str, Any]]:
+def _read_paseo_providers(*, strict: bool = False) -> dict[str, dict[str, Any]]:
     global _PASEO_PROVIDERS_CACHE
     paseo_path = Path(os.environ.get("PASEO_CONFIG") or HOME / ".paseo" / "config.json")
     try:
@@ -315,9 +315,19 @@ def _read_paseo_providers() -> dict[str, dict[str, Any]]:
         if cached is not None and cached[0] == stamp:
             return cached[1]
         doc = json.loads(text)
-        providers = ((doc.get("agents") or {}).get("providers") or {}) if isinstance(doc, dict) else {}
+        if not isinstance(doc, dict):
+            raise ValueError("paseo config must be a JSON object")
+        providers = ((doc.get("agents") or {}).get("providers") or {})
         result = {str(k): v for k, v in providers.items() if isinstance(k, str) and isinstance(v, dict)}
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError, ValueError):
+        if strict:
+            raise
+        return {}
     except Exception:
+        if strict:
+            raise
         return {}
     _PASEO_PROVIDERS_CACHE = (stamp, result)
     return result
@@ -338,12 +348,12 @@ def _register_claude_display_items(provider_id: str, label: str | None = None) -
         PROVIDER_LABELS[f"{provider_id}:5h"] = f"{base} 5h"
 
 
-def discover_claude_homes() -> dict[str, Path]:
+def discover_claude_homes(*, strict: bool = False) -> dict[str, Path]:
     """Return {provider_id: config_dir} for all configured or discovered Claude accounts."""
     homes: dict[str, Path] = {"claude": CLAUDE_HOME}
     if CLAUDE_HOME_2 != HOME / ".claude-2" or CLAUDE_HOME_2.is_dir():
         homes["claude-2"] = CLAUDE_HOME_2
-    for pid, spec in _read_paseo_providers().items():
+    for pid, spec in _read_paseo_providers(strict=strict).items():
         if spec.get("enabled") is False:
             continue
         extends = str(spec.get("extends") or "").strip().lower()
@@ -366,8 +376,11 @@ def discover_claude_homes() -> dict[str, Path]:
                 if pid and pid not in homes:
                     homes[pid] = entry
                     _register_claude_display_items(pid)
-    except OSError:
+    except FileNotFoundError:
         pass
+    except OSError:
+        if strict:
+            raise
     for pid in homes:
         _register_claude_display_items(pid)
     return homes
@@ -384,8 +397,8 @@ def claude_account_home(provider_id: str = "claude") -> Path:
     return homes.get(provider_id, HOME / f".{provider_id}")
 
 
-def claude_account_paseo_env(provider_id: str) -> dict[str, str]:
-    spec = _read_paseo_providers().get(provider_id) or {}
+def claude_account_paseo_env(provider_id: str, *, strict: bool = False) -> dict[str, str]:
+    spec = _read_paseo_providers(strict=strict).get(provider_id) or {}
     env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
     return {str(k): str(v) for k, v in env.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
 
@@ -394,13 +407,13 @@ def is_claude_provider(provider_id: str) -> bool:
     return provider_id == "claude" or provider_id.startswith("claude-") or provider_id in discover_claude_homes()
 
 
-def discover_codex_accounts() -> dict[str, CodexAccount]:
+def discover_codex_accounts(*, strict: bool = False) -> dict[str, CodexAccount]:
     """Return {provider_id: CodexAccount} for all configured or discovered Codex accounts."""
     accounts: dict[str, CodexAccount] = {
         pid: acc for pid, acc in CODEX_ACCOUNT_BY_ID.items()
         if pid == "codex" or acc.home != HOME / f".{pid}" or acc.home.is_dir()
     }
-    for pid, spec in _read_paseo_providers().items():
+    for pid, spec in _read_paseo_providers(strict=strict).items():
         env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
         cfg = str(env.get("CODEX_HOME") or "").strip()
         if spec.get("enabled") is False or (pid in accounts and not (pid == "codex" and cfg)):
@@ -417,8 +430,11 @@ def discover_codex_accounts() -> dict[str, CodexAccount]:
                 if pid and pid not in accounts:
                     accounts[pid] = CodexAccount(pid, pid, entry)
                     PROVIDER_LABELS.setdefault(pid, pid.replace("-", " ").title())
-    except OSError:
+    except FileNotFoundError:
         pass
+    except OSError:
+        if strict:
+            raise
     CODEX_ACCOUNT_BY_ID.update(accounts)
     return accounts
 
@@ -2750,6 +2766,8 @@ def fetch_antigravity_usage() -> ProviderUsage:
         return stale_provider_usage("antigravity", "更新失败", code="cli_missing")
     try:
         version = _run_antigravity_cli(binary, ["--version"], timeout=5)
+    except subprocess.TimeoutExpired:
+        return stale_provider_usage("antigravity", "更新失败", code="cli_timeout")
     except Exception:
         return stale_provider_usage("antigravity", "更新失败", code="cli_version_error")
     match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", version)
@@ -3078,7 +3096,7 @@ def discover_metered_usd_accounts(*, strict: bool = False) -> dict[str, MeteredU
     # Same origin and same key are one account. The handwritten entry was inserted first, so it wins.
     identities = {(account.origin, account.api_key) for account in found.values()}
     import provider_inventory
-    for item in provider_inventory.harness_usd_candidates(_harness_scan_home(), os.environ):
+    for item in provider_inventory.harness_usd_candidates(_harness_scan_home(), os.environ, strict=strict):
         pid = item.get("provider_id")
         if not isinstance(pid, str) or pid in found:
             continue
@@ -3407,43 +3425,49 @@ def fetch_metered_usd_usage(provider_id: str) -> ProviderUsage:
     return result
 
 
-def _pi_agent_home() -> Path:
-    return Path(claude_account_paseo_env("pi").get("PI_CODING_AGENT_DIR") or HOME / ".pi" / "agent")
+def _pi_agent_home(*, strict: bool = False) -> Path:
+    return Path(claude_account_paseo_env("pi", strict=strict).get("PI_CODING_AGENT_DIR") or HOME / ".pi" / "agent")
 
 
-def read_pi_codex_auth(pi_home: Path | None = None) -> tuple[dict[str, Any] | None, Path | None]:
+def read_pi_codex_auth(pi_home: Path | None = None, *, strict: bool = False) -> tuple[dict[str, Any] | None, Path | None]:
     """Read openai-codex OAuth credentials from ~/.pi/agent/auth.json."""
-    home = pi_home if pi_home is not None else _pi_agent_home()
+    home = pi_home if pi_home is not None else _pi_agent_home(strict=strict)
     auth_path = home / "auth.json"
-    if not auth_path.is_file():
-        return None, None
     try:
-        doc = json.loads(auth_path.read_text(encoding="utf-8-sig"))
-        if not isinstance(doc, dict):
+        if not auth_path.is_file():
             return None, None
-        codex_oauth = doc.get("openai-codex")
-        if isinstance(codex_oauth, dict) and str(codex_oauth.get("access") or "").strip():
-            return {
-                "tokens": {
-                    "access_token": str(codex_oauth.get("access")).strip(),
-                    "refresh_token": str(codex_oauth.get("refresh") or "").strip(),
-                    "account_id": str(codex_oauth.get("accountId") or "").strip(),
-                }
-            }, auth_path
-    except Exception:
+        doc = json.loads(auth_path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
         return None, None
+    except (OSError, UnicodeError, ValueError):
+        if strict:
+            raise
+        return None, None
+    if not isinstance(doc, dict):
+        if strict:
+            raise ValueError("pi auth.json must be a JSON object")
+        return None, None
+    codex_oauth = doc.get("openai-codex")
+    if isinstance(codex_oauth, dict) and str(codex_oauth.get("access") or "").strip():
+        return {
+            "tokens": {
+                "access_token": str(codex_oauth.get("access")).strip(),
+                "refresh_token": str(codex_oauth.get("refresh") or "").strip(),
+                "account_id": str(codex_oauth.get("accountId") or "").strip(),
+            }
+        }, auth_path
     return None, None
 
 
-def pi_linked_codex_provider(pi_home: Path | None = None) -> str | None:
+def pi_linked_codex_provider(pi_home: Path | None = None, *, strict: bool = False) -> str | None:
     """Return the codex provider_id sharing the same OpenAI accountId as pi, if any."""
-    pi_auth, _ = read_pi_codex_auth(pi_home)
+    pi_auth, _ = read_pi_codex_auth(pi_home, strict=strict)
     if not pi_auth:
         return None
     pi_account_id = str((pi_auth.get("tokens") or {}).get("account_id") or "").strip()
     if not pi_account_id:
         return None
-    for pid, acc in discover_codex_accounts().items():
+    for pid, acc in discover_codex_accounts(strict=strict).items():
         cauth, _ = read_codex_auth(acc.home)
         if not cauth:
             continue

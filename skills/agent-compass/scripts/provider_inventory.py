@@ -849,15 +849,22 @@ def _slot_layout(name, family, default_home, home, definitions):
     return env, enabled, account_home, credential_home
 
 
-def _product_reading(family, account_home, env, auth):
+def _product_reading(family, account_home, env, auth, *, strict=False):
     """Base URL and API key as the product stores them. Nothing is written."""
-    settings, _error = read_json(account_home / 'settings.json') if family == 'claude' else ({}, None)
     if family == 'claude':
+        settings_path = account_home / 'settings.json'
+        settings, error = load_json(settings_path) if strict else read_json(settings_path)
+        if strict and error and error != 'missing':
+            raise ValueError(f'unreadable {settings_path.name}: {error}')
         config = {**settings, 'env': {**obj(settings.get('env')), **env}}
     else:
         try:
             config = {'auth': auth, 'config': (account_home / 'config.toml').read_text(encoding='utf-8-sig')}
+        except FileNotFoundError:
+            config = {'auth': auth}
         except (OSError, UnicodeError):
+            if strict:
+                raise
             # One unreadable Codex file is that harness only. UnicodeError is not an OSError.
             config = {'auth': auth}
     base, token, models = product_config(family, config)
@@ -959,7 +966,7 @@ def _metered_spend_evidence(cached, credential_key):
     return {'spent_usd': float(spend), 'budget_usd': budget_usd}
 
 
-def harness_usd_candidates(home=None, environ=None):
+def harness_usd_candidates(home=None, environ=None, *, strict=False):
     """Self-built API-key harnesses that a usage poll may read with GET /key/info.
 
     Zero network. The key stays in the returned records and is not written to a file.
@@ -969,7 +976,9 @@ def harness_usd_candidates(home=None, environ=None):
     environ = os.environ if environ is None else environ
     home = Path(home) if home is not None else Path(environ.get('ROUTER_PROVIDER_HOME') or Path.home())
     paseo_path = Path(environ.get('PASEO_HOME') or home / '.paseo') / 'config.json'
-    paseo, _error = read_json(paseo_path)
+    paseo, paseo_error = load_json(paseo_path) if strict else read_json(paseo_path)
+    if strict and paseo_error and paseo_error != 'missing':
+        raise ValueError(f'unreadable {paseo_path.name}: {paseo_error}')
     agents = paseo.get('agents') if isinstance(paseo.get('agents'), dict) else {}
     definitions = agents.get('providers') if isinstance(agents.get('providers'), dict) else {}
     cache = usage_cache.read(None, home, environ)[0] or {}
@@ -983,9 +992,14 @@ def harness_usd_candidates(home=None, environ=None):
                 continue
             auth = {}
             if family == 'codex':
-                auth, _auth_error = read_json(credential_home / 'auth.json')
-            config, base, token, _models = _product_reading(family, account_home, env, auth)
+                auth_path = credential_home / 'auth.json'
+                auth, auth_error = load_json(auth_path) if strict else read_json(auth_path)
+                if strict and auth_error and auth_error != 'missing':
+                    raise ValueError(f'unreadable {auth_path.name}: {auth_error}')
+            config, base, token, _models = _product_reading(family, account_home, env, auth, strict=strict)
         except UnicodeError:
+            if strict:
+                raise
             continue
         if not (base and token) or base in OFFICIAL_API_ORIGINS:
             continue

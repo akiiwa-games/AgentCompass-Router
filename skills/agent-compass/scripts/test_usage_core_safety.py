@@ -557,6 +557,11 @@ class UsageSafetyTests(unittest.TestCase):
                 res = usage.fetch_antigravity_usage()
                 self.assertEqual((res.error, res.stale, res.error_code), ('更新失败', True, 'cli_timeout'))
 
+            with patch.object(usage, 'find_antigravity_cli', return_value=Path('agy')), \
+                 patch.object(usage, '_run_antigravity_cli', side_effect=subprocess.TimeoutExpired(['--version'], 5)):
+                res = usage.fetch_antigravity_usage()
+                self.assertEqual((res.error, res.stale, res.error_code), ('更新失败', True, 'cli_timeout'))
+
             def run_bad_json(binary, args, timeout=0):
                 return '1.1.11' if args == ['--version'] else '{bad'
 
@@ -732,6 +737,18 @@ class UsageSafetyTests(unittest.TestCase):
         usage.save_usage_cache(saved)
         self.assertEqual(usage.prune_unmanaged_cache_providers(['claude', 'codex']), [])
         self.assertEqual(set(usage.load_usage_cache()['attempts']), {'claude'})
+
+    def test_discover_metered_usd_accounts_strict_raises_on_corrupt_paseo_config(self):
+        paseo_home = self.root / '.paseo'
+        with patch.dict(os.environ, {'PASEO_HOME': str(paseo_home)}):
+            # Missing config is legitimately absent even in strict mode.
+            self.assertEqual(usage.discover_metered_usd_accounts(strict=True), {})
+
+            paseo_home.mkdir(parents=True, exist_ok=True)
+            (paseo_home / 'config.json').write_text('{corrupt', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                usage.discover_metered_usd_accounts(strict=True)
+            self.assertEqual(usage.discover_metered_usd_accounts(strict=False), {})
 
 
 
