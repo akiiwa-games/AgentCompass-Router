@@ -1645,24 +1645,47 @@ def is_dot_route(row: dict | None) -> bool:
     return isinstance(bundle, dict) and bundle.get("provider") == "dot"
 
 
+def _read_tail_text(path: Path, max_bytes: int) -> str:
+    size = path.stat().st_size
+    if max_bytes <= 0 or size <= 0:
+        return ""
+    with path.open("rb") as fh:
+        if size > max_bytes:
+            fh.seek(size - max_bytes)
+            text = fh.read(max_bytes).decode("utf-8", errors="replace")
+            return text.partition("\n")[2]
+        return fh.read().decode("utf-8", errors="replace")
+
+
 def recent_routes(
     ledger_path: Path,
     now: dt.datetime | None = None,
     window_seconds: int = DEFAULT_WINDOW_SECONDS,
 ) -> list[dict]:
-    """Read recent decisions newest first, bounded to the ledger's last 1 MiB (plan lines carry a decision snapshot):
-    the rows that carry a route, and the Workflow records, which name none (check_workflow_record)."""
+    """Read recent decisions newest first, bounded to the last 1 MiB across the ledger and its rotated
+    `<stem>.1<suffix>` sibling (plan lines carry a decision snapshot): the rows that carry a route, and the
+    Workflow records, which name none (check_workflow_record)."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    if not ledger_path.is_file():
+    rotated = ledger_path.with_name(f"{ledger_path.stem}.1{ledger_path.suffix}")
+    chunks: list[str] = []
+    size = 0
+    if ledger_path.is_file():
+        try:
+            size = ledger_path.stat().st_size
+            chunks.append(_read_tail_text(ledger_path, LEDGER_TAIL_BYTES))
+        except OSError:
+            return []
+    elif not rotated.is_file():
         return []
-    try:
-        size = ledger_path.stat().st_size
-        with ledger_path.open("rb") as fh:
-            if size > LEDGER_TAIL_BYTES:
-                fh.seek(size - LEDGER_TAIL_BYTES)
-            tail = fh.read().decode("utf-8", errors="replace")
-    except OSError:
+    remaining = LEDGER_TAIL_BYTES - size
+    if remaining > 0 and rotated.is_file():
+        try:
+            chunks.insert(0, _read_tail_text(rotated, remaining))
+        except OSError:
+            pass
+    if not chunks:
         return []
+    tail = "\n".join(chunks)
     carries_route = router_owner("decision_ledger", "carries_route")
     rows = []
     for line in reversed([ln.strip() for ln in tail.splitlines() if ln.strip()]):

@@ -1570,13 +1570,16 @@ class DispatchNoticeUnitTests(unittest.TestCase):
         locked_db = self.root / "locked.sqlite3"
         seed_dispatch_row(locked_db, base_paseo_row("d-locked", state="started"))
         holder = sqlite3.connect(locked_db, isolation_level=None)
-        self.addCleanup(holder.close)
-        holder.execute("BEGIN EXCLUSIVE")
         try:
+            holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+            holder.execute("BEGIN EXCLUSIVE")
+            holder.execute("SELECT 1 FROM dispatches LIMIT 1").fetchone()
             with mock.patch.dict(os.environ, {"ROUTER_DISPATCH_DB": str(locked_db)}):
                 self.assertTrue(services.dispatch_notice_needed())
         finally:
-            holder.rollback()
+            if holder.in_transaction:
+                holder.execute("ROLLBACK")
+            holder.close()
 
     def test_frozen_tray_invokes_bundled_cli_executable_never_windowed_tray(self):
         install_root = self.root / "install"

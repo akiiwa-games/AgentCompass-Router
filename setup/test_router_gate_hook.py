@@ -757,6 +757,57 @@ process.stdout.write(JSON.stringify(out));
             routes = gate.recent_routes(ledger, now=T0)
             self.assertTrue(any(r.get("choice") == route["choice"] for r in routes))
 
+    def test_recent_routes_reads_across_ledger_rotation_boundary(self):
+        """A record or workflow row written right before rotation stays visible in newest-first order when the active
+        ledger is smaller than LEDGER_TAIL_BYTES, and authorizes a matching native launch."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pre_record = self.route(
+                "codex", "gpt-6.1-sol", "high", choice="sol_high", bundle_id="sol_high",
+                stage="record", constraint="user_override", session_ids=["sess-rot"], parent_id="sess-rot",
+                at=(T0 - dt.timedelta(minutes=2)).isoformat(),
+            )
+            pre_workflow = {
+                "at": (T0 - dt.timedelta(minutes=1, seconds=30)).isoformat(),
+                "stage": "record",
+                "trigger": "workflow",
+                "session_ids": ["sess-rot"],
+                "parent_id": "sess-rot",
+            }
+            post_record = self.route(
+                "codex", "gpt-6.1-sol", "high", choice="sol_post", bundle_id="sol_high",
+                stage="record", constraint="user_override", session_ids=["sess-rot"], parent_id="sess-rot",
+                at=(T0 - dt.timedelta(seconds=30)).isoformat(),
+            )
+            ledger = Path(tmp) / "router-ledger.jsonl"
+            rotated = Path(tmp) / "router-ledger.1.jsonl"
+            pad = json.dumps({"at": (T0 - dt.timedelta(hours=1)).isoformat(), "stage": "plan", "pad": "x" * 2048})
+            rotated.write_text(
+                "\n".join([pad, json.dumps(pre_record), json.dumps(pre_workflow)]) + "\n",
+                encoding="utf-8",
+            )
+            # 1. Active ledger holds only a post-rotation row -> newest-first across both files.
+            ledger.write_text(json.dumps(post_record) + "\n", encoding="utf-8")
+            routes = gate.recent_routes(ledger, now=T0)
+            self.assertEqual(
+                [r.get("choice") or r.get("trigger") for r in routes],
+                ["sol_post", "workflow", "sol_high"],
+            )
+            # 2. Active ledger has only a non-route line -> pre-rotation record still authorizes the launch.
+            ledger.write_text(json.dumps({"stage": "note", "at": T0.isoformat()}) + "\n", encoding="utf-8")
+            verdict = gate.evaluate_payload(
+                {"session_id": "sess-rot", "tool_name": "spawn_agent",
+                 "tool_input": {"message": "work", "model": "gpt-6.1-sol", "effort": "high"}},
+                ledger_path=ledger,
+                now=T0,
+            )
+            self.assertNotEqual(verdict.get("decision"), "block", verdict)
+            # 3. Once the active ledger exceeds LEDGER_TAIL_BYTES, the rotated sibling is not read.
+            small_cap = 2048
+            with mock.patch.object(gate, "LEDGER_TAIL_BYTES", small_cap):
+                filler = json.dumps({"at": (T0 - dt.timedelta(seconds=20)).isoformat(), "stage": "note", "pad": "y" * 3000})
+                ledger.write_text(filler + "\n", encoding="utf-8")
+                self.assertEqual(gate.recent_routes(ledger, now=T0), [])
+
     def test_native_launch_requires_native_handover_or_standalone_record_never_plan(self):
         """Contract: a `plan` row never authorizes a native launch; only an unconsumed `roll` native hand-over or a
         recent standalone `record` row of this session does."""

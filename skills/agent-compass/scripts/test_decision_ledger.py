@@ -135,6 +135,30 @@ class DecisionLedgerTests(unittest.TestCase):
         self.assertEqual(rows[-1]['choice'], 'bundle99')
         self.assertTrue(all(row['choice'].startswith('bundle') for row in rows))     # the cut first line is dropped, not parsed
 
+    def test_ledger_rotates_at_max_bytes_reads_across_boundary_and_survives_replace_oserror(self):
+        rotated = decision_ledger.rotated_ledger_path(self.ledger)
+        with patch.object(decision_ledger, 'LEDGER_MAX_BYTES', 256):
+            for i in range(6):
+                self.assertTrue(decision_ledger.append_ledger({'v': 1, 'stage': 'plan', 'choice': f'c{i}', 'pad': 'x' * 60}))
+        self.assertTrue(rotated.exists())
+        self.assertTrue(self.ledger.exists())
+        all_rows = decision_ledger.read_ledger(limit=10)
+        self.assertEqual([r['choice'] for r in all_rows], [f'c{i}' for i in range(6)])
+        # `limit` returns only the newest records across the rotated boundary in chronological order.
+        newest_two = decision_ledger.read_ledger(limit=2)
+        self.assertEqual([r['choice'] for r in newest_two], ['c4', 'c5'])
+        # Tight LEDGER_TAIL_BYTES across active + rotated still returns chronological tail without partial-line errors.
+        with patch.object(decision_ledger, 'LEDGER_TAIL_BYTES', 320):
+            capped = decision_ledger.read_ledger(limit=10)
+        self.assertTrue(capped)
+        self.assertEqual(capped[-1]['choice'], 'c5')
+        self.assertTrue(all(r['choice'] in {f'c{i}' for i in range(6)} for r in capped))
+        # Transient Windows sharing violation during rotation must never drop the appended entry.
+        with patch.object(decision_ledger, 'LEDGER_MAX_BYTES', 1), \
+                patch.object(decision_ledger.os, 'replace', side_effect=PermissionError(13, 'sharing violation')):
+            self.assertTrue(decision_ledger.append_ledger({'v': 1, 'stage': 'plan', 'choice': 'kept-on-winerror'}))
+        self.assertEqual(decision_ledger.read_ledger(limit=1)[-1]['choice'], 'kept-on-winerror')
+
 
 if __name__ == '__main__':
     unittest.main()

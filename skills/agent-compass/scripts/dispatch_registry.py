@@ -13,6 +13,7 @@ import os
 import re
 from pathlib import Path
 import sqlite3
+import threading
 import time
 from typing import NamedTuple
 import uuid
@@ -395,9 +396,30 @@ _EXPECTED_DISPATCH_INDEX_NAMES = frozenset(
 )
 
 
+_SCHEMA_CACHE_LOCK = threading.Lock()
+_SCHEMA_CACHE = {}  # (norm_path, st_dev, st_ino) -> (wal_verified, schema_version)
+
+
+def _file_identity(path):
+    norm = os.path.normcase(str(Path(path).resolve(strict=False)))
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (norm, st.st_dev, st.st_ino)
+
+
+def _invalidate_schema_cache(path):
+    norm = os.path.normcase(str(Path(path).resolve(strict=False)))
+    with _SCHEMA_CACHE_LOCK:
+        for key in [k for k in _SCHEMA_CACHE if k[0] == norm]:
+            _SCHEMA_CACHE.pop(key, None)
+
+
 def _ensure_schema(connection):
     connection.execute('CREATE TABLE IF NOT EXISTS decisions (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
     connection.execute('CREATE TABLE IF NOT EXISTS dispatches (id TEXT PRIMARY KEY, decision_id TEXT UNIQUE NOT NULL, data TEXT NOT NULL)')
+    connection.execute('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
     for sql in _DISPATCH_INDEXES:
         connection.execute(sql)
 
@@ -431,25 +453,63 @@ def ensure_indexes(path=None, timeout=5.0):
 
 
 @contextmanager
-def transaction(path=None, upkeep=False, *, timeout=10):
+def transaction(path=None, upkeep=False, *, timeout=30):
     """One immediate transaction. A committed change is an effect of this call (public_data.effect: a reservation, a
     decision or dispatch row, a launch record), after which a fall-back never re-runs; ``upkeep`` marks a write that only
     brings recorded state in step with what happened on its own (a lease that ran out, a worker that ended, a side effect,
     ground truth or end notice an earlier dispatch owes), which is not."""
     path = Path(path or db_path())
     path.parent.mkdir(parents=True, exist_ok=True)
+    timeout_ms = max(0, int(timeout * 1000))
+    deadline = time.monotonic() + max(0.0, float(timeout))
     connection = sqlite3.connect(path, timeout=timeout, isolation_level=None)
     try:
-        connection.execute('PRAGMA synchronous=FULL')
+        connection.execute(f'PRAGMA busy_timeout = {timeout_ms}')
+        ident = _file_identity(path)
+        with _SCHEMA_CACHE_LOCK:
+            cached = _SCHEMA_CACHE.get(ident) if ident is not None else None
+        wal_verified = bool(cached and cached[0])
+        cached_sv = cached[1] if cached else None
+        wal_was_cached = wal_verified
+        if not wal_verified:
+            attempt = 0
+            while True:
+                mode = connection.execute('PRAGMA journal_mode').fetchone()
+                if mode and str(mode[0]).lower() == 'wal':
+                    wal_verified = True
+                    break
+                try:
+                    mode = connection.execute('PRAGMA journal_mode=WAL').fetchone()
+                    wal_verified = bool(mode and str(mode[0]).lower() == 'wal')
+                    break
+                except sqlite3.OperationalError as exc:
+                    remaining = deadline - time.monotonic()
+                    if 'locked' not in str(exc).lower() or remaining <= 0 or attempt >= 20:
+                        raise
+                    time.sleep(min(0.05 * (attempt + 1), 0.25, remaining))
+                    attempt += 1
+            ident = _file_identity(path)
+        connection.execute('PRAGMA synchronous=NORMAL')
         connection.execute('BEGIN IMMEDIATE')
-        _ensure_schema(connection)
+        sv = connection.execute('PRAGMA schema_version').fetchone()[0]
+        schema_updated = False
+        if not (cached_sv is not None and sv > 0 and cached_sv == sv):
+            _ensure_schema(connection)
+            sv = connection.execute('PRAGMA schema_version').fetchone()[0]
+            schema_updated = True
         yield connection
         changed = connection.total_changes
         connection.commit()
+        if schema_updated or (wal_verified and not wal_was_cached):
+            ident = _file_identity(path)
+            if ident is not None:
+                with _SCHEMA_CACHE_LOCK:
+                    _SCHEMA_CACHE[ident] = (wal_verified, sv)
         if changed and not upkeep:
             public_data.effect('dispatch registry write')   # a reservation or dispatch row: never re-run
     except BaseException:
-        connection.rollback()
+        if connection.in_transaction:
+            connection.rollback()
         raise
     finally:
         connection.close()
@@ -588,6 +648,18 @@ def expire(connection, now):
             else:
                 event(row, 'expired', now, 'lease_elapsed_without_fresh_host_observation')
             save(connection, row)
+    expired_external = 0
+    for row in _rows_where(
+        connection,
+        f"json_extract(data, '$.state') = '{EXTERNAL_LAUNCHED}' AND json_extract(data, '$.hard_until') <= ?",
+        (stamp(now),),
+    ):
+        hard = _stored_time(row, 'hard_until')
+        if hard is not None and hard <= now:
+            event(row, 'expired', now, 'external_hard_lifetime_elapsed')
+            save(connection, row)
+            expired_external += 1
+    return expired_external
 
 
 def resolve_bundle(bundle, accounts, explicit_override=False):
@@ -810,7 +882,7 @@ def held_records(stored, now):
     import quota_pools
     live = [{'stage': 'dispatch', 'dispatch_id': r['dispatch_id'], 'state': r['state'],
              'at': r['created_at'], 'lease_until': r['lease_until'], 'choice': r['bundle']['bundle_id'],
-             'bundle': r['bundle'], 'expected_usd': r['expected_usd'], 'usage': r['usage'],
+             'bundle': r['bundle'], 'expected_usd': r['expected_usd'], 'usage': r.get('usage') or {},
              **({'expected_hours': r['expected_hours']} if r.get('expected_hours') is not None else {}),
              **({'agent_id': r['agent_id']} if r.get('agent_id') else {})}
             for r in stored
@@ -824,6 +896,7 @@ def active_records(connection, now):
 
 def _read_only(path, timeout=5.0):
     connection = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=timeout)
+    connection.execute(f'PRAGMA busy_timeout = {max(0, int(timeout * 1000))}')
     return connection
 
 
@@ -2674,8 +2747,16 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
             if isinstance(alloc_task.get('profile'), dict)
             else (task.get('profile') if isinstance(task.get('profile'), dict) else None)
         )
+        needs_ro = None
+        if not explicit_access:
+            for src in (alloc_task, task):
+                src_needs = src.get('needs') if isinstance(src.get('needs'), dict) else {}
+                if isinstance(src_needs.get('read_only_review'), bool):
+                    needs_ro = src_needs['read_only_review']
+                    break
         read_only_review = (
             False if (explicit_access and access == 'write')
+            else needs_ro if needs_ro is not None
             else bool(profile.get('read_only_review'))
             if isinstance(profile, dict) and 'read_only_review' in profile
             else bool(isinstance(profile, dict) and profile.get('work_kind') == 'code_audit')
@@ -2757,6 +2838,7 @@ def prepare(decision_id, task, launch, usage, accounts=None, now=None, path=None
                **launch_git,
                'fallback_prompt': fallback_prompt if resume_agent_id else None,
                **({'output_path': task['output_path']} if task.get('output_path') else {}),
+               **({'constraint': decision['constraint']} if decision.get('constraint') else {}),
                'read_only_review': read_only_review,
                **({'profile': profile} if isinstance(profile, dict) else {}),
                **({'brief_path': task['brief_path']} if task.get('brief_path') else {}),
@@ -2818,7 +2900,12 @@ def dispatch_constraint(dispatch_id, path=None):
 def named_resume(row, path=None):
     """The dispatch continues a worker the caller named (`roll --resume`, decision constraint `explicit_resume`): it
     never becomes a create, and a failure of it is never relaunched on another worker."""
-    return (decision_record(row['decision_id'], path) or {}).get('constraint') == 'explicit_resume'
+    if row.get('constraint'):
+        return row.get('constraint') == 'explicit_resume'
+    try:
+        return (decision_record(row['decision_id'], path) or {}).get('constraint') == 'explicit_resume'
+    except Refused:
+        return False
 
 
 def fallback_to_create(dispatch_id, claim_id, now=None, path=None):
@@ -4336,3 +4423,231 @@ def complete_external(dispatch_mode, external_id, *, now=None, path=None):
         _save_measurement(latest, fields)
         save(connection, latest)
         return latest
+
+
+_SLIM_DECISION_KEYS = (
+    'decision_id', 'task_id', 'parent_id', 'created_at', 'valid_until',
+    'constraint', 'from_roll', 'bound', 'dispatchable', 'bundle',
+)
+
+
+def _decision_id_variants(did):
+    if not isinstance(did, str) or not did:
+        return ()
+    parts = did.split(':')
+    if len(parts) == 3 and parts[1]:
+        return (did, parts[1])
+    return (did,)
+
+
+def _lookup_decision_constraint(connection, did):
+    for candidate in _decision_id_variants(did):
+        found = connection.execute('SELECT data FROM decisions WHERE id=?', (candidate,)).fetchone()
+        if found:
+            try:
+                doc = json.loads(found[0])
+            except ValueError:
+                continue
+            if isinstance(doc, dict) and doc.get('constraint'):
+                return doc['constraint']
+    return None
+
+
+def _slim_decision_doc(doc):
+    slim = {k: doc[k] for k in _SLIM_DECISION_KEYS if k in doc}
+    alloc_task = doc.get('allocation_task')
+    chain = alloc_task.get('chain') if isinstance(alloc_task, dict) else None
+    worker = chain.get('worker') if isinstance(chain, dict) else None
+    agent_id = worker.get('agent_id') if isinstance(worker, dict) else None
+    if isinstance(agent_id, str) and agent_id:
+        slim['allocation_task'] = {'chain': {'worker': {'agent_id': agent_id}}}
+    return slim
+
+
+def compact(path=None, *, now=None, decision_retention_days=30, vacuum=True):
+    """Idempotently expire stale external launches, slim settled rows, prune old expired decisions, and reclaim space."""
+    target = Path(path or db_path())
+    if not target.exists():
+        return {
+            'slimmed_dispatches': 0,
+            'slimmed_decisions': 0,
+            'pruned_decisions': 0,
+            'expired_external': 0,
+            'bytes_before': 0,
+            'bytes_after': 0,
+            'vacuumed': False,
+        }
+    now = now or utcnow()
+    bytes_before = target.stat().st_size
+    retention_cutoff = now - timedelta(days=decision_retention_days)
+    slim_cutoff = now - timedelta(hours=24)
+    slimmed_dispatches = 0
+    slimmed_decisions = 0
+    pruned_decisions = 0
+    expired_external = 0
+    freelist_count = 0
+    with transaction(target, upkeep=True) as connection:
+        expired_external = expire(connection, now) or 0
+        protected_decision_ids = set()
+        slim_dispatch_ids = []
+        last_rowid = 0
+        while True:
+            batch = connection.execute(
+                'SELECT rowid, id, decision_id, data FROM dispatches WHERE rowid > ? ORDER BY rowid LIMIT 200',
+                (last_rowid,),
+            ).fetchall()
+            if not batch:
+                break
+            for rowid, did, dec_id, raw in batch:
+                last_rowid = rowid
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                state = row.get('state')
+                hard = _stored_time(row, 'hard_until')
+                guarded = fallback_guard(row, now)
+                if (
+                    state in ACTIVE
+                    or (state == EXTERNAL_LAUNCHED and hard is not None and hard > now)
+                    or guarded
+                    or (hard is not None and hard > now)
+                ):
+                    protected_decision_ids.update(_decision_id_variants(row.get('decision_id') or dec_id))
+                    continue
+                if state in TERMINAL and hard is not None and hard <= now:
+                    req = row.get('request')
+                    needs_slim = (
+                        'usage' in row
+                        or 'fallback_prompt' in row
+                        or (isinstance(req, dict) and 'initialPrompt' in req)
+                        or 'constraint' not in row
+                    )
+                    if needs_slim:
+                        slim_dispatch_ids.append(did)
+        for did in slim_dispatch_ids:
+            found = connection.execute('SELECT id, decision_id, data FROM dispatches WHERE id=?', (did,)).fetchone()
+            if not found:
+                continue
+            _, dec_id, raw = found
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            changed = False
+            if 'constraint' not in row:
+                dec_constraint = _lookup_decision_constraint(connection, row.get('decision_id') or dec_id)
+                if dec_constraint:
+                    row['constraint'] = dec_constraint
+                    changed = True
+            if 'usage' in row:
+                row.pop('usage', None)
+                changed = True
+            if 'fallback_prompt' in row:
+                row.pop('fallback_prompt', None)
+                changed = True
+            req = row.get('request')
+            if isinstance(req, dict) and 'initialPrompt' in req:
+                req.pop('initialPrompt', None)
+                changed = True
+            if changed:
+                save(connection, row)
+                slimmed_dispatches += 1
+        last_rowid = 0
+        while True:
+            batch = connection.execute(
+                'SELECT rowid, id, data FROM decisions WHERE rowid > ? ORDER BY rowid LIMIT 200',
+                (last_rowid,),
+            ).fetchall()
+            if not batch:
+                break
+            to_delete = []
+            to_slim = []
+            for rowid, dec_id, raw in batch:
+                last_rowid = rowid
+                if dec_id in protected_decision_ids:
+                    continue
+                try:
+                    doc = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(doc, dict):
+                    continue
+                doc_id = doc.get('decision_id')
+                if doc_id in protected_decision_ids:
+                    continue
+                valid_until = _stored_time(doc, 'valid_until')
+                if valid_until is None or valid_until > now:
+                    continue
+                created = _stored_time(doc, 'created_at') or valid_until
+                if created < retention_cutoff:
+                    to_delete.append((dec_id,))
+                elif created < slim_cutoff:
+                    slim = _slim_decision_doc(doc)
+                    if slim != doc:
+                        to_slim.append((json.dumps(slim, ensure_ascii=False), dec_id))
+            if to_delete:
+                connection.executemany('DELETE FROM decisions WHERE id=?', to_delete)
+                pruned_decisions += len(to_delete)
+            if to_slim:
+                connection.executemany('UPDATE decisions SET data=? WHERE id=?', to_slim)
+                slimmed_decisions += len(to_slim)
+        connection.execute(
+            "INSERT INTO meta(key, value) VALUES ('last_compact_at', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (stamp(now),),
+        )
+        freelist_count = connection.execute('PRAGMA freelist_count').fetchone()[0]
+    vacuumed = False
+    changes_made = bool(expired_external or slimmed_dispatches or slimmed_decisions or pruned_decisions)
+    if vacuum and (changes_made or freelist_count > 0):
+        vac_conn = sqlite3.connect(target, timeout=30, isolation_level=None)
+        try:
+            vac_conn.execute('PRAGMA busy_timeout = 30000')
+            vac_conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            vac_conn.execute('VACUUM')
+            vac_conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            vacuumed = True
+        finally:
+            vac_conn.close()
+        _invalidate_schema_cache(target)
+    bytes_after = target.stat().st_size if target.exists() else 0
+    return {
+        'slimmed_dispatches': slimmed_dispatches,
+        'slimmed_decisions': slimmed_decisions,
+        'pruned_decisions': pruned_decisions,
+        'expired_external': expired_external,
+        'bytes_before': bytes_before,
+        'bytes_after': bytes_after,
+        'vacuumed': vacuumed,
+    }
+
+
+def maybe_compact(path=None, *, now=None, min_bytes=32 * 1024 * 1024, interval_seconds=86400):
+    """Run `compact()` only when the DB is at least `min_bytes` and `interval_seconds` elapsed since last compaction."""
+    target = Path(path or db_path())
+    try:
+        if target.stat().st_size < min_bytes:
+            return None
+    except OSError:
+        return None
+    now = now or utcnow()
+    connection = _read_only(target, timeout=0.5)
+    try:
+        row = connection.execute("SELECT value FROM meta WHERE key = 'last_compact_at'").fetchone()
+    except sqlite3.OperationalError as exc:
+        if 'no such table' in str(exc):
+            row = None
+        else:
+            raise
+    finally:
+        connection.close()
+    if row and row[0]:
+        last = _stored_time({'t': row[0]}, 't')
+        if last is not None and (now - last).total_seconds() < interval_seconds:
+            return None
+    return compact(target, now=now)
