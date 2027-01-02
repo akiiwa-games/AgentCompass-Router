@@ -34,8 +34,26 @@ def _discover_subscriptions(*, strict: bool = False) -> tuple[list[str], bool]:
     usage = usage_core
     complete = True
     items: list[str] = []
-    extra_pi = ('pi',) if usage.read_pi_codex_auth()[0] is not None and usage.pi_linked_codex_provider() is None else ()
+    try:
+        pi_auth, _ = usage.read_pi_codex_auth(strict=strict)
+        extra_pi = ('pi',) if pi_auth is not None and usage.pi_linked_codex_provider(strict=strict) is None else ()
+    except Exception:
+        if strict:
+            complete = False
+        extra_pi = ()
     extra_go = ('opencode-go',) if usage.discover_opencode_go() else ()
+    try:
+        claude_ids = list(usage.discover_claude_homes(strict=strict).keys())
+    except Exception:
+        if strict:
+            complete = False
+        claude_ids = []
+    try:
+        codex_ids = list(usage.discover_codex_accounts(strict=strict).keys())
+    except Exception:
+        if strict:
+            complete = False
+        codex_ids = []
     try:
         metered = list(usage.discover_metered_usd_accounts(strict=strict).keys())
     except Exception:
@@ -54,7 +72,7 @@ def _discover_subscriptions(*, strict: bool = False) -> tuple[list[str], bool]:
         if strict:
             complete = False
         vendors = []
-    for pid in (*usage.discover_claude_homes().keys(), *usage.discover_codex_accounts().keys(), *extra_pi,
+    for pid in (*claude_ids, *codex_ids, *extra_pi,
                 *extra_go, *metered, 'grok', 'antigravity', *gemini, *vendors):
         if pid not in items:
             items.append(pid)

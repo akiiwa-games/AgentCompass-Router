@@ -317,6 +317,81 @@ class CollectorTests(CollectorBase):
         self.assertIn(vendor_id, providers)
         self.assertNotIn('x', providers)
 
+    def test_collect_preserves_live_rows_when_paseo_or_pi_config_is_corrupt_or_locked(self):
+        self.sign_in('codex', 'claude')
+        self.state.mkdir(parents=True, exist_ok=True)
+        now = datetime.now(timezone.utc).isoformat()
+        paseo_config = self.root / '.paseo' / 'config.json'
+        paseo_config.parent.mkdir(parents=True, exist_ok=True)
+        pi_auth = self.root / '.pi' / 'agent' / 'auth.json'
+        pi_auth.parent.mkdir(parents=True, exist_ok=True)
+
+        def seed_cache():
+            self.cache.write_text(json.dumps({
+                'providers': {
+                    'claude': {'provider_id': 'claude', 'available': True, 'stale': False, 'fetched_at': now, 'windows': []},
+                    'claude-2': {'provider_id': 'claude-2', 'available': True, 'stale': False, 'fetched_at': now, 'windows': []},
+                    'codex': {'provider_id': 'codex', 'available': True, 'stale': False, 'fetched_at': now, 'windows': []},
+                    'codex-2': {'provider_id': 'codex-2', 'available': True, 'stale': False, 'fetched_at': now, 'windows': []},
+                    'pi': {'provider_id': 'pi', 'available': True, 'stale': False, 'fetched_at': now, 'windows': []},
+                    'x': {'provider_id': 'x', 'available': True, 'stale': False, 'fetched_at': now, 'windows': []},
+                },
+                'display_snapshots': {
+                    'claude-2': {'provider_id': 'claude-2', 'fetched_at': now, 'windows': []},
+                    'codex-2': {'provider_id': 'codex-2', 'fetched_at': now, 'windows': []},
+                    'pi': {'provider_id': 'pi', 'fetched_at': now, 'windows': []},
+                },
+                'attempts': {'claude-2': {'at': 1}, 'codex-2': {'at': 1}, 'pi': {'at': 1}},
+                'poll': {'claude-2': {'seconds': 300, 'at': 1}, 'codex-2': {'seconds': 300, 'at': 1}, 'pi': {'seconds': 300, 'at': 1}},
+            }), encoding='utf-8')
+
+        # 1. Missing configs remain legitimately absent under strict mode.
+        self.assertTrue(collector._discover_subscriptions(strict=True)[1])
+
+        # 2. Corrupt paseo/config.json marks discovery incomplete and preserves live rows.
+        seed_cache()
+        paseo_config.write_text('{truncated', encoding='utf-8')
+        _, complete = collector._discover_subscriptions(strict=True)
+        self.assertFalse(complete)
+        collector.collect()
+        doc = json.loads(self.cache.read_text(encoding='utf-8'))
+        for key in ('claude-2', 'codex-2', 'x'):
+            self.assertIn(key, doc['providers'])
+        for section in ('display_snapshots', 'attempts', 'poll'):
+            for key in ('claude-2', 'codex-2'):
+                self.assertIn(key, doc[section])
+
+        # 3. PermissionError on paseo/config.json marks discovery incomplete and preserves live rows.
+        seed_cache()
+        paseo_config.write_text('{}', encoding='utf-8')
+        real_read_text = Path.read_text
+
+        def lock_paseo(path_self, *args, **kwargs):
+            if path_self == paseo_config:
+                raise PermissionError('sharing violation')
+            return real_read_text(path_self, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', autospec=True, side_effect=lock_paseo):
+            _, complete = collector._discover_subscriptions(strict=True)
+            self.assertFalse(complete)
+            collector.collect()
+        doc = json.loads(self.cache.read_text(encoding='utf-8'))
+        for key in ('claude-2', 'codex-2', 'x'):
+            self.assertIn(key, doc['providers'])
+
+        # 4. Unreadable ~/.pi/agent/auth.json marks discovery incomplete and preserves live pi row.
+        seed_cache()
+        pi_auth.write_text('{bad', encoding='utf-8')
+        _, complete = collector._discover_subscriptions(strict=True)
+        self.assertFalse(complete)
+        collector.collect()
+        doc = json.loads(self.cache.read_text(encoding='utf-8'))
+        self.assertIn('pi', doc['providers'])
+        self.assertIn('pi', doc['display_snapshots'])
+        self.assertIn('pi', doc['attempts'])
+        self.assertIn('pi', doc['poll'])
+        self.assertIn('x', doc['providers'])
+
 
 class CacheIsolationTests(CollectorBase):
     """The collector writes only the canonical cache and ignores ~/.usage-float/usage-cache.json."""

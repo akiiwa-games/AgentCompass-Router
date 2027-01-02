@@ -1710,3 +1710,28 @@ def test_read_only_inventory_does_not_publish():
         assert target.read_text(encoding='utf-8') == 'old'
         inventory.current(read_only=False)
         assert json.loads(target.read_text(encoding='utf-8'))['schema'] == 'test'
+
+
+def test_harness_usd_candidates_strict_propagates_read_and_parse_errors():
+    import pytest
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        home = Path(d)
+        env = {'ROUTER_PROVIDER_HOME': str(home), 'PASEO_HOME': str(home / '.paseo')}
+        # Missing config is legitimately absent under strict=True.
+        assert inventory.harness_usd_candidates(home, env, strict=True) == []
+
+        paseo_cfg = home / '.paseo' / 'config.json'
+        paseo_cfg.parent.mkdir(parents=True)
+        paseo_cfg.write_text('{bad', encoding='utf-8')
+        assert inventory.harness_usd_candidates(home, env, strict=False) == []
+        with pytest.raises(ValueError):
+            inventory.harness_usd_candidates(home, env, strict=True)
+
+        paseo_cfg.write_text('{}', encoding='utf-8')
+        claude_settings = home / '.claude' / 'settings.json'
+        claude_settings.parent.mkdir(parents=True)
+        claude_settings.write_text('{bad', encoding='utf-8')
+        assert inventory.harness_usd_candidates(home, env, strict=False) == []
+        with pytest.raises(ValueError):
+            inventory.harness_usd_candidates(home, env, strict=True)
