@@ -1796,5 +1796,97 @@ class LiveSystemOneSmokeTests(unittest.TestCase):
             self.assertTrue(plausible(profile), (name, profile))
 
 
+def test_plan_task_keeps_chain_when_explicit_access_write_overrides_readonly_review():
+    """Rule (`route_judge.plan_task`, `task_intake.normalize_task`, `candidate_eval.evaluate_bundle`):
+    explicit `--access write` propagates `needs['read_only_review'] = False` into real `allocator.plan`
+    so the author owner's candidate keeps `action == 'resume'` and `continuity > 0`, while raw
+    `planned['task_profile']` remains untouched (`code_audit`, `read_only_review=True`). Omitting
+    `--access write` or passing `--access read-only` still strips the writer chain and refuses resume."""
+    import account_fleet
+    import copy
+    import dispatch_flow
+    import dispatch_registry
+
+    base_accounts = account_fleet.load_accounts(account_fleet.reference_fleet_path())
+    caps = account_fleet.load_capabilities(accounts=base_accounts)
+    bundles = account_fleet.bundles(base_accounts)
+    owner_bundle_id = next(
+        bid for bid, b in bundles.items()
+        if not b.get('fast') and b.get('account') in (base_accounts.get('accounts') or {})
+        and not (base_accounts['accounts'][b['account']] or {}).get('metered')
+        and (base_accounts['accounts'][b['account']] or {}).get('provider') not in ('dot', 'gemini-app', 'grok-bot')
+    )
+    owner_account = bundles[owner_bundle_id]['account']
+    live = datetime.now(timezone.utc)
+    reset_5h = (live + timedelta(hours=4)).isoformat()
+    reset_7d = (live + timedelta(days=5)).isoformat()
+    healthy_usage = {
+        'read_ok': True,
+        'accounts': {
+            owner_account: {
+                'fetched_at': (live - timedelta(seconds=10)).isoformat(),
+                'available': True,
+                'stale': False,
+                'windows': [
+                    {'id': wid, 'used_pct': 10.0, 'remaining_pct_before_reset': 90.0,
+                     'resets_at': reset_5h if 'five' in wid or wid == 'usage' else reset_7d}
+                    for wid in ((base_accounts['accounts'][owner_account].get('windows') or {}).keys() or ('five_hour', 'seven_day'))
+                ],
+            },
+        },
+    }
+    review_prof = profile(work_kind='code_audit', primary_level=2, read_only_review=True, access='read-only')
+    chain = {'id': 'chain-1', 'coupling': 'high',
+             'worker': {'agent_id': 'w-impl', 'bundle': owner_bundle_id, 'read_only_review': False}}
+
+    def run_case(explicit_access, with_scorer=True):
+        args = router.argparse.Namespace(
+            stage='roll', dry_run=True, score=with_scorer, no_score=False, score_timeout=5,
+            usage_cache=None, fast=False, keep_whole=None, access=explicit_access,
+        )
+        task = {'objective': 'Revise code per review findings', 'expected_hours': 0.25,
+                'chain': copy.deepcopy(chain)}
+        if not with_scorer:
+            task['profile'] = dict(review_prof)
+        orig_digest = dispatch_registry.digest(task)
+        captured = {}
+
+        def fake_finalize(planned, started, reviewed_task, *a, **kw):
+            captured['reviewed_task'] = reviewed_task
+            captured['task_hash'] = dispatch_registry.digest(reviewed_task)
+            return planned
+
+        with patch.object(usage_reading, 'usage_snapshot', return_value=healthy_usage), \
+                patch.object(account_fleet, 'load_accounts', return_value=base_accounts), \
+                patch.object(account_fleet, 'load_capabilities', return_value=caps), \
+                patch.object(decision_ledger, 'read_ledger', return_value=[]), \
+                patch.object(dispatch_flow, 'reservation_records', return_value=[]), \
+                patch.object(dispatch_registry, 'launch_records', return_value=[]), \
+                patch.object(router, 'readiness_gap', return_value=None), \
+                patch.object(router, 'dot_unreachable', return_value='down'), \
+                patch('host_policy.load_policy', return_value={'allowed_accounts': [owner_account]}), \
+                patch.object(scorer_client, 'score_task', return_value=(
+                    dict(review_prof), {'source': 'system_one', 'model': 'stub'})), \
+                patch.object(decision_ledger, 'finalize', side_effect=fake_finalize):
+            planned, _ = router.plan_task(task, args)
+        owner = next(c for c in planned['ranking'] if c['id'] == owner_bundle_id)
+        return planned, owner, orig_digest, captured['task_hash']
+
+    planned_w, owner_w, orig_w, hash_w = run_case('write', with_scorer=True)
+    assert 'chain' in planned_w['_allocation_task']
+    assert owner_w['action'] == 'resume', owner_w
+    assert owner_w['components']['continuity'] > 0, owner_w
+    assert planned_w['_allocation_task']['needs']['read_only_review'] is False
+    assert planned_w['task_profile']['work_kind'] == 'code_audit'
+    assert planned_w['task_profile']['read_only_review'] is True
+    assert hash_w == orig_w
+
+    for ro_access in (None, 'read-only'):
+        planned_ro, owner_ro, _, _ = run_case(ro_access, with_scorer=True)
+        assert 'chain' not in planned_ro['_allocation_task'], ro_access
+        assert owner_ro['action'] != 'resume', (ro_access, owner_ro)
+        assert owner_ro['components']['continuity'] == 0.0, (ro_access, owner_ro)
+
+
 if __name__ == '__main__':
     unittest.main()

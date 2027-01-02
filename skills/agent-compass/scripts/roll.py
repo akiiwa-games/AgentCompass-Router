@@ -159,6 +159,8 @@ def build_task(args, text, parent, said=None):
         task.setdefault('needs', {})['file_transfer'] = True
     if getattr(args, 'fast', False):
         task.setdefault('needs', {})['fast'] = True
+    if getattr(args, 'access', None) == 'write':
+        task.setdefault('needs', {})['read_only_review'] = False
     can_wait = getattr(args, 'can_wait_hours', None)
     if can_wait is not None:
         if not (isinstance(can_wait, (int, float)) and not isinstance(can_wait, bool) and can_wait >= 0
@@ -1106,8 +1108,12 @@ def dot(args, out, prompt_file, *, task=None, decision=None, remote=None):
             if empty:
                 explanation = 'Dot exited 0 without a task_id or reply text.'
             elif reason == 'blocked_needs_input':
-                explanation = (f'Read-only remote Dot worker returned BLOCKED / needs_input; '
-                               f'see worker.reply or {Path(manifest).with_name("reply.md")}.')
+                if remote and remote.get('writing'):
+                    explanation = (f'Remote Dot worker returned BLOCKED / needs_input; nothing was written to the workspace. '
+                                   f'See worker.reply or {Path(manifest).with_name("reply.md")}.')
+                else:
+                    explanation = (f'Read-only remote Dot worker returned BLOCKED / needs_input; '
+                                   f'see worker.reply or {Path(manifest).with_name("reply.md")}.')
             else:
                 explanation = f'Dot workspace acceptance failed. Check stderr and the diagnostics beside {manifest}.'
             if reason != 'blocked_needs_input':
@@ -1453,7 +1459,8 @@ def paseo(args, out, decision, task, text, parent, usage, judge=None):
         or ((decision.get('decision') or {}).get('task') or {}).get('profile')
         or task.get('profile')
     )
-    is_ro_review = is_readonly_review_profile(decision_profile)
+    explicit_access = getattr(args, 'access', None)
+    is_ro_review = False if explicit_access == 'write' else is_readonly_review_profile(decision_profile)
     access = task_access(args, decision_profile if isinstance(decision_profile, dict) else None)
     workspace = host_placement.canonical_dir(getattr(args, 'workspace', None))
     probe = None
@@ -1499,7 +1506,8 @@ def paseo(args, out, decision, task, text, parent, usage, judge=None):
             return _resume_refusal(
                 out, explicit_id, 'resume_writer_for_review',
                 f'Nothing was launched: worker {explicit_id!r} previously wrote or modified code and cannot be resumed '
-                'for an independent read-only review. Omit --resume to start a fresh reviewer.',
+                'for an independent read-only review. Omit --resume to start a fresh reviewer, or pass --access write '
+                'if this is a write revision by the original author.',
             )
         if explicit_worker.get('worn') or (decision.get('decision') or {}).get('action') == 'rotate':
             return _resume_refusal(

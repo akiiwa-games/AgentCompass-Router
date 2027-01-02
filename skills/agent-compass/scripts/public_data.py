@@ -541,13 +541,17 @@ def _write_bytes(path, data):
 
 
 def reader_id():
-    """Content hash of the code that reads a reference set (every router script except tests). A set is recorded as
-    accepted or rejected by this id, so an install whose code changed accepts a fetched set again before using it."""
+    """Content hash of the code that reads a reference set: every on-disk non-test ``*.py`` runtime script in this
+    directory (excluding ``test_*.py``, ``conftest.py``, and ``router_test_support.py`` to match
+    ``packaging/stage_data.py:_candidates``). Hashes files on disk directly without spawning ``git ls-files``: a clean
+    tracked checkout matches the staged runtime set identically, while an untracked local runtime script on disk
+    intentionally fingerprints a distinct local runtime. A set is recorded as accepted or rejected by this id, so an
+    install whose code changed accepts a fetched set again before using it."""
     if 'id' not in _READER:
         digest = hashlib.sha256()
         here = Path(__file__).resolve().parent
         for path in sorted(here.glob('*.py')):
-            if not path.name.startswith(('test_', 'conftest')):
+            if not path.name.startswith('test_') and path.name not in {'conftest.py', 'router_test_support.py'}:
                 digest.update(path.name.encode() + b'\0' + path.read_bytes())
         _READER['id'] = digest.hexdigest()[:16]
     return _READER['id']

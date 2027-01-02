@@ -2226,3 +2226,198 @@ def test_remote_dry_run_does_not_publish_inventory():
             assert target.read_text(encoding='utf-8') == 'sentinel'
             roll.remote_workspace(args, decision, bundle, str(repo))
             assert json.loads(target.read_text(encoding='utf-8'))['schema'] == 'test'
+
+
+def test_resume_writer_respects_explicit_access_write_and_keeps_readonly_blocked():
+    """Gate contract (`roll.paseo`, `resume_writer_for_review`):
+    - failure: author write revisions passed with `--access write` were blocked as independent reviews.
+    - action: writer resume stays blocked whenever the task is a read-only review (implicit or `--access read-only`).
+    - decision: allow writer resume when explicit `--access write` is given (single-writer lock and access='write' stay on).
+    - degrade: omitting `--access write` when the classifier labels `code_audit` still blocks safely.
+    - recovery: pass `--access write` for author revisions, or omit `--resume` for independent reviews.
+    - Goodhart check: explicit `--access write` forces write-mode single-writer locking and keeps the worker flagged as a
+      writer (never eligible for future independent reviews), removing pressure to prepend fake keywords to fool the classifier.
+    """
+    import tempfile
+    import roll
+    import account_fleet
+    import host_policy
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        bundle = {'bundle_id': 'lab_sonnet55_high', 'provider': 'claude-lab', 'account': 'claude-lab',
+                  'model': 'claude-sonnet-5-5', 'effort': 'high'}
+        writer = {
+            'agent_id': 'agent-impl', 'task_ids': ['t-1'], 'brief_paths': [], 'chain_id': 'chain-1',
+            'session_state': {'context_tokens': 1000, 'compacted_tokens': 0},
+            'profiles': [{'work_kind': 'code_implementation', 'primary_level': 2, 'read_only_review': False}],
+            'read_only_review': False, 'bundle_id': 'lab_sonnet55_high', 'bundle': bundle, 'cwd': str(root),
+        }
+        review_profile = {'work_kind': 'code_audit', 'primary_level': 2, 'read_only_review': True, 'access': 'read-only'}
+        decision = {'decision_id': 'dec-1', 'selected_bundle': bundle, 'task_profile': review_profile, 'decision': {}}
+        task = {'task_id': 't-2', 'profile': review_profile}
+        fleet = {'accounts': {'claude-lab': {}}, 'models': {'claude-sonnet-5-5': {}}}
+
+        def run_case(explicit_access):
+            ns = argparse.Namespace(
+                access=explicit_access, workspace=None, resume='agent-impl', new_worker=False,
+                title='Revise per review', usage_cache=None, provider=None, account=None, model=None, effort=None,
+                _validated_output=None, _validated_ref_workspaces=(), _exclude_agents=(),
+            )
+            prepare_calls = []
+
+            def fake_prepare(*a, **kw):
+                prepare_calls.append(kw)
+                return {'dispatch_id': 'disp-1', 'state': 'prepared'}
+
+            with patch.object(roll.dispatch_flow, 'reconcile'), \
+                    patch.object(registry, 'reusable_workers', return_value=[writer]), \
+                    patch.object(account_fleet, 'load_accounts', return_value=fleet), \
+                    patch.object(host_policy, 'load_policy', return_value={}), \
+                    patch.object(roll, '_worker_gate_refusal', return_value=None), \
+                    patch.object(roll, 'resume_out_of_routing', return_value=None), \
+                    patch.object(roll, '_resolve_worker_bundle', return_value=bundle), \
+                    patch.object(roll, 'same_cwd_warning', side_effect=lambda o, *_: o), \
+                    patch.object(roll, 'prepare_resume_prompt', side_effect=lambda t, *a, **kw: t), \
+                    patch.object(registry, 'prepare', side_effect=fake_prepare), \
+                    patch.object(roll.dispatch_flow, 'launch', return_value={
+                        'state': 'running', 'agent_id': 'agent-impl', 'observed_at': '2027-01-01T00:00:00+00:00',
+                    }):
+                res, code = roll.paseo(ns, {'parent_id': 'parent-a', 'parent_host': 'paseo'},
+                                       decision, task, 'Fix findings', 'parent-a', {})
+            return res, code, prepare_calls
+
+        res_write, code_write, calls_write = run_case('write')
+        assert code_write == 0, res_write
+        assert len(calls_write) == 1
+        assert calls_write[0]['access'] == 'write'
+        assert calls_write[0]['resume_agent_id'] == 'agent-impl'
+
+        for ro_access in (None, 'read-only'):
+            res_ro, code_ro, calls_ro = run_case(ro_access)
+            assert (code_ro, res_ro.get('error')) == (2, 'resume_writer_for_review'), (ro_access, code_ro, res_ro)
+            assert '--access write' in res_ro['next'], res_ro['next']
+            assert calls_ro == []
+
+
+def test_dot_blocked_needs_input_wording_matches_remote_write_mode():
+    """Rule (`roll.dot`): `blocked_needs_input` wording reflects whether the remote Dot run writes the workspace."""
+    import tempfile
+    import roll
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        prompt_file = root / 'prompt.md'
+        prompt_file.write_text('Task', encoding='utf-8')
+        manifest = root / 'transfer' / 'manifest.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('{}', encoding='utf-8')
+        ns = argparse.Namespace(file=[], apply_to=None, output=None, title='Dot task', _validated_output=None)
+
+        def run_case(writing):
+            remote = {
+                'state': {'dir': str(root), 'held_back': {}},
+                'writing': writing,
+                'chosen': {'mode': 'packet'},
+                'abilities': {'runs_on': 'linux'},
+                'label': 'dot',
+            }
+            fake_proc = subprocess.CompletedProcess(args=['dot'], returncode=0, stdout='BLOCKED / needs_input', stderr='')
+            with patch.object(roll, 'WORKSPACE_TRANSFERS_DIR', root / 'wt'), \
+                    patch.object(roll.workspace_transfer, 'write_plan', return_value=(None, manifest)), \
+                    patch.object(roll.workspace_transfer, 'section', return_value=''), \
+                    patch.object(roll.workspace_transfer, 'packet', return_value=[]), \
+                    patch.object(roll.workspace_transfer, 'said', return_value=[]), \
+                    patch.object(registry, 'claim_external_workspace', return_value=None), \
+                    patch.object(registry, 'release_external_claim'), \
+                    patch.object(roll.public_data, 'effect'), \
+                    patch.object(roll.subprocess, 'run', return_value=fake_proc), \
+                    patch.object(roll, '_accept_dot_sync_reply', return_value=(False, 'blocked_needs_input')):
+                return roll.dot(ns, {'parent_id': 'parent-a'}, prompt_file, task={'task_id': 't-dot'},
+                                decision={'decision_id': 'd-dot'}, remote=remote)
+
+        res_write, code_write = run_case(True)
+        assert (code_write, res_write['error']) == (1, 'dot_blocked_needs_input')
+        assert res_write['next'].startswith('Remote Dot worker returned BLOCKED / needs_input; nothing was written to the workspace.'), res_write['next']
+        assert 'Read-only' not in res_write['next']
+
+        res_ro, code_ro = run_case(False)
+        assert (code_ro, res_ro['error']) == (1, 'dot_blocked_needs_input')
+        assert res_ro['next'].startswith('Read-only remote Dot worker returned BLOCKED / needs_input;'), res_ro['next']
+
+
+def test_build_task_and_classify_pinned_propagate_access_write_read_only_review():
+    """Rule (`roll.build_task`, `route_judge.classify_pinned`, `route_judge.record_resume`):
+    explicit `--access write` propagates `needs['read_only_review'] = False` without mutating the raw
+    classifier profile, and preserves `task_hash == digest(task)` across build_task -> record_resume."""
+    import copy
+    import roll
+    import account_fleet
+    import decision_ledger
+    import host_policy
+    from router_test_support import profile
+
+    def make_args(access, dry_run=False, score=False):
+        return argparse.Namespace(
+            task='Revise per review report', brief=None, task_id='t-ro-override', hours=0.25,
+            workspace=None, file=[], apply_to=None, base_ref=None, local_only=None,
+            fast=False, can_wait_hours=None, access=access, dry_run=dry_run, score=score,
+            no_score=False, score_timeout=5, keep_whole=None, usage_cache=None, accounts=None, basis=None,
+        )
+
+    task_write = roll.build_task(make_args('write'), 'Revise per review report', 'parent-a')
+    assert task_write['needs']['read_only_review'] is False
+    for other_access in (None, 'read-only'):
+        t_other = roll.build_task(make_args(other_access), 'Revise per review report', 'parent-a')
+        assert 'read_only_review' not in (t_other.get('needs') or {})
+
+    raw_prof = profile(work_kind='code_audit', primary_level=2, read_only_review=True, access='read-only')
+    raw_prof_copy = copy.deepcopy(raw_prof)
+
+    # Path 1: caller-supplied profile
+    t_with_prof = {**copy.deepcopy(task_write), 'profile': raw_prof}
+    t_with_prof.pop('needs', None)
+    pinned_caller = route_judge.classify_pinned(t_with_prof, make_args('write'))
+    assert pinned_caller['task']['needs']['read_only_review'] is False
+    assert pinned_caller['task']['profile'] == raw_prof_copy
+    assert raw_prof == raw_prof_copy
+
+    # Path 2: dry-run without score
+    t_plain = {'objective': 'Revise per review report', 'expected_hours': 0.25}
+    pinned_dry = route_judge.classify_pinned(t_plain, make_args('write', dry_run=True, score=False))
+    assert pinned_dry['task']['needs']['read_only_review'] is False
+
+    # Path 3: classified profile via classify_task
+    base_accounts = account_fleet.load_accounts(account_fleet.reference_fleet_path())
+    caps = account_fleet.load_capabilities(accounts=base_accounts)
+    with patch.object(account_fleet, 'load_accounts', return_value=base_accounts), \
+            patch.object(account_fleet, 'load_capabilities', return_value=caps), \
+            patch.object(route_judge, 'classify_task', side_effect=lambda t, n, *a, **kw: (
+                dict(raw_prof), {**t, 'needs': n, 'profile': dict(raw_prof)}, n,
+                {'source': 'system_one', 'model': 'stub'}, None, [],
+            )):
+        pinned_live = route_judge.classify_pinned(t_plain, make_args('write'))
+    assert pinned_live['task']['needs']['read_only_review'] is False
+    assert pinned_live['task']['profile']['work_kind'] == 'code_audit'
+    assert pinned_live['task']['profile']['read_only_review'] is True
+
+    # Task hash consistency across build_task -> record_resume
+    bundle = {'bundle_id': 'b-1', 'provider': 'claude-lab', 'account': 'claude-lab',
+              'model': 'claude-sonnet-5-5', 'effort': 'high'}
+    captured = {}
+
+    def fake_finalize(result, started, reviewed_task, *a, **kw):
+        captured['task_hash'] = registry.digest(reviewed_task)
+        captured['alloc_task'] = result['_allocation_task']
+        return result
+
+    with patch.object(account_fleet, 'load_accounts', return_value=base_accounts), \
+            patch.object(route_judge.usage_reading, 'fleet_snapshot', return_value={'read_ok': True, 'accounts': {}}), \
+            patch.object(route_judge, 'cadence_reading', return_value=([], None)), \
+            patch.object(host_policy, 'load_policy', return_value={}), \
+            patch.object(host_policy, 'exclusion_texts', return_value=[]), \
+            patch.object(route_judge, '_compare_with_router'), \
+            patch.object(decision_ledger, 'finalize', side_effect=fake_finalize):
+        route_judge.record_resume(make_args('write'), task_write, pinned_live, bundle, 'agent-impl')
+    assert captured['task_hash'] == registry.digest(task_write)
+    assert captured['alloc_task']['needs']['read_only_review'] is False
