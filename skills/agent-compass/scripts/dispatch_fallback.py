@@ -407,19 +407,8 @@ class Chain:
                 if why:
                     claimed.update(take=False, unclosable=(why, attempt.get('state')))
                     return
-            if not claimed['take'] and fallback.get('state') == 'relaunching' and not registry.relaunch_held(fallback, now):
-                if action == 'relaunched':
-                    fallback['state'] = 'relaunched'
-                    if before.get('dispatch_id'):
-                        fallback['current'] = before['dispatch_id']
-                    for key in ('until', 'holder', 'released_at'):
-                        fallback.pop(key, None)
-                elif action == 'final':
-                    fallback['state'] = 'final'
-                    fallback['outcome'] = {'result': before.get('result') or 'not_relaunched',
-                                           'next_action': before.get('text') or ''}
-                    for key in ('until', 'holder', 'released_at', 'retry_at', 'retry_of'):
-                        fallback.pop(key, None)
+            if not claimed['take']:
+                _heal_stale_relaunching(fallback, before, now)
             if claimed['take']:
                 handled[failed_id] = {'action': 'pending', 'at': registry.stamp(now), 'until': registry.stamp(
                     now + timedelta(seconds=registry.RUN_LEASE)), 'holder': registry.process_identity(),
@@ -936,11 +925,44 @@ def final_text(kind, attempts, task, step=None, internal=False, forced_by=None, 
     return listed
 
 
-def _stored_terminal_outcome(root, dispatch_id):
-    entry = ((root.get('fallback') or {}).get('handled') or {}).get(dispatch_id)
-    if isinstance(entry, dict) and entry.get('action') not in (None, 'pending', 'scheduled'):
-        return dict(entry)
-    return None
+def _heal_stale_relaunching(fallback, entry, now):
+    if fallback.get('state') != 'relaunching' or registry.relaunch_held(fallback, now):
+        return
+    action = entry.get('action') if isinstance(entry, dict) else None
+    if action == 'relaunched':
+        fallback['state'] = 'relaunched'
+        if entry.get('dispatch_id'):
+            fallback['current'] = entry['dispatch_id']
+        for key in ('until', 'holder', 'released_at'):
+            fallback.pop(key, None)
+    elif action == 'final':
+        fallback['state'] = 'final'
+        fallback['outcome'] = {'result': entry.get('result') or 'not_relaunched',
+                               'next_action': entry.get('text') or ''}
+        for key in ('until', 'holder', 'released_at', 'retry_at', 'retry_of'):
+            fallback.pop(key, None)
+
+
+def _stored_terminal_outcome(root, dispatch_id, now=None):
+    fb = root.get('fallback') or {}
+    entry = (fb.get('handled') or {}).get(dispatch_id)
+    if not (isinstance(entry, dict) and entry.get('action') not in (None, 'pending', 'scheduled')):
+        return None
+    if fb.get('state') == 'relaunching':
+        now = now or registry.utcnow()
+        if not registry.relaunch_held(fb, now):
+            resolved = {}
+
+            def heal(fallback):
+                cur = (fallback.get('handled') or {}).get(dispatch_id)
+                if isinstance(cur, dict) and cur.get('action') not in (None, 'pending', 'scheduled'):
+                    _heal_stale_relaunching(fallback, cur, now)
+                    resolved['outcome'] = dict(cur)
+
+            registry.update_fallback(root['dispatch_id'], heal, now=now)
+            if 'outcome' in resolved:
+                return resolved['outcome']
+    return dict(entry)
 
 
 def _expired_fallback_action(root, dispatch_id, now, *, closing=False):
@@ -953,6 +975,7 @@ def _expired_fallback_action(root, dispatch_id, now, *, closing=False):
         entry = handled.get(dispatch_id)
         action = entry.get('action') if isinstance(entry, dict) else None
         if isinstance(entry, dict) and action not in (None, 'pending', 'scheduled'):
+            _heal_stale_relaunching(fallback, entry, now)
             res['outcome'] = dict(entry)
             return
         if action == 'scheduled' and fallback.get('retry_of') == dispatch_id and not registry.later(fallback.get('until'), now):
@@ -1013,17 +1036,17 @@ def handle(dispatch_id, *, judge=None, host=None):
         return {'action': 'unsettled', 'state': row['state'], 'meaning': UNSETTLED_MEANING.format(state=row['state'])}
     root_id = registry.chain_root(row)
     root = row if root_id == dispatch_id else registry.inspect(root_id)
-    stored = _stored_terminal_outcome(root, dispatch_id)
+    now = registry.utcnow()
+    stored = _stored_terminal_outcome(root, dispatch_id, now)
     if stored is not None:
         return stored
-    now = registry.utcnow()
     if registry.fallback_guard(root, now):
         dispatch_flow.reconcile(root_id, host=host, carry_fallback=False)
         root = registry.inspect(root_id)
-        stored = _stored_terminal_outcome(root, dispatch_id)
+        now = registry.utcnow()
+        stored = _stored_terminal_outcome(root, dispatch_id, now)
         if stored is not None:
             return stored
-        now = registry.utcnow()
     if not registry.takeover_allowed(root, now):
         return _expired_fallback_action(root, dispatch_id, now)
     chain = Chain.of(root, judge=judge, host=host)
@@ -1148,10 +1171,10 @@ def abandon(dispatch_id, *, judge=None, host=None):
         row = registry.inspect(dispatch_id)
     root_id = registry.chain_root(row)
     root = row if root_id == dispatch_id else registry.inspect(root_id)
-    stored = _stored_terminal_outcome(root, dispatch_id)
+    now = registry.utcnow()
+    stored = _stored_terminal_outcome(root, dispatch_id, now)
     if stored is not None:
         return stored
-    now = registry.utcnow()
     if not registry.takeover_allowed(root, now):
         return _expired_fallback_action(root, dispatch_id, now, closing=True)
     chain = Chain.of(root, judge=judge, host=host)
