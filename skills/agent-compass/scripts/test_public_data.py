@@ -1619,7 +1619,7 @@ class ReaderIdTests(unittest.TestCase):
         }
         reader_py = {
             p.name for p in sorted(scripts_dir.glob('*.py'))
-            if not p.name.startswith(('test_', 'conftest')) and p.name != 'router_test_support.py'
+            if not p.name.startswith('test_') and p.name not in {'conftest.py', 'router_test_support.py'}
         }
         self.assertIn('router_test_support.py', {p.name for p in scripts_dir.glob('*.py')})
         self.assertNotIn('router_test_support.py', staged_top_py)
@@ -1632,6 +1632,8 @@ class ReaderIdTests(unittest.TestCase):
             (pkg / 'runtime_a.py').write_text('X = 1\n', encoding='utf-8')
             (pkg / 'test_a.py').write_text('T = 1\n', encoding='utf-8')
             (pkg / 'conftest.py').write_text('C = 1\n', encoding='utf-8')
+            conftest_extra = pkg / 'conftest_helper.py'
+            conftest_extra.write_text('CE = 1\n', encoding='utf-8')
             helper = pkg / 'router_test_support.py'
             helper.write_text('H = 1\n', encoding='utf-8')
 
@@ -1643,8 +1645,11 @@ class ReaderIdTests(unittest.TestCase):
             base = compute()
             helper.write_text('H = 2\n', encoding='utf-8')
             self.assertEqual(compute(), base, 'reader_id() must ignore router_test_support.py edits')
+            conftest_extra.write_text('CE = 2\n', encoding='utf-8')
+            self.assertNotEqual(compute(), base, 'reader_id() must match exact conftest.py, not prefix conftest')
+            base_after_ce = compute()
             (pkg / 'runtime_a.py').write_text('X = 2\n', encoding='utf-8')
-            self.assertNotEqual(compute(), base, 'reader_id() must change when a runtime script changes')
+            self.assertNotEqual(compute(), base_after_ce, 'reader_id() must change when a runtime script changes')
 
 
 if __name__ == '__main__':

@@ -2344,3 +2344,80 @@ def test_dot_blocked_needs_input_wording_matches_remote_write_mode():
         res_ro, code_ro = run_case(False)
         assert (code_ro, res_ro['error']) == (1, 'dot_blocked_needs_input')
         assert res_ro['next'].startswith('Read-only remote Dot worker returned BLOCKED / needs_input;'), res_ro['next']
+
+
+def test_build_task_and_classify_pinned_propagate_access_write_read_only_review():
+    """Rule (`roll.build_task`, `route_judge.classify_pinned`, `route_judge.record_resume`):
+    explicit `--access write` propagates `needs['read_only_review'] = False` without mutating the raw
+    classifier profile, and preserves `task_hash == digest(task)` across build_task -> record_resume."""
+    import copy
+    import roll
+    import account_fleet
+    import decision_ledger
+    import host_policy
+    from router_test_support import profile
+
+    def make_args(access, dry_run=False, score=False):
+        return argparse.Namespace(
+            task='Revise per review report', brief=None, task_id='t-ro-override', hours=0.25,
+            workspace=None, file=[], apply_to=None, base_ref=None, local_only=None,
+            fast=False, can_wait_hours=None, access=access, dry_run=dry_run, score=score,
+            no_score=False, score_timeout=5, keep_whole=None, usage_cache=None, accounts=None, basis=None,
+        )
+
+    task_write = roll.build_task(make_args('write'), 'Revise per review report', 'parent-a')
+    assert task_write['needs']['read_only_review'] is False
+    for other_access in (None, 'read-only'):
+        t_other = roll.build_task(make_args(other_access), 'Revise per review report', 'parent-a')
+        assert 'read_only_review' not in (t_other.get('needs') or {})
+
+    raw_prof = profile(work_kind='code_audit', primary_level=2, read_only_review=True, access='read-only')
+    raw_prof_copy = copy.deepcopy(raw_prof)
+
+    # Path 1: caller-supplied profile
+    t_with_prof = {**copy.deepcopy(task_write), 'profile': raw_prof}
+    t_with_prof.pop('needs', None)
+    pinned_caller = route_judge.classify_pinned(t_with_prof, make_args('write'))
+    assert pinned_caller['task']['needs']['read_only_review'] is False
+    assert pinned_caller['task']['profile'] == raw_prof_copy
+    assert raw_prof == raw_prof_copy
+
+    # Path 2: dry-run without score
+    t_plain = {'objective': 'Revise per review report', 'expected_hours': 0.25}
+    pinned_dry = route_judge.classify_pinned(t_plain, make_args('write', dry_run=True, score=False))
+    assert pinned_dry['task']['needs']['read_only_review'] is False
+
+    # Path 3: classified profile via classify_task
+    base_accounts = account_fleet.load_accounts(account_fleet.reference_fleet_path())
+    caps = account_fleet.load_capabilities(accounts=base_accounts)
+    with patch.object(account_fleet, 'load_accounts', return_value=base_accounts), \
+            patch.object(account_fleet, 'load_capabilities', return_value=caps), \
+            patch.object(route_judge, 'classify_task', side_effect=lambda t, n, *a, **kw: (
+                dict(raw_prof), {**t, 'needs': n, 'profile': dict(raw_prof)}, n,
+                {'source': 'system_one', 'model': 'stub'}, None, [],
+            )):
+        pinned_live = route_judge.classify_pinned(t_plain, make_args('write'))
+    assert pinned_live['task']['needs']['read_only_review'] is False
+    assert pinned_live['task']['profile']['work_kind'] == 'code_audit'
+    assert pinned_live['task']['profile']['read_only_review'] is True
+
+    # Task hash consistency across build_task -> record_resume
+    bundle = {'bundle_id': 'b-1', 'provider': 'claude-lab', 'account': 'claude-lab',
+              'model': 'claude-sonnet-5-5', 'effort': 'high'}
+    captured = {}
+
+    def fake_finalize(result, started, reviewed_task, *a, **kw):
+        captured['task_hash'] = registry.digest(reviewed_task)
+        captured['alloc_task'] = result['_allocation_task']
+        return result
+
+    with patch.object(account_fleet, 'load_accounts', return_value=base_accounts), \
+            patch.object(route_judge.usage_reading, 'fleet_snapshot', return_value={'read_ok': True, 'accounts': {}}), \
+            patch.object(route_judge, 'cadence_reading', return_value=([], None)), \
+            patch.object(host_policy, 'load_policy', return_value={}), \
+            patch.object(host_policy, 'exclusion_texts', return_value=[]), \
+            patch.object(route_judge, '_compare_with_router'), \
+            patch.object(decision_ledger, 'finalize', side_effect=fake_finalize):
+        route_judge.record_resume(make_args('write'), task_write, pinned_live, bundle, 'agent-impl')
+    assert captured['task_hash'] == registry.digest(task_write)
+    assert captured['alloc_task']['needs']['read_only_review'] is False

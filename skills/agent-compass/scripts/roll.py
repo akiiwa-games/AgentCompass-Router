@@ -159,6 +159,8 @@ def build_task(args, text, parent, said=None):
         task.setdefault('needs', {})['file_transfer'] = True
     if getattr(args, 'fast', False):
         task.setdefault('needs', {})['fast'] = True
+    if getattr(args, 'access', None) == 'write':
+        task.setdefault('needs', {})['read_only_review'] = False
     can_wait = getattr(args, 'can_wait_hours', None)
     if can_wait is not None:
         if not (isinstance(can_wait, (int, float)) and not isinstance(can_wait, bool) and can_wait >= 0

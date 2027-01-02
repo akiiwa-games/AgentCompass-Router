@@ -972,6 +972,10 @@ def classify_pinned(task, args):
     and --hours was given); or {'result': ...} when the roll stops here (split, or no profile to price with)."""
     started = time.monotonic()
     hours = task.get('expected_hours')
+    if getattr(args, 'access', None) == 'write':
+        needs = dict(task.get('needs')) if isinstance(task.get('needs'), dict) else {}
+        needs['read_only_review'] = False
+        task = {**task, 'needs': needs}
     if isinstance(task.get('profile'), dict):
         estimate = None
         if hours is None and task.get('hours_source') == 'classifier_estimate':
@@ -1053,6 +1057,9 @@ def plan_task(task, args, unavailable=None, bound_task=None):
     needs = dict(task.get('needs')) if isinstance(task.get('needs'), dict) else {}
     if getattr(args, 'fast', False):
         needs['fast'] = True
+        task = {**task, 'needs': needs}
+    if getattr(args, 'access', None) == 'write':
+        needs['read_only_review'] = False
         task = {**task, 'needs': needs}
     import account_fleet
     import allocator
