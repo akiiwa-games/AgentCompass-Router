@@ -402,8 +402,8 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
         _set_outcome("apply_failed")
         return EXIT_FAILED
     expected_tree = tree.lower() if isinstance(tree, str) else None
-    mismatched_trees = [t for t in _standalone_tree_ids(message) if expected_tree and t != expected_tree]
-    blocked_reply = is_blocked_needs_input_reply(message, tree if isinstance(tree, str) else None)
+    blocked_header = is_blocked_needs_input_reply(message)
+    blocked_reply = blocked_header and is_blocked_needs_input_reply(message, tree if isinstance(tree, str) else None)
 
     def _blocked_outcome(before: str = "") -> int:
         if writes:
@@ -416,7 +416,8 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
         _set_outcome("blocked_needs_input")
         return EXIT_FAILED
 
-    if tree and mismatched_trees:
+    if tree and blocked_header and not blocked_reply:
+        mismatched_trees = [t for t in _standalone_tree_ids(message) if t != expected_tree]
         print(f"ERROR: the reply reports mismatched git tree line(s) ({', '.join(s[:12] for s in mismatched_trees)}) "
               f"where the pushed tree {tree} is expected, so it is not shown to be work on the files of commit "
               f"{manifest.get('commit')} that left this machine and it is not taken"

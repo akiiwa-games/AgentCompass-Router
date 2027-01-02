@@ -212,6 +212,7 @@ class WaitTests(unittest.TestCase):
                 ("write_import_wrong_tree", True, "import", tree, f"BLOCKED / needs_input\nTRANSFER TREE {'a' * 40}\n"),
                 ("write_import_upper_wrong_tree", True, "import", tree, f"BLOCKED / needs_input\nTRANSFER TREE {'A' * 40}\n"),
                 ("archive_write_wrong_tree_line2", True, "archive", tree, f"BLOCKED / needs_input\ntree {'a' * 40}\n"),
+                ("archive_write_expected_and_wrong_tree", True, "archive", tree, f"BLOCKED / needs_input\ntree {tree}\ntree {'a' * 40}\n"),
                 ("archive_ro_upper_wrong_tree_line2", False, "archive", tree, f"BLOCKED / needs_input\ntree {'A' * 40}\n"),
                 ("import_wrong_archive_tree_line2", False, "import", tree, f"BLOCKED / needs_input\ntree {'a' * 40}\n"),
                 ("invalid_manifest_tree", False, "archive", "not-a-tree", blocked_reply),
@@ -377,6 +378,8 @@ class WaitTests(unittest.TestCase):
         tree = "c" * 40
         cases = [
             ("archive", f"# BLOCKED / needs_input classification review\n\nNo defects found.\ntree {tree}\n", "completed"),
+            ("archive", f"Done.\ntree {tree}\n\ngit cat-file -p HEAD:\ntree {'a' * 40}\n", "completed"),
+            ("import", f"TRANSFER TREE {tree}\n\ngit cat-file -p HEAD:\ntree {'a' * 40}\n", "completed"),
             ("import", f"## BLOCKED / needs_input 分类审查报告\n\nTRANSFER TREE {tree}\nFindings: none.\n", "completed"),
             ("archive", f"tree {tree}\n\nBLOCKED / needs_input\nNeed the design doc.\n", "blocked_needs_input"),
             ("import", f"TRANSFER TREE {tree}\n\nBLOCKED / needs_input: need the design doc.\n", "blocked_needs_input"),
