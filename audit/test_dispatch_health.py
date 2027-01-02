@@ -275,6 +275,25 @@ class DispatchHealthTests(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 2)
             self.assertFalse((state / "nested").exists())
 
+    def test_analyze_ledger_reads_rotated_segments_chronologically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            recent = (NOW - dt.timedelta(hours=1)).isoformat()
+            (state / "router-ledger.1.jsonl").write_text(
+                json.dumps({"at": recent, "stage": "plan", "source": "deterministic_allocator", "choice": "a"}) + "\n{bad\n",
+                encoding="utf-8",
+            )
+            (state / "router-ledger.jsonl").write_text(
+                json.dumps({"at": recent, "stage": "record", "source": "constraint_record", "choice": "b"}) + "\n",
+                encoding="utf-8",
+            )
+            got = health.analyze_ledger(state / "router-ledger.jsonl", NOW - dt.timedelta(days=1))
+            self.assertTrue(got["present"])
+            self.assertEqual((got["total_in_window"], got["skipped_lines"]), (2, 1))
+            self.assertEqual((got["planned_count"], got["override_count"]), (1, 1))
+            self.assertEqual(health.analyze_ledger(state / "missing.jsonl", NOW - dt.timedelta(days=1)),
+                             {"present": False, "total_in_window": 0})
+
 
 if __name__ == "__main__":
     unittest.main()

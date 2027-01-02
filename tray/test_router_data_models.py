@@ -493,3 +493,60 @@ def test_menu_additions_read_only_does_not_publish_inventory(tmp_path, monkeypat
     inventory_path.write_bytes(sentinel)
     router_data.menu_additions()
     assert inventory_path.read_bytes() == sentinel
+
+
+def test_ledger_cache_and_economy_key_invalidate_on_rotated_segment_change(tmp_path, monkeypatch):
+    import decision_ledger
+    import os
+    state = tmp_path / 'state'
+    state.mkdir()
+    ledger = state / 'router-ledger.jsonl'
+    rotated = decision_ledger.rotated_ledger_path(ledger)
+    row = lambda cid, at: json.dumps({
+        'at': at, 'stage': 'record', 'source': 'constraint_record', 'constraint': 'user_override',
+        'choice': cid, 'bundle': {'provider': 'codex', 'account': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'high'},
+    }) + '\n'
+    rotated.write_text(row('old-1', '2026-12-01T00:00:00+00:00'), encoding='utf-8')
+    ledger.write_text(row('cur-1', '2026-12-01T00:01:00+00:00'), encoding='utf-8')
+    monkeypatch.setattr(router_data, 'STATE_DIR', state)
+    monkeypatch.setattr(decision_ledger, 'ledger_path', lambda: ledger)
+    router_data._LEDGER_CACHE.clear()
+
+    first, _ = router_data.recent_ledger_with_skipped(limit=10, path=ledger)
+    assert [r['choice'] for r in first] == ['cur-1', 'old-1']
+    stamp_before = router_data._ledger_stamp(ledger)
+
+    # Modify rotated sibling while keeping active ledger untouched -> cache must invalidate.
+    rotated.write_text(row('old-1', '2026-12-01T00:00:00+00:00') + row('old-2', '2026-12-01T00:00:30+00:00'), encoding='utf-8')
+    os.utime(rotated, (rotated.stat().st_atime + 2, rotated.stat().st_mtime + 2))
+    assert router_data._ledger_stamp(ledger) != stamp_before
+    second, _ = router_data.recent_ledger_with_skipped(limit=10, path=ledger)
+    assert [r['choice'] for r in second] == ['cur-1', 'old-2', 'old-1']
+
+    # Delete rotated sibling -> cache must invalidate again.
+    rotated.unlink()
+    third, _ = router_data.recent_ledger_with_skipped(limit=10, path=ledger)
+    assert [r['choice'] for r in third] == ['cur-1']
+
+    # live_economy_windows also re-reads when rotated sibling appears/changes while active ledger is unchanged.
+    monkeypatch.setattr(router_data, '_accounts_fingerprint', lambda: ('fp',))
+    monkeypatch.setattr(router_data, '_cached_accounts', lambda: {'accounts': {}, 'scoring': {}})
+    monkeypatch.setattr(router_data, '_readonly_reservation_records', lambda now: [])
+    router_data._ECONOMY_CACHE = None
+    with mock.patch.object(decision_ledger, 'read_ledger', return_value=[]) as read_spy, \
+            mock.patch.object(router_data, 'modules', return_value=(allocator, mock.Mock())), \
+            mock.patch.object(allocator, 'plan', side_effect=RuntimeError('stop-after-read')):
+        router_data.live_economy_windows()
+        assert read_spy.call_count == 1
+        # Same rotated state -> cache hit only works when _ECONOMY_CACHE is populated; simulate cached entry.
+        router_data._ECONOMY_CACHE = (
+            (('fp',), router_data._ledger_stamp(ledger), router_data._dispatch_db_stamp(state / 'dispatch.sqlite3'),
+             router_data._file_stamp(state / 'paseo-notifications')),
+            router_data.time.monotonic(),
+            [{'cached': True}],
+        )
+        assert router_data.live_economy_windows() == [{'cached': True}]
+        assert read_spy.call_count == 1
+        rotated.write_text(row('old-3', '2026-12-01T00:00:45+00:00'), encoding='utf-8')
+        router_data.live_economy_windows()
+        assert read_spy.call_count == 2

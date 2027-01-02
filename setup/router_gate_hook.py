@@ -24,6 +24,7 @@ import subprocess
 import sys
 import sqlite3
 import tempfile
+import time
 import warnings
 from pathlib import Path
 
@@ -1646,15 +1647,28 @@ def is_dot_route(row: dict | None) -> bool:
 
 
 def _read_tail_text(path: Path, max_bytes: int) -> str:
-    size = path.stat().st_size
-    if max_bytes <= 0 or size <= 0:
+    if max_bytes <= 0:
         return ""
-    with path.open("rb") as fh:
-        if size > max_bytes:
-            fh.seek(size - max_bytes)
-            text = fh.read(max_bytes).decode("utf-8", errors="replace")
-            return text.partition("\n")[2]
-        return fh.read().decode("utf-8", errors="replace")
+    last_exc: OSError | None = None
+    for attempt in range(3):
+        try:
+            size = path.stat().st_size
+            if size <= 0:
+                return ""
+            with path.open("rb") as fh:
+                if size > max_bytes:
+                    offset = size - max_bytes
+                    fh.seek(offset - 1)
+                    prev = fh.read(1)
+                    text = fh.read(max_bytes).decode("utf-8", errors="replace")
+                    return text if prev == b"\n" else text.partition("\n")[2]
+                return fh.read().decode("utf-8", errors="replace")
+        except OSError as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(0.02)
+    assert last_exc is not None
+    raise last_exc
 
 
 def recent_routes(

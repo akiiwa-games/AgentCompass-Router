@@ -808,6 +808,57 @@ process.stdout.write(JSON.stringify(out));
                 ledger.write_text(filler + "\n", encoding="utf-8")
                 self.assertEqual(gate.recent_routes(ledger, now=T0), [])
 
+    def test_recent_routes_exact_tail_boundary_and_transient_oserror_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = self.route(
+                "codex", "gpt-6.1-sol", "high", choice="sol_exact", bundle_id="sol_high",
+                stage="record", constraint="user_override", session_ids=["sess-exact"], parent_id="sess-exact",
+                at=(T0 - dt.timedelta(seconds=30)).isoformat(),
+            )
+            pad = json.dumps({"at": (T0 - dt.timedelta(hours=1)).isoformat(), "stage": "note", "pad": "x" * 100}) + "\n"
+            rec_line = json.dumps(rec) + "\n"
+            ledger = Path(tmp) / "router-ledger.jsonl"
+            ledger.write_bytes((pad + rec_line).encode("utf-8"))
+
+            # Exact boundary preceded by '\n' keeps the complete record and authorizes the launch.
+            exact_bytes = len(rec_line.encode("utf-8"))
+            with mock.patch.object(gate, "LEDGER_TAIL_BYTES", exact_bytes):
+                self.assertEqual([r.get("choice") for r in gate.recent_routes(ledger, now=T0)], ["sol_exact"])
+                verdict = gate.evaluate_payload(
+                    {"session_id": "sess-exact", "tool_name": "spawn_agent",
+                     "tool_input": {"message": "work", "model": "gpt-6.1-sol", "effort": "high"}},
+                    ledger_path=ledger, now=T0,
+                )
+                self.assertNotEqual(verdict.get("decision"), "block", verdict)
+            # One byte shorter starts mid-line and drops the partial record (denies).
+            with mock.patch.object(gate, "LEDGER_TAIL_BYTES", exact_bytes - 1):
+                self.assertEqual(gate.recent_routes(ledger, now=T0), [])
+
+            # Corrupt line at exact boundary still yields no authorization.
+            corrupt = "{not-json\n"
+            ledger.write_bytes((pad + corrupt).encode("utf-8"))
+            with mock.patch.object(gate, "LEDGER_TAIL_BYTES", len(corrupt.encode("utf-8"))):
+                self.assertEqual(gate.recent_routes(ledger, now=T0), [])
+
+            # Transient OSError during rotation retries and succeeds; persistent OSError fails closed.
+            ledger.write_bytes(rec_line.encode("utf-8"))
+            real_open = Path.open
+            attempts = {"n": 0}
+
+            def flaky_open(self_path, *args, **kwargs):
+                if self_path == ledger and attempts["n"] == 0:
+                    attempts["n"] += 1
+                    raise PermissionError(13, "sharing violation")
+                return real_open(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", flaky_open), mock.patch.object(gate.time, "sleep"):
+                self.assertEqual([r.get("choice") for r in gate.recent_routes(ledger, now=T0)], ["sol_exact"])
+            self.assertEqual(attempts["n"], 1)
+
+            with mock.patch.object(Path, "open", side_effect=PermissionError(13, "locked")), \
+                    mock.patch.object(gate.time, "sleep"):
+                self.assertEqual(gate.recent_routes(ledger, now=T0), [])
+
     def test_native_launch_requires_native_handover_or_standalone_record_never_plan(self):
         """Contract: a `plan` row never authorizes a native launch; only an unconsumed `roll` native hand-over or a
         recent standalone `record` row of this session does."""

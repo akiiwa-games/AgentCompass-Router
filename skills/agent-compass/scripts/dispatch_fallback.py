@@ -936,6 +936,66 @@ def final_text(kind, attempts, task, step=None, internal=False, forced_by=None, 
     return listed
 
 
+def _stored_terminal_outcome(root, dispatch_id):
+    entry = ((root.get('fallback') or {}).get('handled') or {}).get(dispatch_id)
+    if isinstance(entry, dict) and entry.get('action') not in (None, 'pending', 'scheduled'):
+        return dict(entry)
+    return None
+
+
+def _expired_fallback_action(root, dispatch_id, now, *, closing=False):
+    """Handle an expired root (`not registry.takeover_allowed(root, now)`) without calling `Chain.of(root)`."""
+    root_id = root['dispatch_id']
+    res = {}
+
+    def probe(fallback, attempt=None):
+        handled = fallback.get('handled') or {}
+        entry = handled.get(dispatch_id)
+        action = entry.get('action') if isinstance(entry, dict) else None
+        if isinstance(entry, dict) and action not in (None, 'pending', 'scheduled'):
+            res['outcome'] = dict(entry)
+            return
+        if action == 'scheduled' and fallback.get('retry_of') == dispatch_id and not registry.later(fallback.get('until'), now):
+            registry.retire_scheduled(fallback, now, 'retry_expired', RETRY_EXPIRED_NEXT, root_id)
+            res['outcome'] = dict(fallback['handled'][dispatch_id])
+            return
+        if action == 'pending' and registry.claim_held(
+            {**entry, 'until': entry.get('until') or lease_end(entry.get('at'))}, now
+        ):
+            res['outcome'] = {'action': 'pending', 'root_dispatch_id': root_id,
+                              'detail': 'another observer is relaunching this attempt'}
+            return
+        if closing:
+            why = registry.unclosable(attempt)
+            if why:
+                res['unchanged'] = (why, attempt.get('state'))
+                return
+        if fallback.get('state') == 'final' and isinstance(fallback.get('outcome'), dict):
+            outcome = fallback['outcome']
+            res['outcome'] = {
+                'action': 'final',
+                'result': outcome.get('result') or 'not_relaunched',
+                'covered': True,
+                'root_dispatch_id': root_id,
+                'attempts': fallback.get('attempts') or [],
+                'lines': fallback.get('lines') or [],
+                'text': outcome.get('next_action') or '',
+            }
+            return
+
+    updated = registry.update_fallback(root_id, probe, now=now, attempt=dispatch_id if closing else None)
+    if 'outcome' in res:
+        return res['outcome']
+    if 'unchanged' in res:
+        why, state = res['unchanged']
+        return {'action': 'unchanged', 'dispatch_id': dispatch_id, 'state': state,
+                'meaning': UNCLOSED_MEANING.format(why=why)}
+    if closing:
+        return _close_expired_fallback(updated, now, failed_id=dispatch_id, label='step_stopped',
+                                       detail=STEP_STOPPED_DETAIL, error_kind='internal')
+    return _close_expired_fallback(updated, now, failed_id=dispatch_id)
+
+
 def handle(dispatch_id, *, judge=None, host=None):
     """The bridge's watcher calls this (`agentcompass dispatch --dispatch-action fallback --dispatch-id ID`) when an
     attempt ends in a failure, and roll when a create fails at once. Returns {'action': 'relaunched' | 'scheduled' |
@@ -953,9 +1013,19 @@ def handle(dispatch_id, *, judge=None, host=None):
         return {'action': 'unsettled', 'state': row['state'], 'meaning': UNSETTLED_MEANING.format(state=row['state'])}
     root_id = registry.chain_root(row)
     root = row if root_id == dispatch_id else registry.inspect(root_id)
-    if registry.fallback_guard(root, registry.utcnow()):
+    stored = _stored_terminal_outcome(root, dispatch_id)
+    if stored is not None:
+        return stored
+    now = registry.utcnow()
+    if registry.fallback_guard(root, now):
         dispatch_flow.reconcile(root_id, host=host, carry_fallback=False)
         root = registry.inspect(root_id)
+        stored = _stored_terminal_outcome(root, dispatch_id)
+        if stored is not None:
+            return stored
+        now = registry.utcnow()
+    if not registry.takeover_allowed(root, now):
+        return _expired_fallback_action(root, dispatch_id, now)
     chain = Chain.of(root, judge=judge, host=host)
     try:
         resume = chain.claim(dispatch_id)
@@ -1077,7 +1147,14 @@ def abandon(dispatch_id, *, judge=None, host=None):
         dispatch_flow.settle(dispatch_id)
         row = registry.inspect(dispatch_id)
     root_id = registry.chain_root(row)
-    chain = Chain.of(row if root_id == dispatch_id else registry.inspect(root_id), judge=judge, host=host)
+    root = row if root_id == dispatch_id else registry.inspect(root_id)
+    stored = _stored_terminal_outcome(root, dispatch_id)
+    if stored is not None:
+        return stored
+    now = registry.utcnow()
+    if not registry.takeover_allowed(root, now):
+        return _expired_fallback_action(root, dispatch_id, now, closing=True)
+    chain = Chain.of(root, judge=judge, host=host)
     try:
         chain.claim(dispatch_id, closing=True)
     except AlreadyHandled as done:

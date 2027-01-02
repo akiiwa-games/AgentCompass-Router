@@ -221,24 +221,34 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
 
 
 def analyze_ledger(ledger_path: Path, since: dt.datetime) -> dict:
-    if not ledger_path.is_file():
+    segments = router_audit.load_decision_ledger().ledger_segments(ledger_path)
+    if not segments:
         return {"present": False, "total_in_window": 0}
     rows: list[dict] = []
     skipped = 0
-    for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if not line.strip():
-            continue
+    readable = 0
+    for seg in segments:
         try:
-            obj = json.loads(line)
-        except ValueError:
-            skipped += 1
+            with seg.open(encoding="utf-8", errors="replace") as stream:
+                readable += 1
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        skipped += 1
+                        continue
+                    if not isinstance(obj, dict):
+                        skipped += 1
+                        continue
+                    ts = parse_ts(obj.get("at"))
+                    if ts and ts >= since:
+                        rows.append(obj)
+        except OSError:
             continue
-        if not isinstance(obj, dict):
-            skipped += 1
-            continue
-        ts = parse_ts(obj.get("at"))
-        if ts and ts >= since:
-            rows.append(obj)
+    if not readable:
+        return {"present": False, "total_in_window": 0}
 
     stages = collections.Counter(r.get("stage") or "unknown" for r in rows)
     constraints = collections.Counter(r.get("constraint") for r in rows if r.get("constraint"))

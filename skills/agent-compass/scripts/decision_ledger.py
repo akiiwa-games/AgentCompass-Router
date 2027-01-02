@@ -35,6 +35,13 @@ def rotated_ledger_path(path=None):
     return p.with_name(f'{p.stem}.1{p.suffix}')
 
 
+def ledger_segments(path=None):
+    """Existing ledger files in chronological order: rotated `<stem>.1<suffix>` first, then active `path`."""
+    active = Path(path or ledger_path())
+    rotated = rotated_ledger_path(active)
+    return [p for p in (rotated, active) if p.is_file()]
+
+
 LEDGER_WRITES = True    # `plan --dry-run` turns this off so a trial run leaves no decision on record
 
 
@@ -141,16 +148,22 @@ def _read_tail_lines(file_path, limit, byte_budget):
         if size > byte_budget or (bounded and size > 256 * 1024):
             max_window = min(size, byte_budget)
             window = max_window if not bounded else min(max_window, max(256 * 1024, limit * 8192))
+            prev = b'\n'
             with file_path.open('rb') as stream:
                 while True:
                     offset = size - window
-                    stream.seek(offset)
+                    if offset > 0:
+                        stream.seek(offset - 1)
+                        prev = stream.read(1)
+                    else:
+                        stream.seek(0)
+                        prev = b'\n'
                     chunk = stream.read(window)
-                    if offset == 0 or window >= max_window or (bounded and chunk.count(b'\n') >= limit + 1):
+                    if offset == 0 or window >= max_window or (bounded and chunk.count(b'\n') >= limit + (0 if prev == b'\n' else 1)):
                         break
                     window = min(max_window, window * 2)
             text = chunk.decode('utf-8-sig' if offset == 0 else 'utf-8', errors='replace')
-            if offset > 0:
+            if offset > 0 and prev != b'\n':
                 text = text.partition('\n')[2]       # the first line is cut mid-record
         else:
             text = file_path.read_text(encoding='utf-8-sig')

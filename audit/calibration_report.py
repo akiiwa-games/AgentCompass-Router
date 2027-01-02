@@ -140,26 +140,40 @@ def read_dispatches(db: Path):
     return rows, decisions, skipped
 
 
+def _ledger_segments(path: Path) -> list[Path]:
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    import decision_ledger
+    return decision_ledger.ledger_segments(path)
+
+
 def read_ledger(path: Path):
     """(decision lines by id, all lines, skipped count). A line that is not valid UTF-8 JSON is skipped and counted;
     the skipped count is None when the ledger file cannot be read at all."""
-    try:
-        data = path.read_bytes()
-    except OSError:
+    segments = _ledger_segments(path)
+    if not segments:
         return {}, [], None
-    lines, skipped = [], 0
-    for raw in data.splitlines():
-        if not raw.strip():
-            continue
+    lines, skipped, readable = [], 0, 0
+    for seg in segments:
         try:
-            row = json.loads(raw.decode("utf-8-sig"))
-        except (ValueError, UnicodeDecodeError):
-            skipped += 1
+            with seg.open("rb") as stream:
+                readable += 1
+                for raw in stream:
+                    if not raw.strip():
+                        continue
+                    try:
+                        row = json.loads(raw.decode("utf-8-sig"))
+                    except (ValueError, UnicodeDecodeError):
+                        skipped += 1
+                        continue
+                    if isinstance(row, dict):
+                        lines.append(row)
+                    else:
+                        skipped += 1
+        except OSError:
             continue
-        if isinstance(row, dict):
-            lines.append(row)
-        else:
-            skipped += 1
+    if not readable:
+        return {}, [], None
     by_decision = {row["decision_id"]: row for row in lines
                    if row.get("decision_id") and row.get("stage") in DECISION_STAGES}
     return by_decision, lines, skipped
@@ -237,7 +251,7 @@ def rotated_away(rows, decisions, ledger):
         base_id = _base_decision_id(raw_id)
         if ((ledger.get(raw_id) or ledger.get(base_id) or {})).get("action") != "rotate":
             continue
-        worker = ((decisions.get(raw_id) or decisions.get(base_id) or {})).get("worker")
+        worker = ((decisions.get(raw_id) or decisions.get(base_id) or {})).get("worker") or row.get("chain_worker_agent_id")
         created = parse_ts(row.get("created_at"))
         earlier = [r for r in rows if worker and r.get("agent_id") == worker and r is not row and created is not None
                    and (t := parse_ts(r.get("created_at"))) is not None and t < created]

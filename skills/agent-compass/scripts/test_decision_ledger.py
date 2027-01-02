@@ -159,6 +159,41 @@ class DecisionLedgerTests(unittest.TestCase):
             self.assertTrue(decision_ledger.append_ledger({'v': 1, 'stage': 'plan', 'choice': 'kept-on-winerror'}))
         self.assertEqual(decision_ledger.read_ledger(limit=1)[-1]['choice'], 'kept-on-winerror')
 
+    def test_ledger_tail_boundary_keeps_complete_line_and_historical_readers_stream_segments(self):
+        import plan_state_residue
+        import route_simulation
+
+        # Exact byte boundary preceded by '\n' keeps the full first line; offset mid-line drops only the fragment.
+        first = json.dumps({'v': 1, 'stage': 'plan', 'choice': 'first'}) + '\n'
+        second = json.dumps({'v': 1, 'stage': 'plan', 'choice': 'second'}) + '\n'
+        self.ledger.write_bytes((first + second).encode('utf-8'))
+        with patch.object(decision_ledger, 'LEDGER_TAIL_BYTES', len(second.encode('utf-8'))):
+            self.assertEqual([r['choice'] for r in decision_ledger.read_ledger(limit=10)], ['second'])
+        with patch.object(decision_ledger, 'LEDGER_TAIL_BYTES', len(second.encode('utf-8')) - 1):
+            self.assertEqual(decision_ledger.read_ledger(limit=10), [])
+
+        # Real append_ledger rotation feeds both route_simulation and plan_state_residue across segments.
+        self.ledger.unlink(missing_ok=True)
+        pooled = {'codex': {'windows': [{'id': 'usage', 'accounts': 2, 'used_pct': 10}]}}
+        with patch.object(decision_ledger, 'LEDGER_MAX_BYTES', 350):
+            for idx in range(4):
+                self.assertTrue(decision_ledger.append_ledger({
+                    'v': 1, 'at': f'2026-12-01T00:0{idx}:00+00:00', 'stage': 'plan',
+                    'choice': f'p{idx}', 'decision_snapshot': {'task': {'objective': f'o{idx}'}},
+                    'usage': pooled,
+                }))
+        segs = decision_ledger.ledger_segments(self.ledger)
+        self.assertEqual(len(segs), 2)
+        self.assertEqual([r['choice'] for r in route_simulation.ledger_records(self.ledger)], ['p0', 'p1', 'p2', 'p3'])
+        self.assertEqual([r['choice'] for r in route_simulation.ledger_records(self.ledger, last=2)], ['p2', 'p3'])
+        with self.assertRaises(FileNotFoundError):
+            route_simulation.ledger_records(self.ledger.with_name('missing.jsonl'))
+
+        findings = plan_state_residue.ledger_findings(self.ledger, {'codex'})
+        self.assertEqual(len(findings), 1)
+        self.assertIn('4 rows', findings[0]['detail'])
+        self.assertEqual(plan_state_residue.ledger_findings(self.ledger.with_name('missing.jsonl'), {'codex'}), [])
+
 
 if __name__ == '__main__':
     unittest.main()
