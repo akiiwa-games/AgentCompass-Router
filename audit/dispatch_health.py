@@ -170,7 +170,7 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
             elif _relaunch_completed(r, states):
                 recovered += 1
             elif reason.endswith("_blocked_needs_input"):
-                # A read-only remote worker that declared BLOCKED / needs_input (`dot_blocked_needs_input`,
+                # A remote worker that declared BLOCKED / needs_input (`dot_blocked_needs_input`,
                 # `gemini_task_blocked_needs_input`) asked for input as told: an expected outcome, not a failure.
                 blocked_needs_input += 1
             else:
@@ -184,13 +184,17 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
                 stuck_open += 1
 
     expired_breakdown = collections.Counter()
-    cli_fallback_expired = 0
+    cli_fallback_expired = native_handover_expired = abnormal_expired = 0
     for _, r in rows:
         if r.get("state") == "expired":
             mode = r.get("dispatch_mode") or "paseo"
             base_id = calibration_report._base_decision_id(r.get("decision_id"))
-            if mode == "cli" and base_id in parent_not_found_decs:
+            if r.get("native_handover") is True:
+                native_handover_expired += 1
+            elif mode == "cli" and base_id in parent_not_found_decs:
                 cli_fallback_expired += 1
+            else:
+                abnormal_expired += 1
             expired_breakdown[mode] += 1
 
     return {
@@ -203,6 +207,8 @@ def analyze_dispatches(db_path: Path, since: dt.datetime, now: dt.datetime) -> d
         "by_mode": dict(by_mode),
         "parent_agent_not_found_failed": fallback_failures,
         "cli_fallback_expired": cli_fallback_expired,
+        "native_handover_expired": native_handover_expired,
+        "abnormal_expired": abnormal_expired,
         "real_failed_total": sum(real_failures.values()),
         "real_failed_by_reason": dict(real_failures.most_common(10)),
         "real_failed_by_parent": dict(failing_parents.most_common(5)),
@@ -476,8 +482,8 @@ def build_findings(data: dict) -> list[dict]:
             "未计入真实派发失败。")
 
     if disp.get("blocked_needs_input", 0) > 0:
-        add("info", "reliability", "readonly_blocked_needs_input",
-            f"{disp['blocked_needs_input']} 次只读远端派发返回 BLOCKED / needs_input",
+        add("info", "reliability", "blocked_needs_input",
+            f"{disp['blocked_needs_input']} 次远端派发返回 BLOCKED / needs_input",
             "按约定请求补充输入，未计入真实派发失败。")
 
     if disp.get("stuck_open_count", 0) > 0:
@@ -631,6 +637,7 @@ def render_markdown(data: dict) -> str:
         "|---|---|",
         f"| 派发总数（窗口内） | {disp.get('total_in_window', 0)}（状态：{disp.get('by_state') or {}}） |",
         f"| 真实派发失败 vs 非 Paseo 降级预检失败 | {disp.get('real_failed_total', 0)} vs {disp.get('parent_agent_not_found_failed', 0)}（CLI 租约过期 {disp.get('cli_fallback_expired', 0)}） |",
+        f"| 租约过期（宿主接手 / CLI 降级 / 其他） | {disp.get('native_handover_expired', 0)} / {disp.get('cli_fallback_expired', 0)} / {disp.get('abnormal_expired', 0)} |",
         f"| 滞留未终态（≥{STUCK_OPEN_HOURS:.0f}h） | {disp.get('stuck_open_count', 0)} |",
         f"| roll 耗时 p50 / p90 / max（分类器 p50） | {lat.get('p50') or '—'}ms / {lat.get('p90') or '—'}ms / {lat.get('max') or '—'}ms（{slat.get('p50') or '—'}ms） |",
         f"| dispatch.sqlite3 大小 | {disp.get('db_size_mb', 0):.2f} MB（总行数 {disp.get('total_rows', 0)}） |",

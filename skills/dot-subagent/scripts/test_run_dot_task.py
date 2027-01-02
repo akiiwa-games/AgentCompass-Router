@@ -163,8 +163,8 @@ class WaitTests(unittest.TestCase):
         # Rule (apply_workspace_reply, _accept_reply, _settle_completed_delivery): a read-only (`apply: False`)
         # remote reply whose first non-empty line explicitly declares `BLOCKED / needs_input` is settled as
         # `blocked_needs_input` (never `apply_failed` / `dot_apply_failed`) with the blocked reason in the parent
-        # notice, without writing `--output` and while cleaning up the transfer branch. Write tasks (`apply: True`),
-        # prose-only mentions, mismatched `TRANSFER TREE`, and invalid manifest trees remain strict `apply_failed`.
+        # notice, without writing `--output` and while cleaning up the transfer branch. Prose-only mentions,
+        # mismatched `TRANSFER TREE`, and invalid manifest trees remain strict `apply_failed`.
         import tempfile
         from pathlib import Path
 
@@ -201,11 +201,11 @@ class WaitTests(unittest.TestCase):
             saved_result = json.loads(result_file.read_text(encoding="utf-8"))
             self.assertEqual(saved_result["status"], "blocked_needs_input")
             self.assertEqual(saved_result["delivery_status"], "blocked_needs_input")
-            self.assertFalse(saved_result.get("recoverable", False))
+            self.assertIs(saved_result["recoverable"], False)
+            self.assertIs(saved_result["writes"], False)
 
             # Hard security boundaries: all of these must remain strict `apply_failed` / `dot_apply_failed`.
             strict_cases = [
-                ("write_task_blocked", True, "archive", tree, blocked_reply),
                 ("prose_mention_only", False, "archive", tree, "Review summary:\nThis doc mentions BLOCKED / needs_input.\n"),
                 ("import_wrong_tree", False, "import", tree, f"BLOCKED / needs_input\nTRANSFER TREE {'a' * 40}\n"),
                 ("invalid_manifest_tree", False, "archive", "not-a-tree", blocked_reply),
@@ -230,6 +230,120 @@ class WaitTests(unittest.TestCase):
                     write.assert_not_called()
                     failed.assert_called_once_with(f"task_{label}", "dot_apply_failed")
                     self.assertIn("status=apply_failed", strict_notices[0].splitlines()[0])
+                    self.assertNotIn("continuation_argv", strict_notices[0])
+
+    def test_write_refusal_with_patch_metadata_never_collects_and_preserves_reason(self):
+        from pathlib import Path
+        import tempfile
+
+        tree = "e" * 40
+        reply = (f"BLOCKED / needs_input：#587 已在独立快照完成改动和测试。需要授权。\n"
+                 f"tree {tree}\nRESULT TREE {'a' * 40}\n"
+                 f"FILE change.patch 9190 {'b' * 64} parts=1 gzip=yes\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "work"
+            root.mkdir()
+            target = root / "original.py"
+            target.write_bytes(b"original")
+            manifest = Path(tmp) / "manifest.json"
+            result_file = Path(tmp) / "watch.json"
+            manifest.write_text(json.dumps({
+                "root": str(root), "apply": True, "files": {}, "commit": "f" * 40,
+                "transfer": {"form": "archive", "tree": tree, "repo": "owner/dot-transfer",
+                             "returns": {"branch": "dot-returns", "path": "returns/j"}},
+            }), encoding="utf-8")
+            notices = []
+            holder = mock.Mock(hold_external_workspace=mock.Mock(return_value=None))
+            with mock.patch.object(runner, "_registry", return_value=(holder, Path(tmp) / "db")) as registry, \
+                    mock.patch.object(runner.return_change, "collect", side_effect=runner.return_change.NotFetched("not uploaded")) as collect, \
+                    mock.patch.object(runner.unpack_files, "apply") as apply, \
+                    mock.patch.object(runner, "_record_failed_dispatch") as failed, \
+                    mock.patch.object(runner, "_transfer_collected"), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                rc = runner._settle_completed_delivery(
+                    "task_blocked", reply, apply_manifest=manifest, notify_parent="parent",
+                    notify_result=result_file, send=lambda p: notices.append(p["text"]) or {"sent": True})
+                self.assertEqual(rc, runner.EXIT_FAILED)
+                registry.assert_not_called()
+                collect.assert_not_called()
+                apply.assert_not_called()
+                failed.assert_called_once_with("task_blocked", "dot_blocked_needs_input")
+            self.assertEqual(list(root.iterdir()), [target])
+            self.assertEqual(target.read_bytes(), b"original")
+            self.assertEqual((Path(tmp) / "reply.md").read_text(encoding="utf-8"), reply)
+            saved = json.loads(result_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["delivery_status"], "blocked_needs_input")
+            self.assertIs(saved["writes"], True)
+            self.assertIs(saved["recoverable"], False)
+            self.assertIn("BLOCKED / needs_input：#587", notices[0])
+            self.assertIn("--local-only", notices[0])
+            self.assertNotIn("continuation_argv", notices[0])
+
+    def test_write_collection_recoverable_only_for_transient_failures(self):
+        from pathlib import Path
+        import sqlite3
+        import tempfile
+
+        tree = "c" * 40
+        reply = f"Completed.\nThe report mentions BLOCKED / needs_input.\ntree {tree}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            result_file = Path(tmp) / "watch.json"
+            manifest.write_text(json.dumps({
+                "root": tmp, "apply": True, "files": {},
+                "transfer": {"tree": tree, "returns": {"branch": "dot-returns"}},
+            }), encoding="utf-8")
+            class Busy(Exception):
+                holders = [{"state": "running", "dispatch_id": "writer"}]
+
+            for exc, hold_error, expected in (
+                    (None, None, False),
+                    (runner.return_change.NotFetched("not yet fetched"), None, True),
+                    (runner.return_change.Refused("invalid change"), None, False),
+                    (None, Busy(), True),
+                    (None, sqlite3.OperationalError("database is locked"), True),
+                    (None, sqlite3.OperationalError("attempt to write a readonly database"), False),
+                    (None, PermissionError("registry access denied"), False),
+                    (None, ValueError("invalid registry"), False)):
+                with self.subTest(exc=exc, hold_error=hold_error):
+                    holder = mock.Mock()
+                    holder.hold_external_workspace.side_effect = hold_error
+                    holder.hold_external_workspace.return_value = None
+                    notices = []
+                    with mock.patch.object(runner, "_registry", return_value=(holder, Path(tmp) / "db")), \
+                            mock.patch.object(runner.return_change, "collect", side_effect=exc,
+                                              return_value=[("one.py", "same")]) as collect, \
+                            mock.patch.object(runner, "_record_failed_dispatch"), \
+                            mock.patch.object(runner, "_record_completed_dispatch"), \
+                            mock.patch.object(runner, "_transfer_collected"), \
+                            contextlib.redirect_stderr(io.StringIO()):
+                        rc = runner._settle_completed_delivery(
+                            "task_x", reply, apply_manifest=manifest, notify_parent="parent",
+                            notify_result=result_file, send=lambda p: notices.append(p["text"]) or {"sent": True})
+                    self.assertEqual(collect.call_count, 0 if hold_error else 1)
+                    self.assertEqual(rc, runner.EXIT_FAILED if exc or hold_error else runner.EXIT_OK)
+                    saved = json.loads(result_file.read_text(encoding="utf-8"))
+                    self.assertIs(saved["recoverable"], expected)
+                    self.assertEqual("continuation_argv" in notices[0], expected)
+                    self.assertIs(saved["writes"], True)
+
+    def test_output_write_failed_after_successful_collection_is_not_recoverable(self):
+        from pathlib import Path
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result_file = Path(tmp) / "watch.json"
+            manifest = Path(tmp) / "manifest.json"
+            manifest.write_text(json.dumps({"root": tmp, "apply": False, "files": {}}), encoding="utf-8")
+            with mock.patch.object(runner, "_atomic_write_output", side_effect=ValueError("invalid output")), \
+                    mock.patch.object(runner, "_record_failed_dispatch") as failed, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                rc = runner._settle_completed_delivery(
+                    "task_x", "done", apply_manifest=manifest, output=Path(tmp) / "result.md", notify_parent="parent",
+                    notify_result=result_file, send=lambda p: {"sent": True})
+            self.assertEqual(rc, runner.EXIT_FAILED)
+            failed.assert_called_once_with("task_x", "dot_output_write_failed")
+            self.assertIs(json.loads(result_file.read_text(encoding="utf-8"))["recoverable"], False)
 
     def test_blocked_needs_input_is_a_standalone_declaration_not_a_heading_that_mentions_it(self):
         # Rule (is_blocked_needs_input_reply): only a first line that is `BLOCKED / needs_input` closed by end of line

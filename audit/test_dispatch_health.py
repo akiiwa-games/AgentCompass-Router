@@ -182,6 +182,7 @@ class DispatchHealthTests(unittest.TestCase):
             self.assertIn("维度 1：设计目的还原度", md)
             self.assertIn("维度 2：BUG 与可靠性巡检", md)
             self.assertIn("真实派发失败 vs 非 Paseo 降级预检失败", md)
+            self.assertIn("租约过期（宿主接手 / CLI 降级 / 其他） | 0 / 1 / 0", md)
 
     def test_a_failure_the_router_relaunched_to_completion_is_counted_and_is_no_alert(self):
         # Rule: a failed dispatch whose relaunch completed cost a retry, not the work; one whose relaunch failed, or
@@ -208,8 +209,8 @@ class DispatchHealthTests(unittest.TestCase):
             self.assertEqual(disp["real_failed_total"], 2)
             self.assertEqual(disp["real_failed_last_day"], 2)
 
-    def test_readonly_blocked_needs_input_is_counted_apart_and_raises_no_crit(self):
-        # Rule: a read-only remote worker's BLOCKED / needs_input (`*_blocked_needs_input`) is an expected outcome,
+    def test_remote_blocked_needs_input_is_counted_apart_and_raises_no_crit(self):
+        # Rule: a remote worker's BLOCKED / needs_input (`*_blocked_needs_input`) is an expected outcome,
         # counted apart and never a `crit` real dispatch failure; `*_apply_failed` stays a real failure.
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
@@ -229,12 +230,33 @@ class DispatchHealthTests(unittest.TestCase):
             data = {"reliability": {"dispatches": disp, "usage_collection": {"gap_count": 0},
                                     "tray_errors": {"total_blocks": 0}},
                     "design_fidelity": {"ledger": {}, "calibration": {}, "unrouted_spawns": {}}}
-            keys = {f["key"]: f["level"] for f in health.build_findings(data)}
+            findings = health.build_findings(data)
+            keys = {f["key"]: f["level"] for f in findings}
             self.assertNotIn("real_dispatch_failures", keys)
+            self.assertEqual(keys["blocked_needs_input"], "info")
+            blocked = next(f for f in findings if f["key"] == "blocked_needs_input")
+            self.assertEqual(blocked["title"], "2 次远端派发返回 BLOCKED / needs_input")
 
             _init_db(state / "dispatch2.sqlite3", [failed("d-apply", "dot_apply_failed")])
             disp2 = health.analyze_dispatches(state / "dispatch2.sqlite3", NOW - dt.timedelta(days=7), NOW)
             self.assertEqual(disp2["real_failed_total"], 1)
+
+    def test_native_handover_expiry_is_separate_from_abnormal_expiry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recent = (NOW - dt.timedelta(hours=1)).isoformat()
+            db = Path(tmp) / "dispatch.sqlite3"
+            rows = [
+                {"dispatch_id": name, "state": state, "created_at": recent,
+                 "native_handover": native, "dispatch_mode": "paseo"}
+                for name, state, native in (("native", "expired", True),
+                                            ("abnormal", "expired", False),
+                                            ("finished", "completed", True))
+            ]
+            _init_db(db, rows)
+            disp = health.analyze_dispatches(db, NOW - dt.timedelta(days=7), NOW)
+            self.assertEqual(disp["native_handover_expired"], 1)
+            self.assertEqual(disp["abnormal_expired"], 1)
+            self.assertEqual(disp["by_state"]["expired"], 2)
 
     def test_handles_missing_dispatches_table_unreadable_cache_and_rejects_out_in_state_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
