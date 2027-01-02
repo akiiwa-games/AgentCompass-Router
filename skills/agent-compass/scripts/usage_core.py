@@ -557,10 +557,11 @@ def save_usage_cache(cache: dict[str, Any]) -> None:
 
 
 def prune_unmanaged_cache_providers(keep_ids: Iterable[str]) -> list[str]:
-    """Remove cache['providers'] entries whose keys are not in keep_ids.
+    """Remove unmanaged provider keys from cache tables.
 
     Refuses an empty keep_ids set so a transient empty discovery never wipes the cache.
-    Returns the sorted list of removed provider IDs.
+    Active gateway vendor rows are retained from the locked cache snapshot.
+    Returns the sorted list of removed provider IDs from ``providers``.
     """
     keep = {str(item) for item in keep_ids if item}
     if not keep:
@@ -573,8 +574,16 @@ def prune_unmanaged_cache_providers(keep_ids: Iterable[str]) -> list[str]:
         providers = cache.get('providers')
         if not isinstance(providers, dict):
             return []
-        removed = sorted(pid for pid in providers if pid not in keep)
-        if not removed:
+        effective_keep = keep | set(_gateway_vendors_from_cache(cache))
+        removed = sorted(pid for pid in providers if pid not in effective_keep)
+        orphan_changed = False
+        for table_name in ('display_snapshots', 'poll', 'attempts'):
+            table = cache.get(table_name)
+            if isinstance(table, dict):
+                for pid in [key for key in table if key not in effective_keep]:
+                    table.pop(pid, None)
+                    orphan_changed = True
+        if not removed and not orphan_changed:
             return []
         for pid in removed:
             providers.pop(pid, None)
@@ -1356,12 +1365,7 @@ def drop_vendor_readings(predicate) -> None:
     update_usage_cache(update)
 
 
-def discover_gateway_vendors() -> dict[str, dict]:
-    """{vendor account id: its cached reading} for the subscription vendors each gateway account's last reading published.
-
-    The gateway is the only authority on which vendors it serves (usage_magpie.vendor_accounts); an account leaves this
-    map as soon as a newer reading of its gateway no longer lists it."""
-    cache = load_usage_cache()
+def _gateway_vendors_from_cache(cache: dict[str, Any]) -> dict[str, dict]:
     rows = cache.get('providers') if isinstance(cache.get('providers'), dict) else {}
     found = {}
     for provider_id, raw in rows.items():
@@ -1378,6 +1382,14 @@ def discover_gateway_vendors() -> dict[str, dict]:
                               **({'user': details['user']} if isinstance(details.get('user'), str) else {}),
                               **({'credits': details['credits']} if isinstance(details.get('credits'), dict) else {})}
     return found
+
+
+def discover_gateway_vendors() -> dict[str, dict]:
+    """{vendor account id: its cached reading} for the subscription vendors each gateway account's last reading published.
+
+    The gateway is the only authority on which vendors it serves (usage_magpie.vendor_accounts); an account leaves this
+    map as soon as a newer reading of its gateway no longer lists it."""
+    return _gateway_vendors_from_cache(load_usage_cache())
 
 
 def vendor_credential_key(provider_id: str) -> str | None:
@@ -2018,6 +2030,18 @@ def _iso_epoch(ts: str | None, default: float) -> float:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.timestamp()
+
+
+def _aware_iso_epoch(ts: str | None) -> float | None:
+    if not isinstance(ts, str):
+        return None
+    dt = parse_iso(ts)
+    if dt is None or dt.tzinfo is None:
+        return None
+    try:
+        return dt.astimezone(timezone.utc).timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def extract_grok_token(auth: Any) -> str | None:
@@ -2939,7 +2963,7 @@ def fetch_gemini_app_usage(provider_id: str, *, allow_self_heal: bool = False) -
     return result
 
 
-def discover_gemini_app_accounts() -> list[str]:
+def discover_gemini_app_accounts(*, strict: bool = False) -> list[str]:
     """The router accounts of the gemini-web tool's bridge accounts, when the tool is on this machine."""
     task = _gemini_task()
     if task.missing() is not None:
@@ -2947,6 +2971,8 @@ def discover_gemini_app_accounts() -> list[str]:
     try:
         return task.list_accounts()
     except Exception:
+        if strict:
+            raise
         return []
 
 
@@ -3004,7 +3030,7 @@ def _harness_scan_home() -> Path:
     return HOME
 
 
-def discover_metered_usd_accounts() -> dict[str, MeteredUsdAccount]:
+def discover_metered_usd_accounts(*, strict: bool = False) -> dict[str, MeteredUsdAccount]:
     """Handwritten dollar accounts, then self-built API-key harnesses not already covered.
 
     An override entry counts when billing is metered and both endpoint and api_key are
@@ -3021,7 +3047,9 @@ def discover_metered_usd_accounts() -> dict[str, MeteredUsdAccount]:
     import accounts_override
     try:
         doc = accounts_override.load_override(path) if path.is_file() else None
-    except ValueError:
+    except (OSError, ValueError):
+        if strict:
+            raise
         doc = None   # a file of a shape nothing can carry is named by `agentcompass doctor`; no account is polled from it
     accounts = doc.get("accounts") if isinstance(doc, dict) else None
     if isinstance(accounts, dict):
@@ -4130,6 +4158,7 @@ def collect_local_usage(
         try:
             lock_wait_started = time.time()
             with file_lock(CACHE_PATH.with_name(f'{CACHE_PATH.name}.{pid}.fetch.lock'), timeout=12 if force else 1):
+                lock_acquired_at = time.time()
                 key = provider_credential_key(pid)
                 cache = load_usage_cache()
                 raw = (cache.get('providers') or {}).get(pid) or {}
@@ -4139,6 +4168,11 @@ def collect_local_usage(
                 same_attempt = attempt.get('credential_key') == key
                 last_attempt = attempt.get('at', 0) if same_attempt else 0
                 observed = _iso_epoch(cached.fetched_at, 0) if cached and (not raw or raw.get('credential_key') == key) else 0
+                reusable_observed = (
+                    _aware_iso_epoch(live_cached.fetched_at)
+                    if live_cached is not None and (not raw or raw.get('credential_key') == key)
+                    else None
+                )
                 if (
                     force
                     and live_cached is not None
@@ -4146,7 +4180,9 @@ def collect_local_usage(
                     and not live_cached.error
                     and not raw.get('error')
                     and not raw.get('stale', False)
-                    and observed >= lock_wait_started
+                    and not usage_cache.earlier_shape(raw)
+                    and reusable_observed is not None
+                    and lock_wait_started <= reusable_observed <= lock_acquired_at
                 ):
                     live_cached.stale = False
                     out.append(live_cached)

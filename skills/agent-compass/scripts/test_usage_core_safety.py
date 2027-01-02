@@ -613,6 +613,89 @@ class UsageSafetyTests(unittest.TestCase):
             self.assertEqual(direct.call_count, 1)
             self.assertTrue(refetched.available)
 
+    def test_force_collect_refetches_earlier_shape_naive_and_future_skewed_rows(self):
+        key = usage.provider_credential_key('claude')
+        # 1. Pooled row written during lock wait in an earlier shape (missing member windows).
+        lock_path = usage.CACHE_PATH.with_name('cache.json.claude.fetch.lock')
+        holder_ready = multiprocessing.Event()
+
+        def write_earlier_shape():
+            with file_lock(lock_path, timeout=5):
+                holder_ready.set()
+                time.sleep(0.15)
+                usage.save_usage_cache({
+                    'providers': {
+                        'claude': {
+                            'provider_id': 'claude',
+                            'display_name': 'claude',
+                            'credential_key': key,
+                            'available': True,
+                            'stale': False,
+                            'fetched_at': datetime.now(timezone.utc).isoformat(),
+                            'windows': [{'id': 'seven_day', 'label': '7d', 'used_pct': 10.0, 'accounts': 2}],
+                        }
+                    },
+                    'attempts': {},
+                })
+
+        with patch.object(usage, 'fetch_claude_usage', return_value=self.good()) as direct:
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                fut = pool.submit(write_earlier_shape)
+                self.assertTrue(holder_ready.wait(2))
+                usage.collect_local_usage(['claude'], force=True)
+                fut.result(timeout=5)
+            self.assertEqual(direct.call_count, 1)
+
+        # 2. Naive ISO timestamp (rejected by usage_reading.timestamp) written during lock wait.
+        holder_ready.clear()
+
+        def write_naive():
+            with file_lock(lock_path, timeout=5):
+                holder_ready.set()
+                time.sleep(0.15)
+                usage.save_usage_cache({
+                    'providers': {
+                        'claude': {
+                            'provider_id': 'claude',
+                            'display_name': 'claude',
+                            'credential_key': key,
+                            'available': True,
+                            'stale': False,
+                            'fetched_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+                            'windows': [{'id': 'seven_day', 'label': '7d', 'used_pct': 10.0}],
+                        }
+                    },
+                    'attempts': {},
+                })
+
+        with patch.object(usage, 'fetch_claude_usage', return_value=self.good()) as direct:
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                fut = pool.submit(write_naive)
+                self.assertTrue(holder_ready.wait(2))
+                usage.collect_local_usage(['claude'], force=True)
+                fut.result(timeout=5)
+            self.assertEqual(direct.call_count, 1)
+
+        # 3. Uncontended row with clock-skewed future fetched_at (+30s).
+        future_ts = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()
+        usage.save_usage_cache({
+            'providers': {
+                'claude': {
+                    'provider_id': 'claude',
+                    'display_name': 'claude',
+                    'credential_key': key,
+                    'available': True,
+                    'stale': False,
+                    'fetched_at': future_ts,
+                    'windows': [{'id': 'seven_day', 'label': '7d', 'used_pct': 10.0}],
+                }
+            },
+            'attempts': {},
+        })
+        with patch.object(usage, 'fetch_claude_usage', return_value=self.good()) as direct:
+            usage.collect_local_usage(['claude'], force=True)
+            self.assertEqual(direct.call_count, 1)
+
     def test_prune_unmanaged_cache_providers_guards_empty_and_drops_dead_keys(self):
         self.assertEqual(usage.prune_unmanaged_cache_providers(['claude']), [])
         usage.CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -626,12 +709,29 @@ class UsageSafetyTests(unittest.TestCase):
                 'x': {'provider_id': 'x', 'available': True, 'stale': False},
                 'pi': {'provider_id': 'pi', 'available': True, 'stale': False},
             },
-            'attempts': {},
+            'display_snapshots': {
+                'claude': {'provider_id': 'claude'},
+                'grok-bot': {'provider_id': 'grok-bot'},
+                'pi': {'provider_id': 'pi'},
+                'x': {'provider_id': 'x'},
+            },
+            'poll': {'claude': {'seconds': 300, 'at': 1}, 'grok-bot': {'seconds': 300, 'at': 1}, 'x': {'seconds': 300, 'at': 1}},
+            'attempts': {'claude': {'at': 1}, 'pi': {'at': 1}, 'x': {'at': 1}},
         })
         self.assertEqual(usage.prune_unmanaged_cache_providers([]), [])
         self.assertEqual(set(usage.load_usage_cache()['providers']), {'claude', 'codex', 'x', 'pi'})
         self.assertEqual(usage.prune_unmanaged_cache_providers(['claude', 'codex']), ['pi', 'x'])
-        self.assertEqual(set(usage.load_usage_cache()['providers']), {'claude', 'codex'})
+        saved = usage.load_usage_cache()
+        self.assertEqual(set(saved['providers']), {'claude', 'codex'})
+        self.assertEqual(set(saved['display_snapshots']), {'claude'})
+        self.assertEqual(set(saved['poll']), {'claude'})
+        self.assertEqual(set(saved['attempts']), {'claude'})
+
+        # Orphan cleanup still runs when providers itself has no unmanaged keys.
+        saved['attempts']['grok-bot'] = {'at': 2}
+        usage.save_usage_cache(saved)
+        self.assertEqual(usage.prune_unmanaged_cache_providers(['claude', 'codex']), [])
+        self.assertEqual(set(usage.load_usage_cache()['attempts']), {'claude'})
 
 
 

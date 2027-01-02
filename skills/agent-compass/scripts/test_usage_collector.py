@@ -253,6 +253,70 @@ class CollectorTests(CollectorBase):
         providers_after = json.loads(self.cache.read_text(encoding='utf-8'))['providers']
         self.assertIn('x', providers_after)
 
+    def test_collect_preserves_live_rows_when_discovery_fails_or_snapshot_is_empty(self):
+        self.sign_in('codex', 'claude')
+        self.state.mkdir(parents=True, exist_ok=True)
+        now = datetime.now(timezone.utc).isoformat()
+        vendor_id = 'claude-2/vendor-a'
+        vendor_key = 'vendor-ck'
+        seed = {
+            'providers': {
+                'gemini-app-main': {'provider_id': 'gemini-app-main', 'available': True, 'stale': False,
+                                    'fetched_at': now, 'surface_down_at': now, 'windows': []},
+                vendor_id: {'provider_id': vendor_id, 'available': True, 'stale': False,
+                            'fetched_at': now, 'credential_key': vendor_key,
+                            'usage_details': {'kind': 'magpie_vendor', 'gateway': 'claude-2', 'vendor': 'vendor-a'},
+                            'windows': []},
+                'usd-live': {'provider_id': 'usd-live', 'backend_kind': 'metered_usd', 'billing': 'metered',
+                             'available': True, 'stale': False, 'fetched_at': now, 'windows': []},
+                'x': {'provider_id': 'x', 'available': True, 'stale': False, 'fetched_at': now, 'windows': []},
+            },
+            'attempts': {},
+        }
+        self.cache.write_text(json.dumps(seed), encoding='utf-8')
+
+        # 1. Transient gemini_task.list_accounts failure skips pruning and calls list_accounts only once.
+        fake_task = SimpleNamespace(missing=lambda: None, list_accounts=None, is_account=lambda pid: pid.startswith('gemini-app-'))
+        calls = []
+
+        def failing_list():
+            calls.append(1)
+            raise OSError('bridge timeout')
+
+        fake_task.list_accounts = failing_list
+        with patch.object(usage_core, '_gemini_task', return_value=fake_task):
+            collector.collect()
+        self.assertEqual(len(calls), 1)
+        providers = json.loads(self.cache.read_text(encoding='utf-8'))['providers']
+        self.assertIn('gemini-app-main', providers)
+        self.assertIn('x', providers)
+
+        # 2. Malformed accounts-override.json (load_override raising ValueError) skips pruning; metered row survives.
+        import accounts_override
+        override_path = self.state / 'accounts-override.json'
+        override_path.write_text('{bad', encoding='utf-8')
+        with patch.dict('os.environ', {'AGENTCOMPASS_ACCOUNTS_OVERRIDE': str(override_path)}), \
+             patch.object(accounts_override, 'load_override', side_effect=ValueError('malformed override')), \
+             patch.object(collector.account_fleet, 'load_accounts', return_value={'accounts': {}}):
+            collector.collect()
+        providers = json.loads(self.cache.read_text(encoding='utf-8'))['providers']
+        self.assertIn('usd-live', providers)
+        self.assertIn('x', providers)
+
+        # 3. Non-strict load_usage_cache returning empty for discover_gateway_vendors keeps live magpie_vendor row.
+        real_load = usage_core.load_usage_cache
+
+        def empty_non_strict(*, strict=False):
+            return real_load(strict=True) if strict else {'providers': {}}
+
+        with patch.object(usage_core, 'load_usage_cache', side_effect=empty_non_strict), \
+             patch.object(usage_core, 'provider_credential_key',
+                          side_effect=lambda pid: vendor_key if pid == vendor_id else None):
+            collector.collect()
+        providers = json.loads(self.cache.read_text(encoding='utf-8'))['providers']
+        self.assertIn(vendor_id, providers)
+        self.assertNotIn('x', providers)
+
 
 class CacheIsolationTests(CollectorBase):
     """The collector writes only the canonical cache and ignores ~/.usage-float/usage-cache.json."""
