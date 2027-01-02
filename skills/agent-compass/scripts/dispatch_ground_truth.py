@@ -16,7 +16,18 @@ import subprocess
 
 import provider_inventory
 
-_PASEO_MSG_ID_RE = re.compile(r'<paseo-(?:system|message)\b[^>]*?\bmessage-id="([^"]+)"')
+_LAUNCH_TIME_SKEW_SECONDS = 120.0
+_PASEO_FENCE_OPEN_RE = re.compile(r'^[ ]{0,3}(`{3,}|~{3,})(.*)$')
+_PASEO_OPEN_TAG_RE = re.compile(
+    r'^<(?P<tag>paseo-(?:system|message))(?=[ \t]+)'
+    r'(?P<attrs>(?:"[^"]*"|\'[^\']*\'|[^>"\'/])*)'
+    r'(?P<self_close>/?)>'
+    r'(?P<rest>.*)$'
+)
+_XML_ATTR_RE = re.compile(
+    r'[ \t]+(?P<name>[A-Za-z_][A-Za-z0-9_.:-]*)'
+    r'(?:="(?P<dval>[^"]*)"|=\'(?P<sval>[^\']*)\')'
+)
 _CODEX_ROLLOUT_ID_RE = re.compile(r'^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)$')
 _CODEX_ENV_INJECTION_PREFIXES = (
     '<environment_context>',
@@ -548,7 +559,7 @@ def _locate_transcript(
         return None, session_id, False
     did = dispatch_id.strip()
     launched_epoch, _ = _parse_iso(launched_at)
-    min_mtime = (launched_epoch - 120.0) if launched_epoch is not None else None
+    min_mtime = (launched_epoch - _LAUNCH_TIME_SKEW_SECONDS) if launched_epoch is not None else None
 
     scan_patterns = (
         ('projects/*/*.jsonl',)
@@ -620,10 +631,92 @@ def _infer_session_id(harness: str, path: Path) -> str:
     return m.group(1) if m else path.stem
 
 
+def _advance_fence(line: str, fence: tuple[str, int] | None) -> tuple[bool, tuple[str, int] | None]:
+    """Advance CommonMark fenced-code-block state; return (line_is_fenced, next_fence)."""
+    if fence is not None:
+        fence_char, fence_len = fence
+        if re.match(rf'^[ ]{{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$', line):
+            return True, None
+        return True, fence
+    fm = _PASEO_FENCE_OPEN_RE.match(line)
+    if fm is not None:
+        marker, info = fm.group(1), fm.group(2)
+        fence_char = marker[0]
+        if not (fence_char == '`' and '`' in info):
+            return True, (fence_char, len(marker))
+    return False, None
+
+
+def _has_closing_tag_after(lines: list[str], start_idx: int, tag: str) -> bool:
+    close_pat = re.compile(rf'</{re.escape(tag)}>[ \t]*$')
+    fence: tuple[str, int] | None = None
+    for line in lines[start_idx + 1:]:
+        fenced, fence = _advance_fence(line, fence)
+        if fenced:
+            continue
+        if close_pat.search(line):
+            return True
+    return False
+
+
+def _extract_message_id_attr(attrs: str) -> str | None:
+    pos = 0
+    found: str | None = None
+    length = len(attrs)
+    while pos < length:
+        match = _XML_ATTR_RE.match(attrs, pos)
+        if match is None:
+            return found if attrs[pos:].strip(' \t') == '' else None
+        pos = match.end()
+        if match.group('name') == 'message-id':
+            dval = match.group('dval')
+            if dval is None or not dval:
+                return None
+            if found is not None and found != dval:
+                return None
+            found = dval
+    return found
+
+
 def _extract_paseo_ids(text: str) -> tuple[str, ...]:
     if '<paseo-system' not in text and '<paseo-message' not in text:
         return ()
-    return tuple(dict.fromkeys(_PASEO_MSG_ID_RE.findall(text)))
+    lines = text.splitlines()
+    ids: list[str] = []
+    fence: tuple[str, int] | None = None
+    open_tag: str | None = None
+    for idx, line in enumerate(lines):
+        fenced, fence = _advance_fence(line, fence)
+        if fenced:
+            continue
+        if open_tag is not None:
+            if re.search(rf'</{re.escape(open_tag)}>[ \t]*$', line):
+                open_tag = None
+            continue
+        match = _PASEO_OPEN_TAG_RE.match(line)
+        if match is None:
+            continue
+        tag = match.group('tag')
+        attrs = match.group('attrs')
+        self_close = match.group('self_close')
+        rest = match.group('rest')
+        if self_close:
+            if rest.strip(' \t') != '':
+                continue
+        elif rest.strip(' \t') == '':
+            if not _has_closing_tag_after(lines, idx, tag):
+                continue
+            msg_id = _extract_message_id_attr(attrs)
+            open_tag = tag
+            if msg_id is not None:
+                ids.append(msg_id)
+            continue
+        elif not re.search(rf'</{re.escape(tag)}>[ \t]*$', rest):
+            continue
+        msg_id = _extract_message_id_attr(attrs)
+        if msg_id is not None:
+            ids.append(msg_id)
+    return tuple(dict.fromkeys(ids))
 
 
 def _claude_user_prompt_text(obj: dict) -> str | None:
@@ -780,6 +873,16 @@ def _parse_codex_transcript(path: Path) -> list[_TranscriptEvent]:
     return events
 
 
+def _has_distinct_dispatch_turns(events: list[_TranscriptEvent], candidates: list[int]) -> bool:
+    if len(candidates) <= 1:
+        return False
+    first, last = candidates[0], candidates[-1]
+    for ev in events[first + 1:last]:
+        if ev.claude_usage is not None or ev.codex_token_info is not None:
+            return True
+    return any(ev.is_user_prompt for ev in events[first + 1:last])
+
+
 def _slice_events_for_dispatch(
     events: list[_TranscriptEvent],
     row: dict,
@@ -790,10 +893,24 @@ def _slice_events_for_dispatch(
     dispatch_id = row.get('dispatch_id')
     start_idx = None
     if isinstance(dispatch_id, str) and dispatch_id:
-        for idx, ev in enumerate(events):
-            if dispatch_id in ev.paseo_ids:
-                start_idx = idx
-                break
+        matches = [idx for idx, ev in enumerate(events) if dispatch_id in ev.paseo_ids]
+        if matches:
+            launched_epoch, _ = _parse_iso(row.get('launched_at'))
+            if launched_epoch is not None:
+                min_launch_epoch = launched_epoch - _LAUNCH_TIME_SKEW_SECONDS
+                eligible = [
+                    idx for idx in matches
+                    if events[idx].ts_epoch is None or events[idx].ts_epoch >= min_launch_epoch
+                ]
+                if not eligible:
+                    return None
+                timed_eligible = [idx for idx in eligible if events[idx].ts_epoch is not None]
+                candidates = timed_eligible or eligible
+            else:
+                candidates = matches
+            if _has_distinct_dispatch_turns(events, candidates):
+                return None
+            start_idx = candidates[0]
     if start_idx is None:
         if row.get('operation') == 'resume':
             launched_epoch, _ = _parse_iso(row.get('launched_at'))
