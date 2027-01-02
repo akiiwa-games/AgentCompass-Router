@@ -285,13 +285,18 @@ class ReadOnlyTests(VerdictTestCase):
 
     def test_a_registry_that_stays_locked_is_unknown_within_the_short_wait(self):
         writer = sqlite3.connect(registry.db_path(), isolation_level=None)
-        self.addCleanup(writer.close)
-        writer.execute('BEGIN EXCLUSIVE')
-        started = time.monotonic()
-        verdict = self.verdict()
-        self.assertLess(time.monotonic() - started, 3)
-        self.assertTrue(verdict.startswith('Continuation: unknown (turn_check_unavailable'), verdict)
-        writer.execute('ROLLBACK')
+        try:
+            writer.execute('PRAGMA locking_mode=EXCLUSIVE')
+            writer.execute('BEGIN EXCLUSIVE')
+            writer.execute('SELECT 1 FROM dispatches LIMIT 1').fetchone()
+            started = time.monotonic()
+            verdict = self.verdict()
+            self.assertLess(time.monotonic() - started, 3)
+            self.assertTrue(verdict.startswith('Continuation: unknown (turn_check_unavailable'), verdict)
+        finally:
+            if writer.in_transaction:
+                writer.execute('ROLLBACK')
+            writer.close()
 
     def test_reading_the_exhaustion_latch_for_the_verdict_does_not_clear_it(self):
         observed = (NOW - timedelta(hours=2)).isoformat()

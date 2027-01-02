@@ -757,6 +757,108 @@ process.stdout.write(JSON.stringify(out));
             routes = gate.recent_routes(ledger, now=T0)
             self.assertTrue(any(r.get("choice") == route["choice"] for r in routes))
 
+    def test_recent_routes_reads_across_ledger_rotation_boundary(self):
+        """A record or workflow row written right before rotation stays visible in newest-first order when the active
+        ledger is smaller than LEDGER_TAIL_BYTES, and authorizes a matching native launch."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pre_record = self.route(
+                "codex", "gpt-6.1-sol", "high", choice="sol_high", bundle_id="sol_high",
+                stage="record", constraint="user_override", session_ids=["sess-rot"], parent_id="sess-rot",
+                at=(T0 - dt.timedelta(minutes=2)).isoformat(),
+            )
+            pre_workflow = {
+                "at": (T0 - dt.timedelta(minutes=1, seconds=30)).isoformat(),
+                "stage": "record",
+                "trigger": "workflow",
+                "session_ids": ["sess-rot"],
+                "parent_id": "sess-rot",
+            }
+            post_record = self.route(
+                "codex", "gpt-6.1-sol", "high", choice="sol_post", bundle_id="sol_high",
+                stage="record", constraint="user_override", session_ids=["sess-rot"], parent_id="sess-rot",
+                at=(T0 - dt.timedelta(seconds=30)).isoformat(),
+            )
+            ledger = Path(tmp) / "router-ledger.jsonl"
+            rotated = Path(tmp) / "router-ledger.1.jsonl"
+            pad = json.dumps({"at": (T0 - dt.timedelta(hours=1)).isoformat(), "stage": "plan", "pad": "x" * 2048})
+            rotated.write_text(
+                "\n".join([pad, json.dumps(pre_record), json.dumps(pre_workflow)]) + "\n",
+                encoding="utf-8",
+            )
+            # 1. Active ledger holds only a post-rotation row -> newest-first across both files.
+            ledger.write_text(json.dumps(post_record) + "\n", encoding="utf-8")
+            routes = gate.recent_routes(ledger, now=T0)
+            self.assertEqual(
+                [r.get("choice") or r.get("trigger") for r in routes],
+                ["sol_post", "workflow", "sol_high"],
+            )
+            # 2. Active ledger has only a non-route line -> pre-rotation record still authorizes the launch.
+            ledger.write_text(json.dumps({"stage": "note", "at": T0.isoformat()}) + "\n", encoding="utf-8")
+            verdict = gate.evaluate_payload(
+                {"session_id": "sess-rot", "tool_name": "spawn_agent",
+                 "tool_input": {"message": "work", "model": "gpt-6.1-sol", "effort": "high"}},
+                ledger_path=ledger,
+                now=T0,
+            )
+            self.assertNotEqual(verdict.get("decision"), "block", verdict)
+            # 3. Once the active ledger exceeds LEDGER_TAIL_BYTES, the rotated sibling is not read.
+            small_cap = 2048
+            with mock.patch.object(gate, "LEDGER_TAIL_BYTES", small_cap):
+                filler = json.dumps({"at": (T0 - dt.timedelta(seconds=20)).isoformat(), "stage": "note", "pad": "y" * 3000})
+                ledger.write_text(filler + "\n", encoding="utf-8")
+                self.assertEqual(gate.recent_routes(ledger, now=T0), [])
+
+    def test_recent_routes_exact_tail_boundary_and_transient_oserror_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = self.route(
+                "codex", "gpt-6.1-sol", "high", choice="sol_exact", bundle_id="sol_high",
+                stage="record", constraint="user_override", session_ids=["sess-exact"], parent_id="sess-exact",
+                at=(T0 - dt.timedelta(seconds=30)).isoformat(),
+            )
+            pad = json.dumps({"at": (T0 - dt.timedelta(hours=1)).isoformat(), "stage": "note", "pad": "x" * 100}) + "\n"
+            rec_line = json.dumps(rec) + "\n"
+            ledger = Path(tmp) / "router-ledger.jsonl"
+            ledger.write_bytes((pad + rec_line).encode("utf-8"))
+
+            # Exact boundary preceded by '\n' keeps the complete record and authorizes the launch.
+            exact_bytes = len(rec_line.encode("utf-8"))
+            with mock.patch.object(gate, "LEDGER_TAIL_BYTES", exact_bytes):
+                self.assertEqual([r.get("choice") for r in gate.recent_routes(ledger, now=T0)], ["sol_exact"])
+                verdict = gate.evaluate_payload(
+                    {"session_id": "sess-exact", "tool_name": "spawn_agent",
+                     "tool_input": {"message": "work", "model": "gpt-6.1-sol", "effort": "high"}},
+                    ledger_path=ledger, now=T0,
+                )
+                self.assertNotEqual(verdict.get("decision"), "block", verdict)
+            # One byte shorter starts mid-line and drops the partial record (denies).
+            with mock.patch.object(gate, "LEDGER_TAIL_BYTES", exact_bytes - 1):
+                self.assertEqual(gate.recent_routes(ledger, now=T0), [])
+
+            # Corrupt line at exact boundary still yields no authorization.
+            corrupt = "{not-json\n"
+            ledger.write_bytes((pad + corrupt).encode("utf-8"))
+            with mock.patch.object(gate, "LEDGER_TAIL_BYTES", len(corrupt.encode("utf-8"))):
+                self.assertEqual(gate.recent_routes(ledger, now=T0), [])
+
+            # Transient OSError during rotation retries and succeeds; persistent OSError fails closed.
+            ledger.write_bytes(rec_line.encode("utf-8"))
+            real_open = Path.open
+            attempts = {"n": 0}
+
+            def flaky_open(self_path, *args, **kwargs):
+                if self_path == ledger and attempts["n"] == 0:
+                    attempts["n"] += 1
+                    raise PermissionError(13, "sharing violation")
+                return real_open(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", flaky_open), mock.patch.object(gate.time, "sleep"):
+                self.assertEqual([r.get("choice") for r in gate.recent_routes(ledger, now=T0)], ["sol_exact"])
+            self.assertEqual(attempts["n"], 1)
+
+            with mock.patch.object(Path, "open", side_effect=PermissionError(13, "locked")), \
+                    mock.patch.object(gate.time, "sleep"):
+                self.assertEqual(gate.recent_routes(ledger, now=T0), [])
+
     def test_native_launch_requires_native_handover_or_standalone_record_never_plan(self):
         """Contract: a `plan` row never authorizes a native launch; only an unconsumed `roll` native hand-over or a
         recent standalone `record` row of this session does."""

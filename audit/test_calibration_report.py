@@ -364,6 +364,22 @@ class CalibrationReportTests(unittest.TestCase):
         price = report.accounts_pricing(self.root)({"model": name, "account": "none", "effort": "high"})
         self.assertEqual(price["list_price"], row["price"]["value"])
 
+    def test_read_ledger_and_rotated_away_work_after_rotation_and_prune(self):
+        older = {"stage": "plan", "decision_id": "d-1", "choice": "m1", "at": STAMP}
+        newer = {"stage": "plan", "decision_id": "d-1", "choice": "m2", "at": STAMP}
+        (self.root / "router-ledger.1.jsonl").write_bytes((json.dumps(older) + "\n{bad\n").encode("utf-8"))
+        (self.root / "router-ledger.jsonl").write_bytes((json.dumps(newer) + "\n").encode("utf-8"))
+        by_id, lines, skipped = report.read_ledger(self.root / "router-ledger.jsonl")
+        self.assertEqual([r["choice"] for r in lines], ["m1", "m2"])
+        self.assertEqual(by_id["d-1"]["choice"], "m2")
+        self.assertEqual(skipped, 1)
+        self.assertEqual(report.read_ledger(self.root / "missing.jsonl"), ({}, [], None))
+
+        prev = {"dispatch_id": "prev", "agent_id": "w1", "created_at": "2026-11-05T09:00:00+00:00"}
+        cur = {"dispatch_id": "cur", "decision_id": "dec-pruned", "chain_worker_agent_id": "w1", "created_at": STAMP}
+        away, unlinked = report.rotated_away([prev, cur], {}, {"dec-pruned": {"action": "rotate"}})
+        self.assertEqual((away, unlinked), ({"prev"}, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -488,6 +488,25 @@ class FindingTests(unittest.TestCase):
         self.assertEqual(audit.find_unrouted_spawns(spawn, rows), [])
         self.assertEqual(len(audit.find_unrouted_spawns(spawn, [row(0, "select", "sol_high")])), 1)
 
+    def test_from_ledger_reads_rotated_segments_chronologically_and_handles_missing(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "router-ledger.jsonl"
+            rotated = Path(directory) / "router-ledger.1.jsonl"
+            rotated.write_text(json.dumps({"at": T0.isoformat(), "stage": "plan", "choice": "old"}) + "\n", encoding="utf-8")
+            ledger.write_text(
+                json.dumps({"at": (T0 + dt.timedelta(minutes=1)).isoformat(), "stage": "plan", "choice": "new"}) + "\n",
+                encoding="utf-8",
+            )
+            skipped: list[int] = []
+            rows = audit.from_ledger(ledger, skipped=skipped)
+            self.assertEqual([r["choice"] for r in rows], ["old", "new"])
+            self.assertEqual(skipped, [0])
+            self.assertEqual(audit.from_ledger(Path(directory) / "missing.jsonl"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

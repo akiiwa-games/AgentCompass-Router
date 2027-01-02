@@ -135,6 +135,65 @@ class DecisionLedgerTests(unittest.TestCase):
         self.assertEqual(rows[-1]['choice'], 'bundle99')
         self.assertTrue(all(row['choice'].startswith('bundle') for row in rows))     # the cut first line is dropped, not parsed
 
+    def test_ledger_rotates_at_max_bytes_reads_across_boundary_and_survives_replace_oserror(self):
+        rotated = decision_ledger.rotated_ledger_path(self.ledger)
+        with patch.object(decision_ledger, 'LEDGER_MAX_BYTES', 256):
+            for i in range(6):
+                self.assertTrue(decision_ledger.append_ledger({'v': 1, 'stage': 'plan', 'choice': f'c{i}', 'pad': 'x' * 60}))
+        self.assertTrue(rotated.exists())
+        self.assertTrue(self.ledger.exists())
+        all_rows = decision_ledger.read_ledger(limit=10)
+        self.assertEqual([r['choice'] for r in all_rows], [f'c{i}' for i in range(6)])
+        # `limit` returns only the newest records across the rotated boundary in chronological order.
+        newest_two = decision_ledger.read_ledger(limit=2)
+        self.assertEqual([r['choice'] for r in newest_two], ['c4', 'c5'])
+        # Tight LEDGER_TAIL_BYTES across active + rotated still returns chronological tail without partial-line errors.
+        with patch.object(decision_ledger, 'LEDGER_TAIL_BYTES', 320):
+            capped = decision_ledger.read_ledger(limit=10)
+        self.assertTrue(capped)
+        self.assertEqual(capped[-1]['choice'], 'c5')
+        self.assertTrue(all(r['choice'] in {f'c{i}' for i in range(6)} for r in capped))
+        # Transient Windows sharing violation during rotation must never drop the appended entry.
+        with patch.object(decision_ledger, 'LEDGER_MAX_BYTES', 1), \
+                patch.object(decision_ledger.os, 'replace', side_effect=PermissionError(13, 'sharing violation')):
+            self.assertTrue(decision_ledger.append_ledger({'v': 1, 'stage': 'plan', 'choice': 'kept-on-winerror'}))
+        self.assertEqual(decision_ledger.read_ledger(limit=1)[-1]['choice'], 'kept-on-winerror')
+
+    def test_ledger_tail_boundary_keeps_complete_line_and_historical_readers_stream_segments(self):
+        import plan_state_residue
+        import route_simulation
+
+        # Exact byte boundary preceded by '\n' keeps the full first line; offset mid-line drops only the fragment.
+        first = json.dumps({'v': 1, 'stage': 'plan', 'choice': 'first'}) + '\n'
+        second = json.dumps({'v': 1, 'stage': 'plan', 'choice': 'second'}) + '\n'
+        self.ledger.write_bytes((first + second).encode('utf-8'))
+        with patch.object(decision_ledger, 'LEDGER_TAIL_BYTES', len(second.encode('utf-8'))):
+            self.assertEqual([r['choice'] for r in decision_ledger.read_ledger(limit=10)], ['second'])
+        with patch.object(decision_ledger, 'LEDGER_TAIL_BYTES', len(second.encode('utf-8')) - 1):
+            self.assertEqual(decision_ledger.read_ledger(limit=10), [])
+
+        # Real append_ledger rotation feeds both route_simulation and plan_state_residue across segments.
+        self.ledger.unlink(missing_ok=True)
+        pooled = {'codex': {'windows': [{'id': 'usage', 'accounts': 2, 'used_pct': 10}]}}
+        with patch.object(decision_ledger, 'LEDGER_MAX_BYTES', 350):
+            for idx in range(4):
+                self.assertTrue(decision_ledger.append_ledger({
+                    'v': 1, 'at': f'2026-12-01T00:0{idx}:00+00:00', 'stage': 'plan',
+                    'choice': f'p{idx}', 'decision_snapshot': {'task': {'objective': f'o{idx}'}},
+                    'usage': pooled,
+                }))
+        segs = decision_ledger.ledger_segments(self.ledger)
+        self.assertEqual(len(segs), 2)
+        self.assertEqual([r['choice'] for r in route_simulation.ledger_records(self.ledger)], ['p0', 'p1', 'p2', 'p3'])
+        self.assertEqual([r['choice'] for r in route_simulation.ledger_records(self.ledger, last=2)], ['p2', 'p3'])
+        with self.assertRaises(FileNotFoundError):
+            route_simulation.ledger_records(self.ledger.with_name('missing.jsonl'))
+
+        findings = plan_state_residue.ledger_findings(self.ledger, {'codex'})
+        self.assertEqual(len(findings), 1)
+        self.assertIn('4 rows', findings[0]['detail'])
+        self.assertEqual(plan_state_residue.ledger_findings(self.ledger.with_name('missing.jsonl'), {'codex'}), [])
+
 
 if __name__ == '__main__':
     unittest.main()

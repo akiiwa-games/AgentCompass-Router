@@ -188,6 +188,11 @@ def _file_stamp(path: Path) -> tuple[int, int] | None:
         return None
 
 
+def _ledger_stamp(path: Path) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
+    import decision_ledger
+    return (_file_stamp(path), _file_stamp(decision_ledger.rotated_ledger_path(path)))
+
+
 def _path_stamp(path: Path | None) -> tuple[str, tuple[int, int] | None] | None:
     if path is None:
         return None
@@ -471,7 +476,7 @@ def recent_ledger_with_skipped(limit: int = 30, path: Path | None = None) -> tup
     actual_path = path or decision_ledger.ledger_path()
     read_fn = getattr(decision_ledger, "read_ledger", None)
     use_cache = not hasattr(read_fn, "_mock_name") and getattr(read_fn, "__module__", "") == "decision_ledger"
-    stamp = _file_stamp(actual_path) if use_cache else None
+    stamp = _ledger_stamp(actual_path) if use_cache else None
     cache_key = (os.path.normcase(os.path.abspath(str(actual_path))), limit)
     if use_cache and stamp is not None:
         cached = _LEDGER_CACHE.get(cache_key)
@@ -791,7 +796,7 @@ def live_economy_windows() -> list[dict]:
             fp = _accounts_fingerprint()
             if fp is None:
                 return None
-            return (fp, _file_stamp(decision_ledger.ledger_path()), _dispatch_db_stamp(STATE_DIR / "dispatch.sqlite3"),
+            return (fp, _ledger_stamp(decision_ledger.ledger_path()), _dispatch_db_stamp(STATE_DIR / "dispatch.sqlite3"),
                     _file_stamp(STATE_DIR / "paseo-notifications"))
 
         generation = _CACHE_GENERATION

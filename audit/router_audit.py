@@ -123,38 +123,44 @@ def usage_points(usage: dict) -> dict:
 
 def from_ledger(path: Path, skipped: list[int] | None = None):
     rows = []
-    try:
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
-    except OSError:
+    segments = load_decision_ledger().ledger_segments(path)
+    if not segments:
         return rows
     if str(SKILL_SCRIPTS) not in sys.path:
         sys.path.insert(0, str(SKILL_SCRIPTS))
     import state_upgrade
     skipped_count = 0
-    for line in lines:
+    readable = 0
+    for seg in segments:
         try:
-            r = json.loads(line)
-        except ValueError:
+            with seg.open(encoding="utf-8-sig", errors="replace") as stream:
+                readable += 1
+                for line in stream:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(r, dict) or r.get("stage") not in LEDGER_STAGES:
+                        continue
+                    if state_upgrade.row_has_old_profile(r):
+                        skipped_count += 1
+                        continue
+                    at = parse_ts(r.get("at"))
+                    if at:
+                        rows.append({"at": at, "stage": r.get("stage"), "choice": r.get("choice"), "specialty": r.get("specialty"),
+                                     "decision_id": r.get("decision_id"), "trigger": r.get("trigger"),
+                                     "host_policy_violation": r.get("host_policy_violation"),
+                                     "source": r.get("source"), "constraint": r.get("constraint"), "bundle": r.get("bundle"), "reason": r.get("reason") or "",
+                                     "usage": r.get("usage") or {}, "alerts": r.get("alerts") or [], "origin": "ledger",
+                                     "duration_ms": r.get("duration_ms"),
+                                     "chain": r.get("chain"), "action": r.get("action"), "margin": r.get("margin"),
+                                     "hours": r.get("hours"), "agrees": r.get("agrees"), "router_choice": r.get("router_choice"),
+                                     "reason_category": r.get("reason_category"),
+                                     "objective": r.get("objective") or "", "task_count": r.get("task_count"),
+                                     "keep_whole": r.get("keep_whole")})
+        except OSError:
             continue
-        if not isinstance(r, dict) or r.get("stage") not in LEDGER_STAGES:
-            continue
-        if state_upgrade.row_has_old_profile(r):
-            skipped_count += 1
-            continue
-        at = parse_ts(r.get("at"))
-        if at:
-            rows.append({"at": at, "stage": r.get("stage"), "choice": r.get("choice"), "specialty": r.get("specialty"),
-                         "decision_id": r.get("decision_id"), "trigger": r.get("trigger"),
-                         "host_policy_violation": r.get("host_policy_violation"),
-                         "source": r.get("source"), "constraint": r.get("constraint"), "bundle": r.get("bundle"), "reason": r.get("reason") or "",
-                         "usage": r.get("usage") or {}, "alerts": r.get("alerts") or [], "origin": "ledger",
-                         "duration_ms": r.get("duration_ms"),
-                         "chain": r.get("chain"), "action": r.get("action"), "margin": r.get("margin"),
-                         "hours": r.get("hours"), "agrees": r.get("agrees"), "router_choice": r.get("router_choice"),
-                         "reason_category": r.get("reason_category"),
-                         "objective": r.get("objective") or "", "task_count": r.get("task_count"),
-                         "keep_whole": r.get("keep_whole")})
-    if isinstance(skipped, list):
+    if readable and isinstance(skipped, list):
         skipped.append(skipped_count)
     return rows
 

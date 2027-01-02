@@ -52,26 +52,30 @@ def inventory_findings(rows):
 
 def ledger_findings(path, own_rows):
     """Ledger rows where an account with no pool of its own carries a pooled reading: another account's numbers."""
+    import decision_ledger
     counts = {}
-    try:
-        lines = open(path, encoding='utf-8')
-    except OSError:
+    segments = decision_ledger.ledger_segments(path)
+    if not segments:
         return []
-    with lines:
-        for line in lines:
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            usage = record.get('usage') if isinstance(record, dict) else None
-            if not isinstance(usage, dict):
-                continue
-            for name, row in usage.items():
-                windows = row.get('windows') if isinstance(row, dict) else None
-                if name in own_rows and isinstance(windows, list) and any(
-                        isinstance(w, dict) and (w.get('accounts') or 0) > 1 for w in windows):
-                    held = counts.setdefault(name, {'rows': 0, 'first': record.get('at'), 'last': None})
-                    held.update(rows=held['rows'] + 1, last=record.get('at'))
+    for seg in segments:
+        try:
+            with seg.open(encoding='utf-8', errors='replace') as lines:
+                for line in lines:
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    usage = record.get('usage') if isinstance(record, dict) else None
+                    if not isinstance(usage, dict):
+                        continue
+                    for name, row in usage.items():
+                        windows = row.get('windows') if isinstance(row, dict) else None
+                        if name in own_rows and isinstance(windows, list) and any(
+                                isinstance(w, dict) and (w.get('accounts') or 0) > 1 for w in windows):
+                            held = counts.setdefault(name, {'rows': 0, 'first': record.get('at'), 'last': None})
+                            held.update(rows=held['rows'] + 1, last=record.get('at'))
+        except OSError:
+            continue
     return [_finding('ledger_readings_from_another_account', name,
                      f"{held['rows']} rows, {held['first']} to {held['last']}",
                      'history: leave it, and read routing evaluations of that period with this in mind')

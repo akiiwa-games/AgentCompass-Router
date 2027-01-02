@@ -994,6 +994,11 @@ def reconcile(dispatch_id=None, host=None, now=None, path=None, timeout=None, no
                         and not notification_file(settled_row['dispatch_id']).exists()):
                     ensure_watcher(settled_row, host=host)
         dispatch_fallback.resume_due(dispatch_id, host=host, now=now)
+    if dispatch_id is None and carry_fallback:
+        try:
+            registry.maybe_compact(path, now=now)
+        except (OSError, sqlite3.Error):
+            pass
     return results
 
 
@@ -1467,6 +1472,10 @@ def stop_watcher(dispatch_id):
         pass
 
 
+def _public_reservation(rec):
+    return {k: v for k, v in rec.items() if k != 'usage'} if isinstance(rec, dict) else rec
+
+
 def cli(args):
     if args.stage == 'launch':
         if not args.dispatch_id or not args.parent_id:
@@ -1506,7 +1515,8 @@ def cli(args):
         carry = action == 'reconcile' and bool(getattr(args, 'carry_fallback', False))
         not_observed = []
         observations = reconcile(args.dispatch_id, not_observed=not_observed, carry_fallback=carry)
-        answer = {'observations': observations, 'not_observed': not_observed, 'active_reservations': registry.reservations()}
+        answer = {'observations': observations, 'not_observed': not_observed,
+                  'active_reservations': [_public_reservation(r) for r in registry.reservations()]}
         if not args.dispatch_id and not observations and not not_observed:
             elsewhere = ', '.join(f"{r['dispatch_id']} ({r['dispatch_mode']})" for r in registry.open_host_claims())
             answer['note'] = NOTHING_OPEN + (' ' + OPEN_ELSEWHERE.format(claims=elsewhere) if elsewhere else '')

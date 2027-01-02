@@ -8,6 +8,7 @@ import time
 
 import dispatch_registry
 import env_vars
+import override_store
 import public_data
 import scorer_client
 import usage_reading
@@ -15,6 +16,7 @@ from worker_context import own_session_ids
 
 
 LEDGER_ENV = 'ROUTER_LEDGER'
+LEDGER_MAX_BYTES = 64 * 1024 * 1024
 ALERT_REMAINING_PCT = 20      # warn when the account carrying the work is at or below this
 IDLE_REMAINING_PCT = 80       # informational: another account that is mostly unused
 BURN_LOOKBACK_SECONDS = 24 * 3600
@@ -26,6 +28,18 @@ def ledger_path():
     if configured:
         return Path(os.path.expandvars(configured)).expanduser()
     return Path.home() / '.agent-compass' / 'router-ledger.jsonl'
+
+
+def rotated_ledger_path(path=None):
+    p = Path(path or ledger_path())
+    return p.with_name(f'{p.stem}.1{p.suffix}')
+
+
+def ledger_segments(path=None):
+    """Existing ledger files in chronological order: rotated `<stem>.1<suffix>` first, then active `path`."""
+    active = Path(path or ledger_path())
+    rotated = rotated_ledger_path(active)
+    return [p for p in (rotated, active) if p.is_file()]
 
 
 LEDGER_WRITES = True    # `plan --dry-run` turns this off so a trial run leaves no decision on record
@@ -103,10 +117,17 @@ def append_ledger(entry):
     if marker:
         entry['outside_automatic_routing'] = marker
     try:
+        line = json.dumps(entry, ensure_ascii=False, allow_nan=False) + '\n'
         path = ledger_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps(entry, ensure_ascii=False, allow_nan=False) + '\n')
+        with override_store.locked(path, timeout=5.0):
+            if path.exists() and path.stat().st_size >= LEDGER_MAX_BYTES:
+                try:
+                    os.replace(path, rotated_ledger_path(path))
+                except OSError:
+                    pass
+            with path.open('a', encoding='utf-8', newline='\n') as stream:
+                stream.write(line)
         public_data.effect('ledger row')        # a re-run would write a second row: never re-run after this
         return True
     except (OSError, ValueError, TypeError):
@@ -116,29 +137,55 @@ def append_ledger(entry):
 LEDGER_TAIL_BYTES = 8 * 1024 * 1024    # plan lines carry a decision snapshot; only the newest part of a big file is read
 
 
-def read_ledger(path=None, limit=500):
-    path = path or ledger_path()
+def _read_tail_lines(file_path, limit, byte_budget):
+    if byte_budget <= 0:
+        return [], 0
     try:
-        size = path.stat().st_size
-        if size > LEDGER_TAIL_BYTES or (isinstance(limit, int) and limit > 0 and size > 256 * 1024):
-            max_window = min(size, LEDGER_TAIL_BYTES)
-            window = max_window if not (isinstance(limit, int) and limit > 0) else min(max_window, max(256 * 1024, limit * 8192))
-            with path.open('rb') as stream:
+        size = file_path.stat().st_size
+        if size <= 0:
+            return [], 0
+        bounded = isinstance(limit, int) and not isinstance(limit, bool) and limit > 0
+        if size > byte_budget or (bounded and size > 256 * 1024):
+            max_window = min(size, byte_budget)
+            window = max_window if not bounded else min(max_window, max(256 * 1024, limit * 8192))
+            prev = b'\n'
+            with file_path.open('rb') as stream:
                 while True:
                     offset = size - window
-                    stream.seek(offset)
+                    if offset > 0:
+                        stream.seek(offset - 1)
+                        prev = stream.read(1)
+                    else:
+                        stream.seek(0)
+                        prev = b'\n'
                     chunk = stream.read(window)
-                    if offset == 0 or window >= max_window or (isinstance(limit, int) and limit > 0 and chunk.count(b'\n') >= limit + 1):
+                    if offset == 0 or window >= max_window or (bounded and chunk.count(b'\n') >= limit + (0 if prev == b'\n' else 1)):
                         break
                     window = min(max_window, window * 2)
             text = chunk.decode('utf-8-sig' if offset == 0 else 'utf-8', errors='replace')
-            if offset > 0:
+            if offset > 0 and prev != b'\n':
                 text = text.partition('\n')[2]       # the first line is cut mid-record
         else:
-            text = path.read_text(encoding='utf-8-sig')
-        lines = text.splitlines()[-limit:]
+            text = file_path.read_text(encoding='utf-8-sig')
+        lines = text.splitlines()
+        return (lines[-limit:] if bounded else lines), size
     except (OSError, UnicodeError):
-        return []
+        return [], 0
+
+
+def read_ledger(path=None, limit=500):
+    path = Path(path or ledger_path())
+    bounded = isinstance(limit, int) and not isinstance(limit, bool) and limit > 0
+    lines, active_size = _read_tail_lines(path, limit, LEDGER_TAIL_BYTES)
+    remaining_bytes = LEDGER_TAIL_BYTES - active_size
+    if remaining_bytes > 0 and (not bounded or len(lines) < limit):
+        rotated = rotated_ledger_path(path)
+        if rotated.exists():
+            needed = (limit - len(lines)) if bounded else limit
+            older_lines, _ = _read_tail_lines(rotated, needed, remaining_bytes)
+            lines = older_lines + lines
+    if bounded:
+        lines = lines[-limit:]
     records = []
     for line in lines:
         try:

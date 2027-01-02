@@ -390,19 +390,32 @@ def explain(mode, state, task, bundle_ids=(), top=5, now=None, account_set=None)
 
 # --- replay ---------------------------------------------------------------------------------------
 def ledger_records(path=None, last=None):
-    path = Path(path) if path else decision_ledger.ledger_path()
-    rows = []
-    with path.open(encoding='utf-8') as stream:
-        for line in stream:
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            snap = row.get('decision_snapshot')
-            if (row.get('stage') == 'plan' and isinstance(snap, dict) and isinstance(snap.get('task'), dict)
-                    and isinstance(row.get('usage'), dict) and not row.get('constraint')):
-                rows.append(row)
-    return rows[-last:] if last else rows
+    from collections import deque
+    target = Path(path) if path else decision_ledger.ledger_path()
+    segments = decision_ledger.ledger_segments(target)
+    if not segments:
+        raise FileNotFoundError(str(target))
+    rows = deque(maxlen=last) if last else []
+    readable = 0
+    for seg in segments:
+        try:
+            with seg.open(encoding='utf-8', errors='replace') as stream:
+                readable += 1
+                for line in stream:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    snap = row.get('decision_snapshot') if isinstance(row, dict) else None
+                    if (isinstance(row, dict) and row.get('stage') == 'plan'
+                            and isinstance(snap, dict) and isinstance(snap.get('task'), dict)
+                            and isinstance(row.get('usage'), dict) and not row.get('constraint')):
+                        rows.append(row)
+        except OSError:
+            continue
+    if not readable:
+        raise FileNotFoundError(str(target))
+    return list(rows)
 
 
 def replay_task(row):

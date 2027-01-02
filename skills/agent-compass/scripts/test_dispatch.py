@@ -5652,13 +5652,16 @@ class ProviderRetryTests(unittest.TestCase):
 
         lock_conn = sqlite3.connect(registry.db_path(), isolation_level=None)
         try:
+            lock_conn.execute('PRAGMA locking_mode=EXCLUSIVE')
             lock_conn.execute('BEGIN EXCLUSIVE')
+            lock_conn.execute('SELECT 1 FROM dispatches LIMIT 1').fetchone()
             self.assertTrue(registry.has_later_dispatch(settled_a))
             with patch.object(registry, 'inspect', return_value=settled_a):
                 self.assertEqual(provider_retry.ingest(notifications=notifications, accounts=self.accounts), [])
                 self.assertIsNone(registry.classify_provider_failure(row_a['dispatch_id'], terminal))
         finally:
-            lock_conn.rollback()
+            if lock_conn.in_transaction:
+                lock_conn.execute('ROLLBACK')
             lock_conn.close()
         self.assertEqual(self.asked, [])
         self.assertEqual(provider_retry.active(now=at), {})
@@ -6874,8 +6877,12 @@ class ContinuationRollTests(unittest.TestCase):
                 plan = [r[3] for r in conn.execute('EXPLAIN QUERY PLAN ' + sql, params)]
                 bare_scans = [line for line in plan if 'SCAN dispatches' in line and 'USING' not in line]
                 self.assertEqual(bare_scans, [], (sql, plan))
-        # Read-only inspection leaves zero sidecar files behind (no -wal/-shm creation on dry reads).
-        db_dir = registry.db_path().parent
+        # Under WAL mode, SQLite may create empty -wal/-shm sidecars when ?mode=ro opens the DB in a writable dir;
+        # dry reads must leave the DB file byte-identical, create no other files, and write zero WAL frames.
+        db_file = registry.db_path()
+        db_dir = db_file.parent
+        db_name = db_file.name
+        before_bytes = db_file.read_bytes()
         before_files = {p.name for p in db_dir.iterdir()}
         expected = registry.launches(registry.read_dispatches(), accounts_with_cadence, self.now)
         actual = registry.launch_records(accounts_with_cadence, now=self.now)
@@ -6887,7 +6894,12 @@ class ContinuationRollTests(unittest.TestCase):
         with patch.object(registry, '_later_dispatch_ids', wraps=registry._later_dispatch_ids) as spy:
             self.assertEqual(registry.reservations(now=self.now, read_only=True), [])
             spy.assert_not_called()
-        self.assertEqual({p.name for p in db_dir.iterdir()}, before_files)
+        self.assertEqual(db_file.read_bytes(), before_bytes)
+        new_files = {p.name for p in db_dir.iterdir()} - before_files
+        self.assertTrue(new_files.issubset({f'{db_name}-wal', f'{db_name}-shm'}), new_files)
+        wal_file = db_dir / f'{db_name}-wal'
+        if wal_file.exists():
+            self.assertEqual(wal_file.stat().st_size, 0)
 
 
 if __name__ == '__main__':
@@ -7096,3 +7108,529 @@ class PaseoDbRecordTests(unittest.TestCase):
         self.assertFalse(row['read_only_review'])
         self.assertEqual(row['access'], 'write')
         self.assertEqual(row.get('chain_id'), 'chain-fix-1')
+
+
+class SqliteWalCompactAndSlimTests(unittest.TestCase):
+    setUp = DispatchTests.setUp
+    issue = DispatchTests.issue
+    prepare = DispatchTests.prepare
+    snapshot = DispatchTests.snapshot
+
+    def test_wal_busy_timeout_schema_cache_and_concurrent_writes_with_readers(self):
+        import sqlite3
+        with registry.transaction() as conn:
+            mode = conn.execute('PRAGMA journal_mode').fetchone()[0]
+            sync_mode = conn.execute('PRAGMA synchronous').fetchone()[0]
+            busy_ms = conn.execute('PRAGMA busy_timeout').fetchone()[0]
+            registry.save(conn, {'dispatch_id': 'seed-0', 'decision_id': 'dec-0', 'state': 'completed',
+                                 'hard_until': registry.stamp(self.now - timedelta(days=2)), 'usage': {'x': 'a' * 16384}})
+        self.assertEqual(str(mode).lower(), 'wal')
+        self.assertEqual(sync_mode, 1)  # NORMAL
+        self.assertEqual(busy_ms, 30000)
+
+        ident = registry._file_identity(registry.db_path())
+        self.assertIn(ident, registry._SCHEMA_CACHE)
+
+        ro = registry._read_only(registry.db_path(), timeout=2.5)
+        try:
+            self.assertEqual(ro.execute('PRAGMA busy_timeout').fetchone()[0], 2500)
+        finally:
+            ro.close()
+
+        with patch.object(registry, '_ensure_schema', wraps=registry._ensure_schema) as ensure_spy:
+            with registry.transaction() as conn:
+                conn.execute("SELECT 1 FROM dispatches LIMIT 1").fetchone()
+            ensure_spy.assert_not_called()
+
+        # Concurrent multi-thread writers + readers + one child process writer must hit zero lock errors.
+        scripts_dir = str(Path(__file__).resolve().parent)
+        child_code = (
+            "import sys, dispatch_registry as r\n"
+            "with r.transaction() as c:\n"
+            "    r.save(c, {'dispatch_id': 'proc-w-0', 'decision_id': 'dec-proc-0', 'state': 'completed'})\n"
+        )
+        child_env = {**os.environ, 'PYTHONPATH': scripts_dir, 'ROUTER_DISPATCH_DB': str(registry.db_path())}
+        proc = subprocess.Popen([sys.executable, '-c', child_code], env=child_env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        def write_batch(tid):
+            for i in range(5):
+                did = f'tw-{tid}-{i}'
+                with registry.transaction() as conn:
+                    registry.save(conn, {'dispatch_id': did, 'decision_id': f'dec-{did}', 'state': 'completed'})
+            return 5
+
+        def read_batch(_):
+            last = 0
+            for _ in range(15):
+                conn = registry._read_only(registry.db_path(), timeout=5.0)
+                try:
+                    last = conn.execute('SELECT COUNT(*) FROM dispatches').fetchone()[0]
+                finally:
+                    conn.close()
+            return last
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [pool.submit(write_batch, tid) for tid in range(4)] + [pool.submit(read_batch, rid) for rid in range(2)]
+            for fut in futs:
+                fut.result()
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, f'stdout={out!r} stderr={err!r}')
+
+        ro = registry._read_only(registry.db_path(), timeout=5.0)
+        try:
+            total = ro.execute('SELECT COUNT(*) FROM dispatches').fetchone()[0]
+        finally:
+            ro.close()
+        self.assertEqual(total, 22)  # seed-0 + 4*5 thread writes + 1 child-process write
+
+        # Compaction with VACUUM invalidates the schema cache entry for this DB path before post-vacuum upkeep.
+        with patch.object(registry, '_invalidate_schema_cache', wraps=registry._invalidate_schema_cache) as inv_spy:
+            summary = registry.compact(now=self.now, vacuum=True)
+        self.assertTrue(summary['vacuumed'])
+        inv_spy.assert_called_once_with(registry.db_path())
+
+    def test_plan_task_write_access_round_trip_through_prepare_and_independent_reviewers(self):
+        import decision_ledger
+        import roll
+        import route_judge
+        agents_dir = self.root / '.paseo' / 'agents' / 'workspace'
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        audit_profile = {
+            'work_kind': 'code_audit', 'primary_level': 2, 'secondary_kind': 'none', 'secondary_level': 0,
+            'needs_visual': False, 'needs_gui': False, 'needs_repo_files': False,
+            'local_only': True, 'wants_fast': False, 'read_only_review': True, 'access': 'read-only',
+            'multi_task': False, 'task_count': '1',
+            'axis_demand': {'creativity': 1, 'coding': 2, 'aesthetics': 0, 'tool_operation': 0},
+            'reason': 'misclassified as audit',
+        }
+        fake_plan = {
+            'stage': 'plan', 'choice': 'lab_sonnet55_high', 'selected_bundle': self.bundle,
+            'decision': {'action': 'start'}, 'ranking': [], 'alerts': [],
+        }
+        seen_ids = []
+        with patch.object(account_fleet, 'load_accounts', return_value=self.accounts), \
+                patch.object(usage_reading, 'usage_snapshot', return_value=self.usage), \
+                patch.object(route_judge, 'apply_readiness_gap', lambda *a, **kw: None), \
+                patch.object(registry, 'ingest_followup_failures', lambda *a, **kw: None), \
+                patch.object(decision_ledger, 'append_ledger', return_value=True):
+            for idx, (agent_id, access_arg) in enumerate((('agent-w-explicit', 'write'), ('agent-w-none', None))):
+                task = dict(
+                    self.task,
+                    task_id=f't-w1-{idx}',
+                    objective='Fix review findings',
+                    chain={'id': 'chain-w1', 'worker': {'agent_id': agent_id, 'bundle': 'lab_sonnet55_high',
+                                                         'read_only_review': False}},
+                    profile=dict(audit_profile),
+                )
+                args = SimpleNamespace(
+                    stage='plan', dry_run=False, access='write', fast=False,
+                    usage_cache=str(self.root / 'usage.json'), no_score=True, score=False,
+                    keep_whole=None, score_timeout=5,
+                )
+                with patch.object(allocator, 'plan', side_effect=lambda *a, **kw: copy.deepcopy(fake_plan)):
+                    result, code = route_judge.plan_task(task, args)
+                self.assertEqual(code, 0, result)
+                dec = registry.decision_record(result['decision_id'])
+                self.assertIs(dec['allocation_task']['needs']['read_only_review'], False)
+                row = registry.prepare(
+                    result['decision_id'], task, self.launch, self.usage,
+                    accounts=self.accounts, now=self.now, resume_agent_id=agent_id, access=access_arg,
+                )
+                self.assertFalse(row['read_only_review'])
+                self.assertEqual(row['access'], 'write')
+                self.assertEqual(row.get('chain_id'), 'chain-w1')
+                registry.claim(row['request'], parent_id='parent-a', now=self.now)
+                registry.observe(row['dispatch_id'], self.snapshot(row, id=agent_id, status='running'), now=self.now)
+                registry.observe(row['dispatch_id'],
+                                 self.snapshot(row, id=agent_id, status='idle', attentionReason='finished'),
+                                 now=self.now + timedelta(seconds=10))
+                (agents_dir / f'{agent_id}.json').write_text(
+                    json.dumps({'id': agent_id, 'status': 'idle', 'labels': {'router.parent_id': 'parent-a'}}),
+                    encoding='utf-8',
+                )
+                seen_ids.append(agent_id)
+
+        # Genuine read-only reviewer (needs omits read_only_review, profile has code_audit + read_only_review=True).
+        ro_task = dict(self.task, task_id='t-w1-ro', objective='Audit diff', profile=dict(audit_profile))
+        ro_dec = self.issue(ro_task)
+        ro_row = registry.prepare(
+            ro_dec['decision_id'], ro_task, self.launch, self.usage,
+            accounts=self.accounts, now=self.now, access=None,
+        )
+        self.assertTrue(ro_row['read_only_review'])
+        registry.claim(ro_row['request'], parent_id='parent-a', now=self.now)
+        registry.observe(ro_row['dispatch_id'], self.snapshot(ro_row, id='agent-ro', status='running'), now=self.now)
+        registry.observe(ro_row['dispatch_id'],
+                         self.snapshot(ro_row, id='agent-ro', status='idle', attentionReason='finished'),
+                         now=self.now + timedelta(seconds=10))
+        (agents_dir / 'agent-ro.json').write_text(
+            json.dumps({'id': 'agent-ro', 'status': 'idle', 'labels': {'router.parent_id': 'parent-a'}}),
+            encoding='utf-8',
+        )
+
+        workers = registry.reusable_workers('parent-a', now=self.now + timedelta(seconds=20))
+        by_id = {w['agent_id']: w for w in workers}
+        self.assertTrue(set(seen_ids + ['agent-ro']).issubset(by_id))
+        for aid in seen_ids:
+            self.assertFalse(by_id[aid]['read_only_review'])
+        self.assertEqual([w['agent_id'] for w in roll.independent_reviewers(workers)], ['agent-ro'])
+
+    def test_compact_slims_prunes_expires_external_is_idempotent_and_preserves_calibration_and_resume(self):
+        import importlib.util
+        import sqlite3
+        old_created = registry.stamp(self.now - timedelta(days=40))
+        old_valid = registry.stamp(self.now - timedelta(days=39))
+        old_hard = registry.stamp(self.now - timedelta(days=35))
+        mid_created = registry.stamp(self.now - timedelta(days=3))
+        mid_valid = registry.stamp(self.now - timedelta(days=2))
+        future_hard = registry.stamp(self.now + timedelta(hours=1))
+        past_hard = registry.stamp(self.now - timedelta(minutes=5))
+
+        with registry.transaction() as conn:
+            # Old pruned decision whose constraint must be backfilled onto its settled dispatch.
+            conn.execute('INSERT INTO decisions(id, data) VALUES (?, ?)', ('dec-old', json.dumps({
+                'decision_id': 'dec-old', 'task_id': 't-old', 'parent_id': 'parent-a',
+                'created_at': old_created, 'valid_until': old_valid, 'constraint': 'explicit_resume',
+                'task': {'objective': 'x' * 24576}, 'allocation_task': {'pad': 'y' * 24576},
+                'bundle': self.bundle,
+            })))
+            # Expired decision within retention window -> slimmed, preserving chain.worker.agent_id for calibration.
+            conn.execute('INSERT INTO decisions(id, data) VALUES (?, ?)', ('dec-mid', json.dumps({
+                'decision_id': 'dec-mid', 'task_id': 't-mid', 'parent_id': 'parent-a',
+                'created_at': mid_created, 'valid_until': mid_valid, 'from_roll': True,
+                'bound': True, 'dispatchable': True, 'bundle': self.bundle,
+                'task': {'objective': 'm' * 24576},
+                'allocation_task': {'chain': {'worker': {'agent_id': 'w-mid'}}, 'pad': 'n' * 24576},
+            })))
+            # Old decision referenced by an active dispatch -> protected.
+            conn.execute('INSERT INTO decisions(id, data) VALUES (?, ?)', ('dec-active', json.dumps({
+                'decision_id': 'dec-active', 'task_id': 't-active', 'parent_id': 'parent-a',
+                'created_at': old_created, 'valid_until': old_valid, 'constraint': 'explicit_resume',
+                'task': {'objective': 'keep-me'}, 'bundle': self.bundle,
+            })))
+            registry.save(conn, {
+                'dispatch_id': 'd-old-term', 'decision_id': 'dec-old', 'state': 'completed',
+                'created_at': old_created, 'hard_until': old_hard, 'bundle': self.bundle,
+                'usage': {'big': 'u' * 24576}, 'fallback_prompt': 'p' * 8192,
+                'request': {'title': 'Preserved title', 'initialPrompt': 'i' * 24576, 'cwd': 'D:/work'},
+                'events': [{'state': 'completed', 'at': old_hard}],
+                'ground_truth_recorded_at': old_hard,
+            })
+            registry.save(conn, {
+                'dispatch_id': 'd-active', 'decision_id': 'dec-active', 'state': 'started',
+                'created_at': old_created, 'lease_until': future_hard, 'hard_until': future_hard,
+                'bundle': self.bundle, 'expected_usd': 1.0, 'usage': {'live': True}, 'events': [{'state': 'started'}],
+            })
+            registry.save(conn, {
+                'dispatch_id': 'dot:ext-1', 'decision_id': 'dec-ext', 'state': registry.EXTERNAL_LAUNCHED,
+                'dispatch_mode': 'dot', 'external_id': 'ext-1',
+                'created_at': mid_created, 'hard_until': past_hard, 'bundle': self.bundle, 'events': [],
+            })
+
+        # held_records tolerates slimmed/missing 'usage' keys.
+        held = registry.held_records([{
+            'dispatch_id': 'h-no-usage', 'decision_id': 'dh', 'state': 'started',
+            'created_at': registry.stamp(self.now), 'lease_until': future_hard,
+            'bundle': self.bundle, 'expected_usd': 1.0,
+        }], self.now)
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0]['usage'], {})
+
+        # maybe_compact fast path skips compaction below min_bytes.
+        with patch.object(registry, 'compact') as compact_spy:
+            self.assertIsNone(registry.maybe_compact(now=self.now, min_bytes=100 * 1024 * 1024))
+            compact_spy.assert_not_called()
+
+        summary1 = registry.compact(now=self.now, decision_retention_days=30, vacuum=True)
+        self.assertEqual(summary1['expired_external'], 1)
+        self.assertEqual(summary1['slimmed_dispatches'], 1)
+        self.assertEqual(summary1['slimmed_decisions'], 1)
+        self.assertEqual(summary1['pruned_decisions'], 1)
+        self.assertTrue(summary1['vacuumed'])
+        self.assertLess(summary1['bytes_after'], summary1['bytes_before'])
+
+        old_row = registry.inspect('d-old-term')
+        self.assertNotIn('usage', old_row)
+        self.assertNotIn('fallback_prompt', old_row)
+        self.assertNotIn('initialPrompt', old_row['request'])
+        self.assertEqual(old_row['request']['title'], 'Preserved title')
+        self.assertEqual(old_row['ground_truth_recorded_at'], old_hard)
+        self.assertEqual(old_row['constraint'], 'explicit_resume')
+        with self.assertRaises(registry.Refused):
+            registry.decision_record('dec-old')
+        self.assertTrue(registry.named_resume(old_row))
+        self.assertFalse(registry.named_resume({'decision_id': 'dec-old'}))
+
+        mid_dec = registry.decision_record('dec-mid')
+        self.assertIsNotNone(mid_dec)
+        self.assertNotIn('task', mid_dec)
+        self.assertEqual(mid_dec['allocation_task'], {'chain': {'worker': {'agent_id': 'w-mid'}}})
+
+        self.assertIsNotNone(registry.decision_record('dec-active'))
+        self.assertEqual(registry.inspect('dot:ext-1')['state'], 'expired')
+        late = registry.complete_external('dot', 'ext-1', now=self.now + timedelta(minutes=2))
+        self.assertEqual(late['state'], 'completed')
+
+        # Second pass is completely idempotent.
+        summary2 = registry.compact(now=self.now, decision_retention_days=30, vacuum=True)
+        self.assertEqual(
+            (summary2['slimmed_dispatches'], summary2['slimmed_decisions'],
+             summary2['pruned_decisions'], summary2['expired_external'], summary2['vacuumed']),
+            (0, 0, 0, 0, False),
+        )
+
+        # maybe_compact respects interval_seconds after recording last_compact_at.
+        with patch.object(registry, 'compact') as compact_spy:
+            self.assertIsNone(registry.maybe_compact(now=self.now + timedelta(seconds=60), min_bytes=1,
+                                                     interval_seconds=86400))
+            compact_spy.assert_not_called()
+
+        # calibration_report still reads the compacted DB and preserves chain worker link.
+        cal_path = Path(__file__).resolve().parents[3] / 'audit' / 'calibration_report.py'
+        spec = importlib.util.spec_from_file_location('calibration_report', cal_path)
+        cal = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cal)
+        rows, decisions, skipped = cal.read_dispatches(registry.db_path())
+        self.assertFalse(skipped)
+        self.assertTrue(any(r['dispatch_id'] == 'd-old-term' for r in rows))
+        self.assertEqual(decisions['dec-mid']['worker'], 'w-mid')
+
+        # reconcile triggers maybe_compact best-effort ONLY when dispatch_id is None and carry_fallback is True.
+        with patch.object(registry, 'maybe_compact', side_effect=sqlite3.OperationalError('locked')) as mc:
+            flow.reconcile(dispatch_id='d-active', carry_fallback=True, now=self.now)
+            flow.reconcile(dispatch_id=None, carry_fallback=False, now=self.now)
+            self.assertEqual(mc.call_count, 0)
+            flow.reconcile(dispatch_id=None, carry_fallback=True, now=self.now)
+            self.assertEqual(mc.call_count, 1)
+
+    def test_reconcile_and_start_cli_omit_usage_from_active_reservations_while_registry_keeps_it(self):
+        row = self.prepare(self.issue())
+        raw = registry.reservations(now=self.now)
+        self.assertTrue(raw)
+        self.assertTrue(all('usage' in rec for rec in raw))
+
+        with patch.object(flow, 'reconcile', return_value=[]), \
+                patch.object(flow, 'end_notices', side_effect=lambda ans: ans):
+            for action, did in (('reconcile', None), ('start', row['dispatch_id'])):
+                args = SimpleNamespace(stage='dispatch', dispatch_action=action, dispatch_id=did, carry_fallback=False)
+                out = flow.cli(args)
+                self.assertTrue(out['active_reservations'])
+                for rec in out['active_reservations']:
+                    self.assertNotIn('usage', rec)
+                    self.assertEqual(rec['dispatch_id'], row['dispatch_id'])
+                    self.assertIn('bundle', rec)
+        self.assertTrue(all('usage' in rec for rec in registry.reservations(now=self.now)))
+
+    def test_fallback_replay_after_slim_and_prune_expired_close_and_chain_root_protection(self):
+        import dispatch_fallback as fb
+        old_created = registry.stamp(self.now - timedelta(days=40))
+        old_valid = registry.stamp(self.now - timedelta(days=39))
+        old_hard = registry.stamp(self.now - timedelta(days=35))
+        future_hard = registry.stamp(self.now + timedelta(hours=1))
+        receipt = {
+            'action': 'final', 'result': 'blocked', 'covered': True,
+            'root_dispatch_id': 'd-final-root', 'attempts': [], 'lines': [], 'text': 'stored receipt',
+        }
+        with registry.transaction() as conn:
+            # Finalized, slimmed root whose decision is pruned -> repeated handle()/abandon() return stored receipt.
+            registry.save(conn, {
+                'dispatch_id': 'd-final-root', 'decision_id': 'dec-final-pruned', 'state': 'failed',
+                'parent_id': 'parent-a', 'created_at': old_created, 'hard_until': old_hard,
+                'bundle': self.bundle, 'request': {'title': 'Done'}, 'events': [{'state': 'failed'}],
+                'fallback': {'state': 'final', 'handled': {'d-final-root': receipt},
+                             'outcome': {'result': 'blocked', 'next_action': 'stored receipt'}},
+            })
+            # Expired non-final failed root (slimmed, decision missing) -> closed without KeyError/Refused.
+            registry.save(conn, {
+                'dispatch_id': 'd-exp-root', 'decision_id': 'dec-exp-pruned', 'state': 'failed',
+                'parent_id': 'parent-a', 'agent_id': 'agent-exp',
+                'created_at': old_created, 'hard_until': old_hard, 'bundle': self.bundle,
+                'request': {'title': 'Expired'}, 'events': [{'state': 'failed'}],
+                'fallback': {'state': 'retrying', 'retry_of': 'd-exp-root',
+                             'retry_at': old_hard, 'until': future_hard,
+                             'handled': {'d-exp-root': {'action': 'scheduled', 'retry_at': old_hard}}},
+            })
+            # Expired completed row -> abandon() returns unchanged without Chain.of.
+            registry.save(conn, {
+                'dispatch_id': 'd-exp-done', 'decision_id': 'dec-exp-done-pruned', 'state': 'completed',
+                'parent_id': 'parent-a', 'created_at': old_created, 'hard_until': old_hard,
+                'bundle': self.bundle, 'request': {'title': 'Completed'}, 'events': [{'state': 'completed'}],
+            })
+            # Settled root whose child attempt is active -> compact() must protect root row AND root decision.
+            conn.execute('INSERT INTO decisions(id, data) VALUES (?, ?)', ('dec-chain-root', json.dumps({
+                'decision_id': 'dec-chain-root', 'task_id': 't-chain', 'parent_id': 'parent-a',
+                'created_at': old_created, 'valid_until': old_valid,
+                'task': {'objective': 'keep-chain-root'}, 'bundle': self.bundle,
+            })))
+            registry.save(conn, {
+                'dispatch_id': 'd-chain-root', 'decision_id': 'dec-chain-root', 'state': 'failed',
+                'parent_id': 'parent-a', 'created_at': old_created, 'hard_until': old_hard,
+                'bundle': self.bundle, 'fallback_prompt': 'original prompt',
+                'request': {'title': 'Chain root', 'initialPrompt': 'original prompt'},
+                'events': [{'state': 'failed'}],
+            })
+            registry.save(conn, {
+                'dispatch_id': 'd-chain-child', 'decision_id': 'dec-chain-child', 'attempt_of': 'd-chain-root',
+                'state': 'started', 'parent_id': 'parent-a',
+                'created_at': registry.stamp(self.now), 'lease_until': future_hard, 'hard_until': future_hard,
+                'bundle': self.bundle, 'expected_usd': 1.0, 'events': [{'state': 'started'}],
+            })
+
+        with patch.object(fb.Chain, 'of', side_effect=AssertionError('Chain.of must not run')), \
+                patch.object(fb, '_queue_final_fallback_notice'):
+            self.assertEqual(fb.handle('d-final-root'), receipt)
+            self.assertEqual(fb.abandon('d-final-root'), receipt)
+            closed = fb.handle('d-exp-root')
+            self.assertEqual((closed['action'], closed['result']), ('final', 'not_relaunched'))
+            # Repeated call returns the exact stored closure receipt.
+            self.assertEqual(fb.handle('d-exp-root'), closed)
+            exp_after = registry.inspect('d-exp-root')
+            self.assertNotIn('retry_at', exp_after['fallback'])
+            self.assertNotIn('until', exp_after['fallback'])
+            self.assertEqual(fb.abandon('d-exp-done')['action'], 'unchanged')
+
+        registry.compact(now=self.now, decision_retention_days=30, vacuum=False)
+        root_after = registry.inspect('d-chain-root')
+        self.assertEqual(root_after['request']['initialPrompt'], 'original prompt')
+        self.assertEqual(root_after['fallback_prompt'], 'original prompt')
+        self.assertIsNotNone(registry.decision_record('dec-chain-root'))
+
+    def test_rotated_away_worker_backfill_and_unlaunched_from_roll_tombstone(self):
+        import importlib.util
+        old_created = registry.stamp(self.now - timedelta(days=40))
+        old_valid = registry.stamp(self.now - timedelta(days=39))
+        old_hard = registry.stamp(self.now - timedelta(days=35))
+        with registry.transaction() as conn:
+            conn.execute('INSERT INTO decisions(id, data) VALUES (?, ?)', ('dec-rot', json.dumps({
+                'decision_id': 'dec-rot', 'task_id': 't-rot', 'parent_id': 'parent-a',
+                'created_at': old_created, 'valid_until': old_valid,
+                'allocation_task': {'chain': {'worker': {'agent_id': 'w-rot'}}, 'pad': 'x' * 8192},
+                'bundle': self.bundle,
+            })))
+            # Already-slimmed dispatch lacking chain_worker_agent_id.
+            registry.save(conn, {
+                'dispatch_id': 'd-rot', 'decision_id': 'dec-rot', 'state': 'completed',
+                'created_at': old_created, 'hard_until': old_hard, 'bundle': self.bundle,
+                'request': {'title': 'Rotated'}, 'events': [{'state': 'completed'}], 'constraint': None,
+            })
+            # Unlaunched >30d from_roll decision -> slimmed to minimal tombstone, kept in roll_decision_ids().
+            conn.execute('INSERT INTO decisions(id, data) VALUES (?, ?)', ('dec-unlaunched-roll', json.dumps({
+                'decision_id': 'dec-unlaunched-roll', 'task_id': 't-roll', 'parent_id': 'parent-a',
+                'from_roll': True, 'created_at': old_created, 'valid_until': old_valid,
+                'task': {'objective': 'r' * 16384}, 'allocation_task': {'pad': 'a' * 16384},
+                'bundle': self.bundle,
+            })))
+
+        s1 = registry.compact(now=self.now, decision_retention_days=30, vacuum=True)
+        self.assertEqual(s1['pruned_decisions'], 1)
+        self.assertEqual(s1['slimmed_decisions'], 1)
+        self.assertEqual(registry.inspect('d-rot')['chain_worker_agent_id'], 'w-rot')
+        with self.assertRaises(registry.Refused):
+            registry.decision_record('dec-rot')
+        tombstone = registry.decision_record('dec-unlaunched-roll')
+        self.assertEqual(tombstone, {
+            'decision_id': 'dec-unlaunched-roll', 'from_roll': True,
+            'created_at': old_created, 'valid_until': old_valid,
+        })
+        self.assertIn('dec-unlaunched-roll', registry.roll_decision_ids(registry.db_path()))
+
+        s2 = registry.compact(now=self.now, decision_retention_days=30, vacuum=True)
+        self.assertEqual(
+            (s2['slimmed_dispatches'], s2['slimmed_decisions'], s2['pruned_decisions'], s2['vacuumed']),
+            (0, 0, 0, False),
+        )
+
+        cal_path = Path(__file__).resolve().parents[3] / 'audit' / 'calibration_report.py'
+        spec = importlib.util.spec_from_file_location('calibration_report_rot', cal_path)
+        cal = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cal)
+        rows, decisions, skipped = cal.read_dispatches(registry.db_path())
+        self.assertFalse(skipped)
+        self.assertNotIn('dec-rot', decisions)
+        rot_row = {**next(r for r in rows if r['dispatch_id'] == 'd-rot'),
+                   'decision_id': 'dec-rot-after', 'created_at': registry.stamp(self.now)}
+        prev_row = {'dispatch_id': 'd-prev', 'agent_id': 'w-rot',
+                    'created_at': registry.stamp(self.now - timedelta(hours=1))}
+        away, unlinked = cal.rotated_away([prev_row, rot_row], decisions, {'dec-rot-after': {'action': 'rotate'}})
+        self.assertEqual((away, unlinked), ({'d-prev'}, 0))
+
+    def test_transaction_restores_wal_if_external_connection_switches_journal_mode(self):
+        import sqlite3
+        with registry.transaction() as conn:
+            self.assertEqual(str(conn.execute('PRAGMA journal_mode').fetchone()[0]).lower(), 'wal')
+        ext = sqlite3.connect(registry.db_path(), isolation_level=None)
+        try:
+            self.assertEqual(str(ext.execute('PRAGMA journal_mode=DELETE').fetchone()[0]).lower(), 'delete')
+        finally:
+            ext.close()
+        with registry.transaction() as conn:
+            self.assertEqual(str(conn.execute('PRAGMA journal_mode').fetchone()[0]).lower(), 'wal')
+
+    def test_compact_single_flight_lease_and_locked_vacuum_retry(self):
+        import sqlite3
+        with registry.transaction() as conn:
+            registry.save(conn, {
+                'dispatch_id': 'd-vac', 'decision_id': 'dec-vac', 'state': 'completed',
+                'created_at': registry.stamp(self.now - timedelta(days=5)),
+                'hard_until': registry.stamp(self.now - timedelta(days=4)),
+                'bundle': self.bundle, 'usage': {'big': 'v' * 16384}, 'events': [],
+            })
+            registry._meta_set(conn, 'compact_lease_until', registry.stamp(self.now + timedelta(seconds=120)))
+
+        # Active lease prevents maybe_compact from running.
+        self.assertIsNone(registry.maybe_compact(now=self.now, min_bytes=1, interval_seconds=86400))
+
+        # Expire lease; simulate locked VACUUM.
+        with registry.transaction() as conn:
+            registry._meta_set(conn, 'compact_lease_until', registry.stamp(self.now - timedelta(seconds=1)))
+
+        real_connect = sqlite3.connect
+
+        class LockedVacConn:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args):
+                if sql.strip().upper() == 'VACUUM':
+                    raise sqlite3.OperationalError('database is locked')
+                return self._inner.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        def fake_connect(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            return LockedVacConn(conn) if kwargs.get('isolation_level') is None else conn
+
+        with patch.object(registry.sqlite3, 'connect', side_effect=fake_connect):
+            res = registry.maybe_compact(now=self.now, min_bytes=1, interval_seconds=86400)
+        self.assertIsNotNone(res)
+        self.assertFalse(res['vacuumed'])
+        self.assertIn('locked', res['vacuum_error'])
+        self.assertIn('checkpoint_busy', res)
+
+        ro = registry._read_only(registry.db_path())
+        try:
+            meta = dict(ro.execute('SELECT key, value FROM meta').fetchall())
+        finally:
+            ro.close()
+        self.assertNotIn('compact_lease_until', meta)
+        self.assertEqual(meta['vacuum_pending'], '1')
+        self.assertEqual(meta['vacuum_retry_after'], registry.stamp(self.now + timedelta(seconds=registry.VACUUM_RETRY_SECONDS)))
+
+        # Before retry window elapses, maybe_compact stays skipped.
+        self.assertIsNone(registry.maybe_compact(now=self.now + timedelta(seconds=60), min_bytes=1, interval_seconds=86400))
+        # After retry window elapses (still well within 24h interval), VACUUM retries and clears pending state.
+        retried = registry.maybe_compact(now=self.now + timedelta(seconds=registry.VACUUM_RETRY_SECONDS + 1),
+                                         min_bytes=1, interval_seconds=86400)
+        self.assertIsNotNone(retried)
+        self.assertTrue(retried['vacuumed'])
+        ro = registry._read_only(registry.db_path())
+        try:
+            meta_after = dict(ro.execute('SELECT key, value FROM meta').fetchall())
+        finally:
+            ro.close()
+        self.assertEqual(meta_after['vacuum_pending'], '0')
+        self.assertNotIn('vacuum_retry_after', meta_after)
+        self.assertNotIn('compact_lease_until', meta_after)
