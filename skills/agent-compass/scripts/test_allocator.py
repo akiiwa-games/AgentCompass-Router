@@ -229,7 +229,7 @@ class AllocatorTests(unittest.TestCase):
             st5 = worker_sessions.session_state('a5', home)
             self.assertEqual((st5['compactions'], st5['context_tokens'], st5['historical_context_tokens']), (1, 80100, 2030100))
             orig_log = worker_sessions.session_log
-            with patch.object(worker_sessions, 'session_log', side_effect=lambda aid, h=None: orig_log(aid, home)):
+            with patch.object(worker_sessions, 'session_log', side_effect=lambda aid, h=None, paseo_home=None: orig_log(aid, home, paseo_home=paseo_home)):
                 rot = self.plan({'work_kind': 'code_implementation', 'difficulty': 'coupled',
                                  'chain': {'id': 'c5', 'coupling': 'high', 'worker': {'agent_id': 'a5', 'bundle': 'sol_xhigh', 'context_tokens': 80100}}})
                 self.assertEqual(rot['decision']['action'], 'rotate')
@@ -1510,7 +1510,7 @@ class AntigravityTelemetryTests(unittest.TestCase):
         accounts = account_fleet.load_accounts(account_fleet.reference_fleet_path())
         now = datetime(2026, 10, 16, 9, tzinfo=timezone.utc)
         original_session_log = worker_sessions.session_log
-        with patch.object(worker_sessions, 'session_log', side_effect=lambda agent_id, home=None: original_session_log(agent_id, self.home)):
+        with patch.object(worker_sessions, 'session_log', side_effect=lambda agent_id, home=None, paseo_home=None: original_session_log(agent_id, self.home, paseo_home=paseo_home)):
             plan = allocator.plan({'work_kind': 'code_implementation', 'difficulty': 'hard',
                 'needs': {'local_only': True}, 'chain': {'coupling': 'high', 'handoff_ready': True,
                     'worker': {'bundle': 'argon_high', 'agent_id': 'agent'}}},
