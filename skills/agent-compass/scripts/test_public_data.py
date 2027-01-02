@@ -1603,5 +1603,49 @@ class EndToEndTests(unittest.TestCase):
                 self.assertIn('not usable by this install', self.doctor_line())
 
 
+class ReaderIdTests(unittest.TestCase):
+    def test_reader_id_ignores_router_test_support_and_matches_stage_data_exclusions(self):
+        """Rule (public_data.reader_id, packaging/stage_data.py): checkout and installed wheel hash the same runtime
+        scripts, excluding test_*, conftest*, and router_test_support.py."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('stage_data', REPO / 'packaging' / 'stage_data.py')
+        stage_data = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stage_data)
+
+        scripts_dir = REPO / 'skills' / 'agent-compass' / 'scripts'
+        staged_top_py = {
+            p.name for p in stage_data._candidates(REPO / 'skills')
+            if p.parent == scripts_dir and p.suffix == '.py'
+        }
+        reader_py = {
+            p.name for p in sorted(scripts_dir.glob('*.py'))
+            if not p.name.startswith(('test_', 'conftest')) and p.name != 'router_test_support.py'
+        }
+        self.assertIn('router_test_support.py', {p.name for p in scripts_dir.glob('*.py')})
+        self.assertNotIn('router_test_support.py', staged_top_py)
+        self.assertEqual(reader_py, staged_top_py)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp)
+            fake_mod = pkg / 'public_data.py'
+            fake_mod.write_text('# v1\n', encoding='utf-8')
+            (pkg / 'runtime_a.py').write_text('X = 1\n', encoding='utf-8')
+            (pkg / 'test_a.py').write_text('T = 1\n', encoding='utf-8')
+            (pkg / 'conftest.py').write_text('C = 1\n', encoding='utf-8')
+            helper = pkg / 'router_test_support.py'
+            helper.write_text('H = 1\n', encoding='utf-8')
+
+            def compute():
+                with patch.object(public_data, '__file__', str(fake_mod)), \
+                        patch.dict(public_data._READER, {}, clear=True):
+                    return public_data.reader_id()
+
+            base = compute()
+            helper.write_text('H = 2\n', encoding='utf-8')
+            self.assertEqual(compute(), base, 'reader_id() must ignore router_test_support.py edits')
+            (pkg / 'runtime_a.py').write_text('X = 2\n', encoding='utf-8')
+            self.assertNotEqual(compute(), base, 'reader_id() must change when a runtime script changes')
+
+
 if __name__ == '__main__':
     unittest.main()

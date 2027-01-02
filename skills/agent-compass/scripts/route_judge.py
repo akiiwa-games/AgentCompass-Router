@@ -1100,7 +1100,7 @@ def plan_task(task, args, unavailable=None, bound_task=None):
     if task_profile:
         task = {**task, 'profile': task_profile}
     task, needs, inferred_workspace = _infer_readonly_git_workspace(task, needs, task_profile, args)
-    is_ro_review = bool(task_profile.get('read_only_review'))
+    is_ro_review = bool(task_profile.get('read_only_review')) and getattr(args, 'access', None) != 'write'
     if is_ro_review and isinstance(task.get('chain'), dict):
         chain_worker = task['chain'].get('worker')
         if isinstance(chain_worker, dict) and chain_worker.get('read_only_review') is False:

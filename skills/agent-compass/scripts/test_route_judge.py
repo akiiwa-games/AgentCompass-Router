@@ -1796,5 +1796,49 @@ class LiveSystemOneSmokeTests(unittest.TestCase):
             self.assertTrue(plausible(profile), (name, profile))
 
 
+def test_plan_task_keeps_chain_when_explicit_access_write_overrides_readonly_review():
+    """Rule (`route_judge.plan_task`): explicit `--access write` disables read-only review chain stripping so the
+    original author's chain stays intact; omitting `--access write` still strips a writer chain on `code_audit`."""
+    import allocator
+    import account_fleet
+    import dispatch_flow
+    import dispatch_registry
+
+    review_prof = profile(work_kind='code_audit', primary_level=2, read_only_review=True, access='read-only')
+    chain = {'id': 'chain-1', 'worker': {'agent_id': 'w-impl', 'read_only_review': False}}
+    base_accounts = account_fleet.load_accounts(account_fleet.reference_fleet_path())
+    caps = account_fleet.load_capabilities(accounts=base_accounts)
+
+    def run_case(explicit_access):
+        captured = {}
+
+        def fake_plan(task_arg, *a, **kw):
+            captured['task'] = task_arg
+            return {'stage': 'plan', 'choice': 'none', 'ranking': [], 'decision': {'action': 'none'}}
+
+        args = router.argparse.Namespace(
+            stage='roll', dry_run=True, score=False, no_score=False, score_timeout=5,
+            usage_cache=None, fast=False, keep_whole=None, access=explicit_access,
+        )
+        task = {'objective': 'Revise code per review findings', 'expected_hours': 0.25,
+                'profile': dict(review_prof), 'chain': dict(chain)}
+        with patch.object(usage_reading, 'usage_snapshot', return_value={'read_ok': True, 'accounts': {}}), \
+                patch.object(account_fleet, 'load_accounts', return_value=base_accounts), \
+                patch.object(account_fleet, 'load_capabilities', return_value=caps), \
+                patch.object(decision_ledger, 'read_ledger', return_value=[]), \
+                patch.object(dispatch_flow, 'reservation_records', return_value=[]), \
+                patch.object(dispatch_registry, 'launch_records', return_value=[]), \
+                patch.object(router, 'readiness_gap', return_value=None), \
+                patch.object(router, 'dot_unreachable', return_value='down'), \
+                patch.object(allocator, 'plan', side_effect=fake_plan), \
+                patch.object(decision_ledger, 'finalize', side_effect=lambda p, *a, **kw: p):
+            router.plan_task(task, args)
+        return captured['task']
+
+    assert 'chain' in run_case('write')
+    assert 'chain' not in run_case(None)
+    assert 'chain' not in run_case('read-only')
+
+
 if __name__ == '__main__':
     unittest.main()

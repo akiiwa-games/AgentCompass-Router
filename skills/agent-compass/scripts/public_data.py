@@ -547,7 +547,7 @@ def reader_id():
         digest = hashlib.sha256()
         here = Path(__file__).resolve().parent
         for path in sorted(here.glob('*.py')):
-            if not path.name.startswith(('test_', 'conftest')):
+            if not path.name.startswith(('test_', 'conftest')) and path.name != 'router_test_support.py':
                 digest.update(path.name.encode() + b'\0' + path.read_bytes())
         _READER['id'] = digest.hexdigest()[:16]
     return _READER['id']
