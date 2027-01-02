@@ -208,6 +208,7 @@ class WaitTests(unittest.TestCase):
             strict_cases = [
                 ("prose_mention_only", False, "archive", tree, "Review summary:\nThis doc mentions BLOCKED / needs_input.\n"),
                 ("import_wrong_tree", False, "import", tree, f"BLOCKED / needs_input\nTRANSFER TREE {'a' * 40}\n"),
+                ("write_import_wrong_tree", True, "import", tree, f"BLOCKED / needs_input\nTRANSFER TREE {'a' * 40}\n"),
                 ("invalid_manifest_tree", False, "archive", "not-a-tree", blocked_reply),
             ]
             for label, apply_flag, form, m_tree, reply_body in strict_cases:
@@ -296,13 +297,22 @@ class WaitTests(unittest.TestCase):
             class Busy(Exception):
                 holders = [{"state": "running", "dispatch_id": "writer"}]
 
+            def _win_perm(msg: str, code: int) -> PermissionError:
+                err = PermissionError(13, msg)
+                err.winerror = code
+                return err
+
             for exc, hold_error, expected in (
                     (None, None, False),
                     (runner.return_change.NotFetched("not yet fetched"), None, True),
                     (runner.return_change.Refused("invalid change"), None, False),
                     (None, Busy(), True),
                     (None, sqlite3.OperationalError("database is locked"), True),
+                    (None, sqlite3.OperationalError("database table is locked"), True),
                     (None, sqlite3.OperationalError("attempt to write a readonly database"), False),
+                    (None, _win_perm("sharing violation", 32), True),
+                    (None, _win_perm("lock violation", 33), True),
+                    (None, _win_perm("access denied", 5), False),
                     (None, PermissionError("registry access denied"), False),
                     (None, ValueError("invalid registry"), False)):
                 with self.subTest(exc=exc, hold_error=hold_error):

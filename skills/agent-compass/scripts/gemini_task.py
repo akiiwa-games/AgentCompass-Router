@@ -886,9 +886,15 @@ def _run(run_dir, wait, environ, *, output_path=None):
             if code != EXIT_OK:
                 if apply_status == 'blocked_needs_input':
                     answer['status'] = 'blocked_needs_input'
-                    answer['files'] = 'Read-only remote worker returned BLOCKED / needs_input; no --output was published.'
-                    answer['next'] = ('Read-only remote worker reported missing prerequisites. Review the blocked '
-                                      'reason in response_file and supply the missing inputs before rolling again.')
+                    if apply_outcome.get('writes'):
+                        answer['files'] = 'Remote worker returned BLOCKED / needs_input; nothing was written to the workspace.'
+                        answer['next'] = ('Remote worker reported missing prerequisites or refused to apply changes. '
+                                          'Review the blocked reason in response_file, supply the missing inputs or '
+                                          'authorization, or re-roll locally (--local-only).')
+                    else:
+                        answer['files'] = 'Read-only remote worker returned BLOCKED / needs_input; no --output was published.'
+                        answer['next'] = ('Read-only remote worker reported missing prerequisites. Review the blocked '
+                                          'reason in response_file and supply the missing inputs before rolling again.')
                 else:
                     answer['status'] = 'apply_failed'
                     answer['files'] = 'Reply not accepted in full; see stderr. No --output was published.'

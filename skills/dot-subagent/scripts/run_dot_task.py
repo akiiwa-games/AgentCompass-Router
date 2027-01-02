@@ -348,7 +348,8 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     say where the work was verified. A reply to a transfer that does not report the manifest's git tree is not taken
     (exit 1, nothing written). When a remote worker explicitly declares
     `BLOCKED / needs_input` on its first non-empty line (after any leading tree line, and without reporting a
-    mismatched leading tree line), it is recorded as `blocked_needs_input` in `outcome` instead of `apply_failed`
+    mismatched leading tree line or, for `form: import`, any mismatched `TRANSFER TREE` line), it is recorded as
+    `blocked_needs_input` in `outcome` instead of `apply_failed`
     while still exiting 1 and publishing nothing to `--output` or the workspace. Files are written only while the
     task holds the workspace in the dispatch registry, or
     after taking it again by the writer rule (dispatch_registry.hold_external_workspace): with another writer there,
@@ -387,13 +388,18 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
         _set_outcome("apply_failed")
         return EXIT_FAILED
     blocked_reply = is_blocked_needs_input_reply(message, tree if isinstance(tree, str) else None)
-    if blocked_reply and writes:
-        print(f"BLOCKED / needs_input: remote worker refused or reported missing prerequisites; "
-              f"nothing was written to workspace {manifest['root']}. The reply is kept at {saved}",
-              file=sys.stderr)
+
+    def _blocked_outcome(before: str = "") -> int:
+        if writes:
+            print(f"BLOCKED / needs_input: remote worker refused or reported missing prerequisites{before}; "
+                  f"nothing was written to workspace {manifest['root']}. The reply is kept at {saved}",
+                  file=sys.stderr)
+        else:
+            print(f"BLOCKED / needs_input: read-only remote worker reported missing prerequisites{before}. "
+                  f"No --output was written; the reply is kept at {saved}", file=sys.stderr)
         _set_outcome("blocked_needs_input")
         return EXIT_FAILED
-    readonly_blocked = blocked_reply and not writes
+
     if tree and (manifest.get("transfer") or {}).get("form") == "import":
         # The import runner is never told the tree: it computes it from the files it received and reports it on one
         # line. Exactly one such line, equal to the pushed tree, is a hash it computed of the files it held, equal to
@@ -402,12 +408,8 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
         said = [m.group(1) for m in (TRANSFER_TREE.fullmatch(line.strip().strip("`").strip())
                                      for line in message.splitlines()) if m]
         if said != [tree]:
-            if readonly_blocked and not said:
-                print(f"BLOCKED / needs_input: read-only remote worker reported missing prerequisites before "
-                      f"unpacking commit {manifest.get('commit')}. No --output was written; "
-                      f"the reply is kept at {saved}", file=sys.stderr)
-                _set_outcome("blocked_needs_input")
-                return EXIT_FAILED
+            if blocked_reply and not said:
+                return _blocked_outcome(f" before unpacking commit {manifest.get('commit')}")
             print(f"ERROR: the reply reports {len(said)} `TRANSFER TREE` line(s)"
                   + (f" ({', '.join(s[:12] for s in said)})" if said else "")
                   + f" where exactly one equal to the pushed tree {tree} is taken, so it is not shown to be work on "
@@ -419,23 +421,16 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
     elif tree and tree not in message:
         # The runner was told to unpack the transfer and report its git tree: a reply without it is not shown to be
         # work on the files that left this machine (a part fetched wrong, or another commit).
-        if readonly_blocked:
-            print(f"BLOCKED / needs_input: read-only remote worker reported missing prerequisites before "
-                  f"unpacking commit {manifest.get('commit')}. No --output was written; "
-                  f"the reply is kept at {saved}", file=sys.stderr)
-            _set_outcome("blocked_needs_input")
-            return EXIT_FAILED
+        if blocked_reply:
+            return _blocked_outcome(f" before unpacking commit {manifest.get('commit')}")
         print(f"ERROR: the reply does not report git tree {tree}, so it is not shown to be work on the files of commit "
               f"{manifest.get('commit')} that left this machine and it is not taken"
               + ("; nothing was written" if manifest.get("apply") else "")
               + f". The reply is kept at {saved}", file=sys.stderr)
         _set_outcome("apply_failed")
         return EXIT_FAILED
-    if readonly_blocked:
-        print(f"BLOCKED / needs_input: read-only remote worker reported missing prerequisites. "
-              f"No --output was written; the reply is kept at {saved}", file=sys.stderr)
-        _set_outcome("blocked_needs_input")
-        return EXIT_FAILED
+    if blocked_reply:
+        return _blocked_outcome()
     registry = claim = db = None
     if manifest.get("apply"):
         try:
@@ -455,9 +450,11 @@ def apply_workspace_reply(message: str, manifest_path: Path, task_id: str | None
             sqlite_busy = isinstance(exc, sqlite3.OperationalError) and (
                 (sqlite_code is not None and sqlite_code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
                                                                    sqlite3.SQLITE_IOERR))
-                or (sqlite_code is None and str(exc).lower() in ("database is locked", "database is busy")))
-            transient_io = isinstance(exc, OSError) and exc.errno in (
-                errno.EAGAIN, errno.EBUSY, errno.EINTR, errno.ETIMEDOUT, errno.EIO)
+                or (sqlite_code is None and str(exc).lower() in (
+                    "database is locked", "database is busy", "database table is locked")))
+            transient_io = isinstance(exc, OSError) and (
+                exc.errno in (errno.EAGAIN, errno.EBUSY, errno.EINTR, errno.ETIMEDOUT, errno.EIO)
+                or getattr(exc, "winerror", None) in (32, 33))
             _set_outcome("apply_failed", recoverable=bool(holders) or sqlite_busy or transient_io)
             return EXIT_FAILED
     returned = bool((manifest.get("transfer") or {}).get("returns")) and manifest.get("apply")
